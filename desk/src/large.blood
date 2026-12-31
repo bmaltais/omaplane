@@ -9,9 +9,14 @@
 namespace desk.app
 
 /// What an app that fills the view is told it is (neither: it is put back), and whether the desk leaves a
-/// border round it, which the app is not told.
+/// border round it, which the app is not told. `whole`: the person's full screen (places.blood): over all the bars,
+/// its title bar gone; the app is told it is maximised, so that it keeps its own tools, unless it asks for its own
+/// full screen (`fullscreen`) within it.
 @derive(Copy)
-struct Filled { maximized: bool, fullscreen: bool, framed: bool = false }
+struct Filled { maximized: bool, fullscreen: bool, framed: bool = false, whole: bool = false }
+
+/// Whether it has the whole screen: no title bar, no room for bars, no border.
+fn Filled.bare(h: Filled) -> bool { h.fullscreen || h.whole }
 
 /// The app that fills the view.
 @derive(Copy)
@@ -185,7 +190,7 @@ fn Page.lift_now(p: Page) -> desk.scene.Lift {
     let dy = under * (half_h - f.insets.top)
     desk.scene.Lift {
         body: engine.geom.rect(at[0] + frame.x - dx, at[1] + frame.y - dy, frame.w + dx + under * (half_w - f.insets.right), frame.h + dy + under * (half_h - f.insets.bottom)), radius: desk.scene.window_corner(p.look) * (1.0 - gone)
-        x: at[0] + f.inset(p.look.chrome.frame), y: at[1], w: f.size(e).0 - 2.0 * f.inset(p.look.chrome.frame)
+        x: at[0] + f.inset(p.look.chrome.frame), y: at[1] + p.v.of_plane.peek, w: f.size(e).0 - 2.0 * f.inset(p.look.chrome.frame)
     }
 }
 
@@ -210,7 +215,7 @@ fn Page.bar_room(p: Page, v: Viewer) -> desk.hud.Insets {
 }
 
 /// What the bars have a window filled as `how` says leave free: nothing for an app's own full screen.
-fn Page.room_left(p: Page, how: Filled) -> desk.hud.Insets { if how.fullscreen { desk.hud.Insets {} } else { p.bar_room(p.v) } }
+fn Page.room_left(p: Page, how: Filled) -> desk.hud.Insets { if how.bare() { desk.hud.Insets {} } else { p.bar_room(p.v) } }
 
 /// What a window filled as `how` says leaves free at each side of this view, and whether it is then drawn as one with
 /// a border is. One that covers the view has the border in them all the same: that is the shape it changes from and to.
@@ -222,7 +227,7 @@ fn Page.filled_shape(p: Page, how: Filled) -> (desk.hud.Insets, bool) {
 
 /// How large a window in front is: the view, less the bar, and less the insets and rim when it has them.
 fn Page.front_size(p: Page, how: Filled) -> (i64, i64) {
-    let bar: i64 = if how.fullscreen { 0 } else { p.plane.bar.to_i64() }
+    let bar: i64 = if how.bare() { 0 } else { p.plane.bar.to_i64() }
     let (insets, framed) = p.filled_shape(how)
     let n = if framed { insets } else { desk.hud.Insets {} }
     let rim: i64 = if framed { std.f32.round(p.look.chrome.frame).to_i64() } else { 0 }
@@ -278,6 +283,12 @@ fn Page.flight_spot(p: Page, at: (f32, f32)) -> Option<desk.scene.Spot> {
         if desk.scene.grip_spot(ax, ay, size.0, size.1, frame, f.bar_h, grip[0], grip[1], chrome.grip_corner) is .Some(spot) { return .Some(spot) }
     }
     if !f.frame(e).has(ax, ay) { return .None }
+    // a title bar brought down over the app (places.blood) is met before it
+    let peek = p.v.of_plane.peek
+    if peek > 0.0 && ax >= 0.0 && ax < size.0 && ay >= 0.0 && ay < peek {
+        if ay >= peek - f.bar_h && desk.scene.key_under(ax, ay - peek, size.0, p.plane.slabs[i].win != 0, chrome) is .Some(k) { return .Some(.Key(k)) }
+        return .Some(.Bar)
+    }
     if ax >= 0.0 && ay >= 0.0 && ax < size.0 && ay < size.1 { return .Some(.Window) }
     if f.framed && ay >= 0.0 { return .Some(.Rim(.Bottom)) }
     let inset = f.inset(chrome.frame)
@@ -310,7 +321,7 @@ fn Page.enlarge(mut p: Page, app: u64, asked: Filled) needs { host.wire.Wire, ho
     p.let_fall()
     if p.v.hands.hold is .Size { .. } { p.v.hands.hold = .Nothing }
     let s = p.plane.slabs[i].clone()
-    let full = asked.fullscreen
+    let full = asked.bare()
     let how = Filled { framed: asked.framed && !full, ..asked }
     let size = p.front_size(how)
     // from a miniature the app has its large size already: there is no old picture to keep
@@ -346,6 +357,7 @@ fn Page.enlarge(mut p: Page, app: u64, asked: Filled) needs { host.wire.Wire, ho
 fn Page.restore_large(mut p: Page) -> bool needs { host.wire.Wire, host.wire.Server } {
     let .Some(l) = p.v.of_plane.large else { return false }
     p.v.of_plane.large = .None
+    p.peek_end()
     if p.plane.maxed(l.id) && p.plane.slab_index(l.id) is .Some(i) {
         p.leave_maxed(i, l)
     } else if p.plane.slab_index(l.id) is .Some(i) {
@@ -370,7 +382,7 @@ fn Page.leave_maxed(mut p: Page, i: u64, l: Large) needs { host.wire.Wire, host.
     let .Some(m) = slab.maxed else { return }
     // what it was told, or what it took of that
     let size: (i64, i64) = if p.plane.answered(slab.win) { (slab.w, slab.h) } else { (l.tw, l.th) }
-    if l.how.fullscreen {
+    if l.how.bare() {
         let how = Filled { maximized: true, fullscreen: false, framed: m.framed }
         size = p.front_size(how)
         p.plane.tell_large(i, size.0, size.1, how)
@@ -447,7 +459,7 @@ fn Page.framed_for(p: Page, i: u64) -> bool {
 
 /// Gives the window that fills this view the other shape, when `how` asks for it; not one in its own full screen.
 fn Page.reframe(mut p: Page, i: u64, how: Filled) needs { host.wire.Wire, host.wire.Server } {
-    if p.v.of_plane.large is .Some(l) && l.id == p.plane.slabs[i].id && !l.how.fullscreen && l.how.framed != how.framed { p.enlarge(i, how) }
+    if p.v.of_plane.large is .Some(l) && l.id == p.plane.slabs[i].id && !l.how.bare() && l.how.framed != how.framed { p.enlarge(i, how) }
 }
 
 /// What the apps have asked of their windows: to be large or not (answered either way), or to be moved or
@@ -463,6 +475,18 @@ fn Page.app_requests(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
         let want = how.maximized || how.fullscreen
         if p.v.of_plane.is_large(asked.0) {
             let .Some(l) = p.v.of_plane.large else { continue }
+            // within the person's full screen its own comes and goes; only its own restore leaves it
+            if l.how.whole {
+                if asked.1.fullscreen != l.how.fullscreen {
+                    p.peek_end()
+                    p.enlarge(i, Filled { maximized: true, fullscreen: asked.1.fullscreen, whole: true })
+                } else if !asked.1.fullscreen && !asked.1.maximized {
+                    p.leave_whole(i)
+                } else {
+                    p.plane.tell_large(i, l.tw, l.th, l.how)
+                }
+                continue
+            }
             // its own maximise key is the person's as ours is
             if want && how.maximized { p.keep_maxed(i) }
             if !want {
@@ -595,8 +619,8 @@ fn Plane.front_quads(pl: Plane, of: OfPlane, bar: desk.scene.BarAt, m: [f32; 16]
     let oy = at[1]
     // the corners go as it flattens, as its slab's do
     let cut = corner * (1.0 - f.flattened(f.eased()))
-    // off a far face it comes in
-    let room = engine.geom.rect(0.0, 0.0, size.0, size.1)
+    // off a far face it comes in; under a title bar brought down the app is not drawn
+    let room = engine.geom.rect(0.0, of.peek, size.0, size.1 - of.peek)
     let shown = 1.0 - bar.away
     let came = pl.came(of, f)
     // the kept picture under the new one while that comes in
@@ -677,6 +701,6 @@ fn Page.flight_ink(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, en
     let at = p.plane.space.object(p.plane.slabs[i].id).origin()
     let size = f.size(f.eased())
     let level = p.v.scene.slab_level(i)
-    let window = engine.geom.rect(at[0], at[1], size.0, size.1)
+    let window = engine.geom.rect(at[0], at[1] + p.v.of_plane.peek, size.0, size.1)
     p.slab_bar(i, level, window)
 }

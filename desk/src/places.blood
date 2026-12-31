@@ -1,0 +1,265 @@
+/// The maximise key of a title bar, where a look makes more of it: a press goes to the person's full screen (with
+/// Alt it fills between the bars), a double click on the bar does what is said of it, resting on the key opens the
+/// places a window can go to, and in full screen the top edge brings the top bar and the window's title bar down.
+/// What the key does is a value of the look (`[title_keys]`, `[title_bar]`) or the person's say.
+namespace desk.app
+
+/// The kind of menu the places are.
+const PLACES: str = "places"
+/// The pointer this near the top edge brings the bars down in full screen, and this far under them lets them go.
+const TOP_EDGE: f32 = 2.0
+const PEEK_SLACK: f32 = 16.0
+/// The pointer may be off the places this long before they go, ns.
+const AWAY_NS: u64 = 400000000
+
+/// The arrangements of `app.arrange`: the part each window takes, across and down (tiling.blood), this one first.
+fn parts_of(how: str) -> Vec<(i64, i64)> {
+    if how == "left" { return [(-1, 0)] }
+    if how == "right" { return [(1, 0)] }
+    if how == "top" { return [(0, -1)] }
+    if how == "bottom" { return [(0, 1)] }
+    if how == "left-right" { return [(-1, 0), (1, 0)] }
+    if how == "left-quarters" { return [(-1, 0), (1, -1), (1, 1)] }
+    if how == "quarters" { return [(-1, -1), (1, -1), (-1, 1), (1, 1)] }
+    []
+}
+
+/// Whether window `id` is in the person's full screen in this view.
+fn Page.in_whole(p: Page, id: u32) -> bool { p.v.of_plane.large is .Some(l) && l.id == id && l.how.whole }
+
+/// `app.maximize` and `app.arrange`: where window `i` is laid on its screen.
+fn Page.place_app(mut p: Page, i: u64, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    if c.name == "app.arrange" { return p.arrange_app(p.plane.slabs[i].id, c.text("how") ?? "") }
+    if c.is_on("screen") == .Some(true) { p.full_screen(i, c.is_on("on")) } else { p.maximize_app(i, c.is_on("on"), c.is_on("border")) }
+}
+
+/// `app.maximize` with `screen`: window `i` goes to full screen, or (`on` false; left out: the other one) back.
+fn Page.full_screen(mut p: Page, i: u64, on: Option<bool>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    let id = p.plane.slabs[i].id
+    let is = p.in_whole(id)
+    if !(on ?? !is) {
+        if is { p.leave_whole(i) }
+        return p.answer(id)
+    }
+    if is { return p.answer(id) }
+    if p.plane.slabs[i].phase == .Own { return desk.act.no("${p.plane.slabs[i].name} keeps its size") }
+    if p.plane.slabs[i].win == 0 { return desk.act.no("${p.plane.slabs[i].name} shows no window yet") }
+    if over(p.plane.slabs[i].phase) { return desk.act.no("${p.plane.slabs[i].name} has ended") }
+    let _ = p.take_over(id)
+    p.unpark(id)
+    p.enlarge(i, Filled { maximized: true, fullscreen: false, whole: true })
+    p.give_keys(id)
+    p.answer(id)
+}
+
+/// Out of full screen, to where it was: filled again if the person had it so, else back in its place.
+fn Page.leave_whole(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Server } {
+    let id = p.plane.slabs[i].id
+    p.peek_end()
+    if p.plane.maxed(id) && p.plane.slabs[i].maxed is .Some(m) {
+        p.enlarge(i, Filled { maximized: true, fullscreen: false, framed: m.framed })
+    } else {
+        let _ = p.restore_large()
+    }
+}
+
+/// A press on the maximise key of window `id`.
+fn Page.press_max_key(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let call = desk.act.call("app.maximize").word("app", space.slab_name(id)).flag("screen", true)
+    if p.in_whole(id) {
+        p.do_(call.flag("on", false))
+    } else if p.settings.full_key(p.look.chrome.full_key) && p.v.hands.mods & outside.ALT == 0 {
+        p.do_(call.flag("on", true))
+    } else {
+        p.do_(p.maximize_by_hand(id))
+    }
+}
+
+/// A double click on the title bar of window `id`; `far`: the first press saw it from far, and the two only fill.
+fn Page.double_on_bar(mut p: Page, id: u32, far: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    // in full screen the bar brought down does nothing by it
+    if p.in_whole(id) { return }
+    let does = p.settings.double_click(p.look.chrome.double)
+    if does == 0 {
+        let call = p.maximize_by_hand(id)
+        p.do_(if far { call.flag("on", true) } else { call })
+    } else if does == 1 {
+        p.do_(desk.act.call("app.park").word("app", space.slab_name(id)).flag("on", true))
+    }
+}
+
+/// `app.arrange`: `id` takes the first part of `how`, and the windows in front behind it on its screen the rest.
+fn Page.arrange_app(mut p: Page, id: u32, how: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    let parts = parts_of(how)
+    if parts.is_empty() { return desk.act.no("there is no arrangement called '$how'") }
+    if !(p.held() && p.settings.tiles()) { return desk.act.no("windows are tiled on a flat desktop with tiling on") }
+    let .Some(i) = p.plane.slab_index(id) else { return desk.act.no("it has no window") }
+    if p.plane.slabs[i].win == 0 || over(p.plane.slabs[i].phase) { return desk.act.no("it has no window") }
+    p.unpark(id)
+    // out of full screen or a fill first; a filled one keeps the size it is seen at (tiling lets go of it)
+    let filled = p.v.of_plane.is_large(id)
+    if filled && !p.plane.maxed(id) { let _ = p.restore_large() }
+    p.peek_end()
+    let corner = p.plane.space.corner(id)
+    let size = size_of(p.plane.slabs[i], p.now())
+    let at: [f32; 2] = if filled { [p.v.camera.at.pan_x + 1.0, p.v.camera.at.pan_y + 1.0] } else { [(corner.0 + size.0 / 2).to_f32(), (corner.1 + size.1 / 2).to_f32()] }
+    let screen: u64 = 0
+    for s in 0..p.plane.space.screens.len() { if p.plane.space.screens[s].has(at[0], at[1]) { screen = s } }
+    let area = p.plane.space.screens[screen]
+    // the others on that screen, the one in front first
+    let others: Vec<(f32, u64, u32)> = []
+    for k in 0..p.plane.slabs.len() {
+        let s = p.plane.slabs[k]
+        let o = p.plane.space.object(s.id)
+        if s.id == id || s.win == 0 || over(s.phase) || o.gone || o.parked() || p.v.of_plane.is_large(s.id) { continue }
+        let c = p.plane.space.corner(s.id)
+        let z = size_of(s, p.now())
+        if area.has((c.0 + z.0 / 2).to_f32(), (c.1 + z.1 / 2).to_f32()) { others.push((-o.z, p.plane.slabs.len() - k, s.id)) }
+    }
+    others.sort_by_key { e => (e.0, e.1) }
+    let front: Vec<u32> = [id]
+    for e in others { if front.len() < parts.len() { front.push(e.2) } }
+    for n in 0..front.len() {
+        p.tile_to(front[n], p.tile_part(TileAt { screen, across: parts[n].0, down: parts[n].1 }))
+    }
+    p.give_keys(id)
+    p.slabs_moved()
+    p.answer(id)
+}
+
+// The places under the key.
+
+/// Where the middle of the maximise key of window `id` is seen, window px.
+fn Page.max_key_at(p: Page, id: u32) -> Option<[f32; 2]> {
+    let .Some(i) = p.plane.slab_index(id) else { return .None }
+    let chrome = p.chrome_of(i).1
+    let .Some(r) = desk.scene.bar_key_rect(1, p.plane.slabs[i].w.to_f32(), p.chrome_of(i).0, chrome) else { return .None }
+    if p.plane.lifted(p.v.of_plane) == .Some(i) && p.v.of_plane.flight is .Some(f) {
+        let corner = f.corner()
+        return .Some([corner.0 + r.cx(), corner.1 + p.v.of_plane.peek + r.cy()])
+    }
+    let origin = p.plane.space.object(id).origin()
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let seen = seen_at(engine.geom.view(w, h, p.v.camera.at), origin[0] + r.cx(), origin[1] + r.cy(), w, h)
+    .Some([seen.1, seen.2])
+}
+
+/// The rows of the places for window `id`, each with its picture (menu_draw.blood).
+fn Page.places_rows(p: Page, id: u32) -> Vec<desk.scene.MenuRow> {
+    let name = space.slab_name(id)
+    let tiles = p.held() && p.settings.tiles()
+    let out: Vec<desk.scene.MenuRow> = []
+    let fill = desk.act.call("app.maximize").word("app", name).flag("on", true).flag("border", false)
+    for part in [("Left", "left", desk.scene.LEFT_HALF, 0u32), ("Right", "right", desk.scene.RIGHT_HALF, 0), ("Top", "top", desk.scene.TOP_HALF, 0), ("Bottom", "bottom", desk.scene.BOTTOM_HALF, 0), ("Fill", "", desk.scene.ALL_OF_IT, 1), ("Left & Right", "left-right", desk.scene.TWO, 1), ("Left & Quarters", "left-quarters", desk.scene.THREE, 1), ("Quarters", "quarters", desk.scene.FOUR, 1)] {
+        let call = if part.1 == "" { fill.clone() } else { desk.act.call("app.arrange").word("app", name).word("how", part.1) }
+        let row = desk.scene.row(part.3, part.0, call)
+        row.picture = part.2
+        row.on = part.1 == "" || tiles
+        out.push(row)
+    }
+    let whole = p.in_whole(id)
+    let last = desk.scene.row(2, if whole { "Leave Full Screen" } else { "Full Screen" }, desk.act.call("app.maximize").word("app", name).flag("screen", true).flag("on", !whole))
+    last.picture = desk.scene.WHOLE_SCREEN
+    out.push(last)
+    out
+}
+
+/// The pointer is on the maximise key of a window (`on`), or has left it: after the look's time the places open.
+fn Page.key_rest(mut p: Page, on: Option<u32>) {
+    p.v.hands.rest = .None
+    if on is .Some(id) && p.look.chrome.places_ms > 0.0 && p.v.hands.hold is .Nothing && !p.menu_open_now() {
+        if p.plane.slab_index(id) is .Some(i) && p.plane.slabs[i].win != 0 && p.plane.slabs[i].phase != .Own {
+            p.v.hands.rest = .Some((id, p.now() + p.look.chrome.places_ms.to_u64() * 1000000))
+        }
+    }
+}
+
+/// When the places next open or go by themselves (std.perf ns; 0: never).
+fn Page.places_deadline(p: Page) -> u64 {
+    let open: u64 = if p.v.hands.rest is .Some(r) { r.1 } else { 0u64 }
+    if p.menu_open_now() && p.v.front.menu.leaves != 0 { return sooner(open, p.v.front.menu.leaves) }
+    open
+}
+
+fn Page.places_due(mut p: Page) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.menu_open_now() && p.v.front.menu.leaves != 0 && p.now() >= p.v.front.menu.leaves { p.menu_close() }
+    let .Some(r) = p.v.hands.rest else { return }
+    if p.now() < r.1 { return }
+    p.v.hands.rest = .None
+    if p.menu_open_now() || !(p.v.hands.hold is .Nothing) { return }
+    let .Some(at) = p.max_key_at(r.0) else { return }
+    p.menu_show(PLACES, "", p.places_rows(r.0), at[0], at[1])
+    // not a sun whatever the menus are, and no row lit before the pointer is on one
+    p.v.front.menu.sun = false
+    p.v.front.menu.unlit = true
+    p.v.front.menu.bare = true
+    p.v.front.menu.places = true
+}
+
+/// What of an event is the places' own, before the menu has it: they came by themselves, so only Esc is theirs of
+/// the keys, a press on the key they hang from is that key's, and off them for long enough they go. True: taken.
+fn Page.places_event(mut p: Page, ev: outside.Event) -> bool {
+    if !(p.menu_open_now() && p.v.front.menu.places) { return false }
+    let at = p.v.front.menu.at
+    if ev.kind == outside.MOTION {
+        let panel = p.v.front.layout.panel
+        // the way from the key down to them is theirs
+        let top = std.f32.min(panel.y, at[1] - 12.0)
+        let near = engine.geom.rect(panel.x - 8.0, top, panel.w + 16.0, std.f32.max(panel.y + panel.h, at[1] + 12.0) - top + 8.0)
+        if near.has(ev.x, ev.y) {
+            p.v.front.menu.leaves = 0
+        } else if p.v.front.menu.leaves == 0 {
+            p.v.front.menu.leaves = p.now() + AWAY_NS
+        }
+    } else if ev.kind == outside.DOWN && std.f32.hypot(ev.x - at[0], ev.y - at[1]) <= 0.5 * p.look.chrome.key_size + 2.0 {
+        p.menu_close()
+    } else if ev.kind == outside.KEY && !((ev.key >= 65505 && ev.key <= 65518) || ev.key == 65027 || ev.key == 65407) {
+        p.menu_close()
+        return ev.key == outside.XK_ESCAPE
+    }
+    false
+}
+
+// The title bar in full screen.
+
+/// Whether the window that fills this view is in the person's full screen, there and not in its own.
+fn Page.peekable(p: Page) -> bool {
+    p.v.of_plane.large is .Some(l) && l.how.whole && !l.how.fullscreen && p.v.of_plane.cleared.is_none() && p.v.of_plane.covered()
+}
+
+/// How far down the foot of the title bar comes: under the top bar, where there is one.
+fn Page.peek_reach(p: Page) -> f32 { (if p.bar_on(p.v) { p.bar_depth(p.v) } else { 0.0 }) + p.plane.bar }
+
+/// The pointer is at `x y`: the top edge brings the bars down, and they stay while it is on them or on what they opened.
+fn Page.peek_mind(mut p: Page, y: f32) {
+    let stays = p.v.of_plane.peeking && (y < p.peek_reach() + PEEK_SLACK || p.menu_open_now() || p.v.hud.open.is_some())
+    let want = p.peekable() && (y < TOP_EDGE || stays)
+    if want == p.v.of_plane.peeking { return }
+    p.v.of_plane.peeking = want
+    p.v.ink_old = true
+}
+
+fn Page.peek_end(mut p: Page) {
+    p.v.of_plane.peeking = false
+    if p.v.of_plane.peek != 0.0 {
+        p.v.of_plane.peek = 0.0
+        p.v.apps_old = true
+        p.v.ink_old = true
+    }
+}
+
+fn Page.peek_goal(p: Page) -> f32 { if p.v.of_plane.peeking && p.peekable() { p.peek_reach() } else { 0.0 } }
+
+fn Page.peek_moving(p: Page) -> bool { p.v.of_plane.peek != p.peek_goal() }
+
+fn Page.peek_step(mut p: Page, dt: f32) {
+    if !p.peek_moving() { return }
+    let seconds = if p.v.anim.reduced { 0.0 } else { p.look.motion.seconds(engine.anim.REST, engine.anim.ON) }
+    let reach = p.peek_reach()
+    let goal = p.peek_goal()
+    p.v.of_plane.peek = if seconds <= 0.0 { goal } else { stepped_to(p.v.of_plane.peek, goal, dt * reach, seconds) }
+    p.v.apps_old = true
+    p.v.ink_old = true
+    p.v.view_old = true
+}

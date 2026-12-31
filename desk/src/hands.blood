@@ -79,6 +79,8 @@ struct Hands {
     mods: u32 = 0
     /// The bar key the pointer is on: slab and key.
     pointed: Option<(u32, u64)> = .None
+    /// The pointer rests on the maximise key of this window: when its places open (std.perf ns).
+    rest: Option<(u32, u64)> = .None
     /// The last press on a handle, for a double click: object, time (std.perf ns), place on the screen and
     /// whether it was seen from far.
     click: Option<(u32, u64, [f32; 2], bool)> = .None
@@ -486,6 +488,7 @@ fn Page.point_key(mut p: Page, x: f32, y: f32) {
     if !same {
         p.v.hands.pointed = on
         p.v.ink_old = true
+        p.key_rest(if on is .Some(k) && desk.scene.BAR_KEYS[k.1].0 == desk.scene.FILL_SIGN { .Some(k.0) } else { .None })
     }
 }
 
@@ -510,8 +513,7 @@ fn Page.press_bar(mut p: Page, id: u32, x: f32, y: f32) needs { host.wire.Wire, 
             if p.v.tapped is .Some(t) && t.id == id { p.come_from(t.view) }
         } else if slab.is_some() {
             // seen from far the first click may have filled the view already: the two fill it, never restore
-            let call = p.maximize_by_hand(id)
-            p.do_(if c.3 { call.flag("on", true) } else { call })
+            p.double_on_bar(id, c.3)
         } else { p.name_group(id) }
         return
     }
@@ -660,6 +662,7 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
             match p.grab_at(win, spot) {
                 // a key does its work when it is let go of, and takes no keys
                 .Key(key) => {
+                    p.v.hands.rest = .None
                     p.v.hands.hold = .Key { win, key }
                     p.v.hands.pointed = .Some((win, key))
                     p.v.ink_old = true
@@ -738,7 +741,7 @@ fn Page.app_release(mut p: Page, x: f32, y: f32, code: u32) -> bool needs { host
             p.v.ink_old = true
             if p.under(x, y) is .Slab { win: on, spot: .Key(k) } && on == win && k == key {
                 let sign = desk.scene.BAR_KEYS[key]
-                p.do_(if sign.0 == desk.scene.FILL_SIGN { p.maximize_by_hand(win) } else { desk.act.call(sign.1).word("app", space.slab_name(win)) })
+                if sign.0 == desk.scene.FILL_SIGN { p.press_max_key(win) } else { p.do_(desk.act.call(sign.1).word("app", space.slab_name(win))) }
             }
         }
         .Nothing => { return false }
@@ -936,6 +939,7 @@ priv fn Page.size_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 3], fr
 
 /// Alt or Shift went down or up while an edge is held: the window follows at once.
 fn Page.keys_resize(mut p: Page, mods: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.v.hands.pointed.is_some() && (p.v.hands.mods ^ mods) & outside.ALT != 0 { p.v.ink_old = true }
     p.v.hands.mods = mods
     if p.v.hands.hold is .Size { let _ = p.app_motion(p.v.at[0], p.v.at[1]) }
 }
@@ -1087,6 +1091,7 @@ fn Page.slab_bar(mut p: Page, k: u64, level: engine.lists.On, window: engine.geo
     let bar = desk.scene.Bar {
         name: slab.name.clone(), title: if slab.full { "graphics card full, waiting for room" } else { slab.title.clone() }, pictured: p.icons.get(slab.icon, engine.ffi.ICON_PX.to_f32() * 0.5) != 0, asks: slab.wants
         keys: p.v.hands.keys == slab.id, large: p.v.of_plane.is_large(slab.id), fills: p.chrome_of(k).0, view: p.v.w.to_f32() / p.v.h.to_f32(), pointed: keys.pointed, held: keys.held, at: keys.at, inset: p.bar_inset(k), until: p.title_until(slab.id) - p.bar_from(k), chrome: p.chrome_of(k).1
+        plus: p.v.hands.mods & outside.ALT != 0 && keys.pointed.is_some() && !p.in_whole(slab.id) && p.settings.full_key(p.look.chrome.full_key)
     }
     p.v.scene.slab_bar(mut p.text, level, window, bar)
     if slab.win == 0 && slab.phase != .Own && keys.at.away < 1.0 {
