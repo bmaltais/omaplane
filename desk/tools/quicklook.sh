@@ -44,7 +44,7 @@ cat >"$XDG_DATA_HOME/applications/test-view.desktop" <<END
 Type=Application
 Name=Test Viewer
 MimeType=text/plain;
-Exec=sh -c "printf %%s \\\\"\\$0\\\\" > $S/opened" %f
+Exec=sh -c "printf %%s \\\\"\\\$0\\\\" > $S/opened" %f
 END
 printf '[Default Applications]\ntext/plain=test-view.desktop\n' >"$XDG_CONFIG_HOME/mimeapps.list"
 mkfifo "$S/p.fifo"
