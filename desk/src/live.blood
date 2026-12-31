@@ -85,7 +85,7 @@ fn Page.event(mut p: Page, win: u64, ev: outside.Event) needs { std.sys.Net, out
 
 /// One event of the window, by whoever it is for.
 fn Page.window_event(mut p: Page, win: u64, ev: outside.Event) needs { std.sys.Stdio, std.sys.Net, outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } fails { std.sys.IoError } {
-    if !p.record_event(ev) && !p.cross_event(win, ev) && !p.drag_event(ev) && !p.notice_event(ev) && !p.closing_event(ev) && !p.flat_key(ev) && !p.overview_event(ev) && !p.menu_event(ev) && !p.super_key(ev) && !p.clip_key(win, ev) && !p.front_event(ev) && !p.group_key(ev) && !p.hud_event(ev) && !p.line_event(ev) && !p.keys_event(ev) && !p.map_event(ev) && !p.dock_event(ev) {
+    if !p.record_event(ev) && !p.cross_event(win, ev) && !p.drag_event(ev) && !p.notice_event(ev) && !p.closing_event(ev) && !p.flat_key(ev) && !p.overview_event(ev) && !p.menu_event(ev) && !p.super_key(ev) && !p.clip_key(win, ev) && !p.front_event(ev) && !p.group_key(ev) && !p.hud_event(ev) && !p.line_event(ev) && !p.keys_event(ev) && !p.map_event(ev) && !p.dock_event(ev) && !p.desktop_event(ev) {
         p.before_event(ev)
         p.event(win, ev)
     }
@@ -139,7 +139,7 @@ const THING_LINGER: u64 = 3000000000
 const RETRY_PERIOD: u64 = 2000000000
 
 /// The loop, with the thread that loads the front layer's icons beside it.
-fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { engine.ffi.Wallpaper, engine.ffi.Skins, engine.film.Pipes, engine.record.Tape, engine.record.Programs, engine.ffi.Takes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, outside.Pointer, std.tasks.Tasks, std.sys.Env, engine.ffi.Front, engine.ffi.Svg, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, outside.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, Zone } {
+fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, engine.ffi.Wallpaper, engine.ffi.Skins, engine.film.Pipes, engine.record.Tape, engine.record.Programs, engine.ffi.Takes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, outside.Pointer, std.tasks.Tasks, std.sys.Env, engine.ffi.Front, engine.ffi.Svg, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, outside.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, Zone } {
     let jobs: std.sync.Channel<IconJob> = std.sync.Channel.new(0)
     let done: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
     let voices: std.sync.Channel<Vec<Voiced>> = std.sync.Channel.new(0)
@@ -149,6 +149,8 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { engine.ffi.W
     let walled: std.sync.Channel<Walled> = std.sync.Channel.new(0)
     let skins: std.sync.Channel<SkinJob> = std.sync.Channel.new(0)
     let skinned: std.sync.Channel<Skinned> = std.sync.Channel.new(0)
+    let looked: std.sync.Channel<i32> = std.sync.Channel.new(0)
+    let listed: std.sync.Channel<DeskListing> = std.sync.Channel.new(0)
     scope {
         let pictures = fork { load_walls(walls, walled) }
         let weaver = fork { load_skins(skins, skinned) }
@@ -157,18 +159,23 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { engine.ffi.W
         let writer = fork { engine.record.writer(orders, notes, env) }
         let found = launch.settings_from(std.sys.Env.vars())
         let loader = fork { load_icons(jobs, done, found.home.clone(), found.data_dirs.clone(), found.icon_theme.clone()) }
+        let config: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+        if config.is_empty() { config = "${found.home}/.config" }
+        let lister = fork { read_desktops(looked, listed, found.home.clone(), config, found.locales.clone(), found.path.clone()) }
         let server = console.sound.server()
         let player = fork { play_sounds(voices, server) }
-        try { live(mut p, o, move films, jobs, done, voices, orders, notes, walls, walled, skins, skinned)? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: the window's loop ended on an input or output error") } }
+        try { live(mut p, o, move films, jobs, done, voices, orders, notes, walls, walled, skins, skinned, looked, listed)? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: the window's loop ended on an input or output error") } }
         std.sync.Channel.close(jobs)
         std.sync.Channel.close(voices)
         std.sync.Channel.close(orders)
         std.sync.Channel.close(walls)
         std.sync.Channel.close(skins)
+        std.sync.Channel.close(looked)
         writer.join_ok()
         pictures.join_ok()
         weaver.join_ok()
         loader.join_ok()
+        lister.join_ok()
         player.join_ok()
     }
     std.sync.Channel.release(move jobs)
@@ -180,12 +187,14 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { engine.ffi.W
     std.sync.Channel.release(move walled)
     std.sync.Channel.release(move skins)
     std.sync.Channel.release(move skinned)
+    std.sync.Channel.release(move looked)
+    std.sync.Channel.release(move listed)
 }
 
 /// While a script is played live the loop comes round this soon for what is due, ms.
 const LIVE_WAIT: i32 = 4
 
-fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, voices: std.sync.Channel<Vec<Voiced>>, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>, walls: std.sync.Channel<WallJob>, walled: std.sync.Channel<Walled>, skins: std.sync.Channel<SkinJob>, skinned: std.sync.Channel<Skinned>) needs { engine.ffi.Wallpaper, engine.ffi.Skins, engine.film.Pipes, engine.ffi.Takes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, outside.Pointer, std.sys.Env, engine.ffi.Front, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, outside.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, Zone } fails { std.sys.IoError } {
+fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, voices: std.sync.Channel<Vec<Voiced>>, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>, walls: std.sync.Channel<WallJob>, walled: std.sync.Channel<Walled>, skins: std.sync.Channel<SkinJob>, skinned: std.sync.Channel<Skinned>, looked: std.sync.Channel<i32>, listed: std.sync.Channel<DeskListing>) needs { engine.ffi.Wallpaper, engine.ffi.Skins, engine.film.Pipes, engine.ffi.Takes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, outside.Pointer, std.sys.Env, engine.ffi.Front, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, outside.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, Zone } fails { std.sys.IoError } {
     let win = outside.Win.open(p.v.w, p.v.h)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")
@@ -257,7 +266,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             for due in [p.v.pointing.due, p.menu_deadline(), p.v.dnd.due, p.hud_deadline(), p.v.overview.due, unseen] { next = sooner(next, due) }
         }
         p.turn_to(p.keys_at)
-        for due in [p.sharp.due, p.plane.feed_due(), if scripted { 0u64 } else { p.models_due() }, turning, again, owed, written.due(), p.reopen_due(), if scripted { 0u64 } else { p.restarting.due }, p.looking.due] { next = sooner(next, due) }
+        for due in [p.sharp.due, p.plane.feed_due(), if scripted { 0u64 } else { p.models_due() }, turning, again, owed, written.due(), p.reopen_due(), if scripted { 0u64 } else { p.restarting.due }, p.looking.due, p.desktop_due()] { next = sooner(next, due) }
         // a closed console holds no connection to the players, and no app's column
         if !p.plane.space.console_open() && p.mixer.holds() {
             p.mixer.shut()
@@ -267,6 +276,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         let sound_fd = p.mixer.fd()
         let files: Vec<i32> = [p.plane.apps_fd(), sound_fd, p.mixer.player_fd()]
         if p.looking.fd >= 0 { files.push(p.looking.fd) }
+        if p.desktop.on && p.desktop.fd >= 0 { files.push(p.desktop.fd) }
         // and each view's clock: its next minute
         for i in 0..p.views.len() {
             p.turn_to(i)
@@ -289,6 +299,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         // while icons are being loaded the loop comes round soon to take them
         let ms = wait_ms(next)
         let ms = if p.icons.waiting == 0 && !p.wall.loading { ms } else if ms < 0 { ICON_WAIT } else { std.num.min(ms, ICON_WAIT) }
+        let ms = p.desktop_wait(ms)
         // a paced window that could not take its picture is tried again soon
         let ms = if !held_back { ms } else if ms < 0 { PACE_WAIT } else { std.num.min(ms, PACE_WAIT) }
         // the apps' host may have ended under us
@@ -468,6 +479,8 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         p.screens_mind(win, g, p.settings.habit.screens_all && !scripted)
         // and the views and windows of a flat desktop, after anything that may have moved them
         if !filming { p.flat_mind(win) }
+        // then the icons on the ground, which lie on the first screen's piece
+        if !scripted { p.desktop_mind(looked, listed) }
         if started && !scripted {
             p.versions_mind()
             p.at_login_mind()
@@ -622,6 +635,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
                         tell(mut said, "${of_view}console", p.console_line())?
                         tell(mut said, "things", if p.plane.things.is_empty() && !said.contains_str("things") { "" } else { p.things_line() })?
                         tell(mut said, "${of_view}menu", if !p.v.front.menu.up && !said.contains_str("menu") { "" } else { p.menu_line() })?
+                        tell(mut said, "${of_view}desktop", if p.desktop.on || said.contains_str("${of_view}desktop") { p.desktop_said() } else { "" })?
                         tell(mut said, "plane", p.list().apps_text())?
                     }
                     if p.plane.pending {

@@ -1,0 +1,187 @@
+/// The desktop folder's files as they are shown: which folder it is, what is in it, a name and a picture for each,
+/// and where the person has put them. The folder is only ever read, and in a thread of its own (`read_desktops`),
+/// so that a drive that answers slowly holds nothing else up.
+namespace desk.app
+
+/// The most shown.
+const MOST_ICONS: u64 = 200
+/// A desktop entry longer than this is read as any other file.
+const MOST_ENTRY: u64 = 262144
+/// IN_CREATE and IN_MOVED_TO: what says that a folder that was not there has come.
+const DESK_COMES: u32 = 384
+
+/// The kernel's watch, for the reader's thread: it is safe from any.
+shareable extern service DeskWatch {
+    fn add(fd: i32, @ptr path: [u8], mask: u32) -> i32 = "inotify_add_watch"
+}
+
+/// One file or folder: its name on the disk, the name and the icon shown, and whether it is a desktop entry, which
+/// is started rather than opened.
+@derive(std.Eq)
+struct DeskItem { file: str, name: str, icon: str, entry: bool = false }
+
+/// What a reading found: the folder ("": none, or none there), what is to be shown, how many more it holds, and
+/// whether there is a program to open things with. A folder that is not there is waited for in the one over it: the
+/// watch on that one and the name looked for.
+@derive(std.Eq)
+struct DeskListing { folder: str = "", items: Vec<DeskItem> = [], more: u64 = 0, opens: bool = false, over: i32 = -1, missing: str = "" }
+
+/// Where a file was put: its name, the column from the look's corner, and the row.
+@derive(std.Eq)
+struct Place { file: str, col: u64, row: u64 }
+
+/// The folder `user-dirs.dirs` (`dirs`) names, else `home`/Desktop; "" where it is switched off, which that file
+/// says by naming the home folder itself.
+fn desktop_folder(dirs: str, home: str) -> str {
+    if home.is_empty() { return "" }
+    let named = "$home/Desktop"
+    for line in dirs.lines() {
+        let line: str = line.trim().clone()
+        if !line.starts_with("XDG_DESKTOP_DIR=") { continue }
+        let value: str = line[16..line.len()].clone()
+        if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") { value = value[1..value.len() - 1].clone() }
+        value = value.replace("\\\"", "\"").replace("\\$", "$").replace("\\\\", "\\")
+        if value.starts_with("$$HOME") { value = "$home${value[5..value.len()]}" }
+        // anything else that is no whole path is not this file's to say
+        if value.starts_with("/") { named = value }
+    }
+    while named.len() > 1 && named.ends_with("/") { named = named[0..named.len() - 1].clone() }
+    if named == home || named == "/" { "" } else { named }
+}
+
+/// The icon theme's name for a file, by what its name ends in: the general kinds, which every theme has.
+fn kind_icon(file: str) -> str {
+    let low: str = std.text.ascii_lower_str(file)
+    let kinds: [(str, str)] = [
+        (".png .jpg .jpeg .gif .webp .bmp .svg .tif .tiff .heic .avif .xcf", "image-x-generic")
+        (".mp3 .flac .ogg .opus .wav .m4a .aac", "audio-x-generic")
+        (".mp4 .mkv .webm .mov .avi .m4v .mpg .mpeg", "video-x-generic")
+        (".zip .tar .gz .xz .bz2 .zst .7z .rar .deb .rpm .iso .appimage.zip", "package-x-generic")
+        (".pdf .doc .docx .odt .rtf .epub", "x-office-document")
+        (".xls .xlsx .ods .csv", "x-office-spreadsheet")
+        (".ppt .pptx .odp", "x-office-presentation")
+        (".html .htm", "text-html")
+        (".sh .py .rb .pl .js .ts .lua .rs .c .h .cpp .go .java .blood", "text-x-script")
+        (".ttf .otf .woff .woff2", "font-x-generic")
+    ]
+    for kind in kinds {
+        for tail in std.text.split(kind.0, " ") { if low.ends_with(tail) { return kind.1.clone() } }
+    }
+    "text-x-generic"
+}
+
+/// A stranger's name as it is shown: what would break the line stands as a space, and what would turn the letters
+/// round, so that a name reads as another kind of file, is left out.
+fn shown_name(name: str) -> str {
+    let out: str = ""
+    for c in name.chars() {
+        let u: u32 = c
+        if u < 32 || (u >= 127 && u < 160) || u == 8232 || u == 8233 {
+            out.push(" ")
+        } else if !(u >= 8234 && u <= 8238) && !(u >= 8294 && u <= 8297) {
+            out.push(desk.scene.character(u))
+        }
+    }
+    out
+}
+
+/// `text` as one word of a shell's line, whatever is in it.
+fn shell_quoted(text: str) -> str { "'${text.replace("'", "'\\''")}'" }
+
+/// The name and the icon the desktop entry at `path` says of itself; none for a file that is no entry.
+fn entry_said(path: str, locales: [str]) -> Option<(str, str)> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => { return .None } }
+    if st.kind != .File || st.len > MOST_ENTRY { return .None }
+    let text: str = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .None } }
+    let kf = launch.parse(text)
+    let .Some(at) = kf.group("Desktop Entry") else { return .None }
+    let g = kf.groups.get_view(at) ?? { return .None }
+    .Some((g.local("Name", locales), g.local("Icon", locales)))
+}
+
+/// What is in `folder`, by name, without what is hidden.
+fn desktop_listed(folder: str, locales: [str]) -> Option<DeskListing> needs { std.sys.Fs } {
+    if folder.is_empty() { return .None }
+    // (a name that is no text is left out: it could not be shown, nor handed to a program)
+    let found = std.sys.Fs.list_lossless(folder) catch { std.sys.IoError { .. } => { return .None } }
+    let names: Vec<(str, str, bool)> = []
+    for e in found.entries {
+        if !e.name.starts_with(".") { names.push((std.text.ascii_lower_str(e.name), e.name.clone(), e.kind == .Dir)) }
+    }
+    names.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    let out = DeskListing { folder: folder.clone() }
+    for n in names {
+        if out.items.len() >= MOST_ICONS {
+            out.more += 1
+            continue
+        }
+        let file: str = n.1.clone()
+        let path = "$folder/$file"
+        // a link is what it leads to
+        let dir = n.2 || try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+        let item = DeskItem { file: file.clone(), name: shown_name(file), icon: if dir { "folder" } else { kind_icon(file) } }
+        if !dir && file.ends_with(".desktop") && entry_said(path, locales) is .Some(said) {
+            item.entry = true
+            if !said.0.is_empty() { item.name = shown_name(said.0) }
+            item.icon = if said.1.is_empty() { "application-x-executable" } else { said.1.clone() }
+        }
+        out.items.push(move item)
+    }
+    .Some(move out)
+}
+
+fn watched_path(watch: i32, path: str, what: u32) -> i32 needs { DeskWatch } {
+    if watch < 0 { return -1 }
+    let bytes = std.bytes.of_str(path)
+    bytes.push(0u8)
+    DeskWatch.add(watch, bytes, what)
+}
+
+/// The text of a file that need not be there.
+fn said_in(file: str) -> Option<str> needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .None } }
+    .Some(move text)
+}
+
+/// The reader's thread, until the jobs' channel is closed. A job is the watch to hear of changes by.
+fn read_desktops(jobs: std.sync.Channel<i32>, done: std.sync.Channel<DeskListing>, home: str, config: str, locales: Vec<str>, path: Vec<str>) needs { std.sys.Fs, DeskWatch } {
+    while true {
+        let watch: i32 = jobs.recv() catch { std.sync.ChannelClosed => { break } }
+        let file = "$config/user-dirs.dirs"
+        let dirs: str = said_in(file) ?? ""
+        let _ = watched_path(watch, file, LOOK_CHANGES)
+        let folder = desktop_folder(dirs, home)
+        // watched before it is read, so that a change made meanwhile is not lost
+        let there = watched_path(watch, folder, LOOK_CHANGES)
+        let found = desktop_listed(folder, locales.view_of()) ?? DeskListing {}
+        if there < 0 && !folder.is_empty() {
+            let cut: u64 = 0
+            for i in 0..folder.len() { if folder.byte(i) == '/' { cut = i } }
+            found.over = watched_path(watch, if cut == 0 { "/" } else { folder[0..cut].clone() }, DESK_COMES)
+            found.missing = folder[cut + 1..folder.len()].clone()
+        }
+        let seen: Map<str, bool> = Map.new()
+        found.opens = launch.program_found("xdg-open", path.view_of(), mut seen)
+        let _ = done.try_send(move found)
+    }
+}
+
+/// The places as the state folder keeps them, a line each.
+fn places_written(all: [Place]) -> str {
+    let out: str = ""
+    for p in all { out.push("${p.col} ${p.row} ${space.as_word(p.file)}\n") }
+    out
+}
+
+/// Lines it cannot read are left out.
+fn places_read(text: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for line in std.text.split(text, "\n") {
+        let words = std.text.split(line, " ")
+        if words.len() != 3 || words[2].is_empty() { continue }
+        let col = std.num.parse_u64(words[0]) catch { std.Malformed { .. } | std.Overflow => { continue } }
+        let row = std.num.parse_u64(words[1]) catch { std.Malformed { .. } | std.Overflow => { continue } }
+        out.push(Place { file: space.from_word(words[2]), col, row })
+    }
+    out
+}
