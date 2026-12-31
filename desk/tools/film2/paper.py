@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The loop's opening and end: the icon as solid things, the paper plane's flight and the words on tiles.
+"""The loop's opening and end: the icon as solid things, the paper plane's flight and the printed words that turn.
   paper.py OUT   writes OUT/paper.prop (desk/README.md, "A thing from a file") and OUT/paper.film."""
 import math, os, sys
 
@@ -369,7 +369,7 @@ for k, (name, at, size) in enumerate(WINDOWS):
 # a window says its name when its words are written (window.sh): the film stands until all four have
 lines.append("2.80 wait " + " ".join(w[0] for w in WINDOWS))
 lines += [f"{2.9 + 0.1 * k:.2f} app.move {name} {at[0]} {at[1]}" for k, (name, at, _) in enumerate(WINDOWS)]
-CAMERA = [(0.0, "960 540 1 0 0"), (2.05, "960 540 1 0 0"), (3.75, "890 390 0.82 37 -12"), (5.35, "1040 370 0.8 40 9"), (7.35, "960 540 1 0 0"), (11.0, "960 540 1 0 0")]
+CAMERA = [(0.0, "960 540 1 0 0"), (2.05, "960 540 1 0 0"), (3.75, "890 300 0.8 37 -12"), (5.35, "1040 320 0.8 40 9"), (7.35, "960 540 1 0 0"), (11.0, "960 540 1 0 0")]
 # the windows are looked at once, so that they have drawn themselves before they are wanted
 lines.append("4.00 cut camera 960 380 0.52 0 0")
 lines.append(f"{START - 0.2:.2f} cut camera 960 540 1 0 0")
