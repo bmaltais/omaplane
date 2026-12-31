@@ -220,6 +220,7 @@ struct Snap {
     habit: Habit
     held: Vec<Hold>
     held_look: Option<(str, str)>
+    looks: Vec<Choice>
 }
 
 /// Steps of undo kept.
@@ -273,6 +274,10 @@ pub struct Editor {
     /// What the command line holds for this run (settings_file.blood).
     held: Vec<Hold> = []
     held_look: Option<(str, str)> = .None
+    /// The choices of the looks that are not in use (by_look.blood).
+    looks: Vec<Choice> = []
+    /// The settings' file as it is to be written, when the one read was of before (`read_lines`).
+    brought: Option<str> = .None
 }
 
 /// The editor over the looks of `values` and the presets folder `dir`, started on the first look of the shelf.
@@ -444,6 +449,7 @@ pub fn Editor.shelf(e: Editor) -> Vec<kit.presets.Preset> {
 /// The preset in use and its numbers follow `name`; the changes are dropped.
 fn Editor.take(mut e: Editor, name: str) {
     if e.preset(name) is .Some(p) {
+        e.turn_looks(e.look, p.name)
         e.look = p.name.clone()
         e.kept = e.store.numbers(p)
         e.hold_materials()
@@ -497,6 +503,8 @@ pub fn Editor.save_as(mut e: Editor, name: str) -> bool needs { std.sys.Fs } {
         let base = e.current().base
         let p = e.store.preset(free, base, e.work, file)
         e.user.push(p)
+        let mine = e.chosen()
+        e.put_aside(free, mine)
         e.take(free)
     }
     if changed && !e.unsaved() { e.note = "saved as $free" }
@@ -530,6 +538,7 @@ pub fn Editor.rename(mut e: Editor, name: str) -> bool needs { std.sys.Fs } {
         for old in mut e.user {
             if old.file == p.file { old.name = free.clone() }
         }
+        e.put_aside(free, [])
         e.look = free.clone()
     }
 }
@@ -541,6 +550,10 @@ pub fn Editor.duplicate(mut e: Editor) -> bool needs { std.sys.Fs } {
     let file = e.store.free_file(name, e.user)
     let changed = e.edit { (mut e: Editor) -> () =>
         e.user.push(kit.presets.Preset { name: name.clone(), base: p.base.clone(), diff: p.diff.clone(), file: file.clone() })
+        // the look it is like keeps its choices, and the copy has them too
+        let mine = e.chosen()
+        e.put_aside(p.name, mine)
+        e.put_aside(name, [])
         e.look = name.clone()
     }
     if changed && !e.unsaved() { e.note = "copied to $name" }
@@ -559,6 +572,8 @@ pub fn Editor.delete(mut e: Editor) -> bool needs { std.sys.Fs } {
         e.user.retain { (u: kit.presets.Preset) -> bool => u.file != p.file }
         let work = e.work.clone()
         e.take(kit.shelf.title(p.base))
+        // its choices go with it: the look under it has its own
+        e.put_aside(p.name, [])
         e.work = work
     }
     if changed && !e.unsaved() { e.note = "${p.name} deleted: Ctrl+Z brings it back" }
@@ -616,6 +631,9 @@ pub fn Editor.files_changed(mut e: Editor, move files: Vec<kit.shelf.File>, mut 
             // as at a start, the file is left as it is until the preset is changed
             for old in mut e.store.synced { if old.file == e.user[i].file { old.name = free.clone() } }
             e.user[i].name = free.clone()
+            let kept = e.aside(was)
+            e.put_aside(was, [])
+            e.put_aside(free, kept)
             if e.look == was { e.look = free }
         }
     }
@@ -624,6 +642,7 @@ pub fn Editor.files_changed(mut e: Editor, move files: Vec<kit.shelf.File>, mut 
     if e.store.shelf.find(e.look) is .Some(i) && e.store.shelf.looks[i].gone {
         let base = e.store.shelf.instead(i)
         said.push("the look ${e.look} is gone: $base is shown, with your changes")
+        e.turn_looks(e.look, base)
         e.look = base
     }
     e.kept = e.numbers_of(e.look, e.user)
@@ -638,7 +657,7 @@ pub fn Editor.files_changed(mut e: Editor, move files: Vec<kit.shelf.File>, mut 
 // ---- changes: every one goes through `edit` ----
 
 fn Editor.snap(e: Editor) -> Snap {
-    Snap { look: e.look.clone(), work: e.work.values(), user: e.user.clone(), habit: e.habit.clone(), held: e.held.clone(), held_look: e.held_look.clone() }
+    Snap { look: e.look.clone(), work: e.work.values(), user: e.user.clone(), habit: e.habit.clone(), held: e.held.clone(), held_look: e.held_look.clone(), looks: e.looks.clone() }
 }
 
 fn Editor.restore(mut e: Editor, s: Snap) needs { std.sys.Fs } {
@@ -646,6 +665,9 @@ fn Editor.restore(mut e: Editor, s: Snap) needs { std.sys.Fs } {
     e.take(s.look)
     e.work.restore(s.work)
     e.habit = s.habit.clone()
+    e.looks = s.looks.clone()
+    // a look that is gone since: its choices go back aside, the one shown keeps its own
+    if e.look != s.look { e.turn_looks(s.look, e.look) }
     e.bars_mind()
     e.held = s.held.clone()
     e.held_look = s.held_look.clone()
@@ -697,7 +719,7 @@ pub fn Editor.begin(mut e: Editor) {
 
 pub fn Editor.end(mut e: Editor) {
     if e.gesture is .Some(before) && before != e.snap() {
-        e.remember(Snap { look: before.look.clone(), work: before.work.clone(), user: before.user.clone(), habit: before.habit.clone(), held: before.held.clone(), held_look: before.held_look.clone() })
+        e.remember(Snap { look: before.look.clone(), work: before.work.clone(), user: before.user.clone(), habit: before.habit.clone(), held: before.held.clone(), held_look: before.held_look.clone(), looks: before.looks.clone() })
     }
     e.gesture = .None
 }
@@ -912,11 +934,15 @@ pub fn Editor.put_back_group(mut e: Editor, group: str) -> bool needs { std.sys.
     }
 }
 
-/// The preset as it is: every change dropped.
+/// The preset as it came: every change of it and every choice made in it dropped. The person's settings stay.
 pub fn Editor.reset(mut e: Editor) -> bool needs { std.sys.Fs } {
     let name = e.look.clone()
-    let changed = e.edit { (mut e: Editor) -> () => e.take(name) }
-    e.note = "$name as it is"
+    let changed = e.edit { (mut e: Editor) -> () =>
+        e.take(name)
+        e.lay([])
+        e.bars_mind()
+    }
+    e.note = "$name is as it came: Ctrl+Z brings yours back"
     changed
 }
 
