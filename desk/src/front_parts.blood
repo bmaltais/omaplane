@@ -9,7 +9,7 @@ namespace desk.scene
 /// `foot`: the keys said under the rows while it is chosen ("" for the usual ones); `steps`: Left and Right
 /// move its value.
 /// `tint`: as `Part.tint`, for a row whose sign is its settings page's.
-pub struct Entry { name: str, second: str, hint: str, icon: str, sign: Vec<thing.kind.Stroke> = [], foot: str = "", steps: bool = false, valued: bool = false, tint: u32 = 0 }
+pub struct Entry { name: str, second: str, hint: str, icon: str, sign: Vec<thing.kind.Stroke> = [], foot: str = "", steps: bool = false, valued: bool = false, tint: u32 = 0, quiet: bool = false }
 
 /// What the field shows of the chosen row besides what is typed: the rest of its name, the words after it, and
 /// its picture at the field's end.
@@ -38,7 +38,7 @@ pub const MOST_SEEN: u64 = 8
 /// what is between it and the next; `radius`: the pane's own corner, 0 for the look's; `foot`: the room under
 /// the rows; `plain`: the field is words on the pane.
 @derive(Copy)
-pub struct SearchLayout { panel: engine.geom.Rect, field: engine.geom.Rect, list: engine.geom.Rect, seen: u64, count: u64, pitch: f32 = 48.0, radius: f32 = 0.0, foot: f32 = 30.0, plain: bool = false, text: f32 = 15.0 }
+pub struct SearchLayout { panel: engine.geom.Rect, field: engine.geom.Rect, list: engine.geom.Rect, seen: u64, count: u64, pitch: f32 = 48.0, radius: f32 = 0.0, foot: f32 = 30.0, plain: bool = false, text: f32 = 15.0, gap: f32 = 2.0, bare: bool = false }
 
 /// The search's layout as a look sets it (`[search]`), for `count` results; `said`: there is a note to show
 /// under the rows.
@@ -47,20 +47,26 @@ pub fn search_layout(w: f32, h: f32, count: u64, set: kit.look.Seek, said: bool)
     let top = std.f32.floor(h * set.top)
     // a bare field reaches the pane's top; a hollow one lies in from it as from the sides
     let over: f32 = if set.plain { 0.0 } else { set.inset }
-    let foot: f32 = if set.keys || said || count == 0 { FOOT } else { set.inset }
+    let none = count == 0 && !said && set.none_high > 0.0
+    let foot: f32 = if none { set.none_high } else if set.keys || said || count == 0 { FOOT } else { set.inset }
     let fits = std.f32.floor((h - top - over - set.field - GAP - foot - 40.0) / set.pitch)
-    let seen = std.num.min(std.num.min(std.f32.max(fits, 1.0).to_u64(), MOST_SEEN), count)
+    let seen = std.num.min(std.num.min(std.f32.max(fits, 1.0).to_u64(), std.num.min(set.rows.to_u64(), MOST_SEEN)), count)
     let list_h = seen.to_f32() * set.pitch
     let panel = engine.geom.rect(std.f32.floor((w - wide) * 0.5), top, wide, over + set.field + GAP + list_h + foot)
     let field = engine.geom.rect(panel.x + set.inset, panel.y + over, wide - 2.0 * set.inset, set.field)
     let bar = if count > seen { BAR_W + 8.0 } else { 0.0 }
     let list = engine.geom.rect(field.x, field.y + field.h + GAP, field.w - bar, list_h)
-    SearchLayout { panel, field, list, seen, count, pitch: set.pitch, radius: set.radius, foot, plain: set.plain, text: set.text }
+    SearchLayout { panel, field, list, seen, count, pitch: set.pitch, radius: set.radius, foot, plain: set.plain, text: set.text, gap: set.row_gap }
+}
+
+/// The field alone, the pane ending under it: a look that shows nothing else while nothing is typed or listed.
+pub fn SearchLayout.alone(l: SearchLayout) -> SearchLayout {
+    SearchLayout { panel: engine.geom.rect(l.panel.x, l.panel.y, l.panel.w, l.field.y + l.field.h - l.panel.y), bare: true, ..l }
 }
 
 /// The rectangle of the `i`th row seen.
 pub fn SearchLayout.row(l: SearchLayout, i: u64) -> engine.geom.Rect {
-    engine.geom.rect(l.list.x, l.list.y + i.to_f32() * l.pitch, l.list.w, l.pitch - 2.0)
+    engine.geom.rect(l.list.x, l.list.y + i.to_f32() * l.pitch, l.list.w, l.pitch - l.gap)
 }
 
 /// The scrollbar's groove (nothing when all rows are seen).
@@ -71,19 +77,22 @@ pub fn SearchLayout.bar(l: SearchLayout) -> engine.geom.Rect {
 
 /// The search's parts: the panel, the field, the rows from `first` with `chosen` among them, the scrollbar and
 /// the line of keys. `icons[i]`: the card's picture of the `i`th row seen. Rows are named by their result.
-pub fn search_parts(l: SearchLayout, entries: [Entry], icons: [u32], first: u64, chosen: u64, note: str, end: FieldEnd) -> Vec<Part> {
+/// `words`: the field's placeholder and what is said when nothing is found.
+pub fn search_parts(l: SearchLayout, entries: [Entry], icons: [u32], first: u64, chosen: u64, note: str, end: FieldEnd, words: (str, str), none_text: f32) -> Vec<Part> {
     let out: Vec<Part> = []
     out.push(Part { extra: l.radius, ..part(SLAB, "", l.panel, 0) })
     let field = part(FIELD, "front.field", l.field, 1)
-    let bare: u32 = if l.plain { 1 } else { 0 }
+    // 1: words on the pane over a hairline; 2: the same with nothing under it, and no line
+    let kind: u32 = if !l.plain { 0 } else if l.bare { 2 } else { 1 }
     let at: f32 = if l.plain { 50.0 } else { 42.0 }
-    out.push(Part { other: "Search apps, settings, actions", at: [at, 0.0], size: l.text, glyph: SEARCH, item: bare, text: end.rest.clone(), hint: end.tail.clone(), icon: end.icon, sign: end.sign.clone(), tint: end.tint, ..field })
+    let placeholder: str = if words.0.is_empty() { "Search apps, settings, actions" } else { words.0.clone() }
+    out.push(Part { other: placeholder, at: [at, 0.0], size: l.text, glyph: SEARCH, item: kind, text: end.rest.clone(), hint: end.tail.clone(), icon: end.icon, sign: end.sign.clone(), tint: end.tint, ..field })
     for i in 0..l.seen {
         let at = first + i
         if at >= entries.len() { break }
         let row = part(ROW, "front.row.$at", l.row(i), 1)
         out.push(Part {
-            text: entries[at].name.clone(), other: entries[at].second.clone(), hint: entries[at].hint.clone()
+            text: entries[at].name.clone(), other: entries[at].second.clone(), hint: if entries[at].quiet { "" } else { entries[at].hint.clone() }
             icon: if i < icons.len() { icons[i] } else { 0 }, sign: entries[at].sign.clone(), item: at.to_u32(), fixed: chosen.to_f32(), extra: if entries[at].valued { 1.0 } else { 0.0 }, tint: entries[at].tint, ..row
         })
     }
@@ -92,18 +101,19 @@ pub fn search_parts(l: SearchLayout, entries: [Entry], icons: [u32], first: u64,
         let share = l.seen.to_f32() / l.count.to_f32()
         out.push(Part { fixed: first.to_f32() / (l.count - l.seen).to_f32(), extra: share, ..bar })
     }
-    if l.foot < FOOT { return out }
-    let y = std.f32.floor(l.panel.y + l.panel.h - FOOT * 0.5)
+    if l.bare || l.foot < FOOT { return out }
+    let y = std.f32.floor(l.panel.y + l.panel.h - l.foot * 0.5)
+    let nothing = note.is_empty() && l.count == 0
     let keys: str = if !note.is_empty() {
         note.clone()
     } else if l.count == 0 {
-        "Nothing found"
+        if words.1.is_empty() { "Nothing found" } else { words.1.clone() }
     } else if chosen < entries.len() && !entries[chosen].foot.is_empty() {
         entries[chosen].foot.clone()
     } else {
         "↑ ↓ choose      Enter open      Esc close"
     }
-    out.push(Part { text: keys, size: 12.0, at: [l.panel.cx(), y], colour: engine.palette.MUTE, ..part(TEXT, "", engine.geom.rect(0.0, 0.0, 0.0, 0.0), 1) })
+    out.push(Part { text: keys, size: if nothing { none_text } else { 12.0 }, at: [l.panel.cx(), y], colour: engine.palette.MUTE, ..part(TEXT, "", engine.geom.rect(0.0, 0.0, 0.0, 0.0), 1) })
     out
 }
 
