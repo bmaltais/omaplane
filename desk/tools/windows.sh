@@ -286,6 +286,42 @@ swap_in() {
     settle
 }
 
+# with nothing maximised, Settings comes over the others and none of them moves
+part_plain() {
+  local look ref button bx by line x y
+  for look in Skylight Glass; do
+    button=r bx=300 by=1056 line='Taskbar settings'
+    [ "$look" = Skylight ] || bx=926 by=1040 line='Dock Settings…'
+    run --do 'app.close console' --do "look $look" --do 'app.start test-one' --do 'app.start test-two' --do 'app.move slab.1 1450 150' --do 'app.move slab.2 1450 620'
+    until_ "they run" "slab.2 running"
+    sleep 1.5
+    click 1000 500
+    await "the desk has the keys" plane "keys= "
+    settle
+    ref="$look-plain"
+    shot "$ref"
+    point "to $bx $by"
+    point "${button}down"
+    point "${button}up"
+    settle
+    read -r x y <<<"$(menu_row "$line")"
+    point "to ${x:-0} ${y:-0}"
+    point down
+    echo up >&3
+    local t
+    for t in 0.05 0.1 0.15 0.3; do
+      sleep "$t"
+      shot "$look-plain-$t"
+    done
+    # the two windows themselves (the shadow of the one last used gets lighter)
+    for t in 0.05 0.1 0.15 0.3; do
+      local at
+      for at in 1450+160 1450+630; do
+        [ "$(differ "$out/$ref.png" "$out/$look-plain-$t.png" "380x250+$at")" = 0 ] || fail "$look: Settings opened and a window moved ($look-plain-$t, $at)"
+      done
+    done
+  done
+}
 part_swapsky() { swap_in Skylight; }
 part_swapglass() { swap_in Glass; }
 
@@ -364,4 +400,4 @@ part_ways() {
   normal "with the setting off"
 }
 
-checks windows "$@" -- view more staysglass stayssky ways swapsky swapglass
+checks windows "$@" -- view more staysglass stayssky ways plain swapsky swapglass
