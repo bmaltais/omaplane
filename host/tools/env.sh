@@ -8,8 +8,8 @@ export XDG_RUNTIME_DIR="$work/run" HOME="$work/home" DBUS_SESSION_BUS_ADDRESS=di
 export XDG_CONFIG_HOME="$work/home/.config" XDG_CACHE_HOME="$work/home/.cache" XDG_DATA_HOME="$work/home/.local/share"
 apps=()
 
-# shellcheck source=sweep.sh
-# shellcheck source=sweep.sh
+# shellcheck source-path=SCRIPTDIR source=sweep.sh
+# shellcheck source-path=SCRIPTDIR source=sweep.sh
 source "$(dirname "${BASH_SOURCE[0]}")/sweep.sh"
 
 cleanup() {
