@@ -9,7 +9,8 @@ hz=lambda m:440*2**((m-69)/12)
 bar=lambda b,beat=1:(b-1)*BAR+(beat-1)*BEAT
 def put(x,at,g=1,pan=.5,send=.3):
     j=int(at*R)
-    if j<0 or j>=n: return
+    if j<0: x=x[-j:]; j=0   # what begins before the start is cut there, not left out (the first chord swells in early)
+    if j>=n: return
     x=x[:n-j]; s=np.stack([x*np.cos(pan*np.pi/2),x*np.sin(pan*np.pi/2)])*g*1.414
     dry[:,j:j+x.size]+=s; wet[:,j:j+x.size]+=s*send
 def low(x,f):   # gentle low pass, by spectrum

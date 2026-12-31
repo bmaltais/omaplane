@@ -13,16 +13,23 @@ film_apps() {
     [ ! -f "/usr/share/applications/$entry.desktop" ] || cp "/usr/share/applications/$entry.desktop" "$dir/share/applications/"
   done
   cp "$desk"/../looks/wallpapers/*.jpg "$dir/home/Pictures/"
-  rm "$dir"/home/Pictures/*.night.jpg
   printf "PROMPT_COMMAND=\nPS1='\\\\[\\\\e[38;5;208m\\\\]desk \$ \\\\[\\\\e[0m\\\\]'\n" >"$dir/rc"
   printf 'cal -n 3 --color=always\necho\nls --color=always\n' >>"$dir/rc"
-  # Files without its side bar (it names this computer's drives), its menu and its status line
+  # Files without its side bar (it names this computer's drives), its menu and its status line, its pictures large
   mkdir -p "$XDG_CONFIG_HOME/glib-2.0/settings"
-  printf '[org/nemo/window-state]\nstart-with-sidebar=false\nstart-with-menu-bar=false\nstart-with-status-bar=false\n' \
-    >"$XDG_CONFIG_HOME/glib-2.0/settings/keyfile"
+  cat >"$XDG_CONFIG_HOME/glib-2.0/settings/keyfile" <<'EOF'
+[org/nemo/window-state]
+start-with-sidebar=false
+start-with-menu-bar=false
+start-with-status-bar=false
+
+[org/nemo/icon-view]
+default-zoom-level='largest'
+captions=['none','none','none']
+EOF
   app "$dir" terminal Terminal foot System "foot -a terminal -T Terminal -o locked-title=yes -o resize-by-cells=no --font=monospace:size=11 --window-size-pixels=780x500 sh -c \"cd $desk && exec bash --noprofile --rcfile $dir/rc -i\""
   app "$dir" nemo Files system-file-manager Utility "nemo --no-desktop $dir/home/Pictures"
-  app "$dir" pictures Pictures mpv Graphics "mpv --wayland-app-id=pictures --no-config --no-osc --no-terminal --image-display-duration=inf --title=Pictures --autofit=760x430 $dir/home/Pictures/mirror-peak.jpg"
+  app "$dir" pictures Pictures mpv Graphics "mpv --wayland-app-id=pictures --no-config --no-osc --no-terminal --image-display-duration=inf --keepaspect-window=no --panscan=1.0 --title=Pictures --autofit=760x430 $dir/home/Pictures/mirror-peak.jpg"
 }
 
 app() {
