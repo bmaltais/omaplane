@@ -1,4 +1,4 @@
-/// Windows on their way, as the look says they move (`[move_open]`, `[move_close]`, `[move_tile]`;
+/// Windows on their way, as the look says they move (`[move_open]`, `[move_close]`, `[move_tile]`, `[move_desktop]`;
 /// kit/src/movement.blood). A window that comes or goes is drawn on the front layer as a minimised one is (stow.blood): from its own
 /// pictures, with a shadow, partly clear; its bar's words are not in it. Input is at once where the window is or
 /// was: only the picture moves.
@@ -17,12 +17,18 @@ struct Ghost { id: u32, view: u64, t: f32, going: bool, r: engine.geom.Rect, siz
 @derive(Copy)
 struct Morph { id: u32, from: engine.geom.Rect, t: f32 = 0.0, waited: f32 = 0.0 }
 
+/// A window on its way off the screen as the desktop is shown, or back (`[move_desktop]`): how far from its place it
+/// is drawn, from `from` to `to`; `t`: the share of the time gone.
+@derive(Copy)
+struct Aside { id: u32, t: f32 = 0.0, from: (f32, f32), to: (f32, f32) }
+
 /// The longest an app is waited for with its old picture stretched, s.
 const LATE: f32 = 0.6
 
 /// What the desk knows of windows on their way from one turn to the next.
 struct Moving {
     morphs: Vec<Morph> = []
+    aways: Vec<Aside> = []
     /// Nothing is seen yet: what is there at the first turn has not just come.
     ready: bool = false
     stood: Vec<Stood> = []
@@ -68,7 +74,7 @@ fn Page.moves(p: Page, of: u64) -> bool {
 fn Page.on_ghost(p: Page, id: u32) -> bool { p.moving.ghosts.any({ g => !g.going && g.id == id }) }
 
 /// Whether any window is on its way.
-fn Page.windows_moving(p: Page) -> bool { !p.moving.ghosts.is_empty() || !p.moving.morphs.is_empty() }
+fn Page.windows_moving(p: Page) -> bool { !p.moving.ghosts.is_empty() || !p.moving.morphs.is_empty() || !p.moving.aways.is_empty() }
 
 /// Once a turn of the loop: who has just come, and who has just gone.
 fn Page.moving_mind(mut p: Page) {
@@ -128,6 +134,7 @@ fn gone_from(m: kit.look.Move, seen: f32) -> f32 {
 /// Moves the windows on their way on by `dt` seconds.
 fn Page.moving_step(mut p: Page, dt: f32) {
     p.morph_step(dt)
+    p.away_step(dt)
     if p.moving.ghosts.is_empty() { return }
     let speed = p.look.motion.speed
     let had = p.moving.ghosts.len()
@@ -162,6 +169,13 @@ fn part_way(a: engine.geom.Rect, b: engine.geom.Rect, t: f32) -> engine.geom.Rec
 /// Puts the windows on their way where they are drawn: called each time the heights have been worked out, which
 /// puts every object back where it is (lift.blood).
 fn Page.moving_place(mut p: Page) {
+    for k in 0..p.moving.aways.len() {
+        let s = p.moving.aways[k]
+        let .Some(i) = space.object_index(p.plane.space.objects, s.id) else { continue }
+        let by = p.slid(s)
+        p.plane.space.objects[i].off = [by.0, by.1]
+        p.moved_anew()
+    }
     for k in 0..p.moving.morphs.len() {
         let m = p.moving.morphs[k]
         let .Some(i) = p.plane.slab_index(m.id) else { continue }
@@ -177,6 +191,108 @@ fn Page.moving_place(mut p: Page) {
         p.plane.stretched.retain { s => s.0 != m.id }
         p.plane.stretched.push((m.id, std.f32.max(has.0 + now.w - out.w, 1.0) / std.f32.max(has.0, 1.0), std.f32.max(has.1 + now.h - out.h, 1.0) / std.f32.max(has.1, 1.0)))
         p.moved_anew()
+    }
+}
+
+/// Where on the screen a window that shows the desktop goes: straight away from the middle, to wholly past the edge
+/// it meets first; one in the very middle goes to the left.
+fn gone_off(r: engine.geom.Rect, w: f32, h: f32) -> (f32, f32) {
+    // past its shadow too
+    let past: f32 = 60.0
+    let dx = r.x + 0.5 * r.w - 0.5 * w
+    let dy = r.y + 0.5 * r.h - 0.5 * h
+    let long = std.f32.sqrt(dx * dx + dy * dy)
+    if long < 1.0 { return (-(r.x + r.w + past), 0.0) }
+    let ux = dx / long
+    let uy = dy / long
+    let across: f32 = if ux > 0.001 { (w - r.x + past) / ux } else if ux < -0.001 { (r.x + r.w + past) / -ux } else { 1.0e9 }
+    let down: f32 = if uy > 0.001 { (h - r.y + past) / uy } else if uy < -0.001 { (r.y + r.h + past) / -uy } else { 1.0e9 }
+    let k = std.f32.min(across, down)
+    (ux * k, uy * k)
+}
+
+/// How far from its place window `id` is drawn now.
+fn Page.slid(p: Page, s: Aside) -> (f32, f32) {
+    let e = p.look.chrome.moves[kit.look.DESKTOP].way(s.t)
+    (s.from.0 + (s.to.0 - s.from.0) * e, s.from.1 + (s.to.1 - s.from.1) * e)
+}
+
+/// Whether `id` is still seen on its way off the screen or back.
+fn Page.sliding(p: Page, id: u32) -> bool {
+    for s in p.moving.aways { if s.id == id { return true } }
+    false
+}
+
+fn next_has(next: Vec<Aside>, id: u32) -> bool {
+    for s in next { if s.id == id { return true } }
+    false
+}
+
+/// The windows start off the screen, or back: called before the views are told that the desktop is shown (`off`) or
+/// is not. One that fills a view starts from where it is seen there.
+fn Page.clear_off(mut p: Page, off: bool) {
+    if !p.moves(kit.look.DESKTOP) { return }
+    let next: Vec<Aside> = []
+    let back = p.at
+    let filled: Vec<u32> = []
+    for v in 0..std.num.max(p.views.len(), 1) {
+        p.turn_to(v)
+        let w = p.v.w.to_f32()
+        let h = p.v.h.to_f32()
+        let zero = p.on_plane(0.0, 0.0, p.v.camera.at)
+        let large: (u32, f32, f32) = match p.v.of_plane.flight { .Some(f) => (f.id, f.corner().0, f.corner().1), .None => (0u32, 0.0, 0.0) }
+        for i in 0..p.plane.slabs.len() {
+            let id = p.plane.slabs[i].id
+            let o = p.plane.space.object(id)
+            if o.gone || o.parked() || o.mat || p.stowed_away(id) || next_has(next, id) { continue }
+            let at = o.origin()
+            let out = o.outline()
+            // where it lies with the desktop not shown, on the plane, from its place
+            let home: (f32, f32) = if large.0 == id { (zero.0 + large.1 - at[0], zero.1 + large.2 - at[1]) } else { (0.0, 0.0) }
+            let r = engine.geom.rect(out.x + home.0 - zero.0, out.y + home.1 - zero.1, out.w, out.h)
+            // one this screen does not show is another's, or nobody's
+            let seen = r.x < w && r.y < h && r.x + r.w > 0.0 && r.y + r.h > 0.0
+            if !seen { continue }
+            let by = gone_off(r, w, h)
+            let away = (home.0 + by.0, home.1 + by.1)
+            let now: (f32, f32) = if off { home } else { away }
+            for s in p.moving.aways { if s.id == id { now = p.slid(s) } }
+            next.push(Aside { id, from: now, to: if off { away } else { home } })
+            if !off && large.0 == id { filled.push(id) }
+        }
+    }
+    p.turn_to(back)
+    p.moving.aways = next
+    // a window on its way back to fill a view is drawn on the plane until it is there
+    for v in 0..std.num.max(p.views.len(), 1) {
+        p.turn_to(v)
+        p.v.of_plane.returning = match p.v.of_plane.flight { .Some(f) => filled.contains(f.id), .None => false }
+    }
+    p.turn_to(back)
+}
+
+fn Page.away_step(mut p: Page, dt: f32) {
+    if p.moving.aways.is_empty() { return }
+    let seconds = p.look.chrome.moves[kit.look.DESKTOP].seconds(p.look.motion.speed, p.v.anim.reduced)
+    let over = true
+    for s in p.moving.aways { if s.t < 1.0 { over = false } }
+    if over {
+        for s in p.moving.aways.clone() {
+            if space.object_index(p.plane.space.objects, s.id) is .Some(k) { p.plane.space.objects[k].off = [0.0, 0.0] }
+        }
+        p.moving.aways = []
+        let back = p.at
+        for v in 0..std.num.max(p.views.len(), 1) {
+            p.turn_to(v)
+            p.v.of_plane.returning = false
+        }
+        p.turn_to(back)
+        p.moved_anew()
+        p.all_changed = true
+        return
+    }
+    for k in 0..p.moving.aways.len() {
+        p.moving.aways[k].t = if seconds <= 0.0 { 1.0 } else { std.f32.min(p.moving.aways[k].t + dt / seconds, 1.0) }
     }
 }
 
