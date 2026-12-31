@@ -1158,7 +1158,7 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
 ## The dock as a model of the plane (2026-12-29, `prototype/blood-model`)
 
 Form 1 of issue 28, beside the row, on the same items and actions (`Target`: a key of an app, or a block of one
-object; `Item.only` narrows an app to it, so `dock.press` and `dock.menu` take an object's name). Row stays the
+object; `Item.only` narrows an app to it, so `apps.press` and `apps.menu` take an object's name). Row stays the
 default until both have been tried.
 
 - **Where:** the row's place, bottom middle: one habit, one hide rule, and the screen's edge stops the pointer.
@@ -1224,7 +1224,7 @@ plates, and offers only what is open (kept apps that are closed are the dock's a
 
 - **Key:** `Alt` + the key above `Tab`: left hand, bound by neither Hyprland nor Omarchy (they have `Alt+Tab`,
   `Alt+Space` and `Super` with that key, Tab and Space), wanted by no app, and of the window-switching family.
-- **Data and actions:** the dock's items (`dock_gather`) and `app.go`; no second list. `dock.press` is not used,
+- **Data and actions:** the dock's items (`dock_gather`) and `app.go`; no second list. `apps.press` is not used,
   as on the object in use it means back. Order of use is `Object.used`.
 - **Names** are keys of the dock's page on the front layer, in screen pixels, laid where each object will be, so
   they are there from the first frame and input is taken before the flight ends. Bars and far faces do not grow
@@ -1392,7 +1392,7 @@ replaces "as a model" above. Arranging by hand, more components and an app's own
 - **A component is plain values; its page is `Tray`** (`tray.blood`), which both use: there, fading, the pointer
   at its edge, its picture. The two differ only in what is in them. The front layer has a third page (`MAP`), so a
   change to one does not build the other.
-- **The map reuses the dock's actions** for its blocks (`dock.press`, `dock.new`, its menu), since a block stands
+- **The map reuses the dock's actions** for its blocks (`apps.press`, `apps.new`, its menu), since a block stands
   for one object. It has no keys of its own: the row and drawing back have them.
 - **Moved far enough:** 40 px at the window's middle, 8 % of zoom or 4 degrees, from where it rested; 1.5 s
   without a change is a rest. So a nudge never flashes it, however many are made one after another.
@@ -1941,3 +1941,19 @@ its share by day and night, saturation, the edge's bend and how clear it is, the
 - The rim is as wide as the outline's tightest corner (15 px); wider, its inner rows cross there and leave a seam.
 - Keys and cards throw no shadow on the glass (the face that took it is gone).
 - With no room for `base` or the soft pictures on a full card, the tab has no face at all.
+
+## The dock is drawn from its bar's file (2026-12-30, plan 5.9 step 1)
+
+`[dock]` of a look is gone: the dock's numbers, clicks and settings come from `looks/bars/`. Choices that the design
+left open or that differ from it:
+
+- A theme may name fewer actions than the design lists: no `app.start` (it takes a command line; "an installed app
+  only" needs the launcher where files are read) and no `setting.set` (the file does not know the id it is used
+  under). Both can be opened later without breaking a file.
+- A wrong or refused `click`, `middle` or `right` makes the file broken, as any wrong value does: the last good one
+  stays, or the bar without the person's file.
+- The dock's `show place stays order` and its `[set.*]` are the person's lines (`Habit.bars`); `Habit.hud` holds
+  what they come to for the dock, so the HUD's code reads them as before. The bars' rows are at the end of the
+  settings' table and are made again when the look changes.
+- The file's `glass` is not read yet: the dock's glass is still the look's `[see-through] dock`.
+- `[set.dots]` off leaves the key's own marks (`dot = 0`), which lie under the picture on a plateless dock.

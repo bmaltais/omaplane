@@ -30,6 +30,11 @@ struct Dock {
     menu_of: str = ""
     wants: Option<(str, bool)> = .None
     layout: desk.dock.Layout
+    /// How it is drawn, as the bar's file has it, and what that was worked out for (`dock_styled`): which change,
+    /// and the screen's size.
+    style: kit.dock.Style = kit.dock.Style {}
+    styled: u64 = 0
+    screen: [f32; 2] = [0.0, 0.0]
 }
 
 /// The apps kept in the dock and their order: one for all views (`Page.pins`).
@@ -45,10 +50,37 @@ struct Pins {
 fn Dock.new() -> Dock { Dock { layout: desk.dock.layout(0.0, 0, 0) } }
 
 
-/// The dock as the look has it, at the person's size where they chose one.
-fn Page.dock_style(p: Page) -> kit.dock.Style { p.look.dock.sized(p.settings.habit.dock_size, p.look.parts.panel_radius) }
+fn Page.dock_style(p: Page) -> kit.dock.Style { p.v.dock.style }
 
-fn Page.dock_on(p: Page) -> bool { !p.v.hud.off && !p.film_hides(desk.hud.DOCK) && !p.v.board && p.hud_value(desk.hud.DOCK, desk.hud.SHOW) != desk.hud.NEVER }
+/// Works the bar's numbers out again when a file, a setting, the look or the screen's size has changed: not for
+/// a picture.
+fn Page.dock_styled(mut p: Page) {
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    if p.v.dock.styled == p.restyled && p.v.dock.screen == [w, h] { return }
+    p.v.dock.styled = p.restyled
+    p.v.dock.screen = [w, h]
+    let .Some(bar) = p.settings.dock else { return }
+    let around = kit.bars.Around.of(p.look, w, h)
+    try { p.v.dock.style = bar.dock_style(desk.editor.DOCK, p.settings.dock_person(), around)? } catch {
+        kit.sets.Bad { what } => { p.settings.note = what }
+    }
+}
+
+/// What the bar's file says of its apps under `key`: an action's line, or `drag`'s word.
+fn Page.dock_says(p: Page, key: str) -> Option<str> {
+    let .Some(bar) = p.settings.dock else { return .None }
+    let .Some(apps) = bar.first(.Apps) else { return .None }
+    apps.text(key)
+}
+
+/// Does what the file says the hand does (`key`) on `app`.
+fn Page.dock_does(mut p: Page, key: str, app: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let .Some(line) = p.dock_says(key) else { return }
+    if desk.act.parse(p.actions, line) is .Ok(call) { p.do_(desk.act.filled(call.clone(), "{app}", app)) }
+}
+
+fn Page.dock_on(p: Page) -> bool { p.settings.dock is .Some(_) && !p.v.hud.off && !p.film_hides(desk.hud.DOCK) && !p.v.board && p.hud_value(desk.hud.DOCK, desk.hud.SHOW) != desk.hud.NEVER }
 
 /// The panel the row takes in a width `w`, and how far off the screen's edge it lies.
 fn Page.dock_room(p: Page, w: f32) -> (engine.geom.Rect, f32) {
@@ -338,7 +370,7 @@ fn Page.dock_take_keys(mut p: Page, on: bool) -> desk.act.Answer needs { host.wi
         if p.plane.slab_index(p.v.dock.back) is .Some(_) { p.give_keys(p.v.dock.back) }
         return desk.act.done()
     }
-    if !p.dock_on() { return desk.act.no("the dock is off here (the setting dock.show; the board has none)") }
+    if !p.dock_on() { return desk.act.no("the dock is off here (the setting dock.show, or the look names none; the board has none)") }
     p.dock_gather()
     p.hud_mind()
     if p.v.dock.targets.is_empty() { return desk.act.no("the dock is empty") }
@@ -395,12 +427,12 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, choose: bool, 
         }
     }
     let group: u32 = if rows.is_empty() { 0u32 } else { rows[rows.len() - 1].group + 1 }
-    if it.open.is_empty() { rows.push(desk.scene.row(group, "Open", desk.act.call("dock.press").word("app", key))) }
-    if !it.open.is_empty() && !it.start.is_empty() { rows.push(desk.scene.row(group, "New window", desk.act.call("dock.new").word("app", it.key))) }
+    if it.open.is_empty() { rows.push(desk.scene.row(group, "Open", desk.act.call("apps.press").word("app", key))) }
+    if !it.open.is_empty() && !it.start.is_empty() { rows.push(desk.scene.row(group, "New window", desk.act.call("apps.new").word("app", it.key))) }
     // a tray is no app to keep
     if !choose && (it.kept || !it.start.is_empty()) {
         let words: str = if it.kept { "Remove from dock" } else { "Keep in dock" }
-        rows.push(desk.scene.row(group, words, desk.act.call("dock.keep").word("app", it.key).flag("on", !it.kept)))
+        rows.push(desk.scene.row(group, words, desk.act.call("apps.keep").word("app", it.key).flag("on", !it.kept)))
     }
     let (_, down) = kit.tab.side(place)
     p.menu_show("dock", it.name, move rows, x, if down < 0.0 { panel.y + panel.h + 4.0 } else { panel.y - 4.0 })
@@ -465,7 +497,7 @@ fn Page.dock_down(mut p: Page, button: u32) -> bool {
     }
     if p.dock_hit(at[0], at[1]) is .Some(i) {
         p.v.hud.trays[desk.hud.DOCK].pressed = .Some((i, button))
-        if button == outside.LEFT_BUTTON && !p.v.dock.targets[i].more {
+        if button == outside.LEFT_BUTTON && !p.v.dock.targets[i].more && p.dock_says("drag") == .Some("order") {
             p.v.dock.drag = .Some(DockDrag { key: p.v.dock.targets[i].item.key.clone(), from: at, x: at[0], going: false })
         }
         p.v.hud.trays[desk.hud.DOCK].old = true
@@ -481,7 +513,7 @@ fn Page.dock_up(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.w
     let drag = std.mem.replace(mut p.v.dock.drag, .None)
     if drag is .Some(d) && d.going {
         let place = p.v.dock.layout.place(d.x)
-        let _ = p.act(desk.act.call("dock.move").word("app", d.key).num("place", place.to_f32()))
+        let _ = p.act(desk.act.call("apps.move").word("app", d.key).num("place", place.to_f32()))
         p.dock_marked()
         return true
     }
@@ -491,8 +523,7 @@ fn Page.dock_up(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.w
         p.do_(desk.act.call("search").flag("on", true))
     } else {
         let key: str = p.v.dock.targets[down.0].item.key.clone()
-        let name: str = if button == outside.LEFT_BUTTON { "dock.press" } else if button == outside.RIGHT_BUTTON { "dock.menu" } else { "dock.new" }
-        p.do_(desk.act.call(name).word("app", key))
+        p.dock_does(if button == outside.LEFT_BUTTON { "click" } else if button == outside.RIGHT_BUTTON { "right" } else { "middle" }, key)
     }
     true
 }
@@ -527,7 +558,7 @@ fn Page.dock_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wir
         if ctrl && to != at && at < p.v.dock.items.len() {
             // the chosen key goes there, as far as its part of the row lets it
             let app: str = p.v.dock.items[at].key.clone()
-            p.do_(desk.act.call("dock.move").word("app", app).num("place", to.to_f32()))
+            p.do_(desk.act.call("apps.move").word("app", app).num("place", to.to_f32()))
             p.v.dock.chosen = p.dock_find(app) ?? at
         } else {
             p.v.dock.chosen = to
@@ -535,14 +566,14 @@ fn Page.dock_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wir
         p.dock_marked()
     } else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER || key == 32 {
         if !again && at < p.v.dock.targets.len() {
-            let name: str = if shift { "dock.new" } else { "dock.press" }
+            let name: str = if shift { "apps.new" } else { "apps.press" }
             let app: str = p.v.dock.targets[at].item.key.clone()
             // the keys are back where they were, then the press says where they go
             let _ = p.dock_take_keys(false)
             p.do_(desk.act.call(name).word("app", app))
         }
     } else if key == outside.XK_UP || key == XK_MENU || (key == XK_F10 && shift) {
-        if !again && at < p.v.dock.targets.len() { p.do_(desk.act.call("dock.menu").word("app", p.v.dock.targets[at].item.key)) }
+        if !again && at < p.v.dock.targets.len() { p.do_(desk.act.call("apps.menu").word("app", p.v.dock.targets[at].item.key)) }
     } else if ctrl {
         // undo and the like, with the keys staying here
         return false

@@ -623,15 +623,7 @@ file again and the desk shows it at once. A broken file is said with its line, a
   `dock = glass-clear` that of `materials/glass-clear.toml`, `dock = 0` solid (also over a base that says glass).
   For the AI models tab the setting "Glass AI models tab" (As the look, Off, On) wins. See "Materials" for the
   glass files. Glass is the shipped look that states it.
-- **The dock:** `[dock]` may be said of any look, each line or none; what is not said stays as it is without it.
-  `size` is the Mac's scale, 16 to 128: a picture 0.8125 of it across (64 draws 52). `padding` round the keys, `gap`
-  between them, `seam` added at the line between the kept apps and the rest, `margin` off the screen's edge,
-  `radius` of its corners (not said: the panels'), all px. `plate = 0`: the pictures lie on the dock itself, and
-  `tile` (the corner as a share of the side, 0.23) puts a tile under a sign or a letter. `dot` px: a dot under an
-  open app in place of the marks on its key. `label`, `label_gap`: how high the pointed one's name is and how far
-  off; `label_solid = 1`: it is solid on a glass dock, so that its words read.
-  The setting "Dock size" (group "Dock", `dock.size`) is yours in any look: padding, gap, seam and corners follow
-  it in proportion. `--back dock.size` returns to the look's. A row with more apps than fit shrinks them together.
+- **The dock** is not a look's: a look names its bars under `[bars]`, and each is a file of its own (see "Bars").
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
   out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.
 - **Gone or broken:** take a look's file away and the look is gone; if it was in use, its base is shown, else the
@@ -645,8 +637,9 @@ files there that are for the next start. This is done with inotify, no polling: 
 
 ## Bars
 
-**The desk does not use these files yet:** it draws the dock from a look's `[dock]` (above). They are read, checked
-and taken up as they change, so a broken one is already said.
+The dock is drawn from the bar file of id `dock` in the look in use. A look with `dock = none`, or no line, has no
+dock (the map, the switcher and the apps' actions go on). Of the other bars nothing is drawn yet: the clock, the
+sound and the AI models tabs are still the program's own.
 
 A bar (a dock, a tab, a taskbar) is a pane held to an edge of the screen with pieces in a row, and it is a file of a
 theme: `looks/bars/NAME.toml`, or your own in `$XDG_CONFIG_HOME/omaplane/bars/`. A look names its bars:
@@ -667,11 +660,42 @@ needs none. `../looks/bars/glass-dock.toml` is an example.
 | a number | always a formula: `+ - * / ( )`, `round floor min max`, `if(a, b, c)` (b unless a is 0) |
 | what a formula may name | this bar's settings; `screen.w screen.h look.radius look.corners clock.hours clock.seconds tab column`; `yes no start middle end top_left top top_right left right bottom_left bottom bottom_right` |
 | `place`, `show` | the settings' words: `bottom`, `top left`; `never`, `while moving`, `at the edge`, `always` |
-| `click right middle double wheel hover shift-click ctrl-click` | an action's line, as `--do` takes it |
+| `click right middle double wheel hover shift-click ctrl-click` | an action's line, as `--do` takes it; `{app}` is the app |
 | text (`title`, `say`, `sign` ...) | the rest of the line, with `{readings}` |
 
 A setting: `title`, and either `from`, `to`, `start` (plain numbers), or `kind = switch` and `start = yes`, or
-`choices = Left | Centre` and `start = 1` (the first is 0). Its name is small letters, digits and `_`.
+`choices = Left | Centre` and `start = 1` (the first is 0); `short` (where there is little room) and `words` (what
+the search finds it by) may be said. Its name is small letters, digits and `_`, and not `show`, `place`, `stays` or
+`order`, which every bar has.
+
+**What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius`;
+of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid click middle right drag`;
+and the setting `size`. The other names are read and kept for later.
+
+**What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
+it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.new apps.keep apps.move
+apps.menu dock view.back view.home view.all view.straight view.set view.pan search night sound.volume sound.mute
+sound.output sound.input`. Any other (`quit`, `app.start` ...) breaks the file: it is said with its line. The keys
+of the dock and the menu of an app are the program's.
+
+**A person's settings** are lines of `settings.conf`, `dock.NAME = value`, only those they set: `dock.size = 96`,
+`dock.show = At the edge`, `dock.place = left`, `dock.dots = Off` (Glass). Without a line the file's `start` (or its
+`place`, `show` ...) counts. They hold in every look with a dock, and stay while the look in use has no such
+setting. `--back dock.size` takes the line out.
+
+**To change the dock**, write the lines that differ into a file of your own named as the shipped one:
+`$XDG_CONFIG_HOME/omaplane/bars/glass-dock.toml` for Glass, `bars/dock.toml` for the other shipped looks. It is
+taken up while the desk runs. For example:
+
+```toml
+[bar]
+margin = 20
+[apps]
+dot = 6 * dots
+middle = apps.menu {app}
+[set.size]
+start = 80
+```
 
 A name the program does not know is said and skipped. A wrong value breaks the file: it is said with its line, and
 the last good one stays.
@@ -952,8 +976,11 @@ desktop entry, app id or name. It is one component of the HUD (below).
   `Enter` press (`Shift`: one more), `Up`, `Menu` or `Shift+F10` its menu, `Esc` back. Any other key leaves.
 - **Hides**, moves and goes as every component does (see "The HUD"): by default it is away while an app fills the
   view and comes when the pointer rests at its edge.
-- The actions are `dock`, `dock.press`, `dock.new`, `dock.keep`, `dock.move`,
-  `dock.menu`; keeping and moving can be undone. The kept apps and their order are one line each in
+- How it looks and what a click does are its bar's file (see "Bars"); "Dock size" (group "Dock", `dock.size`) is
+  yours in any look: padding, gap, seam and corners follow it in proportion. `--back dock.size` returns to the
+  file's. A row with more apps than fit shrinks them together.
+- The actions are `dock`, `apps.press`, `apps.new`, `apps.keep`, `apps.move`,
+  `apps.menu`; keeping and moving can be undone. The kept apps and their order are one line each in
   `$XDG_STATE_HOME/omaplane/dock`.
 
 An app asks with

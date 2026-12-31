@@ -197,21 +197,26 @@ pub fn over(plain: kit.sets.Set, text: str, path: str, dir: str, materials: Vec<
     for num in plain.nums { if !sections.contains(num.section) { sections.push(num.section.clone()) } }
     // the ground has no number of a look's own, only what it is made of
     sections.push("ground")
+    let gone = false
     for num in own.nums {
+        // a look said the dock's numbers once: they are a bar's now
+        if num.section == "dock" {
+            if !gone { skipped.push("$path:${num.line}: a look has no [dock] any more: the dock is a bar's file now, the one [bars] dock names (your own in bars/): skipped") }
+            gone = true
+            continue
+        }
         let id = "${num.section}.${num.key}"
         let glass: Option<bool> = if num.section.starts_with(kit.glass.PREFIX) { kit.glass.fits(num.key, num.v) } else { .None }
         let material = materials.contains(num.section) && kit.materials.fits(num.key, num.v).is_some()
         let colour = kit.paint.fits(num.section, num.key, num.v)
         let pane = num.section == kit.glass.SEE && kit.glass.pane(num.key)
         let chrome = kit.look.chrome_fits(num.section, num.key, num.v)
-        // nor is what a look says of the dock
-        let dock: Option<bool> = if num.section == kit.dock.SECTION { kit.dock.fits(num.key, num.v) } else { .None }
         // a number goes over a base's name
         if pane { let _ = out.materials.remove(id.clone()) }
-        if glass == .Some(false) || dock == .Some(false) || colour == .Some(false) || chrome == .Some(false) || (pane && num.v != 0.0 && num.v != 1.0) || (material && kit.materials.fits(num.key, num.v) == .Some(false)) {
+        if glass == .Some(false) || colour == .Some(false) || chrome == .Some(false) || (pane && num.v != 0.0 && num.v != 1.0) || (material && kit.materials.fits(num.key, num.v) == .Some(false)) {
             fail kit.sets.Bad { what: "$path:${num.line}: ${num.key} is outside its range" }
         }
-        if out.get(id).is_none() && glass.is_none() && dock.is_none() && colour.is_none() && chrome.is_none() && !pane && !material {
+        if out.get(id).is_none() && glass.is_none() && colour.is_none() && chrome.is_none() && !pane && !material {
             skipped.push("$path:${num.line}: a look has no [${num.section}] ${num.key}: skipped")
             continue
         }
@@ -294,6 +299,8 @@ pub struct Shelf {
     lib: kit.materials.Library
     paints: Vec<Colours>
     bars: Vec<Known>
+    /// Why a bar's file may not say this action line ("": it may): the program's table of actions says it.
+    check: fn(str) -> str
     /// The program's plain look: shown when there is no other, and what a whole look file has to state.
     plain: kit.sets.Set
     /// In the shelf's order: by the place each states, then by name.
@@ -302,19 +309,28 @@ pub struct Shelf {
     wrong: Vec<str>
 }
 
+/// What is asked of an action line where no table of actions is at hand.
+fn any_line(line: str) -> str { "" }
+
 /// The shelf with nothing read.
 pub fn Shelf.empty(move folders: Folders, move limits: Vec<kit.range.Limit>) -> Shelf {
     let plain = try { kit.sets.Set.parse(kit.plain.LOOK, "the plain look")? } catch {
         // a test reads it
         kit.sets.Bad { .. } => { kit.sets.Set { nums: [], at: Map.new(), materials: Map.new() } }
     }
-    Shelf { folders, files: [], limits, lib: kit.materials.Library.empty(), paints: [], bars: [], plain, looks: [], wrong: [] }
+    Shelf { folders, files: [], limits, lib: kit.materials.Library.empty(), paints: [], bars: [], check: any_line, plain, looks: [], wrong: [] }
 }
 
 /// The shelf as the folders have it: what is broken is said.
 pub fn Shelf.open(move folders: Folders, move limits: Vec<kit.range.Limit>, mut said: Vec<str>) -> Shelf needs { std.sys.Fs } {
+    Shelf.checked(move folders, move limits, any_line, mut said)
+}
+
+/// `Shelf.open` with the program's say on what a bar's file may have the hand do (`Shelf.check`).
+pub fn Shelf.checked(move folders: Folders, move limits: Vec<kit.range.Limit>, check: fn(str) -> str, mut said: Vec<str>) -> Shelf needs { std.sys.Fs } {
     let files = folders.read()
     let shelf = Shelf.empty(move folders, move limits)
+    shelf.check = check
     let _ = shelf.take(move files, mut said)
     shelf
 }
@@ -564,15 +580,25 @@ fn layers(files: Vec<File>, stem: str, own: bool, mut trail: Vec<str>) -> Vec<ki
     out
 }
 
-fn read_bar(files: Vec<File>, stem: str, own: bool, mut wrong: Vec<str>) -> kit.bars.Bar fails { kit.sets.Bad } {
+fn Shelf.read_bar(s: Shelf, stem: str, own: bool, mut wrong: Vec<str>) -> kit.bars.Bar fails { kit.sets.Bad } {
     let trail: Vec<str> = []
-    let under = layers(files, stem, own, mut trail)?
-    kit.bars.Bar.read(under, mut wrong)?
+    let under = layers(s.files, stem, own, mut trail)?
+    let bar = kit.bars.Bar.read(under, mut wrong)?
+    // what the hand does on an app is checked now, so that a wrong line is said here and not at the click
+    for p in bar.pieces {
+        if p.kind != .Apps { continue }
+        for key in ["click", "middle", "right"] {
+            let .Some(v) = p.value(key) else { continue }
+            let why: str = (s.check)(p.text(key) ?? "")
+            if !why.is_empty() { fail kit.sets.Bad { what: "${v.at}: $key: $why" } }
+        }
+    }
+    bar
 }
 
 /// The bar of `stem` as its files are now, or what it was if they are broken.
 fn Shelf.made_bar(s: Shelf, stem: str, mut wrong: Vec<str>) -> Option<kit.bars.Bar> {
-    try { Option.Some(read_bar(s.files, stem, true, mut wrong)?) } catch {
+    try { Option.Some(s.read_bar(stem, true, mut wrong)?) } catch {
         kit.sets.Bad { what } => {
             let was = s.bar(stem)
             if was is .Some {
@@ -580,7 +606,7 @@ fn Shelf.made_bar(s: Shelf, stem: str, mut wrong: Vec<str>) -> Option<kit.bars.B
                 was
             } else if file(s.files, .Bars, stem) is .Some && file(s.files, .OwnBars, stem) is .Some {
                 wrong.push("$what: the bar without your file is shown until it is mended")
-                try { Option.Some(read_bar(s.files, stem, false, mut wrong)?) } catch {
+                try { Option.Some(s.read_bar(stem, false, mut wrong)?) } catch {
                     kit.sets.Bad { what: also } => {
                         wrong.push(also)
                         .None

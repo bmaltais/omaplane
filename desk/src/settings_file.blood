@@ -6,12 +6,19 @@
 /// that could not be read and edits made meanwhile to other settings stay.
 namespace desk.editor
 
-/// A setting the command line holds for this run: until the person changes it, `saved` is what is kept.
-@derive(Copy, Eq)
-struct Hold { at: u64, saved: f32, forced: f32 }
+/// A setting the command line holds for this run: until the person changes it, `saved` is what is kept. By its
+/// id, as the bars' rows are not the same in every look.
+@derive(Eq)
+struct Hold { id: str, saved: f32, forced: f32 }
 
 /// A look and every setting's value, as things stood: what `hold_run` compares with.
-pub struct Stood { look: str, values: Vec<f32> }
+pub struct Stood { look: str, values: Vec<(str, f32)> }
+
+/// What `Editor.now` gives for a bar's setting the person has not set: no value a setting can have.
+const UNSET: f32 = -1.0e30
+
+/// Whether `id` names a setting of a bar.
+fn of_dock(id: str) -> bool { id.starts_with("$DOCK.") }
 
 const HEAD: str = "# omaplane settings: only what you changed. Read when the desk starts.\n"
 
@@ -28,11 +35,12 @@ pub fn Editor.at_login_is(mut e: Editor, on: bool) {
 }
 
 /// Whether setting `i` is the person's and no part of a look: no preset holds it.
-pub fn Editor.is_habit(e: Editor, i: u64) -> bool { e.habit.get(e.table.rows[i].id).is_some() }
+pub fn Editor.is_habit(e: Editor, i: u64) -> bool { e.table.rows[i].of_bar || e.habit.get(e.table.rows[i].id).is_some() }
 
 /// Setting `i` as it is, also while comparing.
 fn Editor.now(e: Editor, i: u64) -> f32 {
     let id: str = e.table.rows[i].id.clone()
+    if e.table.rows[i].of_bar { return e.person(i) ?? UNSET }
     match e.habit.get(id) {
         .Some(v) => v
         .None => e.work.get(id) ?? 0.0
@@ -40,17 +48,18 @@ fn Editor.now(e: Editor, i: u64) -> f32 {
 }
 
 pub fn Editor.stood(e: Editor) -> Stood {
-    let values: Vec<f32> = Vec.with_capacity(e.table.rows.len())
-    for i in 0..e.table.rows.len() { values.push(e.now(i)) }
+    let values: Vec<(str, f32)> = Vec.with_capacity(e.table.rows.len())
+    for i in 0..e.table.rows.len() { values.push((e.table.rows[i].id.clone(), e.now(i))) }
     Stood { look: e.look.clone(), values }
 }
 
 /// What differs from `before` was asked for this run only (the command line).
 pub fn Editor.hold_run(mut e: Editor, before: Stood) {
     e.held.clear()
-    for i in 0..before.values.len() {
+    for was in before.values {
+        let .Some(i) = e.table.find(was.0) else { continue }
         let now = e.now(i)
-        if std.f32.abs(now - before.values[i]) > 0.0001 { e.held.push(Hold { at: i, saved: before.values[i], forced: now }) }
+        if std.f32.abs(now - was.1) > 0.0001 { e.held.push(Hold { id: was.0.clone(), saved: was.1, forced: now }) }
     }
     e.held_look = if e.look == before.look { .None } else { .Some((before.look.clone(), e.look.clone())) }
 }
@@ -60,9 +69,10 @@ pub fn Editor.hold_run(mut e: Editor, before: Stood) {
 fn Editor.release(mut e: Editor, other_look: bool) {
     let held: Vec<Hold> = []
     for h in e.held {
-        let id: str = e.table.rows[h.at].id.clone()
+        let id: str = h.id.clone()
+        let .Some(at) = e.table.find(id) else { continue }
         let material = (id == "use.glass" && e.glass.is_some()) || (id == "use.velvet" && e.velvet.is_some())
-        if e.now(h.at) == h.forced && (!other_look || material || e.is_habit(h.at)) { held.push(h) }
+        if e.now(at) == h.forced && (!other_look || material || e.is_habit(at)) { held.push(Hold { id: id.clone(), saved: h.saved, forced: h.forced }) }
     }
     e.held = held
     if other_look { e.held_look = .None }
@@ -82,11 +92,18 @@ pub fn Editor.lines(e: Editor) -> Vec<(str, str)> {
         if id == "app.at_login" { continue }
         let v = e.now(i)
         for h in e.held {
-            if h.at == i && v == h.forced { v = h.saved }
+            if h.id == id && v == h.forced { v = h.saved }
+        }
+        // of a bar's, a line is there for what the person set, whatever the file starts at
+        if e.table.rows[i].of_bar {
+            if v != UNSET { out.push((id, e.table.rows[i].written(v))) }
+            continue
         }
         let given = e.shipped.get(id) ?? (base.get(id) ?? v)
         if std.f32.abs(v - given) > 0.0001 { out.push((id, e.table.rows[i].written(v))) }
     }
+    // the person's lines for what the dock in use has not got stay theirs
+    for b in e.habit.bars { if e.table.find(b.0) is .None { out.push((b.0.clone(), b.1.clone())) } }
     out
 }
 
@@ -108,6 +125,12 @@ pub fn Editor.changed_lines(e: Editor, was: Vec<(str, str)>, is: Vec<(str, str)>
         let now = value_of(is, id)
         // another look: what the file says of the last one's numbers holds no more
         if value_of(was, id) != now || (other_look && !e.is_habit(i)) { out.push((id, now)) }
+    }
+    // those of a bar with no row here: changed only by a reset or an undo
+    let lines = was.clone()
+    for line in is { lines.push(line.clone()) }
+    for line in lines {
+        if of_dock(line.0) && e.table.find(line.0) is .None && value_of(was, line.0) != value_of(is, line.0) && !out.any({ c => c.0 == line.0 }) { out.push((line.0.clone(), value_of(is, line.0))) }
     }
     out
 }
@@ -208,6 +231,8 @@ pub fn Editor.read_lines(mut e: Editor, text: str, mut said: Vec<str>) {
             continue
         }
         let .Some(i) = e.table.find(l.0) else {
+            // a dock that has no such setting now may have it another day
+            if of_dock(l.0) { e.habit.say(l.0, .Some(l.1)) }
             said.push("no setting called ${l.0} here: the line is left as it is")
             continue
         }
@@ -224,6 +249,7 @@ pub fn Editor.reset_all(mut e: Editor) -> bool needs { std.sys.Fs } {
         let name = e.store.shelf.first()
         e.take(name)
         e.habit = e.shipped.clone()
+        e.bars_mind()
     }
     e.note = "every setting as shipped: Ctrl+Z brings yours back"
     changed
