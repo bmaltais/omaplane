@@ -102,3 +102,41 @@ fn picked(p: vec2f, size: vec2i) -> vec4f {
     if (f.b.w > 0.5) { return vec4f(0.0, 0.0, 0.0, c.a * 0.32); }
     return c;
 }
+
+// Apps' own pictures on the layer (gpu_front.blood, `FrontWindow`): a minimised window's small picture, and a
+// window on its way there or back. a: clip x y and the picture's own texel; b: the place in the whole window, 0 to
+// 1, and the window's size in corner radii. A texel left of the picture means a plain colour, packed in its second
+// number (the title bar and its keys, which are no part of the app's picture).
+@group(1) @binding(0) var window: texture_2d<f32>;
+@group(1) @binding(1) var smooth_one: sampler;
+struct W { @builtin(position) clip: vec4f, @location(0) at: vec2f, @location(1) b: vec4f, @location(2) @interpolate(flat) colour: f32 }
+@vertex fn vs_window(v: VIn) -> W { return W(vec4f(v.a.xy, 0.0, 1.0), v.a.zw, v.b, v.a.w); }
+
+// The window keeps its round corners however small or bent it is.
+fn inside(b: vec4f) -> f32 {
+    let d = sd((b.xy - 0.5) * b.zw, 0.5 * b.zw, 1.0);
+    return clamp(0.5 - d / max(fwidth(d), 0.0001), 0.0, 1.0);
+}
+@fragment fn fs_window(f: W) -> @location(0) vec4f {
+    let cover = inside(f.b);
+    let size = vec2f(textureDimensions(window));
+    let uv = f.at / size;
+    let dx = dpdx(uv);
+    let dy = dpdy(uv);
+    // drawn far smaller than it is, and a picture without smaller levels: several taps over the pixel
+    let foot = max(length(dx * size), length(dy * size));
+    let n = i32(clamp(ceil(foot / 2.0), 1.0, 4.0));
+    var c = vec4f(0.0);
+    for (var j = 0; j < n; j++) {
+        for (var i = 0; i < n; i++) {
+            let off = (vec2f(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
+            c += textureSampleGrad(window, smooth_one, uv + dx * off.x + dy * off.y, dx / f32(n), dy / f32(n));
+        }
+    }
+    return c / f32(n * n) * cover;
+}
+@fragment fn fs_window_plain(f: W) -> @location(0) vec4f {
+    let p = u32(f.colour);
+    let rgb = vec3f(f32((p >> 16u) & 255u), f32((p >> 8u) & 255u), f32(p & 255u)) / 255.0;
+    return vec4f(rgb, 1.0) * inside(f.b);
+}

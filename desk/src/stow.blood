@@ -1,0 +1,334 @@
+/// Minimised windows that leave the desktop for the bar that shows the apps (a look's `[desk] minimise_to_bar`,
+/// on a flat desktop). Such a window is parked as any other (`Space.park`) and `stowed` besides: its tile is not on
+/// the plane. It shows in the bar as a small picture past a line (dock.blood), or in its app's own icon
+/// (`app.minimise_icon`). The pictures and the way there and back are drawn by the card from the app's own picture
+/// (gpu_front.blood), bent row by row for the genie. Where there is no such bar it is a tile as before.
+namespace desk.app
+
+/// Seconds a window takes into the bar and back, at the movement speed as made (measured on macOS 26).
+const BAR_IN: f32 = 0.47
+const BAR_OUT: f32 = 0.56
+
+/// Rows a bent window is cut into.
+const STRIPS: u64 = 32
+
+/// The genie, measured on macOS 26 from one window into the dock below it (a row each 45 ms or so): how much of
+/// the time is gone, how far the top and the bottom edges have gone to the picture's, and how far the sides have
+/// at 4, 25, 50, 75 and 97 % of the outline's height. All 0 to 1.
+const GENIE: [[f32; 8]; 12] = [
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    [0.066, 0.0, 0.0, 0.001, 0.002, 0.007, 0.013, 0.016]
+    [0.157, 0.0, 0.0, 0.001, 0.012, 0.041, 0.083, 0.118]
+    [0.249, 0.0, 0.0, 0.0, 0.032, 0.116, 0.229, 0.325]
+    [0.343, 0.003, 0.004, 0.002, 0.043, 0.159, 0.312, 0.444]
+    [0.432, 0.078, 0.233, 0.023, 0.123, 0.322, 0.550, 0.723]
+    [0.526, 0.158, 0.470, 0.074, 0.226, 0.469, 0.711, 0.871]
+    [0.617, 0.376, 1.0, 0.330, 0.533, 0.765, 0.930, 0.997]
+    [0.713, 0.541, 1.0, 0.568, 0.714, 0.861, 0.962, 0.996]
+    [0.809, 0.751, 1.0, 0.842, 0.899, 0.954, 0.989, 0.999]
+    [0.898, 0.917, 1.0, 0.974, 0.984, 0.992, 0.998, 1.0]
+    [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+]
+const GENIE_HEIGHTS: [f32; 5] = [0.04, 0.25, 0.50, 0.75, 0.97]
+
+/// A window on its way: `t` 0 as the window, 1 as its picture in the bar; `back`: it comes out of it. `window`,
+/// `slot`: where it starts and lands, in the px of view `view`.
+struct BarFlight { id: u32, view: u64, t: f32, back: bool, window: engine.geom.Rect, slot: engine.geom.Rect }
+
+/// What the desk knows of minimised windows from one turn to the next.
+struct Stow {
+    /// Those in a bar, the one minimised last at the end.
+    ids: Vec<u32> = []
+    /// The windows that were seen up last turn, each with where: the way into the bar starts there.
+    up: Vec<(u32, engine.geom.Rect)> = []
+    flights: Vec<BarFlight> = []
+}
+
+// The rules, on plain data.
+
+/// Whether a minimised window goes to the bar: the look says so (`says`), the view is held, and the screen it is
+/// on has a bar that shows the apps (`apps`) and is not switched off (`off`). Else it is a tile, so none is lost.
+fn goes_to_bar(says: bool, held: bool, apps: bool, off: bool) -> bool { says && held && apps && !off }
+
+/// The order of the pictures: those there already stay as they were, new ones (`now`: window and when it was last
+/// used) come at the end, the one used last last.
+fn in_order(had: [u32], now: Vec<(u32, u32)>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for id in had { if now.any({ n => n.0 == id }) { out.push(id) } }
+    let new: Vec<(u32, u32)> = []
+    for n in now { if !out.contains(n.0) { new.push((n.1, n.0)) } }
+    new.sort_by_key { n => n.0 }
+    for n in new { out.push(n.1) }
+    out
+}
+
+/// One window of an app as a press on the app's icon sees it.
+@derive(Copy)
+struct Windowed { id: u32, used: u32, minimised: bool }
+
+/// The windows such a press brings forward, the one to be on top last: those that are up, the minimised ones left
+/// where they are; with none up all, of which the top one alone comes back.
+fn forward(windows: Vec<Windowed>) -> Vec<u32> {
+    let up: Vec<(u32, u32)> = []
+    for w in windows { if !w.minimised { up.push((w.used, w.id)) } }
+    if up.is_empty() { for w in windows { up.push((w.used, w.id)) } }
+    up.sort_by_key { e => e.0 }
+    up.map { e => e.1 }
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// The genie's numbers at `t` of the way, from the two measured rows round it.
+fn genie_at(t: f32) -> [f32; 8] {
+    let k: u64 = 1
+    while k < 11 && GENIE[k][0] < t { k += 1 }
+    let a = GENIE[k - 1]
+    let b = GENIE[k]
+    let f = std.f32.clamp((t - a[0]) / (b[0] - a[0]), 0.0, 1.0)
+    let out: [f32; 8] = [0.0; 8]
+    for i in 0..8u64 { out[i] = lerp(a[i], b[i], f) }
+    out
+}
+
+/// How far a side has gone at `v` of the outline's height.
+fn genie_side(row: [f32; 8], v: f32) -> f32 {
+    let k: u64 = 1
+    while k < 4 && GENIE_HEIGHTS[k] < v { k += 1 }
+    let f = std.f32.clamp((v - GENIE_HEIGHTS[k - 1]) / (GENIE_HEIGHTS[k] - GENIE_HEIGHTS[k - 1]), 0.0, 1.0)
+    lerp(row[2 + k], row[3 + k], f)
+}
+
+/// Where the point `u v` (0 to 1 of the window) is `t` of the way from `window` into `slot`. The genie is for a bar
+/// below; else the window shrinks and slides there.
+fn bent(window: engine.geom.Rect, slot: engine.geom.Rect, u: f32, v: f32, t: f32, genie: bool) -> [f32; 2] {
+    if genie && slot.y >= window.y + 0.5 * window.h {
+        let row = genie_at(t)
+        let k = genie_side(row, v)
+        let y = lerp(lerp(window.y, slot.y, row[1]), lerp(window.y + window.h, slot.y + slot.h, row[2]), v)
+        return [lerp(lerp(window.x, slot.x, k), lerp(window.x + window.w, slot.x + slot.w, k), u), y]
+    }
+    let s = t * t * (3.0 - 2.0 * t)
+    [lerp(window.x + u * window.w, slot.x + u * slot.w, s), lerp(window.y + v * window.h, slot.y + v * slot.h, s)]
+}
+
+/// The picture of a `w` by `h` window in the square `side` wide round `x y`.
+fn pictured_in(x: f32, y: f32, side: f32, w: f32, h: f32) -> engine.geom.Rect {
+    let k = side / std.f32.max(std.f32.max(w, h), 1.0)
+    engine.geom.rect(x - 0.5 * w * k, y - 0.5 * h * k, w * k, h * k)
+}
+
+// As the page does it.
+
+/// Whether `id` is not on the desktop for this: in a bar, or on its way out of one.
+fn Page.stowed_away(p: Page, id: u32) -> bool {
+    if p.stow.flights.any({ f => f.back && f.id == id }) { return true }
+    space.object_index(p.plane.space.objects, id) is .Some(i) && p.plane.space.objects[i].stowed
+}
+
+/// Whether the screen window `id` is on has a bar for it.
+fn Page.bar_takes(p: Page, id: u32) -> bool {
+    let says = (p.settings.work.get(kit.hold.TO_BAR) ?? 0.0) > 0.5
+    let apps = p.settings.dock is .Some(bar) && bar.first(.Apps) is .Some(_)
+    let view = p.screen_view(id) ?? p.at
+    let off = (if view == p.at { p.v.hud.off } else { p.views[view].view.hud.off }) || p.hud_value(desk.hud.DOCK, desk.hud.SHOW) == desk.hud.NEVER
+    goes_to_bar(says, p.plane.space.flat, apps, off)
+}
+
+/// The window of slab `i` with its bar, as view `view` has it.
+fn Page.window_px(p: Page, view: u64, i: u64) -> engine.geom.Rect {
+    let v_w = if view == p.at { p.v.w } else { p.views[view].view.w }
+    let v_h = if view == p.at { p.v.h } else { p.views[view].view.h }
+    let id = p.plane.slabs[i].id
+    let large = if view == p.at { p.v.of_plane.is_large(id) } else { p.views[view].view.of_plane.is_large(id) }
+    if large { return engine.geom.rect(0.0, p.plane.space.top, v_w.to_f32(), v_h.to_f32() - p.plane.space.top) }
+    let at = if view == p.at { p.v.camera.to } else { p.views[view].view.camera.to }
+    let body = desk.scene.drawn_body(p.plane.space.object(id).whole().outline(), p.look.chrome.frame)
+    engine.geom.rect(body.x - at.pan_x, body.y - at.pan_y, body.w, body.h)
+}
+
+/// Where window `id` of the size of `window` lands in the bar of the view at hand: on its picture, else on its
+/// app's icon. None: the bar has neither yet.
+fn Page.slot_of(p: Page, id: u32, window: engine.geom.Rect) -> Option<engine.geom.Rect> {
+    let found: Option<engine.geom.Rect> = .None
+    for t in p.v.dock.targets {
+        if t.item.window != id && !(found is .None && t.item.window == 0 && t.item.open.any({ o => o.0 == id })) { continue }
+        found = .Some(pictured_in(t.r.cx(), t.r.cy() + p.dock_dy(), p.dock_style().picture(t.r.w), window.w, window.h))
+    }
+    found
+}
+
+/// Once a turn of the loop: which windows are in a bar, and who has just gone there or come back.
+fn Page.stow_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    let flies = !p.v.anim.reduced && p.look.motion.speed > 0.0 && !p.desktop_shown()
+    let now: Vec<(u32, u32)> = []
+    let up: Vec<(u32, engine.geom.Rect)> = []
+    let changed = false
+    for i in 0..p.plane.slabs.len() {
+        let id = p.plane.slabs[i].id
+        let o = p.plane.space.object(id)
+        if o.gone || o.mat || p.plane.slabs[i].win == 0 { continue }
+        let view = p.screen_view(id) ?? p.at
+        let stowed = o.parked() && p.bar_takes(id)
+        let was = p.stow.ids.contains(id)
+        if stowed { now.push((id, o.used)) }
+        if !o.parked() {
+            let seen = p.window_px(view, i)
+            up.push((id, seen))
+            // one that has come back out
+            if was {
+                p.stow.flights.retain { f => f.id != id }
+                if flies {
+                    let slot: Option<engine.geom.Rect> = if view == p.at { p.slot_of(id, seen) } else { .None }
+                    p.stow.flights.push(BarFlight { id, view, t: 1.0, back: true, window: seen, slot: slot ?? pictured_in(seen.cx(), seen.y + seen.h, 1.0, seen.w, seen.h) })
+                }
+                // no tile grows back on the plane meanwhile
+                let at = space.object_index(p.plane.space.objects, id) ?? 0u64
+                p.plane.space.objects[at].fold = 0.0
+                changed = true
+            }
+        } else if stowed && !was && flies {
+            for e in p.stow.up {
+                if e.0 != id { continue }
+                p.stow.flights.retain { f => f.id != id }
+                p.stow.flights.push(BarFlight { id, view, t: 0.0, back: false, window: e.1, slot: pictured_in(e.1.cx(), e.1.y + e.1.h, 1.0, e.1.w, e.1.h) })
+            }
+        }
+        if o.stowed != stowed {
+            let at = space.object_index(p.plane.space.objects, id) ?? 0u64
+            p.plane.space.objects[at].stowed = stowed
+            p.plane.space.objects[at].fold = 1.0
+            changed = true
+        }
+    }
+    let order = in_order(p.stow.ids, now)
+    if order != p.stow.ids { changed = true }
+    p.stow.ids = move order
+    p.stow.up = move up
+    if changed { p.stow_changed() }
+}
+
+fn Page.stow_changed(mut p: Page) {
+    p.folded_changed()
+    for i in 0..p.views.len() { p.views[i].dirty = true }
+    p.all_changed = true
+}
+
+/// Moves the windows on their way on by `dt` seconds.
+fn Page.stow_step(mut p: Page, dt: f32) {
+    if p.stow.flights.is_empty() { return }
+    let speed = p.look.motion.speed
+    for i in 0..p.stow.flights.len() {
+        let f = p.stow.flights[i]
+        let by = if p.v.anim.reduced || speed <= 0.0 { 1.0 } else { dt * speed / if f.back { BAR_OUT } else { BAR_IN } }
+        p.stow.flights[i].t = std.f32.clamp(f.t + if f.back { -by } else { by }, 0.0, 1.0)
+    }
+    let had = p.stow.flights.len()
+    p.stow.flights.retain { f => if f.back { f.t > 0.0 } else { f.t < 1.0 } }
+    p.v.apps_old = true
+    // the one that has landed is a window again, or a picture in the bar
+    if p.stow.flights.len() != had { p.stow_changed() }
+}
+
+/// The bar's keys for the minimised windows, after its apps.
+fn Page.dock_pictures(p: Page, mut items: Vec<desk.dock.Item>) {
+    if p.settings.habit.into_icon { return }
+    let names: Vec<str> = p.stow.ids.map { id => space.slab_name(id) }
+    for it in desk.dock.minimised(p.v.dock.open, p.stow.ids, names) { items.push(it.clone()) }
+}
+
+/// The body's colour and the keys of a window's bar, as the number front.wgsl's `fs_window_plain` reads.
+fn packed(c: [f32; 3]) -> f32 {
+    (std.f32.round(c[0] * 255.0) * 65536.0) + (std.f32.round(c[1] * 255.0) * 256.0) + std.f32.round(c[2] * 255.0)
+}
+
+/// A part of a window `whole` big: `r` in its px, showing the picture `key` (`layer`'s texels, the content starting
+/// `bar` down) or the colour `colour`; `disc`: round, a title key.
+struct Bit { r: engine.geom.Rect, key: u64 = 0, layer: Option<Layer> = .None, colour: f32 = 0.0, disc: bool = false }
+
+/// The parts of the window of slab `i`, of the size `size`: its body, its title keys, and its app's pictures
+/// without their menus. The bar's words and icon are not in it.
+fn Page.window_bits(p: Page, i: u64, size: (f32, f32)) -> Vec<Bit> {
+    let chrome = p.look.chrome
+    let bar = p.plane.bar
+    let slab = p.plane.slabs[i]
+    let out: Vec<Bit> = [Bit { r: engine.geom.rect(0.0, 0.0, size.0, size.1), colour: packed(p.look.paint.theme(p.night).raised) }]
+    for k in 0..4u64 {
+        if chrome.places[k] == 0 || (chrome.discs >> k.to_u32()) & 1 == 0 { continue }
+        let along = chrome.key_x + (chrome.places[k] - 1).to_f32() * chrome.key_step
+        let x = if chrome.keys_left { along } else { size.0 - along }
+        let half = 0.5 * chrome.key_size
+        out.push(Bit { r: engine.geom.rect(x - half, chrome.key_y - half, 2.0 * half, 2.0 * half), colour: packed(kit.colour.hex(chrome.colours[k])), disc: true })
+    }
+    let shrunk = p.plane.shrunk_by(i)
+    for own in slab.layers {
+        let l = own.at_scale(shrunk)
+        if l.popup || l.w <= 0 || l.h <= 0 { continue }
+        // cut to the window
+        let x0 = std.f32.max(l.x.to_f32(), 0.0)
+        let y0 = std.f32.max(l.y.to_f32(), 0.0)
+        let x1 = std.f32.min((l.x + l.w).to_f32(), size.0)
+        let y1 = std.f32.min((l.y + l.h).to_f32(), size.1 - bar)
+        if x1 > x0 && y1 > y0 { out.push(Bit { r: engine.geom.rect(x0, y0 + bar, x1 - x0, y1 - y0), key: l.surface, layer: .Some(l) }) }
+    }
+    out
+}
+
+/// The quads of window `id` at `t` of the way from `window` into `slot`, under the icons of page `under`.
+fn Page.window_drawn(p: Page, id: u32, window: engine.geom.Rect, slot: engine.geom.Rect, t: f32, genie: bool, under: u32, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    let .Some(i) = p.plane.slab_index(id) else { return }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let bar = p.plane.bar
+    let size: (f32, f32) = (p.plane.slabs[i].w.to_f32(), p.plane.slabs[i].h.to_f32() + bar)
+    let corner = std.f32.max(desk.scene.window_corner(p.look), 1.0)
+    let bend = genie && t > 0.0 && t < 1.0
+    for bit in p.window_bits(i, size) {
+        let v0 = bit.r.y / size.1
+        let v1 = (bit.r.y + bit.r.h) / size.1
+        let rows: u64 = if bend { std.num.max(std.f32.ceil((v1 - v0) * STRIPS.to_f32()).to_u64(), 1u64) } else { 1 }
+        let first = quads.len().to_u32()
+        for row in 0..rows {
+            let top = row.to_f32() / rows.to_f32()
+            let bottom = (row + 1).to_f32() / rows.to_f32()
+            // `a` across and `b` down the part
+            for c in [(0.0f32, top), (1.0, top), (1.0, bottom), (0.0, top), (1.0, bottom), (0.0, bottom)] {
+                let x = bit.r.x + c.0 * bit.r.w
+                let y = bit.r.y + c.1 * bit.r.h
+                let at = bent(window, slot, x / size.0, y / size.1, t, genie)
+                let tex: [f32; 2] = if bit.layer is .Some(l) { l.texel_at(x, y - bar) } else { [-1.0, bit.colour] }
+                let cut: [f32; 4] = if bit.disc { [c.0, c.1, 2.0, 2.0] } else { [x / size.0, y / size.1, size.0 / corner, size.1 / corner] }
+                quads.push(engine.ffi.FrontVertex { a: [at[0] / w * 2.0 - 1.0, 1.0 - at[1] / h * 2.0, tex[0], tex[1]], b: cut })
+            }
+        }
+        out.push(engine.ffi.FrontWindow { key: bit.key, first, count: quads.len().to_u32() - first, under })
+    }
+}
+
+/// What the front layer has of minimised windows in the view at hand: the pictures in the bar, and those on their
+/// way over everything.
+fn Page.stow_quads(mut p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> Vec<engine.ffi.FrontWindow> {
+    let out: Vec<engine.ffi.FrontWindow> = []
+    if p.v.board { return out }
+    let tray = p.v.hud.trays[desk.hud.DOCK]
+    if tray.t > 0.0 && !p.v.overview.there() {
+        for t in p.v.dock.targets {
+            let id = t.item.window
+            if id == 0 || p.stow.flights.any({ f => f.id == id }) { continue }
+            let .Some(i) = p.plane.slab_index(id) else { continue }
+            let window = p.window_px(p.at, i)
+            // the window's own size, not the screen's it may fill
+            let size = (p.plane.slabs[i].w.to_f32(), p.plane.slabs[i].h.to_f32() + p.plane.bar)
+            let slot = pictured_in(t.r.cx(), t.r.cy() + p.dock_dy(), p.dock_style().picture(t.r.w), size.0, size.1)
+            p.window_drawn(id, window, slot, 1.0, false, engine.ffi.HUD + desk.hud.DOCK.to_u32(), mut out, mut quads)
+        }
+    }
+    let genie = p.settings.habit.effect < 0.5
+    for k in 0..p.stow.flights.len() {
+        let f = p.stow.flights[k]
+        if f.view != p.at { continue }
+        // into the bar as it is laid now; out of it from where it lay
+        if !f.back && p.slot_of(f.id, f.window) is .Some(slot) { p.stow.flights[k].slot = slot }
+        p.window_drawn(f.id, f.window, p.stow.flights[k].slot, f.t, genie, engine.ffi.OVER_PAGES, mut out, mut quads)
+    }
+    out
+}
