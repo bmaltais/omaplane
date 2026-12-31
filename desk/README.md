@@ -222,10 +222,11 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   the folders of installed apps. Until then it is an ordinary file: its own file name, a text file's picture, opened
   by the default program and its `Exec` never run. Asked again when it is started, not only when listed. A trusted one
   runs what its `Exec` says, under whatever name and icon it gives itself.
-- The right button has Open, where there is `xdg-open` Show in files, Move to Trash, Get Info, Rename, Duplicate and
-  Copy; with several chosen the rows that make sense for several act on all of them. The ground's own menu has New Folder,
-  Get Info (of the folder) and, when files are on the
-  clipboard, Paste Item. See "What is done to the files" below.
+- The right button on an icon has Open, Open With, Move to Trash, Get Info, Rename, Compress, Duplicate, Make Alias
+  and Copy; with several chosen, "New Folder with Selection" first, and the rows that make sense for several act on all
+  of them. The ground's own menu has New Folder, Paste (when files are on the clipboard), Get Info (of the folder),
+  Change Wallpaper, Sort By and Clean Up where the look lists them (below); a look that lists none has the desk's own
+  rows with New Folder, Paste and Get Info among them. See "What is done to the files".
 - A drag puts icons elsewhere on the grid. The places are kept in the desk's state folder (`desktop`), by name.
 - At most 200 are shown, and no more than the screen has cells for; a line says how many are not.
 - The folder is read in a thread of its own, and again when the kernel says it changed (inotify), which it does not
@@ -238,11 +239,16 @@ Nothing is ever written over, and nothing is deleted.
 | what | how | keys, while the desktop has them |
 |---|---|---|
 | Move to Trash | the home's freedesktop trash (`$XDG_DATA_HOME/Trash`). A file on another drive cannot go there: nothing happens and a notice says why | `Delete`, `Ctrl+Delete` |
-| Rename | in place, the name before its ending chosen; `Enter` or a press elsewhere keeps, `Esc` leaves. Also a click on the name of the chosen icon. Refused: an empty name, `/`, `.`, `..`, a leading dot, more than 255 bytes, a name in use. A trusted `.desktop` file is not renamed: it shows the name it gives itself | `Enter` |
+| Rename | in place, the name before its ending chosen; `Enter` or a press elsewhere keeps, `Esc` leaves. Also a click on the name of the chosen icon (after `[desk] rename_ms`). An empty name leaves the old one. Refused, with the box kept open: `/`, `.`, `..`, a leading dot, more than 255 bytes, a name in use. A trusted `.desktop` file is not renamed: it shows the name it gives itself | `Enter` |
 | New Folder | "untitled folder", "untitled folder 2", its name open for typing | `Ctrl+Shift+N` |
 | Duplicate | "x copy", "x copy 2", beside the loop | `Ctrl+D` |
+| Compress | "x.zip" for one, "Archive.zip" for more, packed by `bsdtar` in a hidden folder and named when whole; links as links. No row without `/usr/bin/bsdtar` | |
+| Make Alias | a symbolic link "x alias" beside it | |
+| New Folder with Selection | "New Folder With Items", the chosen moved into it: all, or each is put back and the folder is gone. Undo moves them out again; the folder goes only when nothing else came into it | |
+| Open With | the apps whose desktop entry (or `mimeapps.list`) names the file's kind and takes a file, the default first; started by the entry's own `Exec` line with the path as one argument, never through a shell | |
+| Sort By, Clean Up | only the icons' places change (by name, kind, date or size; or the gaps closed) | |
 | Copy, Paste | `x-special/gnome-copied-files` and `text/uri-list`, as file managers do. A list cut there is pasted as copies | `Ctrl+C`, `Ctrl+V` |
-| Get Info | a card: kind, size (`du`, a link not followed), where, made, changed. `Esc` or a press beside it closes it | `Ctrl+I` |
+| Get Info | a window of the desk's own, one per file, with sections that fold: General (kind, size and size on disk by `du`, where, created, modified), Name & Extension, Open with, and Preview (a PNG or JPEG small, or a text file's first 4 KB, read once and never run). It follows a rename and closes when the file is gone. `[desk] info_wide`, `info_x`, `info_y` | `Ctrl+I` |
 | Undo, Redo | with everything else (`Ctrl+Z`): back out of the trash or to the old name; a new folder or a copy goes to the trash | `Ctrl+Z`, `Ctrl+Shift+Z` |
 
 A move is one `renameat2` with `RENAME_NOREPLACE`, so it fails where the name is taken. A copy is made by `cp -a`
@@ -259,6 +265,13 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 | `name_ink` | none | a colour: the names in it with a soft shadow and no plate; the chosen one in a dim box, its name on a pill of the accent |
 | `name_weight`, `name_shadow`, `chosen_share` | 500, 0, 0.25 | the names' weight (300 to 700), the shadow's darkness and the chosen box's, 0 to 1 |
 | `band` | none | the colour of the frame a drag over bare ground draws |
+| `rename_ring`, `rename_weight`, `rename_wide`, `rename_lines` | 0, 400, 134, 3 | with a ring, the box a name is typed in is square with a see-through ring, wraps at that width, is that many lines high and then scrolls |
+
+The ground's menu is the look's to order, under `[desk]`: `ground_new_folder`, `ground_paste`, `ground_info`,
+`ground_wallpaper`, `ground_sort`, `ground_clean_up`, each a number that is the row's place (the tens part the groups;
+0 or unsaid: left out). What such a menu leaves out must be in a bar's menu, as Glass has it at the sign. In a bar's
+menu `{history}` stands for Undo and Redo, which a theme cannot name. A look's `[search] esc_clears = 1` makes `Esc`
+empty the field first.
 
 ### Show the desktop
 
@@ -276,6 +289,27 @@ had them. The dock, the tabs, things that stand and groups' trays stay; the cons
   the Mac: the windows slide off in 350 ms and back in 450, 12 px of each stay at the screen's edge under a dark frame
   16 wide, and a press on the frame or on one of those strips brings them back. Without the movement they go and come
   at once. Off a flat desktop it takes the windows only, at once. Not on the board, nor from inside a thing.
+
+### All windows
+
+Every window of a flat desktop at once, none covering another, as the Mac's Mission Control: `view.windows [on|off]`.
+
+- **Reached** by `Super+E` (nothing of Omarchy's is on it, so no Hyprland line is needed), by `Ctrl+Up` while no app
+  has the keys (with one, the key is the app's), by "Show all windows" in the search (also found by "mission control"
+  and "overview"), and by "All windows" in the menu of the sign. Off a flat desktop the action is `view.all`.
+- **Where they go:** near where they lie, windows of one app near each other. As they are if they cover nothing; else
+  pushed apart, and all made smaller by one factor where there is no room. Several screens show their own, all at
+  once. A window that fills a screen is among the others. Minimised ones stay in the dock. The wallpaper and the dock
+  stay; the top bar goes, and the desktop's icons.
+- **Choose:** pointing gives a ring and the window's title in its middle; a press goes there. Arrows and `Enter` too.
+  A press beside the windows, `Esc` or the same key: all as before. The dock does what it does, and leaves.
+- **Only the drawing moves.** No window is resized or moved, nothing is added to the undo history or kept. A window
+  that comes, goes or changes its title meanwhile is taken in.
+
+The look's `[overview]` says: `ms` out and back (none with reduced movement), by the look's curve; `gap` between
+windows and `margin` to the screen's edges (16, 24); `names = 1`, every window named at once; `icons = 1`, the
+desktop's icons stay; `pill`, `ring`, `ring_out` and `dock` as under "Drawn back". The arranging is a pure function
+(`src/spread.blood`, `spread_tests.blood`), the view `src/spread_view.blood`, the window check `tools/windows.sh`.
 
 ## Drawing: Everyday or Movie
 
@@ -634,7 +668,8 @@ beside it to close.
   open in a copy running outside says so.
 - **Settings** show their value. `Enter` turns one that is on or off, and the search stays open; `←` `→` change a
   number (`Shift`: five steps), seen at once. `Ctrl+Z` takes it back, `Ctrl+Shift+Z` does it again.
-- **Actions** (`Go home`, `Look: ...`, `Full screen`, `Quit`) say `Run`.
+- **Actions** (`Go home`, `Look: ...`, `Full screen`, `Quit`) say `Run`, and the search goes as they run; `Undo`
+  and `Redo` too (one that cannot be done says why, and the search stays).
 
 With nothing typed you get your open apps, last used first, without the one you are in on top: so `Super+Space`,
 `Enter` goes to the other app, and again comes back. Then come the apps you start most. Typing finds the start of a
@@ -875,7 +910,7 @@ Mac's "New Window" and "Show All Windows"; `count = no`: no number of open windo
 
 **What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
 it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.front apps.new apps.keep apps.move
-apps.menu apps.files apps.place dock dock.option view.back view.home view.desktop view.all view.straight view.set view.pan
+apps.menu apps.files apps.place dock dock.option view.back view.home view.desktop view.windows view.all view.straight view.set view.pan
 search night sound.volume sound.mute sound.output sound.input open settings`. Any other (`quit`, `app.start` ...)
 breaks the file: it is said with its line. The keys of the dock and the rest of an app's menu are the program's.
 
@@ -1435,7 +1470,8 @@ the menu is there as the button goes down) on:
 - a thing: next shape, pause, colour, shape and glow as submenus, close;
 - an app's title bar or rim, or a tile: fill the view or put it back, go to it, minimise or bring back, close;
 - a control of the desk: mute, press, choose, switch, reset to its start;
-- empty ground: look, night or day, undo, redo, search apps, home view, lean, full screen. On a flat desktop:
+- empty ground (where the look lists no rows of its own, see "Icons on the desktop"): look, night or day, undo, redo,
+  search apps, home view, lean, full screen. On a flat desktop:
   wallpaper, look, night or day; undo, redo; search apps, the HUD; full screen; settings. A window's menu there
   leaves out what moves the view or lifts, and New group.
 
@@ -1722,7 +1758,8 @@ straight on, until every open object is in sight, each with its icon and name; t
 A look may say it otherwise (`[overview]`; Glass, after the Mac's Mission Control): `ms` out and back (250); `pill`,
 a name only on the object pointed at, on a pill that high in its middle (27); `ring` and `ring_out`, a ring in the
 accent round it (5, 1 out); `dock = 1`, the dock stays and the objects keep clear of it. A flat desktop does not draw
-back: there `Alt` and the key above `Tab` goes to the window used before (see "A flat desktop").
+back: there `Alt` and the key above `Tab` goes to the window used before (see "A flat desktop"), and all windows are
+shown by their own view ("All windows").
 
 The app that had the keys is sent none of it. Not on the board, nor during a drag. The key is one constant
 (`src/overview_view.blood`; the settings hold no keys). The rules are unit tests (`src/overview_tests.blood`); the
@@ -1796,6 +1833,7 @@ colours, and the tab with its glass pane, are a fourth: [`../kit/README.md`](../
 | `src/searching.blood`, `search.blood` | what the search finds and does; the order of its rows |
 | `src/dock.blood`, `dock_row.blood`, `dock_draw.blood` | the dock: its rules on plain data; its state, events and page; how its keys look |
 | `src/overview.blood`, `overview_view.blood`, `overview_draw.blood` | drawn back: its rules on plain data; the key, the view and the choice; the names |
+| `src/spread.blood`, `spread_view.blood` | all windows of a flat desktop: where they go, on plain data; the view |
 | `src/attention.blood`, `../host/src/activation.blood` | windows that ask for attention; the tokens that say the person asked |
 | `src/map.blood`, `map_page.blood`, `map_draw.blood` | the map: places, scale, targets, the frame and when the view has moved on plain data; blocks, drags and the view; how they look |
 | `src/hud.blood`, `tray.blood` | the HUD: its components as a list, where they lie and when they are up; a component's page |

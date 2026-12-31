@@ -80,9 +80,25 @@ part_view() {
   click "$x" "$y"
   windows "a press leaves" "up false"
   await "the pressed one has the keys" plane "keys=slab.1 "
-  # a window comes and one goes while it is open
+  # a minimised one stays in the dock and is not among them; its icon brings it back and leaves the view
+  press -M logo -k m -m logo
+  await "one is minimised" plane "slab.1 parked"
+  settle
   super_e
-  windows "open again" "up true rest true"
+  windows "open with one minimised" "up true rest true"
+  [[ "$(last windows)" != *"[slab.1 "* ]] || fail "the minimised one is among them: $(last windows)"
+  settle
+  read -r x y <<<"$(last dock | grep -oE '\[One:1\*? [0-9]+,[0-9]+' | grep -oE '[0-9]+,[0-9]+' | tr , ' ')"
+  click "${x:-0}" "${y:-0}"
+  windows "the dock leaves" "up false"
+  await "and does what it does" plane "keys=slab.1 "
+  # the search finds it by the Mac's name too
+  settle
+  press -M logo -k space -m logo
+  press "mission"
+  has "found" search "Show all windows"
+  press -k Return
+  windows "and opens it" "up true rest true"
 }
 
 part_more() {
