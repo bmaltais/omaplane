@@ -44,17 +44,26 @@ fn Head.line(mut h: Head, key: str, value: str) -> bool {
     true
 }
 
-/// `line` with a colour `"#rrggbb"` written as its number, so that its `#` starts no comment.
-fn coloured(line: str) -> str {
-    let at = line.find("\"#") catch { NotFound => { return line.clone() } }
-    if line.len() < at + 9 || line.byte(at + 8) != '"' || before(line[0..at].clone(), "#").len() != at { return line.clone() }
-    let digits: str = line[at + 2..at + 8].clone()
-    let v = std.num.parse_u64_radix(digits, 16) catch {
-        std.Malformed { .. } | std.Overflow => { return line.clone() }
-    }
+/// `line` without its comment (`#` and what follows), a colour in quotes written as its number so that its `#`
+/// starts none. A colour is six digits: a set takes no alpha, each place that lets something through has a share
+/// of its own. Anything else in such quotes stays as written, for whoever reads it to refuse by its name.
+fn uncommented(line: str) -> str {
+    let at = line.find("\"#") catch { NotFound => { return before(line, "#") } }
+    if before(line[0..at].clone(), "#").len() != at { return before(line, "#") }
+    let tail: str = line[at + 2..line.len()].clone()
+    let end = tail.find("\"") catch { NotFound => { return before(line, "#") } }
+    let digits: str = tail[0..end].clone()
+    let value: str = line[at..at + 3 + end].clone()
+    if digits.len() == 6 { value = as_number(digits) ?? value }
     let head: str = line[0..at].clone()
-    let tail: str = line[at + 9..line.len()].clone()
-    "$head$v$tail"
+    let rest: str = before(tail[end + 1..tail.len()].clone(), "#")
+    "$head$value$rest"
+}
+
+/// The number of these hex digits, as a set keeps a colour.
+fn as_number(digits: str) -> Option<str> {
+    let v = std.num.parse_u64_radix(digits, 16) catch { std.Malformed { .. } | std.Overflow => { return .None } }
+    .Some("$v")
 }
 
 pub struct Set {
@@ -87,7 +96,7 @@ pub fn lines(text: str) -> Vec<Line> {
     let n: u64 = 0
     for line in text.lines() {
         n += 1
-        let code: str = before(coloured(line), "#").trim()
+        let code: str = uncommented(line).trim()
         if code.is_empty() { continue }
         if code.len() >= 2 && code.starts_with("[") && code.ends_with("]") {
             section = .Some(code[1..code.len() - 1].clone())
@@ -170,6 +179,7 @@ pub fn Set.parse(text: str, path: str) -> Set fails { Bad } {
             let id = "$section.$key"
             if !set.materials.contains(id.clone()) { set.materials.insert(id, value) }
         } else {
+            if value.starts_with("\"#") { fail Bad { what: "$path:$n: a colour is \"#rrggbb\", six digits and no alpha: ${line.text}" } }
             let v = std.num.parse_f32(value) catch {
                 _ => { fail Bad { what: wrong.clone() } }
             }
@@ -258,4 +268,16 @@ pub fn missing(from: Set, of: Set) -> Vec<str> {
         if !section.starts_with("see-through.") && !of.materials.contains(section.clone()) { out.push("[$section] material") }
     }
     out
+}
+
+test "a colour in quotes is its number; one of another length is refused by name and nothing of it is cut away" {
+    let text = "[a]\nink = \"#ff0000\" # red, \"#00\" in words\n# x = \"#112233\"\n"
+    let set = try { Set.parse(text, "a")? } catch { Bad { .. } => { assert false
+        return } }
+    assert set.get("a.ink") == .Some(16711680.0) && set.nums.len() == 1
+    for bad in ["\"#11223344\"", "\"#abc\"", "\"#gg0000\""] {
+        let said = try { let _ = Set.parse("[a]\nink = $bad\n", "b")?
+            "" } catch { Bad { what } => what.clone() }
+        assert said.contains("no alpha") && said.contains(bad)
+    }
 }
