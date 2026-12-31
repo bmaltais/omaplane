@@ -987,8 +987,8 @@ file again and the desk shows it at once. A broken file is said with its line, a
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
   out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.
 - **Gone or broken:** take a look's file away and the look is gone; if it was in use, its base is shown, else the
-  first of the shelf, with your changes (which, with presets and undo, lie on top of a look and stay when its file
-  changes; a preset may be based on any look). A look that lies over itself is refused and said once. With no look
+  first of the shelf, as you left it (what you changed of the look that is gone is kept for it). What you change
+  lies on top of a look and stays when its file changes; a preset may be based on any look. A look that lies over itself is refused and said once. With no look
   file that can be read, the program shows a plain grey look of its own and says so.
 
 Your own files are taken up while the desk runs. The shipped ones are too when their folder is named
@@ -1794,7 +1794,8 @@ another, and is there again when you come back.
 | --- | --- |
 | accent; wallpaper and its picture; the dock and the top bar; every part of the HUD (when, where, over apps, order); menus (form, disk, colours, words, outer ring); flat desktop, tiling, room for bars, desktop icons, maximise key, double click on a title bar, minimise into the icon and its effect; maximise time and its border; shadows on apps; the keys line; glass of the AI models tab | day or night; reduced motion; drawing (Everyday or Movie); the pointer lies; resting on things; reopen; shells outlive the desk; go where asked; console at start; screens; start at login; film size; clock hours, seconds, week numbers, week's first day; sounds; every app's own settings |
 
-A look's is a line `look.NAME.SETTING = VALUE`, such as `look.Glass.dock.grow = On`. The name may hold spaces and
+The numbers of a look's file that you change are the look's too. A
+look's is a line `look.NAME.SETTING = VALUE`, such as `look.Glass.dock.grow = On`. The name may hold spaces and
 dots; `=` in a name is written `%3D` and `%` `%25`. A look that is gone keeps
 its lines. A copy of a look of yours takes its choices along; deleting one deletes them (`Ctrl+Z` brings them back).
 
@@ -1803,8 +1804,8 @@ the look the file is in (`look = NAME`), and of no other: every other look start
 cannot use (`dock.align` where its dock has no alignment) stays as a comment. The file as it was is kept beside it
 as `settings.conf.before-looks`. A general line written in later is taken the same way.
 
-- Choosing a preset puts away your changes to the look (`Ctrl+Z` brings them back); what you change after it is
-  kept as the difference from it; "reset to the preset" drops that again.
+- The numbers of a look's file you change (depth, corners, `key.rest` ...) are kept by look as its choices are:
+  `look.NAME.overall.depth = 150`. "Reset to the preset" drops them.
 - Day or night, motion and the other settings of yours are no part of a look: neither choosing a preset nor
   resetting one touches them. Resetting a look (`look.own_values`) puts its choices back ("Kept by look"). **Reset all settings** (search, the settings window's "All settings" page,
   `--do settings.reset`; `Ctrl+Z` takes it back) puts look and everything else as shipped, starting at login with
