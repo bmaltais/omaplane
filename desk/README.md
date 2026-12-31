@@ -885,6 +885,8 @@ A look is a file. The program names none: the shelf is what the folders hold. Sh
 | `colours = NAME` | the colours file it takes, `looks/colours/NAME.toml` |
 | `accent = NAME` | the accent it starts with (one of the eight), until you choose one |
 | `settings = NAME` | the file of its settings pages (see "Settings pages") |
+| `words = WORD WORD` | other names the search finds it by; a look over this one does not take them |
+| `about = A LINE` | what it is, shown under its name in the search; not taken either |
 
 Skylight is a Windows-like one: a flat desktop, icons from the top left, rectangular window keys at the right. Its
 bar is a taskbar over the whole bottom edge ("A bar over the whole width"). It is written in the first of `Segoe UI Variable Text`,

@@ -48,17 +48,23 @@ It is early: things change and break.
 
 ## Looks
 
-A look changes the whole desk: materials, windows, dock or taskbar, menus, settings, movements. Type "look" in the
-search and pick one.
+omaplane starts as a 3D desk. One step turns it into a flat desktop like macOS or Windows, and one step brings it back:
 
-| Look | |
-|---|---|
-| Recessed, Moulded, Keycaps, Low | the 3D desk, in four shapes |
-| Glass | a flat desktop with a bar at the top, a dock and clear glass |
-| Skylight | a flat desktop with a taskbar, a start menu and snapped windows |
+| You want | Press `/`, type | Pick with Enter |
+|---|---|---|
+| a desktop like macOS: top bar, dock, clear glass | `mac` | **Look: Glass** |
+| a desktop like Windows: taskbar, start menu, snapped windows | `windows` | **Look: Skylight** |
+| the 3D desk again | `look` | **Look: Moulded** (the first one), **Low** or **Recessed** |
+
+The desk changes at once, your apps stay open, and the choice is kept. `Esc` closes the search. With the mouse: right
+click an empty place on the desk, then **Look**.
+
+A look changes everything: materials, windows, dock or taskbar, menus, the settings window, and whether the desk is
+flat. If it stays flat in a 3D look, or 3D in a flat one, type `flat` in the search and set **Flat desktop** to *As the
+look*.
 
 **Glass and Skylight came after v0.2.0.** Until the next release they are only in a copy built
-[from source](#build-it); the package of v0.2.0 has the four 3D looks. Both are still being worked on.
+[from source](#build-it); the package of v0.2.0 has the 3D looks alone. Both are still being worked on.
 
 ## Omarchy's keys
 
