@@ -73,6 +73,8 @@ desktop() { grep '^desktop:' "$out/desk.log" | tail -1; }
 quick() { grep '^quick:' "$out/desk.log" | tail -1; }
 at() { desktop | NAME="$1" python3 -I -c 'import os,re,sys; l=sys.stdin.read(); m=re.search(r"\["+re.escape(os.environ["NAME"])+r"\*? (\d+),(\d+)\]", l); print(m.group(1),m.group(2) if m else "")'; }
 pick() { local x y; read -r x y <<<"$(at "$1")"; click "${x:-0}" "${y:-0}"; }
+# a press on the window's own title bar, `dx` from its left edge (below 0: from its right)
+on_bar() { local w x y; read -r w x y <<<"$(quick | sed -n 's/.* window \([0-9]*\)x[0-9]* at \([0-9]*\),\([0-9]*\).*/\1 \2 \3/p')"; click $(( ${x:-0} + ($1 < 0 ? ${w:-0} + $1 : $1) )) $(( ${y:-0} - 16 )); }
 # what the window says, waited for
 says() { # name, pattern
   for _ in $(seq 40); do quick | grep -qE "$2" && { echo "  ok: $1: $(quick | cut -c8-)"; return; }; sleep 0.1; done
@@ -154,13 +156,13 @@ sleep 0.4
 pick a-long.txt
 key space
 says "a text to close by its key" 'open true \[a-long.txt\] text'
-click 654 159
+on_bar 16
 says "the close key closes" '^quick: open false going false'
 pick a-long.txt
 key space
 says "and to open with its app" 'open true \[a-long.txt\] text'
 shot open-with
-click 1210 159
+on_bar -50
 says "Open with closes it" '^quick: open false'
 for _ in $(seq 30); do [ -s "$S/opened" ] && break; sleep 0.1; done
 if [ "$(cat "$S/opened" 2>/dev/null)" = "$D/a-long.txt" ]; then echo "  ok: the app got the file"; else fail "Open with: $(cat "$S/opened" 2>/dev/null)"; fi

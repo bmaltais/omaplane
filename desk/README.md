@@ -290,8 +290,13 @@ the app that opens it, as Open With does. While a name is being typed, `Space` i
 | anything else, sound and film too | its icon, name, kind, size and date |
 
 The file is only read, by three threads of its own, so that one on a drive that hangs holds neither the desk nor the
-other two. A pipe or a device is not opened. Nothing in a file is run or followed. `[desk] quick_ms`, `quick_share`
-(how much of the screen the window may take, %), `quick_wide` (how wide a text is). Checked by `tools/quicklook.sh`.
+other two. A pipe or a device is not opened. Nothing in a file is run or followed. Checked by `tools/quicklook.sh`.
+
+A look's `[desk]` sizes it: `quick_ms`; `quick_share` and `quick_tall` (the most of the screen's width and of the
+height the bars leave, %); `quick_least_w`, `quick_least_h`, `quick_inset` (round a picture); `quick_wide`,
+`quick_text_high` (0: as its lines), `quick_text_size`, `quick_line` (a text); `quick_card_wide`, `_high`, `_icon`,
+`_icon_x`, `_text`, `_name` (a folder, a file not shown). It grows out of its icon slowing down, and goes back with a
+soft start and end.
 
 ### Show the desktop
 
