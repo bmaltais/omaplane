@@ -7,6 +7,7 @@
 struct AppSurface {
     glow: f32, // how much of the colour is its own light: 1 a lit screen, on which no shadow shows; 0 a printed sheet
     shown: f32, // how much of the picture is there: 1 all
+    rim: f32, // the night's light along the window's sides and lower edge, 0 none
 }
 var<immediate> surface: AppSurface;
 
@@ -56,19 +57,29 @@ fn inside(f: V) -> f32 {
     // would show as a light line round a dark app's corner
     return select(1.0, saturate(1.5 - d / px), f.cut.w > 0.0 && q.x > 0.0 && q.y > 0.0);
 }
+// The window's light edge at night, a px inside its sides and lower edge, over its picture `c`: the bar's goes on
+// (desk/src/bar.blood). Only a window's picture has a cut to tell where its edge is.
+fn edged(c: vec4f, f: V) -> vec4f {
+    if surface.rim <= 0.0 || f.cut.z <= 0.0 { return c; }
+    let in_from = vec2f(f.cut.z - abs(f.cut.x), -f.cut.y);
+    let q = f.cut.w - in_from;
+    var d = min(in_from.x, in_from.y);
+    if f.cut.w > 0.0 && q.x > 0.0 && q.y > 0.0 { d = f.cut.w - length(q); }
+    return vec4f(mix(c.rgb, token(0u).rgb * c.a, surface.rim * saturate(1.5 - d)), c.a);
+}
 fn colour_at(f: V) -> vec4f {
     let uv = f.at / vec2f(textureDimensions(picture, 0));
     let dx = dpdx(uv);
     let dy = dpdy(uv);
     let within = inside(f);
-    if f.exact > 0.5 { return textureLoad(picture, vec2i(floor(f.at)), 0) * within; }
+    if f.exact > 0.5 { return edged(textureLoad(picture, vec2i(floor(f.at)), 0), f) * within; }
     // four samples spread over the footprint, each standing for a quarter of it
     var c = vec4f(0.0);
     for (var i = 0; i < 4; i++) {
         let off = (vec2f(f32(i & 1), f32(i >> 1u)) - 0.5) * 0.5;
         c += textureSampleGrad(picture, smooth_one, uv + dx * off.x + dy * off.y, dx * 0.5, dy * 0.5);
     }
-    return c * 0.25 * within;
+    return edged(c * 0.25, f) * within;
 }
 // The surface's colour `c` (premultiplied) where the slab's top has the occlusion `o`: the light left of a level
 // face's, as far as the colour is not the surface's own light.
