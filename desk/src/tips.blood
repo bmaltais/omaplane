@@ -1,0 +1,340 @@
+/// What shows over a key of a bar over the whole width that the pointer rests on, where the bar's file says so: the
+/// cards of an app's open windows, live (`preview_after`), and else the key's name (`tip_after`). It is no menu: the
+/// keys stay with the app that has them. Its rules on plain data: tips_lay.blood.
+namespace desk.app
+
+struct Tips {
+    rest: desk.tips.Rest = desk.tips.Rest {}
+    /// Its page, while something is up, and what that was built of.
+    tray: Option<Tray> = .None
+    built: str = ""
+    /// The windows of the cards and where they lie; the card under the pointer and whether on its close key.
+    ids: Vec<u32> = []
+    laid: Option<desk.tips.Laid> = .None
+    pointed: Option<u64> = .None
+    on_close: bool = false
+    /// A button down on a card: which, and whether on its close key.
+    down: Option<(u64, bool)> = .None
+    /// It has gone, and the picture that says so is still to come.
+    gone: bool = false
+    /// Shown for the key the keyboard chose, not for the pointer.
+    by_keys: bool = false
+}
+
+fn Page.tips_number(p: Page, key: str, other: f32) -> f32 {
+    let .Some(b) = p.settings.dock else { return other }
+    bar_number(b, key, kit.bars.Around.of(p.look, p.v.w.to_f32(), p.v.h.to_f32()), (-1.0, 16777215.0), other)
+}
+
+/// The wait before `what` (`tip`, `preview`) comes, ns; 0: the bar has none of it.
+fn Page.tips_after(p: Page, what: str) -> u64 { (std.f32.max(p.tips_number("${what}_after", 0.0), 0.0) * 1000000.0).to_u64() }
+
+fn Page.tips_shape(p: Page) -> desk.tips.Shape {
+    let plain = desk.tips.Shape {}
+    desk.tips.Shape {
+        wide: p.tips_number("preview_wide", plain.wide), tall: p.tips_number("preview_tall", plain.tall)
+        pic_wide: p.tips_number("preview_picture_wide", plain.pic_wide), pic_tall: p.tips_number("preview_picture_tall", plain.pic_tall)
+        over: p.tips_number("preview_over", plain.over), icon: p.tips_number("preview_icon", plain.icon), size: p.tips_number("preview_size", plain.size)
+        round: p.tips_number("preview_round", plain.round), close: p.tips_number("preview_close", plain.close)
+        least: p.tips_number("preview_least", plain.least), row: std.f32.max(p.tips_number("preview_row", plain.row), 16.0)
+    }
+}
+
+fn Page.tips_colours(p: Page, of: str) -> desk.scene.TipColours {
+    let night = if p.night { "_night" } else { "" }
+    desk.scene.TipColours { line: p.tips_number("${of}_line$night", -1.0), fill: p.tips_number("${of}_fill$night", -1.0), lit: p.tips_number("${of}_lit$night", -1.0), shut: p.tips_number("preview_close_fill", -1.0) }
+}
+
+/// Whether anything may show over the bar now.
+fn Page.tips_live(p: Page) -> bool {
+    let t = p.v.hud.trays[desk.hud.DOCK]
+    p.full_tall() > 0.0 && t.shown && t.t >= 1.0 && !p.v.front.shown && !p.plane_holds() && !p.v.overview.up && !p.v.spread.up && p.v.dock.drag is .None
+}
+
+fn Page.tips_key(p: Page, key: str) -> Option<desk.dock.Item> {
+    for t in p.v.dock.targets { if !t.more && t.item.key == key { return .Some(t.item.clone()) } }
+    .None
+}
+
+/// The windows of the app of key `key` that a card can show: each object and its title.
+fn Page.tips_windows(p: Page, key: str) -> Vec<(u32, str)> {
+    let out: Vec<(u32, str)> = []
+    let .Some(it) = p.tips_key(key) else { return out }
+    for o in it.open {
+        let .Some(k) = p.plane.slab_index(o.0) else { continue }
+        let slab = p.plane.slabs[k]
+        if slab.win == 0 || over(slab.phase) || p.plane.space.object(o.0).gone { continue }
+        out.push((o.0, if o.1.is_empty() { p.plane.space.card(o.0).name.clone() } else { o.1.clone() }))
+    }
+    out
+}
+
+/// The name a key shows ("": none).
+fn Page.tips_name(p: Page, at: desk.tips.On) -> str {
+    if at is .App(key) { return if p.tips_key(key) is .Some(it) { it.name.clone() } else { "" } }
+    // a key whose pane is open says nothing
+    if p.v.hud.open is .Some(_) { return "" }
+    if at is .Piece(name) && p.settings.dock is .Some(b) {
+        for piece in b.pieces { if piece.name == name { return p.bar_said(piece.text("tip") ?? "") } }
+    }
+    ""
+}
+
+/// The pointer, or the keys, are on `at`.
+fn Page.tips_on(mut p: Page, at: desk.tips.On) {
+    let cards = if at is .App(key) { p.tips_after("preview") > 0 && !p.tips_windows(key).is_empty() } else { false }
+    let after: u64 = if cards { p.tips_after("preview") } else if at == desk.tips.On.Shown || p.tips_name(at.clone()).is_empty() { 0u64 } else { p.tips_after("tip") }
+    let grace = (std.f32.max(p.tips_number("preview_grace", 250.0), 0.0) * 1000000.0).to_u64()
+    p.v.dock.tips.rest.point(at, cards, after, grace, std.perf.now_ns())
+}
+
+/// What of the bar, or of what is up, is at `x y`.
+fn Page.tips_at(p: Page, x: f32, y: f32) -> desk.tips.On {
+    if p.v.dock.tips.laid is .Some(l) && l.panel.has(x, y) { return desk.tips.On.Shown }
+    if p.dock_hit(x, y) is .Some(i) { return if p.v.dock.targets[i].more { desk.tips.On.Nothing } else { desk.tips.On.App(p.v.dock.targets[i].item.key.clone()) } }
+    if p.full_hit(x, y) is .Some(k) { return desk.tips.On.Piece(p.v.dock.pieces[k].name.clone()) }
+    desk.tips.On.Nothing
+}
+
+/// Gone at once.
+fn Page.tips_close(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    p.v.dock.tips.rest.hush()
+    p.tips_mind()
+}
+
+/// Which card `x y` is on, and whether on its close key.
+fn Page.tips_card(p: Page, x: f32, y: f32) -> Option<(u64, bool)> {
+    let .Some(laid) = p.v.dock.tips.laid else { return .None }
+    let s = p.tips_shape()
+    for i in 0..laid.cards.len() { if laid.cards[i].has(x, y) { return .Some((i, s.shut(laid.cards[i], laid.list).has(x, y))) } }
+    .None
+}
+
+/// What of an event is the bar's tips' own. True: taken, being on the cards.
+fn Page.tips_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let kind = ev.kind
+    if p.tips_after("tip") == 0 && p.tips_after("preview") == 0 { return false }
+    let on = p.v.dock.tips.laid is .Some(l) && l.panel.has(ev.x, ev.y)
+    if kind == outside.MOTION {
+        if !p.tips_live() {
+            p.tips_close()
+            return false
+        }
+        p.v.at = [ev.x, ev.y]
+        p.v.dock.tips.by_keys = false
+        let was = p.v.dock.tips.rest.on == desk.tips.On.Shown
+        p.tips_on(p.tips_at(ev.x, ev.y))
+        let card = p.tips_card(ev.x, ev.y)
+        p.v.dock.tips.pointed = if card is .Some(c) { .Some(c.0) } else { .None }
+        p.v.dock.tips.on_close = card is .Some(c) && c.1
+        p.tips_mind()
+        if on && !was {
+            p.leave()
+            p.point_nowhere()
+        }
+        return on
+    }
+    if kind == outside.DOWN || kind == outside.RIGHT_DOWN || kind == outside.BUTTON_DOWN {
+        if on {
+            p.v.dock.tips.down = if kind == outside.DOWN { p.tips_card(ev.x, ev.y) } else { .None }
+            return true
+        }
+        p.tips_close()
+        return false
+    }
+    if kind == outside.UP || kind == outside.RIGHT_UP || kind == outside.BUTTON_UP {
+        let down = std.mem.replace(mut p.v.dock.tips.down, .None)
+        if kind == outside.UP && down is .Some(d) {
+            if p.tips_card(ev.x, ev.y) == .Some(d) && d.0 < p.v.dock.tips.ids.len() {
+                let name: str = p.plane.space.card(p.v.dock.tips.ids[d.0]).name.clone()
+                if d.1 {
+                    p.by_hand(desk.act.call("app.close").word("app", name))
+                } else {
+                    p.tips_close()
+                    p.do_(desk.act.call("app.go").word("app", name))
+                }
+                p.tips_mind()
+            }
+            return true
+        }
+        return on
+    }
+    if kind == outside.WHEEL || kind == outside.HWHEEL { return on }
+    if kind == outside.LEAVE {
+        p.tips_on(desk.tips.On.Nothing)
+        p.tips_mind()
+    }
+    // a key typed (a modifier alone is none)
+    if kind == outside.KEY && !((ev.key >= 65505 && ev.key <= 65518) || ev.key == 65027 || ev.key == 65407) { p.tips_close() }
+    false
+}
+
+/// Brings what is up to what it should be now; drawn anew only when it is another.
+fn Page.tips_mind(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.tips_after("tip") == 0 && p.tips_after("preview") == 0 && p.v.dock.tips.tray is .None { return }
+    let live = p.tips_live()
+    // the key the keyboard is on shows at once
+    if live && p.v.dock.keys && p.v.dock.chosen < p.v.dock.targets.len() {
+        let at = desk.tips.On.App(p.v.dock.targets[p.v.dock.chosen].item.key.clone())
+        if !p.v.dock.tips.by_keys || p.v.dock.tips.rest.on != at {
+            p.v.dock.tips.by_keys = true
+            p.tips_on(at)
+            p.v.dock.tips.rest.due = 1
+            let _ = p.v.dock.tips.rest.step(1)
+        }
+    } else if p.v.dock.tips.by_keys {
+        p.v.dock.tips.by_keys = false
+        p.v.dock.tips.rest.hush()
+    }
+    if !live || !p.v.dock.menu_of.is_empty() { p.v.dock.tips.rest.hush() }
+    let at = p.v.dock.tips.rest.shown.clone()
+    let windows: Vec<(u32, str)> = []
+    if at is .App(key) { if p.v.dock.tips.rest.cards { windows = p.tips_windows(key) } }
+    let name = if at == desk.tips.On.Nothing || p.v.dock.tips.rest.cards { "" } else { p.tips_name(at.clone()) }
+    if windows.is_empty() && name.is_empty() {
+        // cards whose windows are all closed: nothing is up
+        if p.v.dock.tips.rest.cards { p.v.dock.tips.rest.shown = desk.tips.On.Nothing }
+        if p.v.dock.tips.tray is .Some(_) {
+            p.v.dock.tips.tray = .None
+            p.v.dock.tips.laid = .None
+            p.v.dock.tips.ids.clear()
+            p.v.dock.tips.pointed = .None
+            p.v.dock.tips.down = .None
+            p.v.dock.tips.built = ""
+            p.v.dock.tips.gone = true
+        }
+        return
+    }
+    // centred on what it names, over the bar
+    let key: Option<engine.geom.Rect> = .None
+    if at is .App(k) { for t in p.v.dock.targets { if !t.more && t.item.key == k { key = .Some(t.r) } } }
+    if at is .Piece(n) { for i in 0..std.num.min(p.v.dock.pieces.len(), p.v.dock.piece_spots.len()) { if p.v.dock.pieces[i].name == n { key = .Some(p.v.dock.piece_spots[i].hit) } } }
+    let .Some(over_key) = key else { return }
+    let floor = p.v.dock.layout.panel.y + p.dock_dy()
+    let w = p.v.w.to_f32()
+    let s = p.tips_shape()
+    let icons: Vec<(u32, engine.geom.Rect)> = []
+    let names: Vec<str> = []
+    let ids: Vec<u32> = []
+    let laid: Option<desk.tips.Laid> = .None
+    let panel = engine.geom.rect(0.0, 0.0, 0.0, 0.0)
+    let size = p.tips_number("tip_size", 13.0)
+    let pad = p.tips_number("tip_pad", 9.0)
+    if windows.is_empty() {
+        let style = p.text.style(400, false)
+        let wide = std.f32.ceil(p.text.run(style, name).width * size) + 2.0 * pad
+        let tall = p.tips_number("tip_tall", 32.0)
+        let x = std.f32.round(std.f32.clamp(over_key.cx() - 0.5 * wide, 4.0, std.f32.max(w - wide - 4.0, 4.0)))
+        panel = engine.geom.rect(x, floor - p.tips_number("tip_over", 12.0) - tall, wide, tall)
+    } else {
+        let l = desk.tips.lay(windows.len(), s, over_key.cx(), floor, w)
+        panel = l.panel
+        for i in 0..std.num.min(windows.len(), l.cards.len()) {
+            ids.push(windows[i].0)
+            names.push(windows[i].1.clone())
+            let slot = if p.plane.slab_index(windows[i].0) is .Some(k) { p.icons.get(p.plane.slabs[k].icon, s.icon) } else { 0u32 }
+            if slot != 0 { icons.push((slot, s.sign(l.cards[i], l.list))) }
+        }
+        laid = .Some(move l)
+    }
+    let pointed = p.v.dock.tips.pointed
+    let on_close = p.v.dock.tips.on_close
+    let said = "$name ${panel.x} ${panel.y} ${panel.w} ${panel.h} ${if pointed is .Some(i) { i.to_i64() } else { -1 }} $on_close ${p.night} ${p.restyled}"
+    for n in names { said = "$said\n$n" }
+    for i in icons { said = "$said ${i.0}" }
+    for i in ids { said = "$said $i" }
+    p.v.dock.tips.ids = move ids
+    p.v.dock.tips.laid = laid.clone()
+    if said == p.v.dock.tips.built && p.v.dock.tips.tray is .Some(_) { return }
+    p.v.dock.tips.built = said
+    let t = std.mem.replace(mut p.v.dock.tips.tray, .None) ?? Tray.new()
+    t.still = true
+    t.used = true
+    t.shown = true
+    t.moved = true
+    t.panel = panel
+    t.icons = move icons
+    let cards = laid is .Some(_)
+    t.corner = if cards { s.round } else { p.tips_number("tip_round", 4.0) }
+    let colours = p.tips_colours(if cards { "preview" } else { "tip" })
+    for _ in 0..2 {
+        t.scene.card.view = front_view()
+        let none: Vec<desk.scene.Part> = []
+        t.scene.solid(p.look, none, p.plane.model, desk.scene.Seat { hover: 0, pressed: 0, focus: 0, role: 0 }, mut t.anim, w, p.v.h.to_f32())
+        t.scene.card.inks.clear()
+        t.scene.card.words.clear()
+        t.scene.card.tinted.clear()
+        t.scene.card.under = 0
+        if laid is .Some(l) {
+            t.scene.cards_ink(mut p.text, p.look, s, l, names.view_of(), pointed, on_close, colours)
+        } else {
+            t.scene.tip_ink(mut p.text, p.look, panel, name, size, pad, t.corner, colours)
+        }
+        // the atlas ran full and was emptied meanwhile: once more
+        if !p.text.refilled() { break }
+        p.atlas_old()
+    }
+    t.scene.shade(p.look, w, p.v.h.to_f32())
+    let how = p.tray_look()
+    kit.look.globals(mut t.globals, p.look, how.night, how.accent, w, how.h, front_view(), t.scene.card.sheets.len())
+    kit.look.sections(mut t.globals, p.look.paint.theme(how.night), how.accent, how.tint)
+    // the cross on the close key's red
+    engine.scene.lend(mut t.globals, 0, [1.0, 1.0, 1.0])
+    t.unsent = true
+    t.old = false
+    p.v.dock.tips.tray = .Some(move t)
+    // it has the page of a name that was fading
+    p.v.hud.gone = .None
+}
+
+fn Page.tips_due(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let next = p.v.dock.tips.rest.next()
+    if next != 0 && std.perf.now_ns() >= next { let _ = p.v.dock.tips.rest.step(std.perf.now_ns()) }
+    // what is up follows its windows and titles
+    if p.v.dock.tips.rest.shown != desk.tips.On.Nothing || p.v.dock.tips.tray is .Some(_) || p.v.dock.keys { p.tips_mind() }
+}
+
+fn Page.tips_step(mut p: Page, dt: f32) {
+    if !p.tips_moving() { return }
+    let cards = p.v.dock.tips.laid is .Some(_)
+    let ms = if p.v.anim.reduced { 0.0 } else { p.tips_number(if cards { "preview_fade" } else { "tip_fade" }, 0.0) }
+    let .Some(t) = std.mem.replace(mut p.v.dock.tips.tray, .None) else { return }
+    t.step(dt, std.f32.max(ms, 0.0) / 1000.0)
+    p.v.dock.tips.tray = .Some(move t)
+}
+
+fn Page.tips_moving(p: Page) -> bool { p.v.dock.tips.tray is .Some(t) && t.t != t.goal() }
+fn Page.tips_stale(p: Page) -> bool { p.v.dock.tips.gone || (p.v.dock.tips.tray is .Some(t) && t.stale()) }
+
+/// Its page, sent as `page` of the layer when new, and what the picture has of it.
+fn Page.tips_send(mut p: Page, g: u64, page: u32, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ffi.FrontPage needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let .Some(t) = std.mem.replace(mut p.v.dock.tips.tray, .None) else { return engine.ffi.FrontPage {} }
+    engine.ffi.Front.words_page(g)
+    if t.unsent { p.text.upload(g) }
+    let beside: [engine.geom.Rect; 1] = [p.v.hud.trays[desk.hud.DOCK].panel]
+    let out = t.send(g, page, mut quads, p.tray_look(), p.look.motion.curve, p.look.parts.panel_radius, beside)
+    p.v.dock.tips.tray = .Some(move t)
+    out
+}
+
+/// The live pictures of the cards' windows.
+fn Page.tips_pictures(p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    let .Some(t) = p.v.dock.tips.tray else { return }
+    let .Some(laid) = p.v.dock.tips.laid else { return }
+    if laid.list { return }
+    let s = p.tips_shape()
+    let page = engine.ffi.HUD + p.v.hud.trays.len().to_u32() + 1
+    for i in 0..std.num.min(p.v.dock.tips.ids.len(), laid.cards.len()) {
+        p.live_picture(p.v.dock.tips.ids[i], s.picture(laid.cards[i]), page, t.t, mut out, mut quads)
+    }
+}
+
+/// What is up on one line, for the checks.
+fn Page.tips_line(p: Page) -> str {
+    let t = p.v.dock.tips
+    let what = if t.tray is .None { "nothing" } else if t.laid is .Some(l) { if l.list { "list" } else { "cards" } } else { "name" }
+    let line = "$what"
+    if t.tray is .Some(tray) { line = "$what at ${tray.panel.x.to_i32()},${tray.panel.y.to_i32()} ${tray.panel.w.to_i32()}x${tray.panel.h.to_i32()} windows ${t.ids.len()}" }
+    if t.tray is .Some(_) && t.laid is .Some(l) { for c in l.cards { line = "$line | ${c.x.to_i32()},${c.y.to_i32()} ${c.w.to_i32()}x${c.h.to_i32()}" } }
+    line
+}
