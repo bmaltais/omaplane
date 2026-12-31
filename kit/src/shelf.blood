@@ -8,6 +8,8 @@
 /// it is offered no more. With no look to show, the program's own plain one is shown, and that is said.
 /// A bar (bars.blood) is a file of `VALUES/bars` or of the person's `bars/`, known by its file's name, which a
 /// look's `[bars]` names; over one of the same name the person's file states what differs.
+/// Settings pages (pages.blood) are files of `VALUES/settings` or of the person's `settings/` in the same way, one
+/// of which a look names with `settings = NAME` at its top.
 namespace kit.shelf
 
 /// The first looks of the shelf that have a key, 1 on.
@@ -17,7 +19,7 @@ const NO_ORDER: f32 = 1000000.0
 
 /// Which folder a file lies in.
 @derive(Copy, std.Eq)
-pub enum Folder { Sets, Materials, Colours, Bars, OwnLooks, OwnMaterials, OwnColours, OwnBars }
+pub enum Folder { Sets, Materials, Colours, Bars, OwnLooks, OwnMaterials, OwnColours, OwnBars, Settings, OwnSettings }
 
 /// A file as read: its name without `.toml`, its text, or why it has none. `pictures`: a material's folder of
 /// pictures, its name, and as text its path and then a line a picture: name, size and time, so that a picture
@@ -32,6 +34,7 @@ pub fn File.short(f: File) -> str {
         .Materials | .OwnMaterials => "materials"
         .Colours | .OwnColours => "colours"
         .Bars | .OwnBars => "bars"
+        .Settings | .OwnSettings => "settings"
         .OwnLooks => "looks"
     }
     if f.stem.is_empty() { folder.clone() } else if f.pictures { "$folder/${f.stem}/" } else { "$folder/${f.stem}.toml" }
@@ -103,13 +106,15 @@ pub fn Folders.path(d: Folders, at: Folder) -> str {
         .OwnColours => if d.own.is_empty() { "" } else { "${d.own}/colours" }
         .Bars => "${d.values}/bars"
         .OwnBars => if d.own.is_empty() { "" } else { "${d.own}/bars" }
+        .Settings => "${d.values}/settings"
+        .OwnSettings => if d.own.is_empty() { "" } else { "${d.own}/settings" }
     }
 }
 
 /// Every `.toml` file of the folders, those of a folder by name. A hidden one is an editor's own.
 pub fn Folders.read(d: Folders) -> Vec<File> needs { std.sys.Fs } {
     let out: Vec<File> = []
-    let folders: [Folder; 8] = [.Sets, .Materials, .Colours, .Bars, .OwnLooks, .OwnMaterials, .OwnColours, .OwnBars]
+    let folders: [Folder; 10] = [.Sets, .Materials, .Colours, .Bars, .OwnLooks, .OwnMaterials, .OwnColours, .OwnBars, .Settings, .OwnSettings]
     for at in folders {
         let dir = d.path(at)
         if dir.is_empty() { continue }
@@ -151,7 +156,7 @@ pub fn Folders.read(d: Folders) -> Vec<File> needs { std.sys.Fs } {
     out
 }
 
-fn Folder.shipped(at: Folder) -> bool { at == .Sets || at == .Materials || at == .Colours || at == .Bars }
+fn Folder.shipped(at: Folder) -> bool { at == .Sets || at == .Materials || at == .Colours || at == .Bars || at == .Settings }
 
 /// The shipped files as they were (`was`), with the person's own as they are now.
 pub fn shipped_kept(was: Vec<File>, now: Vec<File>) -> Vec<File> {
@@ -258,6 +263,7 @@ pub fn over(plain: kit.sets.Set, text: str, path: str, dir: str, materials: Vec<
     if own.head.accent is .Some(a) { out.head.accent = .Some(a) }
     if own.head.order is .Some(o) { out.head.order = .Some(o) }
     if own.head.offered is .Some(o) { out.head.offered = .Some(o) }
+    if !own.head.settings.is_empty() { out.head.settings = own.head.settings.clone() }
     out
 }
 
@@ -289,6 +295,9 @@ pub struct Entry {
 /// The bar of a file's name, as last read whole.
 struct Known { stem: str, bar: kit.bars.Bar }
 
+/// The settings pages of a file's name, as last read whole.
+struct Paged { stem: str, pages: kit.pages.Pages }
+
 /// A colours file of a name: the shipped one and the person's, each as last read whole.
 struct Colours { stem: str, shipped: Option<kit.sets.Set> = .None, own: Option<kit.sets.Set> = .None }
 
@@ -300,6 +309,7 @@ pub struct Shelf {
     lib: kit.materials.Library
     paints: Vec<Colours>
     bars: Vec<Known>
+    settings: Vec<Paged> = []
     /// Why a bar's file may not say this action line ("": it may): the program's table of actions says it.
     check: fn(str) -> str
     /// The program's plain look: shown when there is no other, and what a whole look file has to state.
@@ -552,38 +562,44 @@ fn Shelf.colours(s: Shelf, stem: str) -> Option<Colours> {
     .None
 }
 
-fn layer(f: File) -> kit.bars.Layer fails { kit.sets.Bad } {
+/// Which files lie over each other: a bar's or the settings pages'. `what` names one of them to the person.
+struct Over { shipped: Folder, own: Folder, folder: str, what: str, kind: str, most: u64 }
+
+const BARS: Over = Over { shipped: .Bars, own: .OwnBars, folder: "bars", what: "bar", kind: kit.bars.KIND, most: kit.bars.SECTIONS }
+const SETTINGS: Over = Over { shipped: .Settings, own: .OwnSettings, folder: "settings", what: "settings file", kind: kit.pages.KIND, most: kit.pages.SECTIONS }
+
+fn layer(o: Over, f: File) -> kit.bars.Layer fails { kit.sets.Bad } {
     if !f.why.is_empty() { fail kit.sets.Bad { what: "${f.short()}: ${f.why}" } }
-    kit.bars.Layer.parse(f.text, f.short())?
+    kit.bars.Layer.cut(f.text, f.short(), o.kind, o.most)?
 }
 
-/// The files that make the bar of `stem`, the lowest first: what it lies over, its shipped file, the person's
-/// (`own`). `trail`: the bars that lie over this one.
-fn layers(files: Vec<File>, stem: str, own: bool, mut trail: Vec<str>) -> Vec<kit.bars.Layer> fails { kit.sets.Bad } {
-    if trail.contains(stem.clone()) { fail kit.sets.Bad { what: "bars/$stem.toml: it lies over itself (${std.text.join(trail, ", ")}, $stem)" } }
-    if trail.len() >= kit.bars.MOST_BASES { fail kit.sets.Bad { what: "bars/$stem.toml: more than ${kit.bars.MOST_BASES} bars lie over each other" } }
-    let shipped = file(files, .Bars, stem)
-    let mine: Option<File> = if own { file(files, .OwnBars, stem) } else { .None }
+/// The files that make what `stem` names, the lowest first: what it lies over, its shipped file, the person's
+/// (`own`). `trail`: the files that lie over this one.
+fn layers(o: Over, files: Vec<File>, stem: str, own: bool, mut trail: Vec<str>) -> Vec<kit.bars.Layer> fails { kit.sets.Bad } {
+    if trail.contains(stem.clone()) { fail kit.sets.Bad { what: "${o.folder}/$stem.toml: it lies over itself (${std.text.join(trail, ", ")}, $stem)" } }
+    if trail.len() >= kit.bars.MOST_BASES { fail kit.sets.Bad { what: "${o.folder}/$stem.toml: more than ${kit.bars.MOST_BASES} files lie over each other" } }
+    let shipped = file(files, o.shipped, stem)
+    let mine: Option<File> = if own { file(files, o.own, stem) } else { .None }
     let low: File = if shipped is .Some(f) { f.clone() } else if mine is .Some(f) { f.clone() } else {
         let above: str = if trail.is_empty() { stem.clone() } else { trail[trail.len() - 1].clone() }
-        fail kit.sets.Bad { what: "bars/$above.toml: lies over '$stem', which is no bar" }
+        fail kit.sets.Bad { what: "${o.folder}/$above.toml: lies over '$stem', which is no ${o.what}" }
     }
-    let first = layer(low)?
+    let first = layer(o, low)?
     let out: Vec<kit.bars.Layer> = []
     if !first.base.is_empty() {
         trail.push(stem.clone())
-        out = layers(files, first.base, true, mut trail)?
+        out = layers(o, files, first.base, true, mut trail)?
         trail.truncate(trail.len() - 1)
     }
     out.push(first)
     // over a shipped file of its name the person's needs no `base`
-    if shipped is .Some && mine is .Some(f) { out.push(layer(f)?) }
+    if shipped is .Some && mine is .Some(f) { out.push(layer(o, f)?) }
     out
 }
 
 fn Shelf.read_bar(s: Shelf, stem: str, own: bool, mut wrong: Vec<str>) -> kit.bars.Bar fails { kit.sets.Bad } {
     let trail: Vec<str> = []
-    let under = layers(s.files, stem, own, mut trail)?
+    let under = layers(BARS, s.files, stem, own, mut trail)?
     let bar = kit.bars.Bar.read(under, mut wrong)?
     // what the hand does on an app is checked now, so that a wrong line is said here and not at the click
     for p in bar.pieces {
@@ -638,6 +654,49 @@ pub fn Shelf.bars_of(s: Shelf, set: kit.sets.Set) -> Vec<(str, kit.bars.Bar)> {
     out
 }
 
+fn Shelf.read_pages(s: Shelf, stem: str, own: bool, mut wrong: Vec<str>) -> kit.pages.Pages fails { kit.sets.Bad } {
+    let trail: Vec<str> = []
+    let under = layers(SETTINGS, s.files, stem, own, mut trail)?
+    kit.pages.Pages.read(under, mut wrong)?
+}
+
+/// The settings pages of `stem` as their files are now, or what they were if those are broken.
+fn Shelf.made_pages(s: Shelf, stem: str, mut wrong: Vec<str>) -> Option<kit.pages.Pages> {
+    try { Option.Some(s.read_pages(stem, true, mut wrong)?) } catch {
+        kit.sets.Bad { what } => {
+            let was = s.pages(stem)
+            if was is .Some {
+                wrong.push("$what: the last good one stays")
+                was
+            } else if file(s.files, .Settings, stem) is .Some && file(s.files, .OwnSettings, stem) is .Some {
+                wrong.push("$what: the pages without your file are shown until it is mended")
+                try { Option.Some(s.read_pages(stem, false, mut wrong)?) } catch {
+                    kit.sets.Bad { what: also } => {
+                        wrong.push(also)
+                        .None
+                    }
+                }
+            } else {
+                wrong.push("$what: left out")
+                .None
+            }
+        }
+    }
+}
+
+/// The settings pages of the file called `stem`.
+pub fn Shelf.pages(s: Shelf, stem: str) -> Option<kit.pages.Pages> {
+    for p in s.settings { if p.stem == stem { return .Some(p.pages.clone()) } }
+    .None
+}
+
+/// The settings pages of the look whose numbers `set` is: the file it names, else `plain`; with neither, none but
+/// what the program makes itself.
+pub fn Shelf.pages_of(s: Shelf, set: kit.sets.Set) -> kit.pages.Pages {
+    let named: str = if set.head.settings.is_empty() { kit.pages.PLAIN } else { set.head.settings.clone() }
+    s.pages(named) ?? (s.pages(kit.pages.PLAIN) ?? kit.pages.Pages {})
+}
+
 /// Takes the files as they are now. What became wrong since the last time goes into `said`, and what each
 /// broken file held before stays. False when nothing has changed.
 pub fn Shelf.take(mut s: Shelf, move files: Vec<File>, mut said: Vec<str>) -> bool {
@@ -661,6 +720,11 @@ pub fn Shelf.take(mut s: Shelf, move files: Vec<File>, mut said: Vec<str>) -> bo
     let bars: Vec<Known> = []
     for stem in stems { if s.made_bar(stem, mut wrong) is .Some(bar) { bars.push(Known { stem: stem.clone(), bar: bar.clone() }) } }
     s.bars = bars
+    let named_pages: Vec<str> = []
+    for f in s.files { if (f.at == .Settings || f.at == .OwnSettings) && !f.stem.is_empty() && !named_pages.contains(f.stem) { named_pages.push(f.stem.clone()) } }
+    let settings: Vec<Paged> = []
+    for stem in named_pages { if s.made_pages(stem, mut wrong) is .Some(pages) { settings.push(Paged { stem: stem.clone(), pages: pages.clone() }) } }
+    s.settings = settings
     let m = Making { stems: [], made: [], trail: [], circled: [], wrong }
     for f in s.files { if f.at == .Sets && !f.stem.is_empty() { m.stems.push(f.stem.clone()) } }
     for f in s.files {
@@ -697,6 +761,9 @@ pub fn Shelf.take(mut s: Shelf, move files: Vec<File>, mut said: Vec<str>) -> bo
     }
     s.looks = looks
     for look in s.looks {
+        let pages: str = look.set.head.settings.clone()
+        let missing = "settings = $pages: no such settings file, ${kit.pages.PLAIN} is used"
+        if !pages.is_empty() && s.pages(pages) is .None && !m.wrong.contains(missing) { m.wrong.push(missing) }
         for named in look.set.bars {
             let what = "[bars] ${named.0} = ${named.1}: no such bar"
             if named.1 != kit.bars.NONE && s.bar(named.1) is .None && !m.wrong.contains(what) { m.wrong.push(what) }
