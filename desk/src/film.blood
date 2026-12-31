@@ -64,6 +64,8 @@ struct Movie {
     text_t: f32 = 0.0
     text_dur: f32 = 0.0
     typed: u64 = 0
+    /// A scroll under way: since when, how long, how far in all and how far given.
+    scroll: [f32; 4] = [0.0; 4]
     /// A `click`'s button goes up with the next picture.
     clicked: bool = false
     /// Pictures that took longer than their share, those written, and the drawing and summing of them, ns.
@@ -79,7 +81,7 @@ fn film_of(text: str, move cut: Cut, actions: [desk.act.Spec]) -> Result<Movie, 
     for i in 0..lines.len() {
         let t = lines[i].t
         let dur: f32 = match lines[i].deed {
-            .Focus(_, s) | .Lens(_, s) | .Pointer(_, s) | .Stroke(_, s) | .Type(_, s) | .Words(_, s, _) => s
+            .Focus(_, s) | .Lens(_, s) | .Pointer(_, s) | .Scroll(_, s) | .Stroke(_, s) | .Type(_, s) | .Words(_, s, _) => s
             .Do(line) => {
                 if desk.act.parse(actions, line) is .Err(why) { return .Err("line ${lines[i].at}: $why") }
                 0.0
@@ -169,6 +171,10 @@ fn Page.film_does(mut p: Page, win: u64, mut f: Movie, t: f32) needs { std.sys.N
                 f.clicked = true
             }
             .Wheel(n) => { p.window_event(win, event(outside.WHEEL, 0.0, n))? }
+            .Scroll(px, dur) => {
+                p.scroll_to(f.scroll[2] - f.scroll[3])
+                f.scroll = [at, dur, px, 0.0]
+            }
             .Stroke(name, dur) => {
                 if stroke_of(name) is .Some(k) {
                     p.film_key(win, k, true)?
@@ -195,18 +201,37 @@ fn Page.film_does(mut p: Page, win: u64, mut f: Movie, t: f32) needs { std.sys.N
         }
         f.typed += 1
     }
+    if f.scroll[2] != f.scroll[3] {
+        let due = f.scroll[2] * ease(if f.scroll[1] > 0.0 { (t - f.scroll[0]) / f.scroll[1] } else { 1.0 })
+        p.scroll_to(due - f.scroll[3])
+        f.scroll[3] = due
+    }
     p.front_done()?
     p.film_move(win, mut f, t)?
+}
+
+/// Gives the app under the pointer a scroll of `px` down.
+fn Page.scroll_to(mut p: Page, px: f32) needs { host.wire.Wire, host.wire.Server } {
+    let fine = std.f32.round(px * 256.0).to_i32()
+    if fine != 0 { p.plane.command(.Scroll { dx: 0, dy: fine }) }
 }
 
 /// The pointer on its way: eased, and a little curved.
 fn Page.film_move(mut p: Page, win: u64, mut f: Movie, t: f32) needs { std.sys.Stdio, std.sys.Net, outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } fails { std.sys.IoError } {
     let .Some(way) = f.pointer else { return }
     let e = ease(if way.dur > 0.0 { (t - way.t) / way.dur } else { 1.0 })
-    let a: [f32; 2] = match way.from { .Spot(x, y, _) => [x, y], .Named(_) => f.spot }
+    let a: [f32; 2] = match way.from { .Spot(x, y, _) => [x, y], .Named(_) | .On(_, _, _) => f.spot }
     let b: [f32; 2] = match way.to {
         .Spot(x, y, _) => [x, y]
-        .Named(name) => match p.film_thing(name) {
+        .Named(name) => match p.film_thing(name, .None) {
+            .Some(at) => {
+                let s = engine.geom.project(at, p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at)
+                [s.0, s.1]
+            }
+            .None => a
+        }
+        // followed: worked out anew for each picture, as the view and the window are then
+        .On(name, x, y) => match p.film_thing(name, .Some([x, y])) {
             .Some(at) => {
                 let s = engine.geom.project(at, p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at)
                 [s.0, s.1]
@@ -243,14 +268,17 @@ fn Page.film_pointer(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
     p.v.pointing.faces += 1
 }
 
-/// The middle of the thing or part of this name, in the world.
-fn Page.film_thing(p: Page, name: str) -> Option<[f32; 3]> {
+/// The middle of the thing or part of this name, in the world; of a window, `own`: that pixel of its picture.
+fn Page.film_thing(p: Page, name: str, own: Option<[f32; 2]>) -> Option<[f32; 3]> {
     if p.plane.called(name) is .Some(id) {
         let o = p.plane.space.object(id)
         let x = o.at[0] + o.off[0]
         let y = o.at[1] + o.off[1]
         for s in p.plane.slabs {
-            if s.id == id { return .Some(o.pose(p.plane.space.floor).world([x + 0.5 * s.w.to_f32(), y + 0.5 * s.h.to_f32(), 0.0])) }
+            if s.id == id {
+                let at = own ?? [0.5 * s.w.to_f32(), 0.5 * s.h.to_f32()]
+                return .Some(o.pose(p.plane.space.floor).world([x + at[0], y + at[1], 0.0]))
+            }
         }
         if p.plane.thing_index(id).is_some() { return .Some([x, y, o.z]) }
         let r = o.solid[0].rect
@@ -277,7 +305,8 @@ fn Movie.lens_at(f: Movie, t: f32) -> f32 {
 fn Page.film_mark(p: Page, mark: Toward, middle: [f32; 3]) -> [f32; 3] {
     match mark {
         .Spot(x, y, z) => [x, y, z]
-        .Named(name) => p.film_thing(name) ?? middle
+        .Named(name) => p.film_thing(name, .None) ?? middle
+        .On(name, x, y) => p.film_thing(name, .Some([x, y])) ?? middle
     }
 }
 
