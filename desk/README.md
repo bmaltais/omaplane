@@ -987,7 +987,8 @@ file again and the desk shows it at once. A broken file is said with its line, a
   read is said once and the theme's is shown. The desk's names: `folder`, `folder-download`, `user-trash`,
   `user-trash-full`, `application-x-executable`, `application-pdf` (else as `x-office-document`),
   `x-office-document`, `x-office-spreadsheet`, `x-office-presentation`, `text-x-generic`, `text-x-script`,
-  `text-html`, `image-x-generic`, `audio-x-generic`, `video-x-generic`, `package-x-generic`, `font-x-generic`, and `omaplane-settings`, the settings window's (without it a cog is drawn). Skylight adds `omaplane-start`, its Start key's.
+  `text-html`, `image-x-generic`, `audio-x-generic`, `video-x-generic`, `package-x-generic`, `font-x-generic`, and `omaplane-settings`, the settings window's (without it a cog is drawn). Skylight adds
+  `omaplane-start`, `omaplane-task-view` and `omaplane-models`, for its taskbar's keys.
   A picture changed on disk is taken up at the next start. Glass's are made by `../looks/icons/glass/make.py`, its bin by `bin.py` there (a small 3D model, with Blender).
 - **The dock** is not a look's: a look names its bars under `[bars]`, and each is a file of its own (see "Bars").
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
