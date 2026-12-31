@@ -1002,15 +1002,19 @@ file again and the desk shows it at once. A broken file is said with its line, a
   read is said once and the theme's is shown. The desk's names: `folder`, `folder-download`, `user-trash`,
   `user-trash-full`, `application-x-executable`, `application-pdf` (else as `x-office-document`),
   `x-office-document`, `x-office-spreadsheet`, `x-office-presentation`, `text-x-generic`, `text-x-script`,
-  `text-html`, `image-x-generic`, `audio-x-generic`, `video-x-generic`, `package-x-generic`, `font-x-generic`, and `omaplane-settings`, the settings window's (without it a cog is drawn). Skylight adds
-  `omaplane-start`, `omaplane-task-view` and `omaplane-models`, for its taskbar's keys.
-  A picture changed on disk is taken up at the next start. Glass's are small 3D models, made by `../looks/icons/glass/render.sh` with Blender.
+  `text-html`, `image-x-generic`, `audio-x-generic`, `video-x-generic`, `package-x-generic`, `font-x-generic`,
+  `omaplane-settings`, the settings window's (without it a cog is drawn), `omaplane-console`, the console's (without it
+  its faders are drawn), and `omaplane`, the desk's own. Skylight adds `omaplane-start`, `omaplane-task-view` and
+  `omaplane-models`, for its taskbar's keys.
+  A picture changed on disk is taken up at the next start. Glass's and Skylight's are omaplane's own small 3D models,
+  made with Blender by `../looks/icons/glass/render.sh` and `../looks/icons/skylight/render.sh`: Glass's are things
+  of paper, plastic and metal, Skylight's rounded layers of clean colour seen straight on.
 - **Things on the dock:** a line `NAME.mesh = FILE` in `[icons]` gives an icon a shape, and on the dock it is a thing
   resting on the dock's face: what you see is its picture, to the pixel, and under it lies the shade its shape
   throws under the desk's sun, by day and by night. Everywhere else, and until the file is read or if it is none,
   the picture lies flat; a picture you name for an icon takes the mesh of the look under with it, and
-  `NAME.mesh = none` takes the shade away. Glass has them for `folder`, `folder-download`, `user-trash` and
-  `user-trash-full`; at most eight a look. The shade falls on the dock and what is behind it, not on other icons. A
+  `NAME.mesh = none` takes the shade away. Glass has them for `folder`, `folder-download`, `user-trash`,
+  `user-trash-full`, `omaplane-settings`, `omaplane-console` and `omaplane`; at most eight a look. Skylight has none. The shade falls on the dock and what is behind it, not on other icons. A
   mesh is data alone: `OMSH`, u32 1, u32 the triangles (at most 4000), then three corners each of 8 bytes, i16
   x y z s of 32767: x y z are two sides of the icon, x right and y down from the picture's middle, z how far the
   thing stands off the face (never below 0); s is how solid it is (`../looks/icons/glass/mesh.py` writes it, z as
