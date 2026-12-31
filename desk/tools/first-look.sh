@@ -49,12 +49,13 @@ part_mouse() {
   new
   start
   asked "a new install"
-  has "the look as shipped is ringed" front "card ring choose.card.0 on Moulded first true pictures 3"
+  has "it is asked on the first look of the card" front "card ring choose.card.0 on Skylight first true pictures 3"
+  has "and that look is on the desk" state "look Skylight "
   sleep 1
-  grim "$dir/card-moulded.png"
+  grim "$dir/card-first.png"
   local i=0 look
-  for look in Glass Skylight Moulded Glass; do
-    case $look in Moulded) i=0 ;; Glass) i=1 ;; Skylight) i=2 ;; esac
+  for look in Glass Moulded Skylight Glass; do
+    case $look in Skylight) i=0 ;; Glass) i=1 ;; Moulded) i=2 ;; esac
     tap "choose.card.$i"
     await "$look is pressed" state "look $look "
     await "$look is on" front "on $look "
@@ -64,10 +65,10 @@ part_mouse() {
     settle
     grim "$dir/card-${look,,}.png"
   done
-  kept "a picture changes the look alone" "look = Glass;"
+  [ ! -e "$XDG_CONFIG_HOME/omaplane/settings.conf" ] || fail "written before the answer"
   # from flat to 3D the desk turns behind the card, which stays: a picture on the way, to be looked at
   local at
-  at=$(last front | grep -oE "\| choose.card.0 at [0-9]+,[0-9]+" | grep -oE '[0-9]+,[0-9]+')
+  at=$(last front | grep -oE "\| choose.card.2 at [0-9]+,[0-9]+" | grep -oE '[0-9]+,[0-9]+')
   click "${at%,*}" "${at#*,}"
   sleep 0.25
   grim "$dir/glide.png"
@@ -85,28 +86,28 @@ part_mouse() {
   start
   not_asked "after Start"
   has "the look is kept" state "look Glass "
-  # the look as shipped is an answer too
+  # the look it is asked on is an answer too
   new
   start
   asked "new again"
   tap choose.start
   gone_card "Start at once"
-  kept "asked, with the look as shipped" "chooser.asked = On;"
+  kept "asked, with the first look" "chooser.asked = On;look = Skylight;"
   start
-  not_asked "after Start with the look as shipped"
+  not_asked "after Start with the first look"
   # the close key
   new
   start
   asked "new for the close key"
   tap choose.close
   gone_card "the close key"
-  kept "closed" "chooser.asked = On;"
+  kept "closed" "chooser.asked = On;look = Skylight;"
   # another look by its name
   new
   start
   asked "new for a look by name"
   tap "choose.other.0"
-  holds "the other look is on" eval '[[ "$(last state)" != *"look Moulded "* ]]'
+  holds "the other look is on" eval '[[ "$(last state)" != *"look Skylight "* ]]'
   has "the card stays on it" front "card ring choose.other.0"
 }
 
@@ -115,18 +116,21 @@ part_keys() {
   new
   start
   asked "a new install"
-  # ended with the card up: not answered
+  # ended with the card up: not answered, with another look on neither
+  press -s 100 -k Right -k Return
+  await "another look, not kept" state "look Glass "
+  settle
   start
   asked "after an end with no answer"
   press -s 100 -k Escape
   gone_card "Esc"
-  kept "Esc" "chooser.asked = On;"
+  kept "Esc" "chooser.asked = On;look = Skylight;"
   start
   not_asked "after Esc"
   new
   start
   press -s 100 -k Right
-  has "right goes to the next picture" front "card ring choose.card.1 on Moulded"
+  has "right goes to the next picture" front "card ring choose.card.1 on Skylight"
   press -s 100 -k Right
   press -s 100 -k Left
   has "and left back" front "card ring choose.card.1"
@@ -136,7 +140,7 @@ part_keys() {
   press -s 100 -k Tab
   has "Tab goes on" front "card ring choose.card.2"
   press -s 100 -k space
-  await "space puts it on" state "look Skylight "
+  await "space puts it on" state "look Moulded "
   press -s 100 -k Down
   has "down to the other looks" front "card ring choose.other.0"
   press -s 100 -k Down
@@ -149,13 +153,13 @@ part_keys() {
   press -s 100 -k Down
   press -s 100 -k Return
   gone_card "Enter on the look that is on keeps it"
-  kept "kept by Enter" "chooser.asked = On;look = Skylight;"
+  kept "kept by Enter" "chooser.asked = On;"
   # again by the search, and Esc leaves the look that is on, however it came
   press -s 100 -k slash
   press "choose a look"
   press -s 100 -k Return
   asked "the search's Choose a look"
-  has "not as at a first start" front "on Skylight first false"
+  has "not as at a first start" front "on Moulded first false"
   press -s 100 -k Left
   press -s 100 -k Return
   await "a look after" state "look Glass "
@@ -205,7 +209,7 @@ part_small() {
   start
   asked "a new install"
   local look i=0
-  for look in Moulded Glass Skylight; do
+  for look in Skylight Glass Moulded; do
     # the pointer's places are of 1920x1080
     local at
     at=$(last front | grep -oE "\| choose.card.$i at [0-9]+,[0-9]+" | grep -oE '[0-9]+,[0-9]+')
