@@ -30,6 +30,23 @@ struct Ended { end: JobEnd, code: i32, said: str }
 /// Starts `program` with `argv` and the environment `env`. `heard`: its output and errors come to us, else they go
 /// nowhere, so that what it leaves running holds nothing of ours. `why`: it could not be, in words.
 fn job_start(program: str, move argv: Vec<str>, move env: Vec<str>, longest: u64, heard: bool) -> Result<Job, str> needs { desk.ffi.Proc, launch.Posix } {
+    job_run(program, move argv, move env, longest, heard, -1)
+}
+
+/// The same, heard, with `fed[0..n]` as its standard input, through a pipe: what it is told is in no argument, no
+/// environment and no file. `n` is small, so that the pipe takes it all at once. Nothing is kept of it here.
+fn job_fed(program: str, move argv: Vec<str>, move env: Vec<str>, longest: u64, fed: [u8], n: u64) -> Result<Job, str> needs { desk.ffi.Proc, launch.Posix } {
+    let ends: Vec<i32> = [-1i32, -1]
+    // O_CLOEXEC
+    if desk.ffi.Proc.pipe2(mut ends, 524288) != 0 { return .Err("no pipe for it") }
+    let wrote = desk.ffi.Proc.write(ends[1], fed, n)
+    let _ = launch.Posix.close(ends[1])
+    let out: Result<Job, str> = if wrote == n.to_i64() { job_run(program, move argv, move env, longest, true, ends[0]) } else { .Err("it could not be told") }
+    let _ = launch.Posix.close(ends[0])
+    out
+}
+
+fn job_run(program: str, move argv: Vec<str>, move env: Vec<str>, longest: u64, heard: bool, input: i32) -> Result<Job, str> needs { desk.ffi.Proc, launch.Posix } {
     let ends: Vec<i32> = [-1i32, -1]
     if heard {
         // O_CLOEXEC
@@ -40,7 +57,7 @@ fn job_start(program: str, move argv: Vec<str>, move env: Vec<str>, longest: u64
     let pid: i32 = 0
     let why: str = ""
     try {
-        pid = launch.spawn(launch.Run { program: program.clone(), argv: move argv, env: move env, dir: "", output: "", out: ends[1], errs: true })?
+        pid = launch.spawn(launch.Run { program: program.clone(), argv: move argv, env: move env, dir: "", output: "", out: ends[1], errs: true, input })?
     } catch { launch.NotStarted { why: said } => { why = said.clone() } }
     if heard {
         let _ = launch.Posix.close(ends[1])
@@ -69,6 +86,12 @@ fn Job.hear(mut j: Job) needs { desk.ffi.Proc, launch.Posix } {
 /// Once it has ended, or has been ended for being late: how, with all it said. Never waits. After an answer the job
 /// is over and is to be dropped.
 fn Job.mind(mut j: Job, now: u64) -> Option<Ended> needs { desk.ffi.Proc, launch.Posix } {
+    let .Some(how) = j.over(now) else { return .None }
+    .Some(Ended { end: how.0, code: how.1, said: std.text.from_utf8_lossy(j.heard) })
+}
+
+/// `mind` without a copy of what it said, which stays in `heard`: how it ended and with what code.
+fn Job.over(mut j: Job, now: u64) -> Option<(JobEnd, i32)> needs { desk.ffi.Proc, launch.Posix } {
     // the end first, then the pipe: all it wrote before it ended is there. What it left running may hold the pipe
     // open for ever, so the pipe's end says nothing.
     let status: i32 = 0
@@ -87,7 +110,7 @@ fn Job.mind(mut j: Job, now: u64) -> Option<Ended> needs { desk.ffi.Proc, launch
     j.close()
     let code: i32 = if status & 127 == 0 { (status >> 8) & 255 } else { -1 }
     let end: JobEnd = if late { .Late } else if status == 0 { .Fine } else { .Failed }
-    .Some(Ended { end, code, said: std.text.from_utf8_lossy(j.heard) })
+    .Some((end, code))
 }
 
 fn Job.close(mut j: Job) needs { launch.Posix } {
