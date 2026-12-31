@@ -99,11 +99,32 @@ fn Page.dock_does(mut p: Page, key: str, app: str) needs { host.wire.Wire, host.
 
 fn Page.dock_on(p: Page) -> bool { p.settings.dock is .Some(_) && !p.v.hud.off && !p.film_hides(desk.hud.DOCK) && !p.v.board && p.hud_value(desk.hud.DOCK, desk.hud.SHOW) != desk.hud.NEVER }
 
-/// The panel the row takes in a width `w`, and how far off the screen's edge it lies.
-fn Page.dock_room(p: Page, w: f32) -> (engine.geom.Rect, f32) {
-    let style = p.dock_style()
-    (desk.dock.layout_split(w, p.v.dock.items.len(), p.pins.order.kept.len(), pictured(p.v.dock.items), style).panel, style.margin)
+/// At the middle of the left or right edge the keys stand in a column, as on the Mac.
+fn Page.dock_upright(p: Page) -> bool {
+    let (sx, sy) = kit.tab.side(p.hud_value(desk.hud.DOCK, desk.hud.PLACE))
+    sx != 0.0 && sy == 0.0
 }
+
+/// The panel the dock takes where it has `w` across or `h` down, and how far off the screen's edge it lies.
+fn Page.dock_room(p: Page, w: f32, h: f32) -> (engine.geom.Rect, f32) {
+    let style = p.dock_style()
+    let up = p.dock_upright()
+    let long = if up { h } else { w }
+    let row = desk.dock.layout_split(long, p.v.dock.items.len(), p.pins.order.kept.len(), pictured(p.v.dock.items), style).panel
+    (if up { desk.dock.across(row) } else { row }, style.margin)
+}
+
+/// A row's layout as the dock has it: turned where it stands.
+fn Page.dock_turned(p: Page, move row: desk.dock.Layout) -> desk.dock.Layout { if p.dock_upright() { row.turned() } else { row } }
+
+/// The row of `count` keys, as laid before it is turned, in the panel at rest `at`.
+fn Page.dock_row_in(p: Page, at: engine.geom.Rect, count: u64, kept: u64, pictures: u64) -> desk.dock.Layout {
+    let r = if p.dock_upright() { desk.dock.across(at) } else { at }
+    desk.dock.layout_split(r.w, count, kept, pictures, p.dock_style()).at(r.x, r.y)
+}
+
+/// How far along the dock a window position is: across the window, or down it where the dock stands.
+fn Page.dock_along(p: Page, at: [f32; 2]) -> f32 { if p.dock_upright() { at[1] } else { at[0] } }
 
 // What is in it.
 
@@ -355,8 +376,9 @@ fn Page.dock_grown(p: Page, move rest: desk.dock.Layout) -> desk.dock.Layout {
     if t <= 0.0 || style.grow_to <= 0.0 || rest.keys.is_empty() || carried { return rest }
     // from what the picture is in this row (a full one has it smaller) to what the file says
     let more = (style.grow_to - style.picture(rest.keys[0].w)) * t * t * (3.0 - 2.0 * t)
-    let (_, down) = kit.tab.side(p.v.hud.trays[desk.hud.DOCK].place)
-    rest.grown(p.v.dock.swell_x, more, style.grow_reach, down < 0.0)
+    // away from its edge: up from the bottom, inwards from a side
+    let (sx, sy) = kit.tab.side(p.v.hud.trays[desk.hud.DOCK].place)
+    rest.grown(p.v.dock.swell_x, more, style.grow_reach, if p.dock_upright() { sx < 0.0 } else { sy < 0.0 })
 }
 
 /// How far the growing is to go: all the way while the pointer is on the dock, held while its menu is open.
@@ -370,7 +392,7 @@ fn Page.dock_swell_goal(p: Page) -> f32 {
     if t.over && p.dock_covers(p.v.at[0], p.v.at[1]) { 1.0 } else { 0.0 }
 }
 
-/// The pointer is on the dock at `x`: the keys grow round it there. A menu holds them as they were.
+/// The pointer is on the dock, `x` along it: the keys grow round it there. A menu holds them as they were.
 fn Page.dock_follow(mut p: Page, x: f32) {
     if p.dock_style().grow_to <= 0.0 || !p.v.dock.menu_of.is_empty() || p.v.dock.swell_x == x { return }
     p.v.dock.swell_x = x
@@ -384,13 +406,17 @@ fn Page.dock_follow(mut p: Page, x: f32) {
 fn Page.dock_extent(p: Page) -> engine.geom.Rect {
     let r = p.v.hud.trays[desk.hud.DOCK].panel
     if p.v.hud.trays[desk.hud.DOCK].swell <= 0.0 { return r }
+    let left = r.x
+    let right = r.x + r.w
     let top = r.y
     let bottom = r.y + r.h
     for k in p.v.dock.layout.keys {
+        left = std.f32.min(left, k.x)
+        right = std.f32.max(right, k.x + k.w)
         top = std.f32.min(top, k.y)
         bottom = std.f32.max(bottom, k.y + k.h)
     }
-    engine.geom.rect(r.x, top, r.w, bottom - top)
+    engine.geom.rect(left, top, right - left, bottom - top)
 }
 
 /// What grown keys add to what the pointer is on: as far as they reach, and from there to the dock's edge, so
@@ -415,12 +441,18 @@ fn Page.dock_stands(mut p: Page) {
 /// or in its middle.
 fn Page.row_mind(mut p: Page, at: engine.geom.Rect) {
     let kept: u64 = p.pins.order.kept.len()
-    let row = desk.dock.layout_split(at.w, p.v.dock.items.len(), kept, pictured(p.v.dock.items), p.dock_style())
+    let up = p.dock_upright()
+    let panel = desk.dock.layout_split(if up { at.h } else { at.w }, p.v.dock.items.len(), kept, pictured(p.v.dock.items), p.dock_style()).panel
     let (sx, sy) = kit.tab.side(p.v.hud.trays[desk.hud.DOCK].place)
-    let rest = row.clone().at(std.f32.floor(at.x + (at.w - row.panel.w) * 0.5 * (1.0 + sx)), if sy < 0.0 { at.y } else { at.y + at.h - row.panel.h })
+    let spot = if up {
+        engine.geom.rect(if sx < 0.0 { at.x } else { at.x + at.w - panel.h }, std.f32.floor(at.y + (at.h - panel.w) * 0.5), panel.h, panel.w)
+    } else {
+        engine.geom.rect(std.f32.floor(at.x + (at.w - panel.w) * 0.5 * (1.0 + sx)), if sy < 0.0 { at.y } else { at.y + at.h - panel.h }, panel.w, panel.h)
+    }
+    let row = p.dock_row_in(spot, p.v.dock.items.len(), kept, pictured(p.v.dock.items))
     p.v.dock.room = at
-    p.v.dock.rest = rest.clone()
-    let layout = p.dock_grown(move rest)
+    p.v.dock.rest = p.dock_turned(row.clone())
+    let layout = p.dock_turned(p.dock_grown(move row))
     let targets: Vec<Target> = []
     for i in 0..layout.keys.len() {
         if i >= p.v.dock.items.len() { break }
@@ -624,7 +656,8 @@ fn Page.dock_menu(mut p: Page, key: str, choose: bool) needs { host.wire.Wire, h
     p.dock_gather()
     let .Some(it) = p.dock_item(key) else { return }
     if p.plane.space.named(key) is .Some(id) { it = it.only(id) }
-    let x = if p.target_of(key) is .Some(i) { p.v.dock.targets[i].r.cx() } else { p.v.hud.trays[desk.hud.DOCK].panel.cx() }
+    let r = if p.target_of(key) is .Some(i) { p.v.dock.targets[i].r } else { p.v.hud.trays[desk.hud.DOCK].panel }
+    let x = p.dock_along([r.cx(), r.cy()])
     p.v.dock.menu_of = key.clone()
     let how: WinRows = if choose { .Choose } else if p.held() { .Titles } else { .Rows }
     p.tray_menu(move it, key, how, x, p.dock_extent(), p.v.hud.trays[desk.hud.DOCK].place)
@@ -678,7 +711,7 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, how: WinRows, 
     }
     let group: u32 = if rows.is_empty() { 0u32 } else { rows[rows.len() - 1].group + 1 }
     if it.open.is_empty() { rows.push(desk.scene.row(group, "Open", desk.act.call("apps.press").word("app", key))) }
-    if !it.open.is_empty() && !it.start.is_empty() { rows.push(desk.scene.row(group, "New window", desk.act.call("apps.new").word("app", it.key))) }
+    if !it.open.is_empty() && !it.start.is_empty() { rows.push(desk.scene.row(group, p.dock_says("new_window") ?? "New window", desk.act.call("apps.new").word("app", it.key))) }
     // the bar's file may name rows of its own here, in place of the one that keeps (the Mac's Options)
     let options = if choose || !it.place.is_empty() { [] } else { p.dock_rows("options", .Some(it.clone()), group + 1) }
     let named = !options.is_empty()
@@ -689,14 +722,18 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, how: WinRows, 
         rows.push(desk.scene.row(group, words, desk.act.call("apps.keep").word("app", it.key).flag("on", !it.kept)))
     }
     if flat && !choose && !it.open.is_empty() {
-        rows.push(desk.scene.row(group + 2, "Show all windows", desk.act.call("apps.front").word("app", it.key)))
+        rows.push(desk.scene.row(group + 2, p.dock_says("show_all") ?? "Show all windows", desk.act.call("apps.front").word("app", it.key)))
         rows.push(desk.scene.row(group + 2, "Quit", desk.act.call("apps.quit").word("app", it.key)))
     }
     let (_, down) = kit.tab.side(place)
-    p.menu_show("dock", it.name, move rows, x, if down < 0.0 { panel.y + panel.h + 4.0 } else { panel.y - 4.0 })
+    // beside a dock that stands, `x` being how far down it its key is
+    let side = kit.tab.beside(place, panel)
+    let to: [f32; 2] = if side > 0.0 { [panel.x + panel.w + 4.0, x] } else if side < 0.0 { [panel.x - 4.0, x] } else { [x, if down < 0.0 { panel.y + panel.h + 4.0 } else { panel.y - 4.0 }] }
+    p.menu_show("dock", it.name, move rows, to[0], to[1])
     if p.v.front.menu.up {
         p.v.front.menu.over = .Some(panel)
         p.v.front.menu.tail = p.dock_style().menu_tail
+        p.v.front.menu.side = side
     }
 }
 
@@ -723,8 +760,9 @@ fn Page.dock_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire,
     if p.v.dock.drag is .Some(d) {
         let going = d.going || std.f32.hypot(x - d.from[0], y - d.from[1]) > DRAG_START
         if going { p.v.dock.hold_due = 0 }
-        p.v.dock.drag = .Some(DockDrag { key: d.key.clone(), from: d.from, x, going })
-        p.dock_follow(x)
+        let along = p.dock_along([x, y])
+        p.v.dock.drag = .Some(DockDrag { key: d.key.clone(), from: d.from, x: along, going })
+        p.dock_follow(along)
         if going {
             p.v.hud.trays[desk.hud.DOCK].hover = .None
             p.dock_marked()
@@ -732,7 +770,7 @@ fn Page.dock_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire,
         return true
     }
     if p.v.hud.trays[desk.hud.DOCK].pressed is .Some(_) {
-        p.dock_follow(x)
+        p.dock_follow(p.dock_along([x, y]))
         return true
     }
     if p.plane_holds() { return false }
@@ -742,7 +780,7 @@ fn Page.dock_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire,
             p.leave()
             p.point_nowhere()
         }
-        p.dock_follow(x)
+        p.dock_follow(p.dock_along([x, y]))
         p.dock_point(p.dock_hit(x, y))
         return true
     }
@@ -765,7 +803,7 @@ fn Page.dock_down(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host
     if p.dock_hit(at[0], at[1]) is .Some(i) {
         p.v.hud.trays[desk.hud.DOCK].pressed = .Some((i, button))
         if button == outside.LEFT_BUTTON && !p.v.dock.targets[i].more && p.v.dock.targets[i].item.window == 0 && p.v.dock.targets[i].item.place.is_empty() && p.dock_says("drag") == .Some("order") {
-            p.v.dock.drag = .Some(DockDrag { key: p.v.dock.targets[i].item.key.clone(), from: at, x: at[0], going: false })
+            p.v.dock.drag = .Some(DockDrag { key: p.v.dock.targets[i].item.key.clone(), from: at, x: p.dock_along(at), going: false })
         }
         p.v.hud.trays[desk.hud.DOCK].old = true
         if p.held() && !p.v.dock.targets[i].more {
@@ -826,6 +864,12 @@ fn Page.dock_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wir
     let again = mods & outside.REPEAT != 0
     let shift = mods & outside.SHIFT != 0
     let ctrl = mods & outside.CTRL != 0
+    // the arrows go with the dock: along it, and out from it for the menu
+    let up = p.dock_upright()
+    let (sx, _) = kit.tab.side(p.hud_value(desk.hud.DOCK, desk.hud.PLACE))
+    let before: u32 = if up { outside.XK_UP } else { outside.XK_LEFT }
+    let after: u32 = if up { outside.XK_DOWN } else { outside.XK_RIGHT }
+    let out_from: u32 = if !up { outside.XK_UP } else if sx < 0.0 { outside.XK_RIGHT } else { outside.XK_LEFT }
     // from inside a thing there is no dock, and D is its app's
     if p.v.inside.is_some() { return false }
     if !p.v.dock.keys {
@@ -838,10 +882,10 @@ fn Page.dock_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wir
     if (key >= 65505 && key <= 65518) || key == 65027 || key == 65407 { return true }
     let at = p.v.dock.chosen
     let last: u64 = std.num.max(p.v.dock.targets.len(), 1u64) - 1
-    let back = key == outside.XK_LEFT || key == outside.XK_LEFT_TAB
+    let back = key == before || key == outside.XK_LEFT_TAB
     if key == outside.XK_ESCAPE || c == 100 {
         if !again { p.do_(desk.act.call("dock").flag("on", false)) }
-    } else if back || key == outside.XK_RIGHT || key == outside.XK_TAB || key == outside.XK_HOME || key == outside.XK_END {
+    } else if back || key == after || key == outside.XK_TAB || key == outside.XK_HOME || key == outside.XK_END {
         let to: u64 = if key == outside.XK_HOME { 0u64 } else if key == outside.XK_END { last } else if back { std.num.max(at, 1u64) - 1 } else { std.num.min(at + 1, last) }
         if ctrl && to != at && at < p.v.dock.items.len() {
             // the chosen key goes there, as far as its part of the row lets it
@@ -860,7 +904,7 @@ fn Page.dock_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wir
             let _ = p.dock_take_keys(false)
             p.do_(desk.act.call(name).word("app", app))
         }
-    } else if key == outside.XK_UP || key == XK_MENU || (key == XK_F10 && shift) {
+    } else if key == out_from || key == XK_MENU || (key == XK_F10 && shift) {
         if !again && at < p.v.dock.targets.len() { p.do_(desk.act.call("apps.menu").word("app", p.v.dock.targets[at].item.key)) }
     } else if ctrl {
         // undo and the like, with the keys staying here
@@ -929,22 +973,29 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
         let room = p.v.dock.room
         p.row_mind(room)
     }
-    let panel = p.v.dock.rest.panel
-    let layout = p.dock_grown(desk.dock.layout_split(panel.w, row.len(), kept, pictured(row), style).at(panel.x, panel.y))
+    let layout = p.dock_turned(p.dock_grown(p.dock_row_in(p.v.dock.rest.panel, row.len(), kept, pictured(row))))
+    let up = p.dock_upright()
+    let (sx, down) = kit.tab.side(p.v.hud.trays[desk.hud.DOCK].place)
     let in_use = p.dock_in_use()
     let keys: Vec<desk.scene.DockKey> = []
     let icons: Vec<(u32, engine.geom.Rect)> = []
     // the dragged key goes with the pointer
     if dragged is .Some(i) && i < layout.keys.len() && p.v.dock.drag is .Some(d) {
-        let r = layout.keys[i]
-        layout.keys[i] = engine.geom.rect(std.f32.round(std.f32.clamp(d.x - r.w * 0.5, layout.panel.x, layout.panel.x + layout.panel.w - r.w)), r.y - 6.0, r.w, r.h)
+        // (as in a row, and turned where the dock stands), a little out from the edge
+        let r = if up { desk.dock.across(layout.keys[i]) } else { layout.keys[i] }
+        let panel = if up { desk.dock.across(layout.panel) } else { layout.panel }
+        let off: f32 = if up && sx < 0.0 { 6.0 } else { -6.0 }
+        let moved = engine.geom.rect(std.f32.round(std.f32.clamp(d.x - r.w * 0.5, panel.x, panel.x + panel.w - r.w)), r.y + off, r.w, r.h)
+        layout.keys[i] = if up { desk.dock.across(moved) } else { moved }
     }
     for i in 0..layout.keys.len() {
         let it = row[i].clone()
         let more = layout.more && i + 1 == layout.keys.len()
         let at = p.hopped_key(it, layout.keys[i])
         let face = p.dock_key_face(it, more, in_use, at, mut icons)
-        keys.push(desk.scene.DockKey { hop: [at.x - layout.keys[i].x, at.y - layout.keys[i].y], ..face })
+        // where it stands, the dot is at the edge's side of the key, which a hop does not take along
+        let edge: [f32; 2] = if up { [sx, if sx < 0.0 { layout.keys[i].x } else { layout.keys[i].x + layout.keys[i].w }] } else { [0.0, 0.0] }
+        keys.push(desk.scene.DockKey { hop: [at.x - layout.keys[i].x, at.y - layout.keys[i].y], edge, ..face })
     }
     let shown: Option<u64> = if dragged is .Some(i) { .Some(i) } else { p.dock_shown_key() }
     let label: Option<desk.scene.NamePlate> = .None
@@ -956,15 +1007,14 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
         let past: f32 = 0.0
         if p.v.hud.trays[desk.hud.DOCK].swell > 0.0 {
             let k = layout.keys[i]
-            let (_, down) = kit.tab.side(p.v.hud.trays[desk.hud.DOCK].place)
-            past = std.f32.max(if down < 0.0 { k.y + k.h - (layout.panel.y + layout.panel.h) } else { layout.panel.y - k.y }, 0.0)
+            past = std.f32.max(if up { if sx < 0.0 { k.x + k.w - (layout.panel.x + layout.panel.w) } else { layout.panel.x - k.x } } else if down < 0.0 { k.y + k.h - (layout.panel.y + layout.panel.h) } else { layout.panel.y - k.y }, 0.0)
         }
         p.v.hud.trays[desk.hud.DOCK].plate_gap = style.label_gap + past
         // the name rides with a hopping icon
         let key = p.hopped_key(row[i], layout.keys[i])
         if p.v.hud.trays[desk.hud.DOCK].plate(mut p.text, p.v.w.to_f32(), key, move words) is .Some(made) {
-            let (_, down) = kit.tab.side(p.v.hud.trays[desk.hud.DOCK].place)
-            label = .Some(desk.scene.NamePlate { at: made.0, words: made.1, tail: desk.scene.name_tail(made.0, key, style.label_tail, down < 0.0) })
+            let side = kit.tab.beside(p.v.hud.trays[desk.hud.DOCK].place, p.v.hud.trays[desk.hud.DOCK].panel)
+            label = .Some(desk.scene.NamePlate { at: made.0, words: made.1, tail: desk.scene.name_tail(made.0, key, style.label_tail, down < 0.0, side) })
         }
     }
     p.dock_named(label.clone())

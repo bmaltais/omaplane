@@ -272,8 +272,10 @@ had them. The dock, the tabs, things that stand and groups' trays stay; the cons
 - What you change meanwhile (icons moved) stays.
 - A window out of sight is not drawn, takes no pointer and no keys, and no key closes it. Nothing of this state is
   kept: a desk that ends like that has lost nothing.
-- It comes and goes at once, with no slide or fade. Off a flat desktop it takes the windows only, the same way. Not on
-  the board, nor from inside a thing.
+- A look may say how it moves (`[move_desktop]`, `[move_desktop_back]`, see "Movements"); Glass does, as measured on
+  the Mac: the windows slide off in 350 ms and back in 450, 12 px of each stay at the screen's edge under a dark frame
+  16 wide, and a press on the frame or on one of those strips brings them back. Without the movement they go and come
+  at once. Off a flat desktop it takes the windows only, at once. Not on the board, nor from inside a thing.
 
 ## Drawing: Everyday or Movie
 
@@ -457,17 +459,21 @@ going to one, or a new window, flies it back first.
 **Full screen from the maximize key** (a look with `[title_keys] full_screen`, of those shipped Glass, or the
 setting "Green key goes to"): the window alone has its screen, over every bar, without its title bar; the other
 screens go on as they are. The pointer at the top edge brings the top bar down and the title bar under it, over the
-app's picture; they go up again when it has left them. The maximize key there, its "Leave Full Screen", `Super+F` or
+app's picture; they go up again when it has left them. A look may say how (`[title_bar]`, Glass as on the Mac: they
+come 0.18 s after the pointer is at the edge, slide as one in 0.12 s, the top bar solid black with white words by day
+and night) and whether the minimise key is off there (`[title_keys] screen_minimise = 0`, Glass: greyed; the key's
+menu still minimises). With `[move_full]` the window goes into full screen and out by the look's curves (Glass 500 and
+430 ms), also between filled and full screen. The maximize key there, its "Leave Full Screen", `Super+F` or
 `app.maximize` puts the window back as it was, filled if it was filled. `Esc` stays the app's. The app is told it is
 maximized, not full screen, so it keeps its tools; its own full screen (`F11`, a video) comes and goes inside this one.
 Minimising and closing end it. A restart from within brings it back in full screen; after a reboot it comes back
 filled. With `Alt` held the key shows a plus and fills the view. A double click on the title bar stays its own
 setting ("Double-click a window's title bar to": as the look, fill, minimise, nothing).
 
-**The places** (`[title_keys] places_ms`, Glass 500): resting on the maximize key opens a small pane of pictures
+**The places** (`[title_keys] places_ms`, Glass 830): resting on the maximize key opens a small pane of pictures
 under it: a half of the screen (left, right, top, bottom); fill, or the window and the ones next in front on its
 screen side by side (two, one and two quarters, four); and full screen. It closes when the pointer has left it for
-0.4 s, on `Esc` and on a press elsewhere. `app.arrange how=left-right` does the same from `--do`.
+`places_leave_ms` (0.4 s; Glass 1.5 s), on `Esc` and on a press elsewhere. `app.arrange how=left-right` does the same from `--do`.
 
 **Maximised with a border:** the same, but the window stops short of the screen's edges and stays the solid it is:
 its rim, rounded corners, bar and shadow, the desk seen round it. A pixel of the app is still one of the screen. The
@@ -490,8 +496,8 @@ its size. With room at a side the window has no gap at the others; it is drawn a
 the plane behind), a border being added to the room. The bar stays up over it. Each screen has its own room, and a
 filled window follows a bar that is moved, resized or hidden; tiled ones stay as they are. An app's own full screen
 takes the whole screen and hides the bars as before; the maximise key, a double click on the bar and `Super+F` are
-all `app.maximize`, so all three leave the room. A bar as a row at the middle of the left or right edge lies along no
-edge and takes none. Icons that grow take no more.
+all `app.maximize`, so all three leave the room. A dock at the middle of the left or right edge stands in a column and takes its
+width; another bar there lies along no edge and takes none. Icons that grow take no more.
 
 **A maximised window stays maximised** until you end it: its key or a double click on its bar while it fills the
 view, "Put it back" in its menu, `app.maximize`, or the app's own key for it; minimising keeps it. Left for another
@@ -863,8 +869,9 @@ the search finds it by) may be said. Its name is small letters, digits and `_`, 
 **What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius
 room` (see "Room for bars");
 of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid label_tail label_fade count
-grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends menu_tail click middle right
-drag` (`count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
+grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends new_window show_all
+menu_tail click middle right drag` (`new_window`, `show_all`: the words of those two rows of a key's menu, Glass: the
+Mac's "New Window" and "Show All Windows"; `count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
 
 **What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
 it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.front apps.new apps.keep apps.move
@@ -1143,6 +1150,9 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `hover_signs` | 0 | 1: the signs show only while the pointer is on a key |
 | `full_screen` | 0 | 1: a press on the maximize key goes to full screen, with `Alt` it fills (below) |
 | `places_ms` | 0 | above 0: resting on the maximize key this long (up to 3000) opens the places (below) |
+| `places_leave_ms` | 400 | how long the places stay once the pointer has left them |
+| `screen_minimise` | 1 | 0: in full screen the minimise key is greyed and does nothing |
+| `[title_bar] down_after_ms`, `down_ms`, `down_black` | 0, 0, 0 | the bars brought down in full screen: the rest at the top edge before they come, how long they slide (0: the look's time for a change), 1: the top bar is solid black then |
 | `[title_bar] double_click` | 0 | what a double click on a title bar does: 0 fill the view, 1 minimise, 2 nothing |
 | `[title_bar] icon`, `x` | 16, 0 | the app's icon: its width, and how far in from the window's corner it starts (0: beside the keys); the name follows it |
 | `one_name` | 0 | 1: the window's title alone, else the app's name, in place of both |
@@ -1233,14 +1243,15 @@ be drawn only here and there.
 
 How a thing moves is said by the look's file, one section for each movement; general code does it
 (`kit/src/movement.blood`, the windows in `src/moving.blood`, the front layer's pages in `src/front.blood`). They
-are played on a flat desktop only, and Glass alone says them. A movement a look does not say is as without it: a
+are played on a flat desktop only (those of full screen on any), and Glass alone says them. A movement a look does not say is as without it: a
 window comes and goes at once, a page of the front layer rises and settles in the look's time for a change.
 
 | section | the movement |
 | --- | --- |
 | `[move_open]`, `[move_close]` | a window comes (from `scale`, `clear`), and fades where it was as it is gone |
 | `[move_tile]` | a window tiled or let out of its tile goes there; the app's picture is stretched to it until the app has drawn its new size, 0.6 s at most |
-| `[move_desktop]` | showing the desktop, the windows slide off past the edges, and come back |
+| `[move_desktop]`, `[move_desktop_back]` | showing the desktop, the windows slide off past the edges, and come back; `show`: px of each that stay, `frame` and `frame_dark`: the dark frame round the screen |
+| `[move_full]`, `[move_full_back]` | a window goes into full screen, and out of it (only `ms` and the curve) |
 | `[move_search]`, `[move_search_close]` | the search comes and goes |
 | `[move_menu_close]` | a menu goes (it comes at once by `[menu] at_once`) |
 | `[move_notice]`, `[move_notice_close]` | a notice comes from past the right edge (`[notices] slide`), and goes |
@@ -1523,8 +1534,10 @@ desktop entry, app id or name. It is one component of the HUD (below).
   to nothing `grow_reach` keys away (`grow_to`, `grow_reach` of the bar's `apps`). They are pushed aside and the row
   and its pane widen; the pane keeps its height, and the keys grow over it: upwards, at the top edge downwards. What
   is under the pointer stays under it, so the pane's ends may pass the edge of the screen until the pointer goes
-  towards them. A file that says no larger picture than at rest grows nothing. Reduced motion: at once. At the left
-  and right the dock is still a row, so it grows as at the bottom.
+  towards them. A file that says no larger picture than at rest grows nothing. Reduced motion: at once.
+- **At the left or right** the dock stands in a column: keys one under another, the line across, the dots at the
+  screen's side, names, menus and their tails beside it, and pictures that grow, hop or take a minimised window do so
+  sideways. Its sizes are the bottom's turned a quarter (the Mac was not measured there).
 - **Keys:** `d` while no app has them (else the search, "Go to the dock"). `Left` `Right` `Home` `End` (`Ctrl`: move the key),
   `Enter` press (`Shift`: one more), `Up`, `Menu` or `Shift+F10` its menu, `Esc` back. Any other key leaves.
 - **Hides**, moves and goes as every component does (see "The HUD"): by default it is away while an app fills the
@@ -1705,6 +1718,11 @@ straight on, until every open object is in sight, each with its icon and name; t
 - **Names** keep their size on the screen however far the view draws back (also below the usual least zoom). Where
   two would overlap, the later in order of use shows its icon alone, or nothing; the chosen one always shows both,
   and the pointer takes the nearest object.
+
+A look may say it otherwise (`[overview]`; Glass, after the Mac's Mission Control): `ms` out and back (250); `pill`,
+a name only on the object pointed at, on a pill that high in its middle (27); `ring` and `ring_out`, a ring in the
+accent round it (5, 1 out); `dock = 1`, the dock stays and the objects keep clear of it. A flat desktop does not draw
+back: there `Alt` and the key above `Tab` goes to the window used before (see "A flat desktop").
 
 The app that had the keys is sent none of it. Not on the board, nor during a drag. The key is one constant
 (`src/overview_view.blood`; the settings hold no keys). The rules are unit tests (`src/overview_tests.blood`); the

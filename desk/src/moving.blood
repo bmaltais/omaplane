@@ -23,6 +23,11 @@ struct Morph { id: u32, from: engine.geom.Rect, t: f32 = 0.0, waited: f32 = 0.0 
 @derive(Copy)
 struct Aside { id: u32, t: f32 = 0.0, from: (f32, f32), to: (f32, f32) }
 
+/// A window as it is seen at the edge while the desktop is shown: where on the screen of view `view` it lies, mostly
+/// past an edge.
+@derive(Copy)
+struct Peek { id: u32, view: u64, r: engine.geom.Rect }
+
 /// The longest an app is waited for with its old picture stretched, s.
 const LATE: f32 = 0.6
 
@@ -30,6 +35,10 @@ const LATE: f32 = 0.6
 struct Moving {
     morphs: Vec<Morph> = []
     aways: Vec<Aside> = []
+    /// The aways are on their way back, not off.
+    back: bool = false
+    /// Those seen at the edges of a desktop shown, the one used last last.
+    peeks: Vec<Peek> = []
     /// Nothing is seen yet: what is there at the first turn has not just come.
     ready: bool = false
     stood: Vec<Stood> = []
@@ -202,26 +211,35 @@ fn Page.moving_place(mut p: Page) {
     }
 }
 
-/// Where on the screen a window that shows the desktop goes: straight away from the middle, to wholly past the edge
-/// it meets first; one in the very middle goes to the left.
-fn gone_off(r: engine.geom.Rect, w: f32, h: f32) -> (f32, f32) {
-    // past its shadow too
-    let past: f32 = 60.0
-    let dx = r.x + 0.5 * r.w - 0.5 * w
-    let dy = r.y + 0.5 * r.h - 0.5 * h
+/// Where on the screen a window that shows the desktop goes: straight away from the middle of `area`, past the edge
+/// of it that it meets first, until `show` of it is left to see (0: nothing, nor its shadow). One in the very middle
+/// goes to the left.
+fn gone_off(r: engine.geom.Rect, area: engine.geom.Rect, show: f32) -> (f32, f32) {
+    // past its shadow too, where none of it is to be seen
+    let past: f32 = if show > 0.0 { -show } else { 60.0 }
+    let right = area.x + area.w
+    let below = area.y + area.h
+    let dx = r.x + 0.5 * r.w - (area.x + 0.5 * area.w)
+    let dy = r.y + 0.5 * r.h - (area.y + 0.5 * area.h)
     let long = std.f32.sqrt(dx * dx + dy * dy)
-    if long < 1.0 { return (-(r.x + r.w + past), 0.0) }
+    if long < 1.0 { return (-(r.x + r.w - area.x + past), 0.0) }
     let ux = dx / long
     let uy = dy / long
-    let across: f32 = if ux > 0.001 { (w - r.x + past) / ux } else if ux < -0.001 { (r.x + r.w + past) / -ux } else { 1.0e9 }
-    let down: f32 = if uy > 0.001 { (h - r.y + past) / uy } else if uy < -0.001 { (r.y + r.h + past) / -uy } else { 1.0e9 }
+    let across: f32 = if ux > 0.001 { (right - r.x + past) / ux } else if ux < -0.001 { (r.x + r.w - area.x + past) / -ux } else { 1.0e9 }
+    let down: f32 = if uy > 0.001 { (below - r.y + past) / uy } else if uy < -0.001 { (r.y + r.h - area.y + past) / -uy } else { 1.0e9 }
     let k = std.f32.min(across, down)
     (ux * k, uy * k)
 }
 
+/// The movement of the windows off (or `back`), as the look says it: the way back may have its own.
+fn Page.desktop_move(p: Page, back: bool) -> kit.look.Move {
+    let own = p.look.chrome.moves[kit.look.DESKTOP_BACK]
+    if back && own.said() { own } else { p.look.chrome.moves[kit.look.DESKTOP] }
+}
+
 /// How far from its place window `id` is drawn now.
 fn Page.slid(p: Page, s: Aside) -> (f32, f32) {
-    let e = p.look.chrome.moves[kit.look.DESKTOP].way(s.t)
+    let e = p.desktop_move(p.moving.back).way(s.t)
     (s.from.0 + (s.to.0 - s.from.0) * e, s.from.1 + (s.to.1 - s.from.1) * e)
 }
 
@@ -239,7 +257,12 @@ fn next_has(next: Vec<Aside>, id: u32) -> bool {
 /// The windows start off the screen, or back: called before the views are told that the desktop is shown (`off`) or
 /// is not. One that fills a view starts from where it is seen there.
 fn Page.clear_off(mut p: Page, off: bool) {
-    if !p.moves(kit.look.DESKTOP) { return }
+    let plays = p.moves(kit.look.DESKTOP)
+    // what stays in sight is worked out without a movement too
+    let show = if p.plane.space.flat { p.look.chrome.moves[kit.look.DESKTOP].show } else { 0.0 }
+    p.moving.peeks = []
+    if !plays && show <= 0.0 { return }
+    let peeks: Vec<(u32, Peek)> = []
     let next: Vec<Aside> = []
     let back = p.at
     let filled: Vec<u32> = []
@@ -261,8 +284,11 @@ fn Page.clear_off(mut p: Page, off: bool) {
             // one this screen does not show is another's, or nobody's
             let seen = r.x < w && r.y < h && r.x + r.w > 0.0 && r.y + r.h > 0.0
             if !seen { continue }
-            let by = gone_off(r, w, h)
+            // (under the bar of the top edge, which stays)
+            let top = if show > 0.0 { p.bar_depth(p.v) } else { 0.0 }
+            let by = gone_off(r, engine.geom.rect(0.0, top, w, h - top), show)
             let away = (home.0 + by.0, home.1 + by.1)
+            if off && show > 0.0 && id != space.CONSOLE_APP && p.plane.slabs[i].phase != .Own { peeks.push((o.used, Peek { id, view: v, r: r.moved(by.0, by.1) })) }
             let now: (f32, f32) = if off { home } else { away }
             for s in p.moving.aways { if s.id == id { now = p.slid(s) } }
             next.push(Aside { id, from: now, to: if off { away } else { home } })
@@ -270,6 +296,10 @@ fn Page.clear_off(mut p: Page, off: bool) {
         }
     }
     p.turn_to(back)
+    peeks.sort_by_key { e => e.0 }
+    p.moving.peeks = peeks.map { e => e.1 }
+    if !plays { return }
+    p.moving.back = !off
     p.moving.aways = next
     // a window on its way back to fill a view is drawn on the plane until it is there
     for v in 0..std.num.max(p.views.len(), 1) {
@@ -281,7 +311,7 @@ fn Page.clear_off(mut p: Page, off: bool) {
 
 fn Page.away_step(mut p: Page, dt: f32) {
     if p.moving.aways.is_empty() { return }
-    let seconds = p.look.chrome.moves[kit.look.DESKTOP].seconds(p.look.motion.speed, p.v.anim.reduced)
+    let seconds = p.desktop_move(p.moving.back).seconds(p.look.motion.speed, p.v.anim.reduced)
     let over = true
     for s in p.moving.aways { if s.t < 1.0 { over = false } }
     if over {
@@ -350,8 +380,49 @@ fn Page.morph_step(mut p: Page, dt: f32) {
     }
 }
 
+/// The parts of a window without what lies higher than `y` of it.
+fn below(move bits: Vec<Bit>, y: f32) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    for b in bits {
+        let off = std.f32.max(y - b.r.y, 0.0)
+        if off < b.r.h { out.push(Bit { r: engine.geom.rect(b.r.x, b.r.y + off, b.r.w, b.r.h - off), ..b }) }
+    }
+    out
+}
+
+/// The desktop shown: each window where it is still seen, once it has got there, and the dark frame over them, which
+/// comes and goes with their way.
+fn Page.shown_quads(p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    let m = p.look.chrome.moves[kit.look.DESKTOP]
+    let shown = p.desktop_shown()
+    let way: f32 = if p.moving.aways.is_empty() { 1.0 } else { p.desktop_move(p.moving.back).way(p.moving.aways[0].t) }
+    let there: f32 = if shown { way } else if p.moving.back && !p.moving.aways.is_empty() { 1.0 - way } else { 0.0 }
+    if there <= 0.0 { return }
+    if shown && p.moving.aways.is_empty() {
+        for k in 0..p.moving.peeks.len() {
+            let s = p.moving.peeks[k]
+            if s.view != p.at { continue }
+            let .Some(i) = p.plane.slab_index(s.id) else { continue }
+            let size: (f32, f32) = (p.plane.slabs[i].w.to_f32(), p.plane.slabs[i].h.to_f32() + p.plane.bar)
+            // nothing of it shows through the bar of the top edge
+            let cut = (p.bar_depth(p.v) - s.r.y) * size.1 / std.f32.max(s.r.h, 1.0)
+            p.bits_drawn(below(p.window_bits(i, size), cut), size, s.r, s.r, 0.0, false, engine.ffi.UNDER_PAGES, 1.0, mut out, mut quads)
+        }
+    }
+    let wide = m.frame
+    if wide <= 0.0 || m.frame_dark <= 0.0 || !p.plane.space.flat || p.v.board { return }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let top = p.bar_depth(p.v)
+    for r in [engine.geom.rect(0.0, top, w, wide), engine.geom.rect(0.0, h - wide, w, wide), engine.geom.rect(0.0, top + wide, wide, h - top - 2.0 * wide), engine.geom.rect(w - wide, top + wide, wide, h - top - 2.0 * wide)] {
+        let bit = Bit { r: engine.geom.rect(0.0, 0.0, r.w, r.h), square: true }
+        p.bits_drawn([bit], (r.w, r.h), r, r, 0.0, false, engine.ffi.UNDER_PAGES, m.frame_dark * there, mut out, mut quads)
+    }
+}
+
 /// What the front layer has of windows coming and going in the view at hand.
 fn Page.moving_quads(p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    p.shown_quads(mut out, mut quads)
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
     let chrome = p.look.chrome
