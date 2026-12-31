@@ -76,6 +76,8 @@ struct Flight {
     /// former's corner and size.
     blend: f32 = 1.0
     from: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    /// The look's filled windows have square corners, with the bars' room round them too.
+    square: bool = false
 }
 
 /// The seconds the new picture takes to cover the old one, and how near home, of the way, a window on its way
@@ -163,6 +165,10 @@ fn Flight.blended(f: Flight) -> f32 {
 /// How much of the rim, the round corners and the plane's light is gone `e` of the way: none of a bordered one.
 fn Flight.flattened(f: Flight, e: f32) -> f32 { e * eased_step(f.flat) }
 
+/// How much of the round corners and the edge's light is gone `e` of the way: with `square`, all of them of a
+/// bordered one too.
+fn Flight.unrounded(f: Flight, e: f32) -> f32 { if f.square { e } else { f.flattened(e) } }
+
 /// Where the window's corner comes to in front, from the screen's: the insets are measured to the rim's edge.
 fn Flight.corner(f: Flight) -> (f32, f32) {
     if f.blend >= 1.0 { return f.corner_at(f.flat) }
@@ -241,7 +247,7 @@ fn Page.lift_now(p: Page) -> desk.scene.Lift {
     let dx = under * (half_w - f.insets.left)
     let dy = under * (half_h - f.insets.top)
     desk.scene.Lift {
-        body: engine.geom.rect(at[0] + frame.x - dx, at[1] + frame.y - dy, frame.w + dx + under * (half_w - f.insets.right), frame.h + dy + under * (half_h - f.insets.bottom)), radius: desk.scene.window_corner(p.look) * (1.0 - gone)
+        body: engine.geom.rect(at[0] + frame.x - dx, at[1] + frame.y - dy, frame.w + dx + under * (half_w - f.insets.right), frame.h + dy + under * (half_h - f.insets.bottom)), radius: desk.scene.window_corner(p.look) * (1.0 - f.unrounded(e))
         x: at[0] + f.inset(p.look.chrome.frame), y: at[1] + p.v.of_plane.peek, w: f.size(e).0 - 2.0 * f.inset(p.look.chrome.frame)
     }
 }
@@ -383,7 +389,7 @@ fn Page.enlarge(mut p: Page, app: u64, asked: Filled) needs { host.wire.Wire, ho
     let shrinks = s.maxed is .Some(m) && (m.aw != m.w || m.ah != m.h) && !p.v.of_plane.is_large(id)
     // turned round half way, it keeps where it is, and its place is what it was
     let (insets, framed) = p.filled_shape(how)
-    let flight = Flight { id, w0: s.w, h0: s.h, w1: size.0, h1: size.1, full, bar_h: p.plane.bar, frame_w: p.look.chrome.frame, shrinks, insets, framed, flat: if framed { 0.0 } else { 1.0 } }
+    let flight = Flight { id, w0: s.w, h0: s.h, w1: size.0, h1: size.1, full, bar_h: p.plane.bar, frame_w: p.look.chrome.frame, shrinks, insets, framed, flat: if framed { 0.0 } else { 1.0 }, square: p.look.chrome.filled_square }
     // changed over to the other shape once there, the old picture is kept as for any new size
     let screen_in = p.look.chrome.moves[kit.look.FULL_IN]
     let screen_out = p.look.chrome.moves[kit.look.FULL_OUT]
@@ -508,7 +514,7 @@ fn Page.resize_large(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
     let size = p.front_size(l.how)
     let (insets, framed) = p.filled_shape(l.how)
     p.v.of_plane.large = .Some(Large { tw: size.0, th: size.1, taken: p.room_left(l.how), ..l })
-    if p.v.of_plane.flight is .Some(f) { p.v.of_plane.flight = .Some(Flight { w1: size.0, h1: size.1, bar_h: p.plane.bar, frame_w: p.look.chrome.frame, insets, framed, ..f }.coming_from(f)) }
+    if p.v.of_plane.flight is .Some(f) { p.v.of_plane.flight = .Some(Flight { w1: size.0, h1: size.1, bar_h: p.plane.bar, frame_w: p.look.chrome.frame, insets, framed, square: p.look.chrome.filled_square, ..f }.coming_from(f)) }
     p.plane.tell_large(i, size.0, size.1, l.how)
     p.slabs_moved()
 }
@@ -650,11 +656,12 @@ fn Page.lift_shadow(mut p: Page, g: u64) needs { engine.ffi.Front } {
         let at_plane = p.plane.space.object(p.plane.slabs[i].id).origin()
         let e = f.eased()
         let frame = f.frame(e)
-        let strength = (if p.night { SHADOW_NIGHT } else { SHADOW_DAY }) * std.f32.min(e * 8.0, 1.0)
+        // one that is to be square when filled loses its shadow on the way
+        let strength = (if p.night { SHADOW_NIGHT } else { SHADOW_DAY }) * std.f32.min(e * 8.0, 1.0) * (if f.square { 1.0 - e } else { 1.0 })
         let m = p.flight_matrix()
         let hw = frame.w * 0.5
         let hh = frame.h * 0.5
-        let radius = std.f32.min(p.look.panel.corner, 30.0) * (1.0 - f.flattened(e))
+        let radius = std.f32.min(p.look.panel.corner, 30.0) * (1.0 - f.unrounded(e))
         for k in [0u64, 1, 2, 0, 2, 3] {
             let dx: f32 = if k == 1 || k == 2 { hw + 70.0 } else { -hw - 70.0 }
             let dy: f32 = if k >= 2 { hh + 70.0 } else { -hh - 70.0 }
@@ -697,7 +704,7 @@ fn Plane.front_quads(pl: Plane, of: OfPlane, bar: desk.scene.BarAt, m: [f32; 16]
     let ox = at[0]
     let oy = at[1]
     // the corners go as it flattens, as its slab's do
-    let cut = corner * (1.0 - f.flattened(f.eased()))
+    let cut = corner * (1.0 - f.unrounded(f.eased()))
     // off a far face it comes in; under a title bar brought down the app is not drawn
     let room = engine.geom.rect(0.0, of.peek, size.0, size.1 - of.peek)
     let shown = 1.0 - bar.away
@@ -713,7 +720,7 @@ fn Plane.front_quads(pl: Plane, of: OfPlane, bar: desk.scene.BarAt, m: [f32; 16]
         front_quad(l, at, .None, .None, shown, m, w, h, ox, oy, of.slack(), mut shows, mut verts)
     }
     // what has a cut is the window's own picture: the night's light goes along its edge (a menu has none)
-    if !of.is_whole(slab.id) { for k in from..shows.len() { shows[k].rim = rim } }
+    if !of.is_whole(slab.id) && !f.square { for k in from..shows.len() { shows[k].rim = rim } }
 }
 
 /// A window's pictures without its menus, `shown` of them: its edge colour over `room`, then each where it is,
