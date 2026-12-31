@@ -921,7 +921,7 @@ A look is a file. The program names none: the shelf is what the folders hold. Sh
 | `settings = NAME` | the file of its settings pages (see "Settings pages") |
 | `words = WORD WORD` | other names the search finds it by; a look over this one does not take them |
 | `about = A LINE` | what it is, shown under its name in the search and on the card of "The first start"; not taken either |
-| `chooser = N` | it has a tile on that card, at this place; not taken either |
+| `chooser = N` | it has a tile on that card, at this place; a new desk is asked on the first; not taken either |
 | `picture = FILE` | the tile's picture, a PNG or JPEG in `looks/pictures/` beside the look's folder; not taken either |
 
 Skylight is a Windows-like one: a flat desktop, icons from the top left, rectangular window keys at the right. Its
@@ -1006,7 +1006,7 @@ files there that are for the next start. This is done with inotify, no polling: 
 A new install, one with no settings file and no remembered desk (`plane`, `open-apps`, `desktop`, `dock` in the state
 folder), opens with one card in the middle: **How should your desktop look?** (`src/choose.blood`). It has a tile for
 each look whose file says `chooser`, with its `picture`, its name and its `about`; the others, your own too, are names
-under "Other looks". A press puts the look on the desk behind at once, so that the thing itself is judged, and
+under "Other looks". The desk behind and the card itself have the first of them on (Skylight). A press puts the look on the desk behind at once, so that the thing itself is judged, and
 **Start** keeps it. `Esc` or the card's close key leave the look that is on. A press beside the card does nothing.
 
 | key | |
@@ -1018,8 +1018,8 @@ under "Other looks". A press puts the look on the desk behind at once, so that t
 | `Space` | puts the ringed look on |
 | `Esc` | closes the card |
 
-It is asked once: however the card goes, `chooser.asked = On` is written into the settings file, also when the look
-is the one omaplane came with. The card changes the look and nothing else (a new desk's console is there or closed
+It is asked once: however the card goes, `chooser.asked = On` is written into the settings file. Until then nothing is
+written, and a desk ended with the card up asks again. The card changes the look and nothing else (a new desk's console is there or closed
 as the chosen look has it). With several screens it is on one, and the look changes on all. It comes again by
 **Choose a look** in the search (`--do look.choose`) and by the key under the look's row in Settings.
 
