@@ -245,7 +245,13 @@ click "$x" 12
 opened "open for the long list"
 for n in 3 4 5 6 7; do device output "o$n" "Test output $n" >/dev/null; done
 until_ "seven outputs" 1 has 'out.4 '
-pactl set-sink-volume o7 50%
+# (the session manager gives a new device its volume of 100 a moment after it is there, over one set before)
+kept=0
+for _ in $(seq 40); do
+  if [ "$(volume o7)" = 50 ]; then kept=$((kept + 1)); else kept=0 && pactl set-sink-volume o7 50%; fi
+  [ "$kept" -ge 4 ] && break
+  sleep 0.2
+done
 pactl set-default-sink o7
 until_ "the one in use is scrolled to" 1 has 'out.6 used Test output 7'
 until_ "at its volume" 50 of volume
