@@ -46,6 +46,20 @@ the apps that were open, each window where and as it was.
 
 It is early: things change and break.
 
+## Looks
+
+A look changes the whole desk: materials, windows, dock or taskbar, menus, settings, movements. Type "look" in the
+search and pick one.
+
+| Look | |
+|---|---|
+| Recessed, Moulded, Keycaps, Low | the 3D desk, in four shapes |
+| Glass | a flat desktop with a bar at the top, a dock and clear glass |
+| Skylight | a flat desktop with a taskbar, a start menu and snapped windows |
+
+**Glass and Skylight came after v0.2.0.** Until the next release they are only in a copy built
+[from source](#build-it); the package of v0.2.0 has the four 3D looks. Both are still being worked on.
+
 ## Omarchy's keys
 
 omaplane needs no setup, but Hyprland takes Omarchy's `Super` keys before omaplane sees them. So, as installed,
