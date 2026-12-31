@@ -777,9 +777,10 @@ files there that are for the next start. This is done with inotify, no polling: 
 
 ## Bars
 
-The dock is drawn from the bar file of id `dock` in the look in use. A look with `dock = none`, or no line, has no
-dock (the map, the switcher and the apps' actions go on). Of the other bars nothing is drawn yet: the clock, the
-sound and the AI models tabs are still the program's own.
+The dock is drawn from the bar file of id `dock` in the look in use, and a bar along the top edge from the one of
+id `top` (see "A bar along the top edge"). A look with `dock = none`, or no line, has no dock (the map, the switcher
+and the apps' actions go on). No other id is drawn yet, and in a look without a `top` bar the clock, the sound and
+the AI models are the program's own tabs.
 
 A bar (a dock, a tab, a taskbar) is a pane held to an edge of the screen with pieces in a row, and it is a file of a
 theme: `looks/bars/NAME.toml`, or your own in `$XDG_CONFIG_HOME/omaplane/bars/`. A look names its bars:
@@ -791,7 +792,8 @@ dock = glass-dock     # the bar's id (its settings are dock.NAME) = the file's n
 
 The file's lines are those of a look (`[section]`, `name = value`, `#`). `[bar]` is the pane. `[set.NAME]` is
 something a person may set. Every other section is a piece, in the order written; `piece =` says what it is
-(`apps`; `words`, `key`, `line` and `space` are read and checked but not drawn). `base = NAME` above the first
+(`apps` in the dock; `words`, `key` and `space` in the bar along the top; `line` is read and checked but not
+drawn). `base = NAME` above the first
 section lays the file over another bar's, and it states only what differs; a file of yours named as a shipped bar
 needs none. `../looks/bars/glass-dock.toml` is an example.
 
@@ -815,8 +817,9 @@ middle right drag`; and the setting `size`. The other names are read and kept fo
 
 **What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
 it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.front apps.new apps.keep apps.move
-apps.menu dock view.back view.home view.all view.straight view.set view.pan search night sound.volume sound.mute
-sound.output sound.input`. Any other (`quit`, `app.start` ...) breaks the file: it is said with its line. The keys
+apps.menu dock view.back view.home view.desktop view.all view.straight view.set view.pan search night sound.volume
+sound.mute sound.output sound.input open settings`. Any other (`quit`, `app.start` ...) breaks the file: it is said
+with its line. The keys
 of the dock and the menu of an app are the program's.
 
 **A person's settings** are lines of `settings.conf`, `dock.NAME = value`, only those they set: `dock.size = 96`,
@@ -841,6 +844,41 @@ start = 80
 A name the program does not know is said and skipped. A wrong value breaks the file: it is said with its line, and
 the last good one stays.
 
+### A bar along the top edge
+
+`[bars] top = glass-top` (Glass has it, `../looks/bars/glass-top.toml`): words and signs over the ground, with no
+pane of its own, as the Mac's menu bar. It is on every screen. Filled and tiled windows end under it and none goes
+under it (`room = yes`), an app's own full screen covers it, and it stays when the desktop is shown.
+
+| Of `[bar]` | Says |
+|---|---|
+| `tall`, `room` | its height; whether windows leave it that |
+| `padding`, `padding_end` | from the left edge to the first piece's ink, and from the right |
+| `capsule capsule_pad capsule_light capsule_dark` | the shape behind the key whose menu or pane is open: its height, how far past the ink, how strong under white words and black |
+| `drop` | how far under the bar a menu or a pane hangs |
+| `white_under` | the words are white where the ground behind the bar is darker than this grey (0 to 255), else black; one choice for the whole bar |
+| `shade shade_from shade_to` | under white words the ground is darkened by `shade` (0 to 1, a formula of `behind`, the ground's grey in that column), full down to `shade_from`, gone at `shade_to` |
+| `veil veil_from veil_to` | the same under black words, veiled with white |
+
+A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left), and `shown = 0` to leave it out.
+
+- `space`: room of `wide` with nothing in it.
+- `words`: `say`, `size`, `weight`, `else` (when `say` comes to nothing). In `say`: `{app.name}` (the app in use),
+  `{day}` and `{time}` (as the clock says them: 12 or 24 hours, seconds), `{time:FORM}` (`yyyy MMMM MMM MM M dddd
+  ddd dd d HH H hh h mm AP`).
+- `key`: a sign, `strokes = x y x y | x y ...` (lines in a box of 32) or `sign = {sound.sign}` / `{models.sign}`
+  (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
+  box's side) and `stroke` (the lines' thickness).
+- `click` and `right`: an action's line. `open month`, `open sound` and `open models` hang that pane under the key;
+  the clock's or the sound's tab is not there then. The wheel over the sound's key is the output's volume.
+- `menu = Words > action | - | Words > action`: a menu the key opens (`-` starts a group). `menu = {app.menu}` is
+  the menu of the app in use's window, and `else_menu` what it is with none in use. An app's own menus (File, Edit)
+  cannot be had.
+
+The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
+`clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
+(`clock.place`, `audio.order` ...) does not count while the bar has the key, and the lines are kept.
+
 ## Settings pages
 
 **The window.** Open it from the search ("Settings"), from the right button's menu on empty ground, or with the
@@ -848,7 +886,7 @@ action `settings [PAGE]` (`--do "settings desktop"`). It is a window of the desk
 moved by its bar, stacked over and under others, has its key in the dock, is closed by its × or `Ctrl+W`, is gone to
 when opened again, and is not opened again at the next start. Switches, sliders, accent dots and lists change the
 desk at once; `Ctrl+Z` takes a change back, a whole drag as one. The wheel goes by whole rows. Not there yet:
-moving about it by keys, Omarchy's own settings; a page's `tint` and `side_shade` are read and not drawn.
+moving about it by keys; a page's `tint` and `side_shade` are read and not drawn.
 
 **Searching in it.** The field at the top of the column takes the typing after a click or `Ctrl+F`. While something
 is typed, the column holds only the pages with a hit and the content shows the rows found, under each page's name;
@@ -894,6 +932,38 @@ What no box names is on a last page, "All settings", so a file can be short and 
 setting: a file sets no value and names no action or command. An id there is none of is said and skipped; a wrong
 value or a broken line breaks the file, which is said with its line, and the last good one stays. A file may be
 64 KiB, with 32 pages, 32 boxes a page and 400 rows.
+
+## Omarchy's settings
+
+The window also holds some of Omarchy's own settings, on pages that stand where the Mac has them:
+
+| Page | Row | Read with | Set with |
+|---|---|---|---|
+| Displays | Night light | `omarchy-toggle-nightlight --status` | `omarchy-toggle-nightlight`, only when it differs |
+| Displays | Text size, 9 to 20 | `omarchy-display-text-size` | `omarchy-display-text-size N`, when the slider is let go |
+| Notifications | Do not disturb | `omarchy-shell notifications isDnd` | `omarchy-toggle-notification-silencing`, only when it differs |
+| Energy | Power mode | `omarchy-powerprofiles-list --active-state` | `omarchy-powerprofiles-set autodetect NAME` |
+| Energy | Stay awake | `omarchy-toggle-idle status` | `omarchy-toggle-idle stay-awake` or `allow-idle` |
+| Default Apps (Glass: Desktop & Dock) | Default web browser | `omarchy-default-browser` | `omarchy-default-browser NAME` |
+| Software Update | versions, what waits, **Update now** | `omarchy-version`, `omarchy-update-available` | `omarchy-update`, in a terminal |
+
+A row is read when its page is opened (and only then: nothing is asked at rest, so a change made elsewhere shows
+the next time), is dim until it has answered, is read back after it is set, and says under itself why it did not
+work, or that the command does not answer (10 s). A row whose command is not there is not shown. What waits for an
+update goes to the network, so it is asked only for its own page and by **Check**, never for what is typed in the
+search. `Ctrl+Z` takes a change back. **Put this page back** and the reset leave these rows alone: what Omarchy
+starts them at is not known here. No file of Omarchy's or Hyprland's is written, and no shell is used.
+
+**Update now** starts `omarchy-update` in Omarchy's floating terminal, in a systemd scope of its own and on the
+computer's own display, so an update goes on when omaplane is closed or started again.
+
+`src/omarchy_list.blood` is the table and how each answer is read; `src/omarchy_run.blood` runs the commands and
+knows of no window, so another pane can ask a row for its value and set it.
+
+`OMAPLANE_SYSTEM=/a/folder` takes the commands from that folder only, `OMAPLANE_SYSTEM=0` has none of these rows.
+The hidden sessions (`tools/headless.sh`) start with `0`, so a test cannot reach the computer's own commands;
+`tools/system-pages.sh` checks the pages against made-up ones, and with `--outlives` that the update's terminal
+outlives the desk.
 
 ## Wallpaper
 
@@ -1013,6 +1083,36 @@ height and do not shade one another. A window filled with a border and one in fu
 
 A small key (`[icon_key]`) that stands less than 1 px high (after Depth) has no body on a title bar: its rim would
 be drawn only here and there.
+
+## Movements
+
+How a thing moves is said by the look's file, one section for each movement; general code does it
+(`kit/src/movement.blood`, the windows in `src/moving.blood`, the front layer's pages in `src/front.blood`). They
+are played on a flat desktop only, and Glass alone says them. A movement a look does not say is as without it: a
+window comes and goes at once, a page of the front layer rises and settles in the look's time for a change.
+
+| section | the movement |
+| --- | --- |
+| `[move_open]`, `[move_close]` | a window comes (from `scale`, `clear`), and fades where it was as it is gone |
+| `[move_tile]` | a window tiled or let out of its tile goes there; the app's picture is stretched to it until the app has drawn its new size, 0.6 s at most |
+| `[move_desktop]` | showing the desktop, the windows slide off past the edges, and come back |
+| `[move_search]`, `[move_search_close]` | the search comes and goes |
+| `[move_menu_close]` | a menu goes (it comes at once by `[menu] at_once`) |
+| `[move_notice]`, `[move_notice_close]` | a notice comes from past the right edge (`[notices] slide`), and goes |
+| `[move_dialog]`, `[move_dialog_close]` | a question comes into its place and goes |
+
+| value | default | |
+| --- | --- | --- |
+| `ms` | 0 | how long, at movement speed 100 %; 0: the look does not say this movement |
+| `x1`, `y1`, `x2`, `y2` | the program's | the curve, as CSS `cubic-bezier`; `y` past 1 overshoots |
+| `scale` | 1 | its size at the far end, about its middle |
+| `clear` | 0 | how clear it is at the far end, 0 to 1 |
+| `fade` | 0 | ms in which the clearness is over, straight; 0: along the curve |
+| `dx`, `dy` | 0 | how far from its place the far end is, px (the front layer's pages) |
+
+The far end is where a thing comes from, or goes to. The person's movement speed scales the times; Reduce motion,
+or a speed of 0, gives the end at once. The state changes and the keys move at once: only what is drawn takes the
+time. A movement begun during another starts from where things are.
 
 ## Materials
 
@@ -1314,6 +1414,9 @@ always), whether it stays over an app that fills the view, and its order among t
 settings (`dock.show`, `dock.place`, `dock.stays`, `dock.order`, and the same for `map`, `viewkeys`, `clock`,
 `audio`, the sound tab, and `models`), in the
 settings app and the file like any other.
+
+In a look with a bar along the top edge (Glass, see "Bars") the clock, the sound and the AI models are keys on that
+bar, and what a tab opens hangs under its key instead.
 
 **The clock** says the day and the time (`clock.hours`: 24, as shipped, or 12; names in English), in the machine's
 time zone, with `clock.seconds` also the seconds. Shipped shown always at the top middle, also over a maximised app. There it is a **tab**: the screen's

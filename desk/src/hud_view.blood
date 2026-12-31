@@ -12,7 +12,7 @@ const SOFT: f32 = 0.7
 
 /// Which content a component has, as a value to match on.
 @derive(Copy, Eq)
-enum Of { Dock, Map, Keys, Pane, Clock, Sound, Models }
+enum Of { Dock, Map, Keys, Pane, Clock, Sound, Models, Bar }
 
 /// A component taken: which, where in it the pointer is, and where it was taken. `held`: a button holds it (else
 /// it is in hand until the next click: the menu's Move). `going` once it has moved.
@@ -33,6 +33,7 @@ struct Hud {
     clock: Clock = Clock {}
     loud: Loud = Loud {}
     sheet: Sheet = Sheet {}
+    bar: TopBar = TopBar {}
     /// The component that is open (unfold.blood), whether the button that is down went down on it, and the window
     /// that is to have the keys back (0: none).
     open: Option<u64> = .None
@@ -64,6 +65,7 @@ fn Page.of(p: Page, i: u64) -> Of {
         .Clock => .Clock
         .Sound => .Sound
         .Models => .Models
+        .Bar => .Bar
         .App(pane) => if p.pane_of(pane) is .Buttons(_) { .Keys } else { .Pane }
     }
 }
@@ -116,11 +118,24 @@ fn Page.hud_list(p: Page) -> Vec<desk.hud.Component> {
                 let row = keys_layout(w, faces.view_of()).panel
                 size = [row.w, row.h, row.w]
             }
+            .Bar => {
+                // it is laid by itself (`bars_lay_out`), so it has no size here
+                when = if !p.bar_on(p.v) { desk.hud.NEVER } else { when }
+                flush = true
+                if p.v.of_plane.large is .Some(l) && l.taken.any() { stays = true }
+            }
             .App(pane) => if p.in_context(i) {
                 let shows = p.pane_of(pane)
                 size = pane_size(shows, w)
                 if shows is .Nothing { when = desk.hud.NEVER }
             }
+        }
+        // one whose key the bar of the top edge has hangs under that key while open, and is not there else
+        if p.bar_has(i) {
+            size = [0.0, 0.0, 0.0]
+            flush = false
+            place = p.bar_side(i)
+            when = if p.v.hud.open == .Some(i) || p.v.hud.trays[i].unfold.there() { desk.hud.ALWAYS } else { desk.hud.NEVER }
         }
         out.push(desk.hud.Component { name: "", place, when, stays, order, wide: size[0], tall: size[1], least: size[2], flush, middle: i == desk.hud.CLOCK, margin })
     }
@@ -130,6 +145,7 @@ fn Page.hud_list(p: Page) -> Vec<desk.hud.Component> {
 /// Takes in what has changed, for every component.
 fn Page.hud_mind(mut p: Page) {
     if p.v.solid_old || p.v.ink_old || p.v.apps_old || p.v.things_old || p.v.rows_new { p.dock_gather() }
+    p.bar_gather()
     for i in 0..p.v.hud.trays.len() {
         let set = p.hud_value(i, desk.hud.SHOW)
         if set != p.v.hud.trays[i].set {
@@ -141,7 +157,7 @@ fn Page.hud_mind(mut p: Page) {
     let away = p.v.hud.off || p.v.board || p.v.overview.up
     if away { p.arrange_end() }
     let list = p.hud_list()
-    let at = desk.hud.layout(p.v.w.to_f32(), p.v.h.to_f32(), list)
+    let at = p.bar_lays_out(list)
     for i in 0..p.v.hud.trays.len() {
         let spot = at[i]
         // the carried one goes with the pointer
@@ -161,7 +177,7 @@ fn Page.component_mind(mut p: Page, i: u64, it: desk.hud.Component, at: Option<e
     match of {
         .Dock => p.dock_mind()
         .Map => p.map_mind()
-        .Keys | .Pane => {}
+        .Keys | .Pane | .Bar => {}
         .Clock | .Sound | .Models => p.tab_lies(i, if p.v.hud.carry is .Some(c) && c.i == i && c.going { .None } else { at })
     }
     if at is .Some(r) {
@@ -169,7 +185,7 @@ fn Page.component_mind(mut p: Page, i: u64, it: desk.hud.Component, at: Option<e
             .Dock => p.row_mind(r)
             .Map => p.panel_at(i, r)
             .Keys => p.keys_place(i, r)
-            .Pane | .Clock | .Sound | .Models => p.panel_at(i, r)
+            .Pane | .Clock | .Sound | .Models | .Bar => p.panel_at(i, r)
         }
     }
     let filled = p.v.of_plane.large is .Some(_) && p.v.of_plane.cleared.is_none()
@@ -191,15 +207,19 @@ fn Page.component_mind(mut p: Page, i: u64, it: desk.hud.Component, at: Option<e
     if of == .Sound { p.loud_mind(i) }
     if of == .Models { p.sheet_mind(i) }
     // over an app's own full screen (a video) the time and the speaker are gone
-    let covered = (of == .Clock || of == .Sound || of == .Models) && p.v.of_plane.large is .Some(l) && l.how.fullscreen && p.v.of_plane.cleared.is_none()
+    let covered = (of == .Clock || of == .Sound || of == .Models || of == .Bar) && p.v.of_plane.large is .Some(l) && l.how.fullscreen && p.v.of_plane.cleared.is_none()
     let up = !away && !covered && at is .Some(_) && (p.v.hud.arranging || (p.v.hud.carry is .Some(c) && c.i == i) || desk.hud.up(when, it.stays, now_is))
     // gone for what takes the whole window: it does not come back open
     if !up && p.v.hud.open == .Some(i) { p.fold() }
     if p.v.hud.trays[i].show(up) {
         // a menu or the search may have to make room
         p.v.front.old = true
+        // the ground's shade comes and goes with the bar
+        if of == .Bar { p.v.globals_old = true }
         p.dock_marked()
     }
+    // a pane that hung under the bar has no closed face to fade
+    if !up && p.bar_has(i) { p.v.hud.trays[i].t = 0.0 }
     p.v.hud.trays[i].due = if up && when == desk.hud.MOVING && !pointed && !held { p.v.hud.trays[i].watch.last + desk.map.LINGER } else { 0 }
     if of == .Map && p.v.hud.trays[i].there() { p.map_targets() }
 }
@@ -215,7 +235,7 @@ fn Page.component_held(p: Page, i: u64) -> bool {
     match p.of(i) {
         .Dock => p.v.dock.keys || p.v.dock.drag is .Some(_) || !p.v.dock.menu_of.is_empty()
         .Map => p.v.map.held() || p.v.map.menu_of != 0
-        .Keys => false
+        .Keys | .Bar => false
         .Pane => p.v.hud.trays[i].pressed is .Some(_)
         .Clock | .Sound | .Models => false
     }
@@ -264,7 +284,7 @@ fn Page.slots_mind(mut p: Page, away: bool) {
         let near = if moving { desk.hud.nearest(p.v.at[0], p.v.at[1], w, h) } else { 8u32 }
         let taken: [bool; 8] = [false; 8]
         for i in 0..p.v.hud.trays.len() {
-            if p.in_context(i) && p.hud_value(i, desk.hud.SHOW) != desk.hud.NEVER && !(p.v.hud.carry is .Some(c) && c.i == i && c.going) { taken[std.num.min(p.hud_value(i, desk.hud.PLACE), 7).to_u64()] = true }
+            if p.of(i) != .Bar && !p.bar_has(i) && p.in_context(i) && p.hud_value(i, desk.hud.SHOW) != desk.hud.NEVER && !(p.v.hud.carry is .Some(c) && c.i == i && c.going) { taken[std.num.min(p.hud_value(i, desk.hud.PLACE), 7).to_u64()] = true }
         }
         let panel = desk.hud.slots(w, h)[0]
         if near != p.v.hud.near || taken != p.v.hud.taken || panel.corners() != p.v.hud.slots.panel.corners() {
@@ -314,6 +334,12 @@ fn Page.carry_drop(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sy
 fn Page.component_named(p: Page, name: str) -> Option<u64> {
     for i in 0..p.v.hud.list.len() { if p.v.hud.list[i].id == name { return .Some(i) } }
     .None
+}
+
+/// What an action asks of one component: to be put or moved (`hud.put`), or the pane it opens (`open`).
+fn Page.hud_do(mut p: Page, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
+    if c.name == "open" { return p.open_pane(c.text("pane") ?? "") }
+    p.hud_put(c.text("component") ?? "", c.number("place"), c.number("at"))
 }
 
 /// The action `hud.put`: the component is shown at `place` (none: where it is), as the one at `at` of those there
@@ -388,7 +414,8 @@ fn Page.component_claims(p: Page, i: u64, button: u32, mods: u32) -> bool {
         .Keys => button == outside.LEFT_BUTTON && p.spot_hit(i, x, y) is .Some(_)
         .Pane => button == outside.LEFT_BUTTON && p.on_line(i, x, y)
         // the middle and side buttons are not the plate's: the clock keeps them from what is under it
-        .Clock | .Sound | .Models => button != outside.LEFT_BUTTON && button != outside.RIGHT_BUTTON
+        .Clock | .Sound | .Models => p.bar_has(i) || (button != outside.LEFT_BUTTON && button != outside.RIGHT_BUTTON)
+        .Bar => true
     }
 }
 
@@ -400,6 +427,7 @@ fn Page.component_shape(p: Page, i: u64, x: f32, y: f32) -> u32 {
         .Map => p.map_shape(i, x, y)
         .Keys => if p.spot_hit(i, x, y) is .Some(_) { HAND } else { GRAB }
         .Pane => if p.on_line(i, x, y) { HAND } else { GRAB }
+        .Bar => ARROW
         .Clock | .Sound | .Models => if p.v.hud.open != .Some(i) { HAND } else if p.spot_under(i, x, y) is .Some(_) { HAND } else { ARROW }
     }
 }
@@ -409,6 +437,7 @@ fn Page.hud_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire
     let kind = ev.kind
     if p.v.hud.off || p.v.board { return false }
     if p.open_event(ev) { return true }
+    if !p.v.hud.arranging && p.v.hud.carry is .None && p.bar_event(ev) { return true }
     // the wheel over the closed speaker is the output's volume
     if kind == outside.WHEEL && !p.plane_holds() && p.hud_at(p.v.at[0], p.v.at[1]) is .Some(i) && p.of(i) == .Sound {
         p.loud_wheel(i, ev.y)
@@ -488,6 +517,8 @@ fn Page.hud_down(mut p: Page, button: u32, mods: u32) -> bool needs { host.wire.
     }
     let left = button == outside.LEFT_BUTTON
     let right = button == outside.RIGHT_BUTTON
+    // the bar of the top edge is not moved
+    if p.of(i) == .Bar { return true }
     // on the speaker it mutes; its menu is with Shift, and while arranging
     if right && !p.v.hud.arranging && p.of(i) == .Sound && mods & outside.SHIFT == 0 {
         p.loud_mute(0)
@@ -601,6 +632,7 @@ fn Page.component_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.F
         .Clock => p.clock_build(i)
         .Sound => p.loud_build(i)
         .Models => p.sheet_build(i)
+        .Bar => p.bar_build(i)
     }
 }
 
@@ -608,6 +640,7 @@ fn Page.component_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.F
 fn Page.glass_for(p: Page, i: u64) -> u32 {
     match p.of(i) {
         .Models => p.settings.glass_tab()
+        .Bar => 0u32
         .Clock | .Sound => p.look.panes[kit.glass.TABS]
         .Map => p.look.panes[kit.glass.MAP]
         .Dock | .Keys | .Pane => p.look.panes[kit.glass.DOCK]
@@ -648,8 +681,9 @@ fn Page.hud_send(mut p: Page, g: u64, mut quads: Vec<engine.ffi.FrontVertex>) ->
     let n = p.v.hud.trays.len()
     // the one in hand or open lies over the others, else the dock while its keys have grown past it
     let carried: u64 = if p.v.hud.carry is .Some(c) { c.i } else { p.v.hud.open ?? if p.v.hud.trays[desk.hud.DOCK].swell > 0.0 { desk.hud.DOCK } else { n } }
-    let order: Vec<u64> = [n]
-    for i in 0..n { if i != carried { order.push(i) } }
+    // the bar of the top edge lies under the others: what opens from it hangs over it
+    let order: Vec<u64> = [n, desk.hud.TOP_BAR]
+    for i in 0..n { if i != carried && i != desk.hud.TOP_BAR { order.push(i) } }
     if carried < n { order.push(carried) }
     let out: Vec<(u32, engine.ffi.FrontPage)> = []
     for i in order {
@@ -693,6 +727,7 @@ fn Page.component_line(p: Page, i: u64) -> str {
         .Clock => p.clock_line(i)
         .Sound => p.loud_line(i)
         .Models => p.sheet_line(i)
+        .Bar => p.bar_line(i)
         .Pane => {
             let r = p.v.hud.trays[i].panel
             if p.v.hud.trays[i].used { "shown ${p.v.hud.trays[i].shown} t ${p.v.hud.trays[i].t} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()} ${if p.line_of(i) is .Some(t) { "at ${t.at}" } else { "" }}" } else { "" }

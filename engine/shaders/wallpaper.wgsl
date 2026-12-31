@@ -28,6 +28,19 @@ fn wallpaper_at(plain: vec3f, p: vec3f, s: u32) -> vec3f {
     return c;
 }
 
+// The ground's colour at place p of sheet s under the shade of a bar of the window's top edge (palette.blood:
+// `shade`): how much by the column it is seen in, and less the further down.
+fn shaded(colour: vec3f, p: vec3f, s: u32) -> vec3f {
+    let at = surfs[s].m * vec4f(p, 1.0);
+    let q = (vec2f(0.5, -0.5) * (at.xy / at.w) + 0.5) * g.viewport.xy;
+    if q.y >= g.shade.y { return colour; }
+    let column = clamp(q.x / g.viewport.x * 32.0 - 0.5, 0.0, 31.0);
+    let i = u32(column);
+    let j = min(i + 1u, 31u);
+    let much = mix(g.shades[i / 4u][i % 4u], g.shades[j / 4u][j % 4u], fract(column));
+    return mix(colour, vec3f(g.shade.z), much * (1.0 - smoothstep(g.shade.x, g.shade.y, q.y)));
+}
+
 // What a pane shows of the ground at place p of sheet s: the wallpaper, a picture's far out of focus (as many
 // taps on a spiral as hide its grain at the small share a pane lets through), a wash as it is.
 fn frosted_at(plain: vec3f, p: vec3f, s: u32) -> vec3f {

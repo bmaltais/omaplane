@@ -21,14 +21,17 @@ pub const HUD: u32 = 1
 /// `shadows` shadows, then `glass` corners of see-through panes (gpu_glass.blood), then `icons` icons; `under`: the
 /// part of the window the panes lie over; `pane`: the numbers of their material (glass.wgsl).
 @derive(Copy)
-pub struct FrontPage { there: bool = false, dx: f32 = 0.0, dy: f32 = 0.0, seen: f32 = 0.0, shadows: u32 = 0, icons: u32 = 0, clip: [u32; 4] = [0, 0, 0, 0], glass: u32 = 0, under: [u32; 4] = [0, 0, 0, 0], pane: [f32; 25] = [0.0; 25] }
+pub struct FrontPage { there: bool = false, dx: f32 = 0.0, dy: f32 = 0.0, seen: f32 = 0.0, shadows: u32 = 0, icons: u32 = 0, clip: [u32; 4] = [0, 0, 0, 0], glass: u32 = 0, under: [u32; 4] = [0, 0, 0, 0], pane: [f32; 25] = [0.0; 25], scale: f32 = 1.0, about: [f32; 2] = [0.0, 0.0] }
 
 /// An app's picture drawn on the layer (front.wgsl's `vs_window`): `count` corners from `first` of the frame's
-/// quads, showing the picture `key` (gpu_apps.blood); 0: a plain colour. `under`: the page whose icons lie over it;
-/// `OVER_PAGES`: it lies over all the components' pages.
+/// quads, showing the picture `key` (gpu_apps.blood); 0: a plain colour; `SHADOW_KEY`: a shadow (`fs_shadow`).
+/// `under`: the page whose icons lie over it; `OVER_PAGES`: it lies over all the components' pages; `UNDER_PAGES`:
+/// all of them lie over it. `seen`: how much of it, in 255ths (a shadow's is in its quad).
 @derive(Copy)
-pub struct FrontWindow { key: u64, first: u32, count: u32, under: u32 }
+pub struct FrontWindow { key: u64, first: u32, count: u32, under: u32, seen: u32 = 255 }
 pub const OVER_PAGES: u32 = 4294967295
+pub const UNDER_PAGES: u32 = 4294967294
+pub const SHADOW_KEY: u64 = 18446744073709551615
 
 /// What a picture has of the front layer. `plane_changed`: the plane is not as it was last drawn under the
 /// layer. `pages`: the HUD's, each with its number, in the order they are drawn. The quads are theirs in that
@@ -503,7 +506,7 @@ fn Card.under_front(mut c: Card, view: u64, canvas: [f32; 4]) needs { Vk, Mem, s
     let own = c.t.front.depth.view
     let image = if own != 0 { c.t.front.depth.image } else { c.t.depth.image }
     c.turn(image, DEPTH, UNDEFINED, DEPTH_TARGET)
-    let pictured: Vec<u64> = c.t.front.how.windows.map { w => w.key }
+    let pictured: Vec<u64> = c.t.front.how.windows.map { w => if w.key == SHADOW_KEY { 0u64 } else { w.key } }
     c.lend_imports(pictured.view_of(), true)
     c.pass(Pass { view: c.t.msaa.view, resolve: view, canvas, load: if kept { CLEAR } else { LOAD }, store: DISCARD, depth_load: CLEAR, depth_store: DISCARD, solid: false, ink: false, front: true, depth: own })
     c.lend_imports(pictured.view_of(), false)
@@ -524,6 +527,7 @@ fn Card.draw_front(c: Card) needs { Vk, Mem, std.Unsafe } {
     // each page has a slice of the depth to itself, so that a later one lies over an earlier whatever the heights
     // (depth is reversed: nearer is more)
     let slice = 1.0 / (c.t.front.how.pages.len() + 1).to_f32()
+    c.draw_windows(f, UNDER_PAGES)
     let first: u32 = 0
     let n: u32 = 0
     for at in c.t.front.how.pages {
@@ -552,6 +556,14 @@ fn Card.draw_windows(c: Card, f: FrontLayer, under: u32) needs { Vk, Mem, std.Un
     let quads = keep(c.pad, [c.t.front.pages[0].at[F_QUADS]])
     for w in c.t.front.how.windows {
         if w.under != under { continue }
+        if w.key == SHADOW_KEY {
+            let own = keep(c.pad, [c.t.front.own_set])
+            Vk.bind_sets(c.t.cb, 0, f.layout, 0, 1, own, 0, 0)
+            Vk.bind_pipeline(c.t.cb, 0, f.shadow)
+            Vk.bind_vertices(c.t.cb, 0, 1, buffers, quads)
+            Vk.draw_instances(c.t.cb, w.count, 1, w.first, 0)
+            continue
+        }
         // the app's own memory, else the picture sent to the card; a plain part binds neither
         let set: u64 = 0
         if w.key != 0 {
@@ -565,7 +577,8 @@ fn Card.draw_windows(c: Card, f: FrontLayer, under: u32) needs { Vk, Mem, std.Un
         }
         Vk.bind_pipeline(c.t.cb, 0, if set != 0 { f.window } else { f.window_plain })
         Vk.bind_vertices(c.t.cb, 0, 1, buffers, quads)
-        Vk.draw_instances(c.t.cb, w.count, 1, w.first, 0)
+        // the instance says how much of it is seen (front.wgsl)
+        Vk.draw_instances(c.t.cb, w.count, 1, w.first, std.num.min(w.seen, 255u32))
     }
 }
 
@@ -612,8 +625,9 @@ fn Card.draw_page(c: Card, f: FrontLayer, page: u32, how: FrontPage, first: u32,
         Vk.draw_instances(c.t.cb, 6 * how.shadows, 1, first, 0)
     }
     if how.glass > 0 { c.draw_glass(first + 6 * how.shadows, how.glass, how.pane) }
-    // its solids and ink, `dy` px lower than their place
-    let lowered = keep(c.pad, Viewport { x: how.dx, y: c.t.h.to_f32() + how.dy, width: c.t.w.to_f32(), height: -c.t.h.to_f32(), minDepth: depth[0], maxDepth: depth[1] })
+    // its solids and ink, `dy` px lower than their place, and `scale` times their size about `about`
+    let s = how.scale
+    let lowered = keep(c.pad, Viewport { x: how.dx + how.about[0] * (1.0 - s), y: c.t.h.to_f32() * s + how.dy + how.about[1] * (1.0 - s), width: c.t.w.to_f32() * s, height: -c.t.h.to_f32() * s, minDepth: depth[0], maxDepth: depth[1] })
     Vk.set_viewport(c.t.cb, 0, 1, lowered)
     let both = keep(c.pad, [c.t.front.pages[p].set])
     Vk.bind_sets(c.t.cb, 0, c.layout, 0, 1, both, 0, 0)

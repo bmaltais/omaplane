@@ -43,11 +43,25 @@ fn away(p: vec2f, b: vec4f, grow: f32) -> f32 {
     return sd(p, b.xy, b.z + grow);
 }
 
+// A box of one colour, seen through: b.y below 0, and then b is the box's half size (the height negated), its corner
+// radius and how strong, white above 0 and black below (tray.blood: `flats`).
+fn flat_box(f: V) -> vec4f {
+    let d = sd(f.p, vec2f(f.b.x, -f.b.y), f.b.z);
+    return vec4f(vec3f(step(0.0, f.b.w)), abs(f.b.w) * clamp(0.5 - d, 0.0, 1.0));
+}
+
 @fragment fn fs_shadow(f: V) -> @location(0) vec4f {
-    let strength = select(f.b.w, fract(f.b.y), f.b.x < 0.0);
+    if (f.b.x >= 0.0 && f.b.y < 0.0) { return flat_box(f); }
+    var strength = select(f.b.w, fract(f.b.y), f.b.x < 0.0);
+    // over 1: the box is a window that is partly clear, 6 px right of the shadow's, and none is laid under it
+    var round = 1.0;
+    if (f.b.x >= 0.0 && f.b.w > 1.0) {
+        strength -= 1.0;
+        round = smoothstep(-0.5, 0.5, sd(f.p - vec2f(6.0, 0.0), f.b.xy, f.b.z));
+    }
     let broad = 1.0 - smoothstep(-34.0, 46.0, away(f.p - vec2f(6.0, 18.0), f.b, 12.0));
     let close = 1.0 - smoothstep(-6.0, 12.0, away(f.p - vec2f(1.0, 4.0), f.b, 0.0));
-    let a = 1.0 - (1.0 - strength * broad) * (1.0 - 0.6 * strength * close);
+    let a = round * (1.0 - (1.0 - strength * broad) * (1.0 - 0.6 * strength * close));
     return vec4f(vec3f(0.0), max(a + dither(f.clip.xy) * step(0.002, a), 0.0));
 }
 
@@ -109,8 +123,9 @@ fn picked(p: vec2f, size: vec2i) -> vec4f {
 // number (the title bar and its keys, which are no part of the app's picture).
 @group(1) @binding(0) var window: texture_2d<f32>;
 @group(1) @binding(1) var smooth_one: sampler;
-struct W { @builtin(position) clip: vec4f, @location(0) at: vec2f, @location(1) b: vec4f, @location(2) @interpolate(flat) colour: f32 }
-@vertex fn vs_window(v: VIn) -> W { return W(vec4f(v.a.xy, 0.0, 1.0), v.a.zw, v.b, v.a.w); }
+struct W { @builtin(position) clip: vec4f, @location(0) at: vec2f, @location(1) b: vec4f, @location(2) @interpolate(flat) colour: f32, @location(3) @interpolate(flat) seen: f32 }
+// The instance number is how much of it is seen, in 255ths.
+@vertex fn vs_window(v: VIn, @builtin(instance_index) i: u32) -> W { return W(vec4f(v.a.xy, 0.0, 1.0), v.a.zw, v.b, v.a.w, f32(i) / 255.0); }
 
 // The window keeps its round corners however small or bent it is.
 fn inside(b: vec4f) -> f32 {
@@ -133,10 +148,10 @@ fn inside(b: vec4f) -> f32 {
             c += textureSampleGrad(window, smooth_one, uv + dx * off.x + dy * off.y, dx / f32(n), dy / f32(n));
         }
     }
-    return c / f32(n * n) * cover;
+    return c / f32(n * n) * cover * f.seen;
 }
 @fragment fn fs_window_plain(f: W) -> @location(0) vec4f {
     let p = u32(f.colour);
     let rgb = vec3f(f32((p >> 16u) & 255u), f32((p >> 8u) & 255u), f32(p & 255u)) / 255.0;
-    return vec4f(rgb, 1.0) * inside(f.b);
+    return vec4f(rgb, 1.0) * inside(f.b) * f.seen;
 }

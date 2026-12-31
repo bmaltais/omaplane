@@ -1,0 +1,174 @@
+/// What a bar's row of words and signs is made of, on plain data: where each lies along the bar, the rows a
+/// piece's menu states, its words with their {readings} filled, and a time written by letters.
+namespace kit.bars
+
+/// The most rows of a piece's menu.
+pub const MOST_MENU: u64 = 32
+
+/// A row of a menu as its file has it: its words, the action's line, and its group (a line lies between two).
+pub struct MenuLine { words: str, line: str, group: u32 }
+
+/// `words > action | - | words > action`: a piece's menu. `at`: the file and line that say it.
+pub fn menu(text: str, at: str) -> Vec<MenuLine> fails { kit.sets.Bad } {
+    let out: Vec<MenuLine> = []
+    let group: u32 = 0
+    for part in std.text.split(text, "|") {
+        let row: str = part.trim()
+        if row == "-" {
+            group += 1
+            continue
+        }
+        let cut = row.find(">") catch { NotFound => { fail bad("$at: a menu is words > action, with | between and - for a line: $row") } }
+        let words: str = row[0..cut].trim()
+        let line: str = row[cut + 1..row.len()].trim()
+        if words.is_empty() || line.is_empty() { fail bad("$at: a menu is words > action, with | between and - for a line: $row") }
+        if out.len() == MOST_MENU { fail bad("$at: a menu may have $MOST_MENU rows") }
+        out.push(MenuLine { words, line, group })
+    }
+    out
+}
+
+/// A piece of a row to be laid: at the start (0), the middle (1) or the end (2) of the bar, how wide what it
+/// shows is, and the room before it.
+@derive(Copy)
+pub struct Slot { at: u32, wide: f32, gap: f32 }
+
+/// Where a piece lies: what it shows, and what the pointer is on it in.
+@derive(Copy)
+pub struct Spot { ink: engine.geom.Rect, hit: engine.geom.Rect }
+
+/// The places of `slots`, in their order, in a bar `w` wide and `tall` high. Those of the start begin `start`
+/// from the left, those of the end stop `end` from the right, the middle ones stand in the middle. A piece is
+/// pointed at over the whole height, and `reach` to each side, but never past half way to its neighbour.
+pub fn row(w: f32, tall: f32, start: f32, end: f32, reach: f32, slots: [Slot]) -> Vec<Spot> {
+    let none = engine.geom.rect(0.0, 0.0, 0.0, 0.0)
+    let out: Vec<Spot> = []
+    for _ in slots { out.push(Spot { ink: none, hit: none }) }
+    let x = start
+    for i in 0..slots.len() {
+        if slots[i].at != 0 { continue }
+        x += slots[i].gap
+        out[i].ink = engine.geom.rect(std.f32.round(x), 0.0, slots[i].wide, tall)
+        x += slots[i].wide
+    }
+    let right = w - end
+    for k in 0..slots.len() {
+        let i = slots.len() - 1 - k
+        if slots[i].at != 2 { continue }
+        out[i].ink = engine.geom.rect(std.f32.round(right - slots[i].wide), 0.0, slots[i].wide, tall)
+        right -= slots[i].wide + slots[i].gap
+    }
+    let all: f32 = 0.0
+    for s in slots { if s.at == 1 { all += s.wide + s.gap } }
+    let from = 0.5 * (w - all)
+    for i in 0..slots.len() {
+        if slots[i].at != 1 { continue }
+        from += slots[i].gap
+        out[i].ink = engine.geom.rect(std.f32.round(from), 0.0, slots[i].wide, tall)
+        from += slots[i].wide
+    }
+    for i in 0..slots.len() {
+        let ink = out[i].ink
+        let left = ink.x - reach
+        let far = ink.x + ink.w + reach
+        for k in 0..slots.len() {
+            if k == i || slots[k].wide <= 0.0 { continue }
+            let other = out[k].ink
+            if other.cx() < ink.cx() { left = std.f32.max(left, std.f32.floor(0.5 * (other.x + other.w + ink.x))) } else { far = std.f32.min(far, std.f32.floor(0.5 * (ink.x + ink.w + other.x))) }
+        }
+        out[i].hit = engine.geom.rect(left, 0.0, far - left, tall)
+    }
+    out
+}
+
+/// `text` with every {name} filled by what `reading` says of it. A brace with no end is written as it is.
+pub fn said(text: str, reading: (str) -> str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let rest: str = text[at..text.len()].clone()
+        let open = rest.find("{") ?? rest.len()
+        let after: str = rest[open..rest.len()].clone()
+        let close = after.find("}") ?? after.len()
+        if open == rest.len() || close == after.len() {
+            out = "$out$rest"
+            break
+        }
+        let before: str = rest[0..open].clone()
+        let name: str = after[1..close].clone()
+        out = "$out$before${reading(name)}"
+        at += open + close + 1
+    }
+    out
+}
+
+fn two_of(n: u32) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// A time by letters: yyyy, MMMM, MMM, MM, M, dddd, ddd, dd, d (the day), HH, H, hh, h (of the 24 or 12 hours),
+/// mm and AP; anything else is written as it is. Seconds are not offered: a bar is drawn anew once a minute.
+pub fn dated(t: std.time.DateTime, form: str) -> str {
+    let hour = t.time.hour.to_u32()
+    let of_half = if hour % 12 == 0 { 12u32 } else { hour % 12 }
+    let minute = t.time.minute.to_u32()
+    let day = t.date.day.to_u32()
+    let month = t.date.month.to_u32()
+    let week = std.time.weekday(t.date)
+    let tokens: [str; 15] = ["yyyy", "MMMM", "MMM", "MM", "M", "dddd", "ddd", "dd", "d", "HH", "H", "hh", "h", "mm", "AP"]
+    let out: str = ""
+    let at: u64 = 0
+    while at < form.len() {
+        let rest: str = form[at..form.len()].clone()
+        let found: Option<u64> = .None
+        for i in 0..tokens.len() {
+            if rest.starts_with(tokens[i]) {
+                found = .Some(i)
+                break
+            }
+        }
+        let .Some(i) = found else {
+            // one character, whole
+            let end: u64 = 1
+            while end < rest.len() && (rest.byte(end) & 192u8) == 128u8 { end += 1 }
+            let one: str = rest[0..end].clone()
+            out = "$out$one"
+            at += end
+            continue
+        }
+        let word: str = if i == 0 {
+            "${t.date.year}"
+        } else if i == 1 {
+            "${std.time.month_long(t.date.month)}"
+        } else if i == 2 {
+            "${std.time.month_short(t.date.month)}"
+        } else if i == 3 {
+            two_of(month)
+        } else if i == 4 {
+            "$month"
+        } else if i == 5 {
+            "${std.time.weekday_long(week)}"
+        } else if i == 6 {
+            "${std.time.weekday_short(week)}"
+        } else if i == 7 {
+            two_of(day)
+        } else if i == 8 {
+            "$day"
+        } else if i == 9 {
+            two_of(hour)
+        } else if i == 10 {
+            "$hour"
+        } else if i == 11 {
+            two_of(of_half)
+        } else if i == 12 {
+            "$of_half"
+        } else if i == 13 {
+            two_of(minute)
+        } else if hour < 12 {
+            "AM"
+        } else {
+            "PM"
+        }
+        out = "$out$word"
+        at += tokens[i].len()
+    }
+    out
+}
