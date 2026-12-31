@@ -175,7 +175,7 @@ fn made(m: u32, albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f3
         // a metal is not of its colour: words on it are held against the far end from their ink
         ground = vec3f(select(1.0, 0.0, g.viewport.z > 0.5));
     }
-    return readable(style(srgb(clamp(c, vec3f(0.0), vec3f(1.0))), o), ground, o.words);
+    return readable(style(srgb(clamp(c, vec3f(0.0), vec3f(1.0))), o) * o.drop, ground, o.words);
 }
 struct VIn { @location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) tag: vec2u, @location(3) grain: vec2f }
 struct V {

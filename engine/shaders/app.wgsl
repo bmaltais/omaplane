@@ -17,6 +17,8 @@ struct VIn {
     // asked for: the sheet of the slab under it, plus 128 times that slab's group when it leans (it then asks as
     // that object, so that its own higher part is no shadow on its lower one)
     @location(2) how: vec2f,
+    // gpu_apps.blood's `cut`: from the middle of the window's lower edge, half its width, the lower corners
+    @location(3) cut: vec4f,
 }
 struct V {
     @builtin(position) clip: vec4f,
@@ -25,6 +27,7 @@ struct V {
     @location(2) world: vec3f, // where it is (vs_app_lit only)
     @location(3) @interpolate(flat) level: f32, // how.y
     @location(4) @interpolate(flat) kept: f32, // how much of this quad is there, 1 all
+    @location(5) cut: vec4f,
 }
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var smooth_one: sampler;
@@ -32,7 +35,7 @@ struct V {
 fn kept(x: f32) -> f32 { return 1.0 - (round(x) - x) * 2.5; }
 // scene.blood's TOP: the height of a slab's top on its sheet
 const TOP = -0.06;
-@vertex fn vs_app(v: VIn) -> V { return V(v.clip, v.at, round(v.how.x), vec3f(0.0), 0.0, kept(v.how.x)); }
+@vertex fn vs_app(v: VIn) -> V { return V(v.clip, v.at, round(v.how.x), vec3f(0.0), 0.0, kept(v.how.x), v.cut); }
 // the same, and where the corner is: on its slab's sheet, level or leaning, whose matrix is solved for x and y
 @vertex fn vs_app_lit(v: VIn) -> V {
     let sheet = u32(v.how.y) % 128u;
@@ -41,20 +44,31 @@ const TOP = -0.06;
     let det = m[0].x * m[1].y - m[1].x * m[0].y;
     let plane = vec2f(m[1].y * r.x - m[1].x * r.y, m[0].x * r.y - m[0].y * r.x) / det;
     let world = surfs[sheet].origin.xyz + rot(vec3f(plane, TOP), surfs[sheet].origin.w);
-    return V(v.clip, v.at, round(v.how.x), world, v.how.y, kept(v.how.x));
+    return V(v.clip, v.at, round(v.how.x), world, v.how.y, kept(v.how.x), v.cut);
+}
+// How much of a pixel lies inside the window's rounded lower corners, so that a square picture ends as the slab
+// under it does; 1 everywhere else, and with no corner (whose quad a pixel's middle may lie just off).
+fn inside(f: V) -> f32 {
+    let q = vec2f(abs(f.cut.x) - (f.cut.z - f.cut.w), f.cut.y + f.cut.w);
+    let d = length(q) - f.cut.w;
+    let px = max(fwidth(d), 1e-4);
+    // a pixel further out than the window's own curve: where the two met, the window's colour under the picture
+    // would show as a light line round a dark app's corner
+    return select(1.0, saturate(1.5 - d / px), f.cut.w > 0.0 && q.x > 0.0 && q.y > 0.0);
 }
 fn colour_at(f: V) -> vec4f {
     let uv = f.at / vec2f(textureDimensions(picture, 0));
     let dx = dpdx(uv);
     let dy = dpdy(uv);
-    if f.exact > 0.5 { return textureLoad(picture, vec2i(floor(f.at)), 0); }
+    let within = inside(f);
+    if f.exact > 0.5 { return textureLoad(picture, vec2i(floor(f.at)), 0) * within; }
     // four samples spread over the footprint, each standing for a quarter of it
     var c = vec4f(0.0);
     for (var i = 0; i < 4; i++) {
         let off = (vec2f(f32(i & 1), f32(i >> 1u)) - 0.5) * 0.5;
         c += textureSampleGrad(picture, smooth_one, uv + dx * off.x + dy * off.y, dx * 0.5, dy * 0.5);
     }
-    return c * 0.25;
+    return c * 0.25 * within;
 }
 // The surface's colour `c` (premultiplied) where the slab's top has the occlusion `o`: the light left of a level
 // face's, as far as the colour is not the surface's own light.
@@ -65,10 +79,10 @@ fn receive(c: vec4f, s: AppSurface, o: Occ) -> vec4f {
         return vec4f(vec3f(o.sun), 1.0);
     }
     // nothing in the way: the app's own bytes, not rounded through linear light
-    if (o.sun >= 1.0 && o.ao * o.sky >= 1.0) || c.a <= 0.0 { return c; }
+    if (o.sun >= 1.0 && o.ao * o.sky >= 1.0 && o.drop >= 1.0) || c.a <= 0.0 { return c; }
     let up = vec3f(0.0, 0.0, 1.0);
     let left = mix(light(up, o) / light(up, OPEN), vec3f(1.0), s.glow);
-    return vec4f(srgb(unsrgb(c.rgb / c.a) * left) * c.a, c.a);
+    return vec4f(srgb(unsrgb(c.rgb / c.a) * left) * mix(o.drop, 1.0, s.glow) * c.a, c.a);
 }
 // (in the check's passes a picture that asks for no shadow counts as lit)
 fn unshaded(c: vec4f) -> vec4f {

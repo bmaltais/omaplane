@@ -695,7 +695,8 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | --- | --- | --- |
 | `[window] bar` | 38 | the title bar's height, 28 to 48; the app's picture keeps its place and size |
 | `radius` | 0 | a window's corner; 0: the panel's |
-| `frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn; the app's picture keeps its size and place. The corners of the frame are kept small enough for the square picture to stay inside (3.4 times the thickness) |
+| `frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn; the app's picture keeps its size and place. Where the square picture would stand out of the window's corner (the frame thinner than 0.29 of it), its two lower corners are rounded by what the frame leaves of that corner; with 0 the app's picture reaches the window's edge. Menus keep their corners |
+| `ring` | 1 | 0: no outline round the window in use (its title bar tells which one it is); one pointed at from the dock or the map, or held over a group, is still outlined |
 | `[pointer] hands` | 1 | 0: the pointer stays the arrow on bars, keys, the dock and whatever is dragged, where it is a hand else. Text, resizing and an app's own pointer are as ever |
 | `[title_keys] left` | 0 | 1: the keys are on the left, and icon and title stand beside them |
 | `close`, `maximize`, `minimise`, `fit` | 1, 2, 3, 4 | each key's place, counted from the corner on the keys' side; 0: no such key (its action stays in the window's menu and the search) |
@@ -711,6 +712,20 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `[menu_row] fill` | 0 | 1: the chosen or pointed row is filled with the accent, its words in white or ink, whichever reads |
 | `height`, `inset`, `radius` | 28, 6, 7 | a list's row: how high, how far in from the menu's sides, its corner |
 | `weight`, `keys`, `title` | 500, 1, 1 | how heavy a list's words are; 0: a shortcut without a key round it; 0: a list without its title |
+
+**A window's own shadow.** `[window_shadow]` gives windows a drawn shadow in place of what the sun and the sky
+would do: a box the shape of the window, moved down and blurred, that darkens the colour of what is lower (the
+plane, a group's tray, a window under a floating one) by a share. Such a window casts nothing of the sun's, hides
+no sky or lamp, and is flat: no glow round it and no rounded edge. Windows lying beside one another are at one
+height and do not shade one another. A window filled with a border and one in full screen are as without it.
+
+| value | default | |
+| --- | --- | --- |
+| `day`, `night` | 0 | how dark the shadow of the window in use is, 0 to 1 (0.4: what is under it loses 40 %) |
+| `behind_day`, `behind_night` | 0 | the same for the other windows. All four 0: the sun's shadow, as without the section |
+| `soft`, `behind_soft` | 20, 12 | how soft its edge is, px (the blur's sigma, 1 to 40) |
+| `down`, `behind_down` | 0, 0 | how far down it is moved, px (0 to 40) |
+| `line_day`, `line_night` | 0, 0 | how dark a 1 px line round the window's edge is |
 
 A small key (`[icon_key]`) that stands less than 1 px high (after Depth) has no body on a title bar: its rim would
 be drawn only here and there.
