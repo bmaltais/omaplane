@@ -49,6 +49,9 @@ struct Front {
     /// Wanted on the screen, and how far it is there: 0 to 1.
     shown: bool = false
     t: f32 = 0.0
+    /// It was last on its way here, not away; and what kind of page was last shown (`page_anew`).
+    coming: bool = false
+    kind: u32 = 0
     /// The keys go to it.
     keys: bool = false
     chosen: u64 = 0
@@ -170,10 +173,86 @@ fn Front.stale(f: Front) -> bool { f.moved || (f.there() && f.old) }
 /// The view the layer is drawn with: straight down, one unit a pixel, the viewer far off as over the board.
 fn front_view() -> engine.geom.View { engine.geom.View { eye: engine.geom.EYE_BOARD, ..engine.geom.HOME } }
 
-/// Where on its way it is, along the look's curve, and how far that puts it below its place and right of it,
-/// whole px: it rises into place, and a notice of a look that says so comes from the right edge.
+/// The movement the page makes, coming or going, where the look says one for what it shows (`[move_search]` and
+/// the rest; kit/src/movement.blood).
+fn Page.page_move(p: Page, coming: bool) -> Option<u64> {
+    let of = if p.v.front.menu.up {
+        if coming { return .None }
+        kit.look.MENU_OUT
+    } else if p.v.front.closing.of == 0 {
+        if coming { kit.look.SEARCH_IN } else { kit.look.SEARCH_OUT }
+    } else if p.v.front.closing.notice != 0 {
+        if coming { kit.look.NOTICE_IN } else { kit.look.NOTICE_OUT }
+    } else {
+        if coming { kit.look.DIALOG_IN } else { kit.look.DIALOG_OUT }
+    }
+    // (on a flat desk only, as the windows' are: moving.blood)
+    if p.look.chrome.moves[of].plays(p.look.motion.speed, p.v.anim.reduced) && p.plane.space.flat && !p.v.board { .Some(of) } else { .None }
+}
+
+/// Another kind of page has taken the layer: one with a movement of the look's comes in from the start, however
+/// far the page before it was there.
+fn Page.page_anew(mut p: Page) {
+    if !p.v.front.shown { return }
+    let kind: u32 = if p.v.front.menu.up { 1 } else if p.v.front.closing.of == 0 { 0 } else if p.v.front.closing.notice != 0 { 2 } else { 3 }
+    if kind == p.v.front.kind { return }
+    p.v.front.kind = kind
+    if p.page_move(true) is .None { return }
+    p.v.front.t = 0.0
+    p.v.front.coming = true
+}
+
+/// How much of the page is seen at `t` of its being there, by the movement `of`.
+fn Page.page_seen(p: Page, of: u64, coming: bool, t: f32) -> f32 {
+    let m = p.look.chrome.moves[of]
+    std.f32.clamp(if coming { m.coming(t) } else { m.going(1.0 - t) }, 0.0, 1.0)
+}
+
+/// How far from its rest it is: 0 there, 1 where it comes from or goes to, less than 0 past its rest.
+fn Page.page_left(p: Page, of: u64) -> f32 {
+    let m = p.look.chrome.moves[of]
+    if p.v.front.shown { 1.0 - m.way(p.v.front.t) } else { m.way(1.0 - p.v.front.t) }
+}
+
+/// Turned round on its way: it goes on with as much of it seen as there was.
+fn Page.front_turned(mut p: Page, coming: bool) {
+    let t = p.v.front.t
+    let was: bool = p.v.front.coming
+    p.v.front.coming = coming
+    if was == coming || t <= 0.0 || t >= 1.0 { return }
+    let .Some(before) = p.page_move(was) else { return }
+    let .Some(after) = p.page_move(coming) else { return }
+    let seen = p.page_seen(before, was, t)
+    let low: f32 = 0.0
+    let high: f32 = 1.0
+    for _ in 0..20 {
+        let mid = 0.5 * (low + high)
+        if p.page_seen(after, coming, mid) < seen { low = mid } else { high = mid }
+    }
+    p.v.front.t = 0.5 * (low + high)
+}
+
+/// How many times its size the page is drawn.
+fn Page.page_size(p: Page) -> f32 {
+    match p.page_move(p.v.front.shown) {
+        .Some(of) => p.look.chrome.moves[of].size_at(p.page_left(of))
+        .None => 1.0
+    }
+}
+
+/// How much of it is seen, and how far it is drawn below its place and right of it, whole px. Without a movement
+/// of the look's it rises into place along the look's curve, and a notice of a look that says so comes from the
+/// right edge.
 fn Page.front_place(p: Page) -> (f32, f32, f32) {
     let t = p.v.front.t
+    if p.page_move(p.v.front.shown) is .Some(of) {
+        let m = p.look.chrome.moves[of]
+        let left = p.page_left(of)
+        // a notice that comes from the edge comes all the way
+        let from_edge = p.v.front.shown && of == kit.look.NOTICE_IN && p.look.chrome.notice.slide
+        let dx = if from_edge { p.v.w.to_f32() - p.v.front.layout.panel.x } else { m.dx }
+        return (p.page_seen(of, p.v.front.shown, t), std.f32.round(m.dy * left), std.f32.round(dx * left))
+    }
     let eased = if t >= 1.0 { 1.0 } else if t <= 0.0 { 0.0 } else { engine.anim.bezier(t, p.look.motion.curve) }
     // a menu that is there at once stays where it is while it fades
     if p.v.front.menu.up && p.look.chrome.at_once { return (eased, 0.0, 0.0) }
@@ -555,15 +634,20 @@ fn Page.front_step(mut p: Page, dt: f32) {
         let seconds = if p.v.anim.reduced { 0.0 } else { p.look.motion.seconds(engine.anim.REST, engine.anim.ON) }
         if p.v.front.shown && p.v.front.menu.up && p.v.front.menu.glide(dt, seconds) { p.v.front.old = true }
     }
+    p.page_anew()
     let goal = p.v.front.goal()
     if goal > p.v.front.t && p.v.front.menu.up && p.look.chrome.at_once {
         p.v.front.t = goal
         p.v.front.moved = true
     }
+    if p.v.front.t == goal { return }
+    p.front_turned(goal > p.v.front.t)
     let t = p.v.front.t
-    if t == goal { return }
     let motion = p.look.motion
-    let seconds = if p.v.anim.reduced { 0.0 } else { motion.seconds(engine.anim.REST, engine.anim.ON) }
+    let seconds: f32 = match p.page_move(goal > t) {
+        .Some(of) => p.look.chrome.moves[of].seconds(motion.speed, p.v.anim.reduced)
+        .None => if p.v.anim.reduced { 0.0 } else { motion.seconds(engine.anim.REST, engine.anim.ON) }
+    }
     p.v.front.t = if seconds <= 0.0 {
         goal
     } else if goal > t {
@@ -572,7 +656,7 @@ fn Page.front_step(mut p: Page, dt: f32) {
         std.f32.max(t - dt / seconds, goal)
     }
     p.v.front.moved = true
-    if p.v.front.t == 0.0 {
+    if p.v.front.t == 0.0 && !p.v.front.shown {
         p.v.front.menu = Menu {}
         p.v.front.closing = Closing {}
     }
@@ -707,7 +791,7 @@ fn shadow_quad(mut out: Vec<engine.ffi.FrontVertex>, w: f32, h: f32, r: engine.g
 /// The layer's pages and their places go to the card. `plane_changed`: the plane is being sent anew too.
 fn Page.front_send(mut p: Page, g: u64, plane_changed: bool) needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let lies = p.v.pointing.lies
-    if !p.v.front.used && !p.hud_used() && !p.v.overview.used && !lies && !p.v.pointing.sent && p.stow.flights.is_empty() {
+    if !p.v.front.used && !p.hud_used() && !p.v.overview.used && !lies && !p.v.pointing.sent && p.stow.flights.is_empty() && p.moving.ghosts.is_empty() {
         p.v.front.moved = false
         return
     }
@@ -736,6 +820,11 @@ fn Page.front_send(mut p: Page, g: u64, plane_changed: bool) needs { engine.ffi.
 fn Page.over_quads(p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ffi.FrontPage {
     if p.v.front.t <= 0.0 { return engine.ffi.FrontPage {} }
     let place = p.front_place()
+    // drawn `size` times its size about the middle of its panel, where that is now
+    let size = p.page_size()
+    let mx = p.v.front.layout.panel.x + 0.5 * p.v.front.layout.panel.w
+    let my = p.v.front.layout.panel.y + 0.5 * p.v.front.layout.panel.h
+    let (ax, ay) = (mx + place.2, my + place.1)
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
     let numbers: [f32; 32] = p.look.glasses[(std.num.max(p.v.front.of, 1) - 1).to_u64()]
@@ -745,7 +834,7 @@ fn Page.over_quads(p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ff
     if p.v.front.menu.up {
         for piece in p.v.front.menu.drawn.shades {
             let r = engine.geom.rect(piece.r.x, piece.r.y + place.1, piece.r.w, piece.r.h)
-            shadow_quad(mut quads, w, h, r, piece.radius, piece.slice, strength)
+            shadow_quad(mut quads, w, h, r, piece.radius, piece.slice, strength * place.0)
             shadows += 1
         }
     } else {
@@ -754,27 +843,34 @@ fn Page.over_quads(p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ff
         let own = p.v.front.layout.radius
         let corner = if own > 0.0 { own } else if p.v.front.closing.of != 0 { p.look.parts.floating_radius } else { p.look.parts.panel_radius }
         let radius = std.f32.max(std.f32.min(corner, below.half_least()), 0.0)
-        shadow_quad(mut quads, w, h, below, radius, .None, strength)
+        shadow_quad(mut quads, w, h, scaled_by(below, ax, ay, size), radius * size, .None, strength * place.0)
         shadows = 1
     }
     // its panes, which lie under its solids and before its icons
     let under: [u32; 4] = [0, 0, 0, 0]
     let cuts: Vec<kit.glass.Cut> = []
-    for cut in p.v.front.scene.panes { cuts.push(cut.aside(place.2)) }
+    for cut in p.v.front.scene.panes { cuts.push(cut.aside(place.2).sized(ax, ay - place.1, size)) }
     let (glass, covered) = kit.glass.panes(mut quads, numbers, w, h, cuts.view_of(), place.1, p.night)
     if covered is .Some(o) { under = clip_of(w, h, o) }
     for part in p.v.front.parts {
         if part.kind != desk.scene.ROW || part.icon == 0 { continue }
         let room = desk.scene.icon_rect(part.r)
-        picture_quad(mut quads, w, h, part.icon, engine.geom.rect(std.f32.round(room.x), room.y + place.1, room.w, room.h))
+        picture_quad(mut quads, w, h, part.icon, scaled_by(engine.geom.rect(std.f32.round(room.x) + place.2, room.y + place.1, room.w, room.h), ax, ay, size))
         icons += 1
     }
     let at = p.v.front.layout.panel
-    let panel = engine.geom.rect(at.x + place.2, at.y, at.w, at.h)
+    let panel = scaled_by(engine.geom.rect(at.x + place.2, at.y, at.w, at.h), ax, ay, size)
+    // a fade takes the shadow with it
+    if p.page_move(p.v.front.shown) is .Some(_) { panel = panel.grow(60.0) }
     let clip = clip_of(w, h, panel)
     // its fade stops at the components, which stay
     p.hud_stops(mut clip, panel)
-    engine.ffi.FrontPage { there: true, dx: place.2, dy: place.1, seen: place.0, shadows, icons, clip, glass, under, pane: kit.glass.drawn(numbers) }
+    engine.ffi.FrontPage { there: true, dx: place.2, dy: place.1, seen: place.0, shadows, icons, clip, glass, under, pane: kit.glass.drawn(numbers), scale: size, about: [mx, my] }
+}
+
+/// `r` at `s` times its size about (`x`, `y`).
+fn scaled_by(r: engine.geom.Rect, x: f32, y: f32, s: f32) -> engine.geom.Rect {
+    engine.geom.rect(x + (r.x - x) * s, y + (r.y - y) * s, r.w * s, r.h * s)
 }
 
 /// The layer on one line, for the checks.
