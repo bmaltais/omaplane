@@ -5,7 +5,7 @@ namespace desk.scene
 
 /// A key as it is drawn. `icon`: the card's picture (0: its first letter); `open`: how many of it are open.
 /// `text`: the words on it instead of a letter ("": none).
-pub struct DockKey { name: str, icon: u32, sign: Vec<thing.kind.Stroke> = [], open: u64, starting: bool, in_use: bool, asks: bool = false, parked: bool = false, text: str = "", lines: Vec<str> = [], picture: bool = false }
+pub struct DockKey { name: str, icon: u32, sign: Vec<thing.kind.Stroke> = [], open: u64, starting: bool, in_use: bool, asks: bool = false, parked: bool = false, text: str = "", lines: Vec<str> = [], picture: bool = false, hop: [f32; 2] = [0.0, 0.0] }
 
 /// What a LAUNCH part's `item` says.
 pub const LIES: u32 = 0
@@ -17,11 +17,15 @@ pub const PICTURE: u32 = 4
 
 /// The parts: the tray, the keys (`dock.key.N`), the line, and the name plate where there is one.
 /// `solid`: the name plate is no pane of the tray's glass, so that its words read.
-pub fn dock_parts(l: desk.dock.Layout, keys: [DockKey], label: Option<(engine.geom.Rect, str)>, solid: bool = false) -> Vec<Part> {
+pub fn dock_parts(l: desk.dock.Layout, keys: [DockKey], label: Option<NamePlate>, solid: bool = false) -> Vec<Part> {
     let out: Vec<Part> = []
     out.push(part(SLAB, "", l.panel, 0))
     for i in 0..l.keys.len() {
-        let key = part(LAUNCH, "dock.key.$i", l.keys[i], 1)
+        let r = l.keys[i]
+        // a hopping icon leaves its dot where it was
+        let foot = if l.foot > 0.0 || keys.len() <= i { l.foot } else { r.y + r.h }
+        let hop: [f32; 2] = if i < keys.len() { keys[i].hop } else { [0.0, 0.0] }
+        let key = part(LAUNCH, "dock.key.$i", engine.geom.rect(r.x + hop[0], r.y + hop[1], r.w, r.h), 1)
         if l.more && i + 1 == l.keys.len() {
             out.push(Part { text: "…", item: STANDS, ..key })
             continue
@@ -29,7 +33,7 @@ pub fn dock_parts(l: desk.dock.Layout, keys: [DockKey], label: Option<(engine.ge
         let how = if keys[i].picture { PICTURE } else if keys[i].starting { COMING } else if keys[i].parked { PARKED } else if keys[i].open > 0 { STANDS } else { LIES }
         out.push(Part {
             text: keys[i].name.clone(), hint: keys[i].text.clone(), other: if keys[i].open > 1 { "${keys[i].open}" } else { "" }, icon: keys[i].icon, sign: keys[i].sign.clone()
-            item: how, fixed: if keys[i].in_use { 1.0 } else { 0.0 }, colour: if keys[i].asks { engine.palette.FILL } else { AUTO }, lines: keys[i].lines.clone(), at: [0.0, l.foot], ..key
+            item: how, fixed: if keys[i].in_use { 1.0 } else { 0.0 }, colour: if keys[i].asks { engine.palette.FILL } else { AUTO }, lines: keys[i].lines.clone(), at: [0.0, foot], ..key
         })
     }
     if l.seam is .Some(line) { out.push(part(SEAM, "", line, 1)) }
@@ -38,15 +42,43 @@ pub fn dock_parts(l: desk.dock.Layout, keys: [DockKey], label: Option<(engine.ge
     out
 }
 
+/// The name over a key: where its plate lies, what it says and where its tail is, if it has one.
+pub struct NamePlate { at: engine.geom.Rect, words: str, tail: Option<engine.geom.Rect> = .None }
+
+/// The tail `high` of the plate `at`, towards the middle of `key`; `up`: the plate is under what it names.
+pub fn name_tail(at: engine.geom.Rect, key: engine.geom.Rect, high: f32, up: bool) -> Option<engine.geom.Rect> {
+    if high <= 0.0 { return .None }
+    let wide = std.f32.round(high * 2.6)
+    // half a px into the plate, so that no seam shows
+    let y = if up { at.y - high + 0.5 } else { at.y + at.h - 0.5 }
+    .Some(engine.geom.rect(std.f32.floor(key.cx() - wide * 0.5), y, wide, high))
+}
+
+/// A plate as a tray places it, with no tail.
+pub fn plain_plate(move placed: Option<(engine.geom.Rect, str)>) -> Option<NamePlate> {
+    let .Some(made) = placed else { return .None }
+    .Some(NamePlate { at: made.0, words: made.1.clone() })
+}
+
 /// The pointed one's name on a plate of its own.
-fn name_plate(mut out: Vec<Part>, label: Option<(engine.geom.Rect, str)>, solid: bool = false) {
+fn name_plate(mut out: Vec<Part>, label: Option<NamePlate>, solid: bool = false) {
     let .Some(named) = label else { return }
-    let at = named.0
     // the plate makes the next face: after the panel's, and the ground's where there is one
     let face: u32 = 2
     for p in out { if p.kind == TRAY { face = 3 } }
-    out.push(Part { other: if solid { "solid" } else { "" }, ..part(SLAB, "", at, 0) })
-    out.push(Part { text: named.1.clone(), size: 13.0, at: [at.cx(), at.cy()], ..part(TEXT, "", engine.geom.rect(0.0, 0.0, 0.0, 0.0), face) })
+    for p in plate_parts(named, solid, face) { out.push(p.clone()) }
+}
+
+/// The plate, its words and its tail. `face`: the number of the face the plate makes.
+pub fn plate_parts(named: NamePlate, solid: bool, face: u32) -> Vec<Part> {
+    let at = named.at
+    // with a tail its ends are round
+    let round: f32 = if named.tail is .Some { at.h * 0.5 } else { 0.0 }
+    let out: Vec<Part> = []
+    out.push(Part { other: if solid { "solid" } else { "" }, extra: round, ..part(SLAB, "", at, 0) })
+    out.push(Part { text: named.words.clone(), size: 13.0, at: [at.cx(), at.cy()], ..part(TEXT, "", engine.geom.rect(0.0, 0.0, 0.0, 0.0), face) })
+    if named.tail is .Some(tail) { out.push(Part { item: if tail.y < at.y { 1 } else { 0 }, ..part(POINT, "", tail, face) }) }
+    out
 }
 
 /// How wide the name plate of `text` is, px.

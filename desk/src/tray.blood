@@ -26,6 +26,8 @@ struct Tray {
     t: f32 = 0.0
     /// How much of it is there once it has come: less for what is only shown softly.
     full: f32 = 1.0
+    /// It comes and goes where it is, evenly: no way towards its edge.
+    still: bool = false
     /// Its page stands bare on the layer: no plate under it throws a shadow.
     unshadowed: bool = false
     /// It is a tab of the window's top edge with shoulders this wide (tab.blood), not a plate (0).
@@ -94,10 +96,10 @@ fn Tray.stale(t: Tray) -> bool { t.moved || t.swell != t.swell_to || (t.there() 
 
 /// Where on its way it is (0 to 1), and how far that puts it off its place towards its edge, whole px.
 fn Tray.offset(t: Tray, curve: [f32; 4]) -> (f32, f32) {
-    let eased = if t.t >= 1.0 { 1.0 } else if t.t <= 0.0 { 0.0 } else { engine.anim.bezier(t.t, curve) }
+    let eased = if t.t >= 1.0 { 1.0 } else if t.t <= 0.0 { 0.0 } else if t.still { t.t } else { engine.anim.bezier(t.t, curve) }
     let (_, down) = kit.tab.side(t.place)
     // a tab slides out of its edge, all of it
-    let rise = if t.shoulder > 0.0 { t.panel.h } else { TRAY_RISE }
+    let rise = if t.still { 0.0 } else if t.shoulder > 0.0 { t.panel.h } else { TRAY_RISE }
     (eased, std.f32.round((1.0 - eased) * rise * down))
 }
 
@@ -328,4 +330,49 @@ fn stopped_at(clip: [u32; 4], of: engine.geom.Rect, other: engine.geom.Rect) -> 
         y = std.num.max(y, std.num.min((other.y + other.h).to_u32(), below))
     }
     [x, y, right - x, below - y]
+}
+
+// A name plate on its way out: a tray of its own, which fades where the plate was, on the page over the
+// components (a film's words have it in a film, when nothing is pointed at).
+
+/// A plate that goes, and over how long.
+struct Gone { tray: Tray, seconds: f32 }
+
+/// The name plate `named` of component `i` fades over `seconds`. `solid` as it was built; `round`: its corner
+/// where it has no tail.
+fn Page.plate_gone(mut p: Page, i: u64, named: desk.scene.NamePlate, solid: bool, round: f32, seconds: f32) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    // a component that goes takes its name with it
+    if !p.v.hud.trays[i].shown { return }
+    let t = Tray.new()
+    t.still = true
+    t.t = 1.0
+    t.used = true
+    t.moved = true
+    t.panel = named.at
+    t.place = p.v.hud.trays[i].place
+    t.corner = if named.tail is .Some { named.at.h * 0.5 } else { round }
+    // the same glass, so that its shadow is as faint as it was
+    t.of = p.v.hud.trays[i].of
+    let parts = desk.scene.plate_parts(named, solid, 1)
+    if t.build(p.look, p.plane.model, mut p.text, p.tray_look(), move parts, 1, 1, .None, .None, .None) { p.atlas_old() }
+    p.v.hud.gone = .Some(Gone { tray: move t, seconds })
+}
+
+fn Page.gone_step(mut p: Page, dt: f32) {
+    let .Some(g) = std.mem.replace(mut p.v.hud.gone, .None) else { return }
+    g.tray.step(dt, g.seconds)
+    if g.tray.there() { p.v.hud.gone = .Some(move g) }
+}
+
+/// Sends the fading plate's page if it is new and says what the picture has of it.
+fn Page.gone_send(mut p: Page, g: u64, page: u32, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ffi.FrontPage needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let .Some(gone) = std.mem.replace(mut p.v.hud.gone, .None) else { return engine.ffi.FrontPage {} }
+    engine.ffi.Front.words_page(g)
+    if gone.tray.unsent { p.text.upload(g) }
+    // its fade stops at the panels beside it, or it would wash them out too
+    let beside: Vec<engine.geom.Rect> = []
+    for k in 0..p.v.hud.trays.len() { if p.v.hud.trays[k].there() { beside.push(p.v.hud.trays[k].panel) } }
+    let out = gone.tray.send(g, page, mut quads, p.tray_look(), p.look.motion.curve, p.look.parts.panel_radius, beside)
+    p.v.hud.gone = .Some(move gone)
+    out
 }
