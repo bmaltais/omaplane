@@ -4,7 +4,7 @@
 #   tools/front.sh [OUT]
 # shellcheck disable=SC2329  # the parts are run by name, by window.sh's checks
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 keeper=("${no_keeper[@]}")
 
@@ -313,6 +313,27 @@ part_dock() {
   alive
 }
 
+# ---- the desk's own settings window kept in the dock: its key opens it, as many times as it was closed ----
+part_own() {
+  mkdir -p "$XDG_STATE_HOME/omaplane"
+  # as one kept by an earlier version was written: a line that opens nothing
+  printf 'omaplane.settings\tapp.start omaplane.settings\tSettings\n' >"$XDG_STATE_HOME/omaplane/dock"
+  run --change menu.form=0
+  dock "kept, not open" "[Settings:0* "
+  settle
+  local x y
+  at_key Settings
+  grim -g "$((x - 24)),$((y - 24)) 48x48" "$out/own.png"
+  tap_key Settings
+  dock "its key opens it" "[Settings:1* "
+  press -M logo w -m logo
+  dock "closed" "[Settings:0* "
+  settle
+  tap_key Settings
+  dock "opened again" "[Settings:1* "
+  alive
+}
+
 # ---- arranging the HUD by hand: a part of the dock's session ----
 # into x y w h, the panel of the component of that line
 panel_of() { IFS=, read -r x y w h <<<"$(last "$1" | sed 's/.* panel \([0-9,]*\) .*/\1/')"; }
@@ -607,4 +628,4 @@ part_clock() {
   rests "with the clock closed again"
 }
 
-checks front "$@" -- search menu list dock kept clock
+checks front "$@" -- search menu list dock own kept clock

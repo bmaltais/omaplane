@@ -4,15 +4,19 @@
 # computer's own commands, network, Bluetooth and sound are out of reach. Checked: without the folder no command
 # runs and only what needs none is there; the tiles and what they say, by day and night; a press on each kind, read
 # back; the lists; the keys; the right click to a settings page; a device that is not there; nothing run at rest.
+# Then Skylight's quick settings, the same component by its own file: where it and its tiles lie over the bar, day
+# and night, a press on a tile, the slider's row, the lists, the foot's key, and the ways it closes.
 #   tools/control.sh [OUT]
 # shellcheck disable=SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
+source tools/fresh.sh
 here=$PWD
 
 # ---- outside: the real commands, buses and sound devices out of reach
 if [ -z "${CONTROL_INSIDE:-}" ]; then
-  out=$(realpath -m "${1:-build/control}")
+  out=$(realpath -m "${1:-$(fresh_out control)}")
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh
   clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer"
@@ -335,6 +339,69 @@ until_ "no Bluetooth tile" 0 has '{bluetooth '
 until_ "power has read" 1 has '<Performance>'
 quiet
 shot gone
+
+# ---- Skylight's quick settings: the same component by its own file, over the bar over the whole edge
+echo yes >"$state/bt-device"
+echo yes >"$state/wifi-device"
+piece() { grep "^dock:" "$log" | tail -1 | grep -o "{$1 [0-9]*,[0-9]*" | grep -o '[0-9]*,[0-9]*' | tr ',' ' '; }
+keyed() { [ -n "$(piece quick)" ] && echo 1 || echo 0; }
+sky_open() {
+  local x y
+  until_ "the bar's key" 1 keyed
+  read -r x y <<<"$(piece quick)"
+  click "$x" "$y"
+  until_ "open over the bar" 1 has 'open true far 1.0 '
+}
+for night in 0 1; do
+  start "sky-$night" "$dir/bin" --do 'look Skylight' --change "app.night=$night"
+  sky_open
+  until_ "all has read" 1 has '{dnd '
+  until_ "360 wide, 12 from the right and over the bar" 1 has 'panel 1548,684,360,336 '
+  # three across, 96 by 48, the next row 96 down; the slider's row and the foot's key
+  until_ "the first tile" 1 has '[tile.wifi 1572,708,96,48]'
+  until_ "the fourth under it" 1 has '[tile.nightlight 1572,804,96,48]'
+  until_ "the volume's row" 1 has '[tile.volume 1572,900,312,72]'
+  until_ "the key in the foot" 1 has '[press.settings 1876,996]'
+  # the bar says the sound, so it has no tab of its own at the top edge
+  ! grep '^audio:' "$log" | tail -1 | grep -q 'shown true' || fail "the sound has a tab beside the bar"
+  quiet
+  shot "sky-$night"
+done
+was=$(value_of night)
+press press.nightlight
+until_ "a tile switches" "$([ "$was" = true ] && echo false || echo true)" value_of night
+press press.wifi
+until_ "the whole Wi-Fi tile switches it" false value_of wifi
+press press.wifi
+until_ "and back" true value_of wifi
+loud() { pactl get-sink-volume @DEFAULT_SINK@ | grep -o '[0-9]*%' | head -1 | tr -d '%'; }
+before=$(loud)
+read -r x y <<<"$(at slide.volume)"
+point "to $x $y"
+point down
+point "to $((x - 60)) $y"
+point up
+sleep 0.5
+[ "$(loud)" -lt "$before" ] || fail "the drag left the volume at $(loud), was $before"
+press more.volume
+until_ "the outputs in the pane" 1 has '(Test headphones'
+press back
+press press.power
+until_ "the power modes in the pane" 1 has '(Balanced'
+press back
+press press.settings
+closed "the key in the foot closes it and opens the settings"
+grep -q '^system:' "$log" || fail "no settings"
+sky_open
+click 400 600
+closed "a press beside closes it"
+sky_open
+key -k Escape
+closed "Esc closes it"
+sky_open
+read -r x y <<<"$(piece quick)"
+click "$x" "$y"
+closed "its key closes it"
 
 [ "$failed" = 0 ] && say ok
 exit "$failed"

@@ -11,7 +11,7 @@
 # says; with an old forecast or none it says so. Pictures go to OUT.
 #   tools/sample.sh [OUT]
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 
 entries() {

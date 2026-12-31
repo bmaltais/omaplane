@@ -7,7 +7,7 @@
 # working. Its menu closes it, the search opens it, its place is kept over a restart, and undo takes a move and a
 # closing back.
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 
 entries() { :; }

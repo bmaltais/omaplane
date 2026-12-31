@@ -8,9 +8,9 @@
 # is killed takes its window and nothing else; a computer that is not reached says so. Pictures and logs go to OUT.
 #   tools/far.sh [OUT]
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
-# shellcheck source=../../host/tools/sweep.sh
+# shellcheck source-path=SCRIPTDIR source=../../host/tools/sweep.sh
 source "$here/../host/tools/sweep.sh"
 
 entries() { :; }

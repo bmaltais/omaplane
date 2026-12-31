@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 bin=$(realpath "${1:-build/host}")
 shots=$(realpath -m "${2:-build/shots}")
 mkdir -p "$shots"
-# shellcheck source=env.sh
+# shellcheck source-path=SCRIPTDIR source=env.sh
 source tools/env.sh
 
 fail() { echo "FAIL: $*"; cat "${work:?}/host.err"; exit 1; }

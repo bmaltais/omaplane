@@ -8,7 +8,7 @@
 # OUT.
 #   tools/clip.sh [OUT]
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 
 clipper="python3 -I $here/../host/tools/clipper.py"

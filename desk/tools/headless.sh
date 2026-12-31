@@ -35,7 +35,7 @@ unset DISPLAY WAYLAND_DISPLAY XAUTHORITY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
 # nor the person's sound: the desk controls what it finds there (a check with sound of its own sets these again)
 unset PULSE_SERVER PULSE_RUNTIME_PATH PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR
 export XDG_RUNTIME_DIR="$dir" DBUS_SESSION_BUS_ADDRESS=disabled:
-# shellcheck source=../../host/tools/sweep.sh
+# shellcheck source-path=SCRIPTDIR source=../../host/tools/sweep.sh
 source "$(dirname "$0")/../../host/tools/sweep.sh"
 # what is remembered of started apps stays in here, and the person's settings and presets are neither read nor written
 export XDG_STATE_HOME="$dir/state" XDG_CONFIG_HOME="$dir/config" XDG_DATA_HOME="$dir/data"
