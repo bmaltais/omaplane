@@ -1,6 +1,7 @@
-/// The person's choices of how a look looks and is laid out are kept by look, so that what is chosen in one
-/// changes nothing in another; which settings those are, each row says (`Setting.whose`). `Habit` holds them for
-/// the look in use; the other looks' lie in `Editor.looks`, as the file says them. In the file each is a line
+/// The person's choices of how a look looks and is laid out, and the numbers of its file that they changed, are
+/// kept by look, so that what is chosen in one changes nothing in another; which settings those are, each row says
+/// (`Setting.whose`). `Habit` and `Editor.work` hold them for the look in use; the other looks' lie in
+/// `Editor.looks`, as the file says them. In the file each is a line
 /// `look.NAME.SETTING = VALUE`. Here too: a file of before, with one line for all looks, taken over by the look it
 /// was in.
 namespace desk.editor
@@ -9,6 +10,9 @@ namespace desk.editor
 @derive(Eq)
 struct Choice { look: str, id: str, value: str }
 
+/// What a reset of the look in use dropped, and the count of steps of undo right after it.
+struct Dropped { look: str, step: u64, lines: Vec<(str, str)> }
+
 /// Whether `id` is kept by look: a row of the table says it, a bar's settings are by their names (the bar of the
 /// look in use may not have them), and the picture's path is no row.
 fn Editor.of_look(e: Editor, id: str) -> bool {
@@ -16,8 +20,8 @@ fn Editor.of_look(e: Editor, id: str) -> bool {
     e.table.find(id) is .Some(i) && e.look_row(i)
 }
 
-/// Whether the row `i` is a choice kept by look (a number of the look's file is not: it goes with the file).
-fn Editor.look_row(e: Editor, i: u64) -> bool { e.table.rows[i].whose == .Look && e.is_habit(i) }
+/// Whether the row `i` is kept by look: a choice, or a number of the look's file.
+fn Editor.look_row(e: Editor, i: u64) -> bool { e.table.rows[i].whose == .Look }
 
 /// The line's key for the setting `id` of the look `name`. A name may hold spaces and dots; `=` would end the key,
 /// and is written `%3D` (and `%` as `%25`).
@@ -69,8 +73,10 @@ fn Editor.chosen(e: Editor) -> Vec<(str, str)> {
             } else if e.habit.said(id) is .Some(text) && e.table.rows[i].read(text) is .None {
                 out.push((id, text))
             }
-        } else if e.shipped.get(id) is .Some(given) && std.f32.abs(v - given) > 0.0001 {
-            out.push((id, e.table.rows[i].written(v)))
+        } else {
+            // a choice starts as shipped, a number as the look's file has it
+            let given = e.shipped.get(id) ?? (e.kept.get(id) ?? v)
+            if std.f32.abs(v - given) > 0.0001 { out.push((id, e.table.rows[i].written(v))) }
         }
     }
     // the person's lines for what the dock in use has not got stay theirs
@@ -93,7 +99,8 @@ fn Editor.put_aside(mut e: Editor, name: str, lines: Vec<(str, str)>) {
     e.looks = sorted(move all)
 }
 
-/// Makes `lines` the choices in use: every setting of the look's is as shipped ("As the look") but for them.
+/// Makes `lines` the choices in use: every choice of the look's is as shipped ("As the look") but for them. The
+/// numbers (`work`) are to be as the look's file has them when this is asked.
 fn Editor.lay(mut e: Editor, lines: Vec<(str, str)>) {
     for i in 0..e.table.rows.len() {
         if !e.look_row(i) || e.table.rows[i].of_bar { continue }
@@ -108,16 +115,21 @@ fn Editor.lay(mut e: Editor, lines: Vec<(str, str)>) {
         } else if of_dock(l.0) {
             e.habit.say(l.0, .Some(l.1.clone()))
         } else if e.table.find(l.0) is .Some(i) && e.table.rows[i].read(l.1) is .Some(v) {
-            let _ = e.habit.put(l.0, e.table.rows[i].snap(v))
+            e.write(i, e.table.rows[i].snap(v))
         }
     }
 }
 
-/// The look in use was `from` and is `to`: the choices of the one are put aside and the other's taken up.
-/// Before the bars of `to` are taken (`bars_mind`).
-fn Editor.turn_looks(mut e: Editor, from: str, to: str) {
+/// The look in use was `from` and is `to`, whose file's numbers are `kept`: what was chosen and changed in the
+/// one is put aside and the other's taken up. With one name, the numbers are as the file has them again. Before
+/// the bars of `to` are taken (`bars_mind`).
+fn Editor.turn_looks(mut e: Editor, from: str, to: str, move kept: kit.sets.Set) {
+    // read before the numbers give way: they are measured against `from`'s file
+    let lines = if from == to { [] } else { e.chosen() }
+    e.kept = kept
+    e.hold_materials()
+    e.work = e.kept.clone()
     if from == to { return }
-    let lines = e.chosen()
     e.put_aside(from, lines)
     let next = e.aside(to)
     e.put_aside(to, [])
@@ -141,12 +153,13 @@ fn Editor.filed_value(e: Editor, all: Vec<Choice>, name: str, i: u64) -> f32 {
     for c in all {
         if c.look == name && c.id == id && e.table.rows[i].read(c.value) is .Some(v) { return e.table.rows[i].snap(v) }
     }
-    if e.table.rows[i].of_bar { UNSET } else { e.shipped.get(id) ?? 0.0 }
+    if e.table.rows[i].of_bar { UNSET } else { e.shipped.get(id) ?? (e.kept.get(id) ?? 0.0) }
 }
 
-/// The look `name` ("": the one in use) as it came, as one step: its own choices and, of the one in use, its
-/// changed numbers are gone. The person's settings and other looks' are left alone.
-pub fn Editor.own_values(mut e: Editor, name: str) -> bool needs { std.sys.Fs } {
+/// The look `name` ("": the one in use) as it came, as one step: its choices and changed numbers are gone. The
+/// person's settings and other looks' are left alone. `back`: what that took of the one in use is there again.
+pub fn Editor.own_values(mut e: Editor, name: str, back: bool) -> bool needs { std.sys.Fs } {
+    if back { return e.restore_undo() }
     if name.is_empty() || name == e.look { return e.reset() }
     let .Some(p) = e.preset(name) else {
         e.note = "there is no look called $name"
@@ -155,6 +168,27 @@ pub fn Editor.own_values(mut e: Editor, name: str) -> bool needs { std.sys.Fs } 
     let changed = e.edit { (mut e: Editor) -> () => e.put_aside(p.name, []) }
     e.note = "${p.name} is as it came: Ctrl+Z brings yours back"
     changed
+}
+
+/// How many settings of the look in use are not as it came: what a reset of it would drop.
+pub fn Editor.own_count(e: Editor) -> u64 {
+    let lines = e.chosen()
+    // a picture of the person's and that the wallpaper is a picture are one setting
+    let both = lines.any({ l => l.0 == "wallpaper.show" }) && lines.any({ l => l.0 == "wallpaper.file" })
+    lines.len() - if both { 1u64 } else { 0u64 }
+}
+
+/// Whether the look was put back as it came and nothing has been changed since: it can then be taken back.
+pub fn Editor.just_restored(e: Editor) -> bool { e.restored is .Some(r) && r.look == e.look && r.step == e.steps }
+
+/// What the reset of the look in use dropped is there again, as one step.
+fn Editor.restore_undo(mut e: Editor) -> bool needs { std.sys.Fs } {
+    if !e.just_restored() { return false }
+    let .Some(r) = e.restored.clone() else { return false }
+    e.edit { (mut e: Editor) -> () =>
+        e.lay(r.lines)
+        e.bars_mind()
+    }
 }
 
 /// Reads a line of one look's choice. What cannot be taken is said, and stays in the file.

@@ -285,6 +285,8 @@ pub struct Editor {
     held_look: Option<(str, str)> = .None
     /// The choices of the looks that are not in use (by_look.blood).
     looks: Vec<Choice> = []
+    /// What the last reset of the look in use dropped (by_look.blood).
+    restored: Option<Dropped> = .None
     /// The settings' file as it is to be written, when the one read was of before (`read_lines`).
     brought: Option<str> = .None
 }
@@ -457,14 +459,12 @@ pub fn Editor.shelf(e: Editor) -> Vec<kit.presets.Preset> {
     out
 }
 
-/// The preset in use and its numbers follow `name`; the changes are dropped.
+/// The preset in use and its numbers follow `name`, with what was chosen and changed in it (by_look.blood).
+/// Taking the one in use again drops the changed numbers.
 fn Editor.take(mut e: Editor, name: str) {
     if e.preset(name) is .Some(p) {
-        e.turn_looks(e.look, p.name)
+        e.turn_looks(e.look, p.name, e.store.numbers(p))
         e.look = p.name.clone()
-        e.kept = e.store.numbers(p)
-        e.hold_materials()
-        e.work = e.kept.clone()
         e.bars_mind()
     }
 }
@@ -476,11 +476,12 @@ fn Editor.hold_materials(mut e: Editor) {
 }
 
 pub fn Editor.pick_look(mut e: Editor, name: str) -> bool needs { std.sys.Fs } {
-    let lost = e.changes() > 0
-    let from = e.look.clone()
-    let changed = e.edit { (mut e: Editor) -> () => e.take(name) }
-    if changed && lost { e.note = "changes to $from put away: Ctrl+Z brings them back" }
-    changed
+    // the look in use chosen again is left as it is
+    if e.preset(name) is .Some(p) && p.name == e.look {
+        e.note = ""
+        return false
+    }
+    e.edit { (mut e: Editor) -> () => e.take(name) }
 }
 
 /// The nth look of the shelf that has a key (offered there or not), then the user's presets: the keys 1 to 5.
@@ -571,8 +572,7 @@ pub fn Editor.duplicate(mut e: Editor) -> bool needs { std.sys.Fs } {
     changed
 }
 
-/// Removes the preset in use. The page stays as it looks: what the preset held are now changes to its
-/// built-in.
+/// Removes the preset in use, with what was chosen and changed in it; its built-in is shown as it was left.
 pub fn Editor.delete(mut e: Editor) -> bool needs { std.sys.Fs } {
     let p = e.current()
     if p.built_in() {
@@ -581,11 +581,9 @@ pub fn Editor.delete(mut e: Editor) -> bool needs { std.sys.Fs } {
     }
     let changed = e.edit { (mut e: Editor) -> () =>
         e.user.retain { (u: kit.presets.Preset) -> bool => u.file != p.file }
-        let work = e.work.clone()
         e.take(kit.shelf.title(p.base))
         // its choices go with it: the look under it has its own
         e.put_aside(p.name, [])
-        e.work = work
     }
     if changed && !e.unsaved() { e.note = "${p.name} deleted: Ctrl+Z brings it back" }
     changed
@@ -652,14 +650,16 @@ pub fn Editor.files_changed(mut e: Editor, move files: Vec<kit.shelf.File>, mut 
     for i in 0..e.redos.len() { e.redos[i].work = with_changes(e.numbers_of(e.redos[i].look, e.redos[i].user), redone[i]) }
     if e.store.shelf.find(e.look) is .Some(i) && e.store.shelf.looks[i].gone {
         let base = e.store.shelf.instead(i)
-        said.push("the look ${e.look} is gone: $base is shown, with your changes")
-        e.turn_looks(e.look, base)
+        said.push("the look ${e.look} is gone: $base is shown")
+        let under = e.numbers_of(base, e.user)
+        e.turn_looks(e.look, base, under)
         e.look = base
+    } else {
+        e.kept = e.numbers_of(e.look, e.user)
+        e.hold_materials()
+        e.work = e.kept.clone()
+        for c in mine { e.work.put(c.0, c.1) }
     }
-    e.kept = e.numbers_of(e.look, e.user)
-    e.hold_materials()
-    e.work = e.kept.clone()
-    for c in mine { e.work.put(c.0, c.1) }
     e.bars_mind()
     e.nudged = .None
     true
@@ -678,7 +678,11 @@ fn Editor.restore(mut e: Editor, s: Snap) needs { std.sys.Fs } {
     e.habit = s.habit.clone()
     e.looks = s.looks.clone()
     // a look that is gone since: its choices go back aside, the one shown keeps its own
-    if e.look != s.look { e.turn_looks(s.look, e.look) }
+    if e.look != s.look {
+        e.kept = e.numbers_of(s.look, s.user)
+        let shown = e.numbers_of(e.look, e.user)
+        e.turn_looks(s.look, e.look, shown)
+    }
     e.bars_mind()
     e.held = s.held.clone()
     e.held_look = s.held_look.clone()
@@ -948,12 +952,14 @@ pub fn Editor.put_back_group(mut e: Editor, group: str) -> bool needs { std.sys.
 /// The preset as it came: every change of it and every choice made in it dropped. The person's settings stay.
 pub fn Editor.reset(mut e: Editor) -> bool needs { std.sys.Fs } {
     let name = e.look.clone()
+    let lines = e.chosen()
     let changed = e.edit { (mut e: Editor) -> () =>
         e.take(name)
         e.lay([])
         e.bars_mind()
     }
     e.note = "$name is as it came: Ctrl+Z brings yours back"
+    if changed { e.restored = .Some(Dropped { look: name.clone(), step: e.steps, lines }) }
     changed
 }
 
