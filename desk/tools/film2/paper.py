@@ -143,7 +143,10 @@ N = int(round((LAND - GO) / DT))
 gone = [0.0]
 for i in range(N): gone.append(gone[-1] + speed((i + 0.5) / N))
 gone = [g / gone[-1] * lengths[-1] for g in gone]
-def high(u): return 215.0 * smooth(u / 0.27) * smooth((1 - u) / 0.33)
+def high(u):
+    """Up, over, and down to 30 px over the tile, where it levels out; the last bit it settles."""
+    down = 0.14 + 0.86 * smooth((0.88 - u) / 0.3) if u <= 0.88 else 0.14 * (1 - smooth((u - 0.88) / 0.12))
+    return 215.0 * smooth(u / 0.27) * down
 
 heading, turning, climbing = [], [], []
 last = math.atan2(F0[1], F0[0])
@@ -161,9 +164,13 @@ for i in range(N + 1):
     turning.append(clamp(math.atan(v * w / 1000.0), -0.62, 0.62))
     rise = high(i1 / N) - high(i0 / N); run = max(gone[i1] - gone[i0], 0.4)
     climbing.append(clamp(math.atan(rise / run) * 0.8, -0.42, 0.42))
+for i in range(N + 1):
+    u = i / N; w = smooth((u - 0.55) / 0.2)
+    climbing[i] = (1 - w) * climbing[i] + w * 0.22 * smooth((0.985 - u) / 0.14)
 def soft(v, i, r=40):
     w = v[max(i - r, 0):i + r + 1]; return sum(w) / len(w)
 
+raised = [0.0] * (N + 1)                # filled below, from the attitude at every step
 def body(T):
     """Where the plane is at T: its axes, its pivot, the wings' fold, its height and how far from home."""
     if T <= GO or T >= LAND:
@@ -172,13 +179,13 @@ def body(T):
         return F0, L0, (0, 0, 1), (PIVOT[0] - F0[0] * press * 1.5, PIVOT[1] - F0[1] * press * 1.5, PIVOT[2]), 0.0, 0.0, 1.0
     i = min(int(round((T - GO) / DT)), N); u = i / N
     h = high(u); air = smooth(h / 90.0)
-    p = at_length(gone[i]); psi = soft(heading, i, 12); gam = soft(climbing, i) * smooth(h / 30.0); phi = soft(turning, i) * air
+    p = at_length(gone[i]); psi = soft(heading, i, 12); gam = soft(climbing, i) * smooth(u / 0.06) * smooth((1 - u) / 0.015); phi = soft(turning, i) * air
     fh = (math.cos(psi), math.sin(psi), 0.0); lv = (fh[1], -fh[0], 0.0)
     f = (fh[0] * math.cos(gam), fh[1] * math.cos(gam), math.sin(gam))
     n = (-fh[0] * math.sin(gam), -fh[1] * math.sin(gam), math.cos(gam))
     l = tuple(lv[c] * math.cos(phi) - n[c] * math.sin(phi) for c in range(3))
     n = tuple(n[c] * math.cos(phi) + lv[c] * math.sin(phi) for c in range(3))
-    at = (PIVOT[0] + p[0], PIVOT[1] + p[1], PIVOT[2] + h)
+    at = (PIVOT[0] + p[0], PIVOT[1] + p[1], PIVOT[2] + h + raised[i])
     return f, l, n, at, math.radians(27) * air, h, 1.0 + 0.4 * smooth(h / 215.0)
 
 LIGHT = (-0.35, -0.45, 0.82); LIGHT = tuple(v / math.sqrt(sum(x * x for x in LIGHT)) for v in LIGHT)
@@ -207,69 +214,74 @@ def plane_at(T):
         out["shadow_" + name] = (m, 1 - stay * depth(T))
     return out
 
-# ---- the words' tiles ----
-def flip(cx, cy, theta, wide, grow, lift):
-    """A tile's turn about its long axis through its middle, `wide` times as wide, `grow` of its size."""
-    c, s = math.cos(theta), math.sin(theta)
-    return affine([(wide * grow, 0, 0), (0, c * grow, s * grow), (0, -s * grow, c * grow)], (cx, cy, 8.0), (cx, cy, 8.0 + lift))
+def plane_points(mats):
+    """Every part of the plane as moved by `mats` (wing_a, wing_b, keel), its faces sampled all over."""
+    for p, m in zip((wing_a, wing_b, keel), mats):
+        if not any(m): continue
+        v = [tuple(m[4 * r] * q[0] + m[4 * r + 1] * q[1] + m[4 * r + 2] * q[2] + m[4 * r + 3] for r in range(3)) for q in p.v]
+        for t in p.t:
+            a, b, c = v[t[0]], v[t[1]], v[t[2]]
+            for i in range(7):
+                for j in range(7 - i):
+                    yield tuple(a[k] + (b[k] - a[k]) * i / 6 + (c[k] - a[k]) * j / 6 for k in range(3))
 
-ROW_W = 800.0
+def raise_by():
+    """How far the plane's pivot has to go up at each step for its lowest corner to clear where it rests."""
+    low = []
+    for i in range(N + 1):
+        at = plane_at(GO + i * DT)
+        pivot = body(GO + i * DT)[3][2]
+        least = min(q[2] for m in (at["a"][0], at["b"][0], at["keel"][0]) if any(m)
+                    for p in (wing_a, wing_b, keel) if (m is at["keel"][0]) == (p is keel) and (p is keel or (m is at["a"][0]) == (p is wing_a))
+                    for q in [tuple(m[4 * r] * v[0] + m[4 * r + 1] * v[1] + m[4 * r + 2] * v[2] + m[4 * r + 3] for r in range(3)) for v in p.v])
+        low.append(max(0.0, (pivot - least) - (PIVOT[2] - 14.6)))
+    # the largest nearby, then evened: never less than is needed, and without a jerk
+    most = [max(low[max(i - 24, 0):i + 25]) for i in range(N + 1)]
+    return [soft(most, i, 24) for i in range(N + 1)]
+raised[:] = raise_by()
+
+# ---- the words' tiles ----
+def flip(cy, theta, grow):
+    """A line's turn about its long axis, drawn flat: it closes to nothing and opens again with its other side, so
+    that no letter ever stands on edge to smear into strokes. `grow`: of its size."""
+    return affine([(grow, 0, 0), (0, math.cos(theta) * grow, 0), (0, 0, 1)], (0, cy, 0), (0, cy, 0))
+
 SIDE = (0x8b, 0x93, 0xa6)              # the letters' thickness
-def row(cy, tall, wide_at, theta_at, grow_at, solid_at):
-    slab = part()
-    ring = rounded_rect(-ROW_W / 2, cy - tall / 2, ROW_W / 2, cy + tall / 2, min(20.0, tall * 0.24))
-    upper = [(x, y, TOP) for x, y in ring]; lower = [(x, y, 2.0) for x, y in ring]
-    slab.fan(lower, TILE, GROUND); slab.walls(upper, lower, LIP, GROUND); slab.fan(upper, TILE, GROUND)
-    def lift(th): return abs(math.sin(th)) * tall * 0.38
-    def slab_at(T):
-        th, g, w = theta_at(T), solid_at(T), wide_at(T)
-        if g <= 0.02: return ZERO, 1.0
-        return flip(0, cy, th, w / ROW_W * (0.9 + 0.1 * g), 0.9 + 0.1 * g, lift(th)), 1 - g
-    animated.append((slab, slab_at))
+def row(cy, tall, theta_at, grow_at):
     def word(text, size, weight, face, when):
         """`face`: 1 the upper face as it starts, -1 the other; `when`: whether it is written there at T."""
-        z = TOP + 0.7 if face > 0 else 1.3
+        z = TOP + 0.7
         def word_at(T, deep):
             th, g = theta_at(T), grow_at(T)
-            if not when(T) or g < 0.35 or face * math.cos(th) < 0.04: return ZERO, 0.0
-            if deep and depth(T) < 0.04: return ZERO, 0.0
-            return flip(0, cy, th, 1.0, g, lift(th)), 0.0
+            if not when(T) or g < 0.35 or face * math.cos(th) < 0.06: return ZERO, 0.0
+            if deep and (depth(T) < 0.04 or abs(math.sin(th)) > 0.25): return ZERO, 0.0
+            return flip(cy, th, g), 0.0
         # its thickness: the same letters under it, which show as the view leans. First, as words are painted in order
         sides = part()
         for k in range(5, 0, -1):
-            sides.words.append((0.0, cy, z - face * 1.5 * k, 1, 0, 0, 0, -face, 0, size, *SIDE, weight, text))
+            sides.words.append((0.0, cy, z - 1.5 * k, 1, 0, 0, 0, -face, 0, size, *SIDE, weight, text))
         animated.append((sides, lambda T: word_at(T, True)))
         p = part()
         p.words.append((0.0, cy, z, 1, 0, 0, 0, -face, 0, size, *INK, weight, text))
         animated.append((p, lambda T: word_at(T, False)))
     return word
 
-def turning_at(T, at, long):
-    """1 while a tile turns (from `at` for `long` s), 0 at rest."""
-    return smooth((T - at + 0.06) / 0.2) * (1 - smooth((T - at - long + 0.16) / 0.22))
-
 animated = []
 A1, A2, A3 = 2.05, 6.75, 10.15           # when the first tile turns, and how long it takes
 TURN = 0.75
 def first_theta(T): return math.pi * sum(settle((T - a) / TURN) for a in (A1, A2, A3))
-def first_wide(T):
-    w = 640.0
-    for a, to in ((A1, 860.0), (A2, 520.0), (A3, 640.0)): w += (to - w) * smooth((T - a) / TURN)
-    return w
-def first_solid(T): return max(turning_at(T, a, TURN) for a in (A1, A2, A3))
-word = row(150.0, 112.0, first_wide, first_theta, lambda T: 1.0, first_solid)
+word = row(150.0, 112.0, first_theta, lambda T: 1.0)
 word("It only looks flat.", 60, 700, 1, lambda T: T < 4.5)
 word("Flat is just a point of view.", 56, 700, -1, lambda T: T < 8.5)
 word("omaplane", 86, 700, 1, lambda T: T >= 4.5)
 word("It only looks flat.", 60, 700, -1, lambda T: T >= 8.5)
 
-def late(cy, tall, wide, text, size, weight, come, leave):
-    def theta(T): return -math.pi / 2 * (1 - settle((T - come) / 0.65)) + math.pi / 2 * smooth((T - leave) / 0.6)
-    def grow(T): return smooth((T - come) / 0.45) * (1 - smooth((T - leave - 0.15) / 0.5))
-    def solid(T): return max(turning_at(T, come, 0.65), turning_at(T, leave, 0.65))
-    row(cy, tall, lambda T: wide, theta, grow, solid)(text, size, weight, 1, lambda T: True)
-late(264.0, 72.0, 640.0, "Your desktop has another side.", 38, 600, 7.15, 10.2)
-late(349.0, 54.0, 560.0, "Made for Omarchy. Written in Blood.", 29, 500, 7.35, 10.1)
+def late(cy, tall, text, size, weight, come, leave):
+    def theta(T): return -math.pi / 2 * (1 - settle((T - come) / TURN)) + math.pi / 2 * smooth((T - leave) / TURN)
+    def grow(T): return smooth((T - come) / 0.5) * (1 - smooth((T - leave - 0.2) / 0.55))
+    row(cy, tall, theta, grow)(text, size, weight, 1, lambda T: True)
+late(264.0, 72.0, "Your desktop has another side.", 38, 600, 7.15, 10.15)
+late(349.0, 54.0, "Made for Omarchy. Written in Blood.", 29, 500, 7.35, 10.08)
 
 # ---- keys ----
 times = [i / HZ for i in range(int(LONG * HZ) + 1)]
@@ -278,11 +290,52 @@ for p, name in ((shadow_a, "shadow_a"), (shadow_b, "shadow_b"), (wing_b, "b"), (
     p.keys = [(T, *frames[i][name]) for i, T in enumerate(times)]
 for p, fn in animated + [(edge, edge_at)]: p.keys = [(T, *fn(T)) for T in times]
 tile.keys = [(T, IDENT, 0.0) for T in times]
+# name, what the window's corner is on the plane, its size
+WINDOWS = [("list", (-465, 60), (450, 440)), ("tides", (1945, 40), (540, 430)), ("garden", (1180, -430), (600, 370)), ("letters", (190, -430), (620, 360))]
+def shown(part_, T):
+    """The part's matrix at T, as the desk goes between its keys."""
+    i = min(int(T * HZ), len(part_.keys) - 2)
+    (t0, a, _), (t1, b, _) = part_.keys[i], part_.keys[i + 1]
+    e = clamp((T - t0) / (t1 - t0))
+    # as the desk: nothing goes evenly to or from a part that is not there
+    if not any(a) or not any(b): e = 0.0 if e < 1 else 1.0
+    return [x + (y - x) * e for x, y in zip(a, b)]
+
+def inside(p, poly):
+    hit = False
+    for a, b in zip(poly, poly[1:] + poly[:1]):
+        if (a[1] > p[1]) != (b[1] > p[1]) and p[0] < a[0] + (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]): hit = not hit
+    return hit
+
+def box(x0, y0, x1, y1): return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+def clearance():
+    """The least the plane is ever over each thing under it, px, looked at 240 times a second. None may be under."""
+    least = {}
+    for n in range(int((GO - 0.6) * 240), int((LAND + 0.6) * 240)):
+        T = n / 240
+        under = [("tile", [(x, y) for x, y, _ in top], TOP)]
+        for name, cy, half, wide, up in (("words", 150.0, 45.0, 450.0, 0.0), ("line", 264.0, 26.0, 330.0, 0.0), ("credit", 349.0, 20.0, 300.0, 0.0)):
+            under.append((name, box(-wide, cy - half, wide, cy + half), TOP + 0.7 + up))
+        under += [("window " + name, box(x - 960, y - 540, x - 960 + w, y - 540 + h), 60.0) for name, (x, y), (w, h) in WINDOWS]
+        for q in plane_points([shown(p, T) for p in (wing_a, wing_b, keel)]):
+            for name, poly, z in under:
+                if inside(q, poly):
+                    over = q[2] - z
+                    if over < least.get(name, (1e9, 0))[0]: least[name] = (over, T)
+    for name, (over, T) in sorted(least.items()):
+        print(f"clearance over {name}: {over:.2f} px at {T:.3f} s")
+        assert over >= 0.2, f"the plane goes into the {name} at {T:.3f} s ({over:.2f} px)"
+
+clearance()
+
 # what has no depth lies on the desk, in the same order one over another
 for p in parts:
     keys = []
     for T, m, mix in p.keys:
-        d = depth(T); k = 0.025 + 0.975 * d
+        # a part that is not there stays all noughts, or the desk would not know it for one
+        d = depth(T) if any(m) else 1.0
+        k = 0.025 + 0.975 * d
         keys.append((T, list(m[:8]) + [m[8] * k, m[9] * k, m[10] * k, m[11] * k + 0.4 * (1 - d)], mix))
     p.keys = keys
 
@@ -309,13 +362,13 @@ with open(os.path.join(out, "paper.prop"), "w") as f:
 
 # ---- the film's script: the desk, its windows, the camera ----
 here = os.path.dirname(os.path.abspath(__file__))
-# name, what the window's corner is on the plane, its size
-WINDOWS = [("list", (-465, 60), (450, 440)), ("tides", (1945, 40), (540, 430)), ("garden", (1180, -430), (600, 370)), ("letters", (190, -430), (620, 360))]
 lines = ["0 app.close console", "0.2 hide", f"{START} thing.start prop"]
 for k, (name, at, size) in enumerate(WINDOWS):
-    t = 0.3 + 0.9 * k
-    lines.append(f"{t:.2f} app.start foot --title={name} --font=monospace:size=17 --window-size-pixels={size[0]}x{size[1]} sh {here}/window.sh {name}")
-    lines.append(f"{t + 0.8:.2f} app.move {name} {at[0]} {at[1]}")
+    t = 0.3 + 0.3 * k
+    lines.append(f"{t:.2f} app.start foot --font=monospace:size=17 --window-size-pixels={size[0]}x{size[1]} sh {here}/window.sh {name}")
+# a window says its name when its words are written (window.sh): the film stands until all four have
+lines.append("2.80 wait " + " ".join(w[0] for w in WINDOWS))
+lines += [f"{2.9 + 0.1 * k:.2f} app.move {name} {at[0]} {at[1]}" for k, (name, at, _) in enumerate(WINDOWS)]
 CAMERA = [(0.0, "960 540 1 0 0"), (2.05, "960 540 1 0 0"), (3.75, "890 390 0.82 37 -12"), (5.35, "1040 370 0.8 40 9"), (7.35, "960 540 1 0 0"), (11.0, "960 540 1 0 0")]
 # the windows are looked at once, so that they have drawn themselves before they are wanted
 lines.append("4.00 cut camera 960 380 0.52 0 0")

@@ -27,4 +27,6 @@ letters)
   printf '  Dear neighbour,\n\n  the plums are ripe and there are far\n  too many. Come with a basket, any\n  evening, and take what you like.\n\n'
   d '  draft, not sent' ;;
 esac
+# its name, now that there is something to see
+printf '\033]2;%s\007' "$1"
 exec sleep 100000

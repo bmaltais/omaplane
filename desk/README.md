@@ -2437,6 +2437,7 @@ said with its number before anything is drawn. The film ends where the last line
 | `type "TEXT" for S` | to whoever has the keyboard: click an app (or `app.go`) first, else the desk takes the letters |
 | `caption "TEXT" [for S]` | one line on a plate, low in the middle, 34 px, 3.5 s unless said; a later one takes its place |
 | `title "TEXT" [for S]` | the same without a plate, 120 px, in the middle |
+| `wait NAME...` | the film stands, its time too, until apps of these names are on the plane (30 s at most, then it ends) |
 | `hide`, `hide header\|map\|dock` | the desk's header line (there only with `app.keys_line` on), the map and the dock (and the HUD's other parts), or one of the three |
 | `show`, `show header\|map\|dock` | what was hidden, again |
 

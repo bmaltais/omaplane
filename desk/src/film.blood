@@ -46,6 +46,8 @@ struct Movie {
     base: u64 = 0
     /// When the next picture is taken (the machine's ns), ffmpeg (not open: not yet), and the drawings' sum.
     due: u64 = 0
+    /// Since when a `wait` has held the film, the machine's ns (0: it does not).
+    held_since: u64 = 0
     writer: engine.film.Writer = engine.film.Writer {}
     blend: engine.film.Blend = engine.film.Blend {}
     focus: Way = Way { from: .Named(""), to: .Named("") }
@@ -140,7 +142,8 @@ fn Page.film_does(mut p: Page, win: u64, mut f: Movie, t: f32) needs { std.sys.N
         f.held.retain { h => !(h.1.code == k.code && h.0 <= t) }
         p.film_key(win, k, false)?
     }
-    while f.next < f.lines.len() && f.lines[f.next].t <= t + 0.00001 {
+    // a `wait` is not passed here: the next picture stands at it (film_held)
+    while f.next < f.lines.len() && f.lines[f.next].t <= t + 0.00001 && !(f.lines[f.next].deed is .Wait(_)) {
         let at = f.lines[f.next].t
         let deed = f.lines[f.next].deed.clone()
         f.next += 1
@@ -181,6 +184,7 @@ fn Page.film_does(mut p: Page, win: u64, mut f: Movie, t: f32) needs { std.sys.N
             .Words(words, stays, size) => { p.words_say(words.clone(), size, at, stays) }
             .Hide(what, hide) => { p.film_hide(what, hide) }
             .Do(line) => { p.run_line(line, false) }
+            .Wait(_) => {}
         }
     }
     let n = f.text.len()
@@ -322,6 +326,25 @@ fn Page.live_turn(mut p: Page, win: u64, mut f: Movie) -> bool needs { std.sys.N
     t < f.end
 }
 
+/// How long a `wait` may hold the film, ns of the machine.
+const WAIT_MOST: u64 = 30000000000
+
+/// Whether a `wait` due by `t` still misses one of its apps; one that does not is passed.
+fn Page.film_held(p: Page, mut f: Movie, t: f32) -> bool {
+    while f.next < f.lines.len() && f.lines[f.next].t <= t + 0.00001 {
+        let .Wait(names) = f.lines[f.next].deed else { break }
+        for name in names {
+            if p.plane.called(name) is .None {
+                if f.held_since == 0 { f.held_since = std.perf.now_ns() }
+                return true
+            }
+        }
+        f.held_since = 0
+        f.next += 1
+    }
+    false
+}
+
 /// Takes the film's next picture; false once the last is taken.
 fn Page.film_picture(mut p: Page, g: u64, win: u64, mut f: Movie) -> bool needs { engine.ffi.Imports, engine.film.Pipes, std.sys.Net, outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Env, engine.ffi.Things, engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Shows, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError } {
     let began = std.perf.now_ns()
@@ -329,6 +352,16 @@ fn Page.film_picture(mut p: Page, g: u64, win: u64, mut f: Movie) -> bool needs 
     let rate = f.cut.rate
     let k = f.picture
     let t = (k.to_f64() / rate.to_f64()).to_f32()
+    if p.film_held(mut f, t) {
+        if p.plane.stale() { let _ = p.sync_apps(g) }
+        let now = std.perf.now_ns()
+        if now - f.held_since > WAIT_MOST {
+            std.sys.Stdio.eprintln("desk: a wait of the script was not met; the film ends here")
+            return false
+        }
+        f.due = now + 10000000
+        return true
+    }
     let filmed = !f.cut.out.is_empty() && t >= f.cut.from - 0.00001 && t < f.end - 0.00001
     let still: str = ""
     let last: f32 = 0.0
