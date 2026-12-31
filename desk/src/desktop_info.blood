@@ -1,0 +1,146 @@
+/// Get Info: a small card beside an icon with its kind, size, place and times. What takes long (the times, a
+/// folder's size) is asked of `stat` and `du` beside the loop; neither follows a link.
+namespace desk.app
+
+/// The longest the two are waited for, ns: a folder on a slow drive is not measured for ever.
+const INFO_NS: u64 = 60000000000
+/// What is said while it is not known yet.
+const INFO_ASKED: str = "…"
+
+/// `file`: whose ("": the desktop folder's own). `rows`: label and value. `box_`: where it was last drawn.
+struct Info { file: str, path: str, title: str, rows: Vec<(str, str)>, dir: bool, sizing: bool = false, job: Option<Job> = .None, box_: engine.geom.Rect = engine.geom.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+/// The words for what a file is, by what `kind_icon` names it.
+fn kind_said(icon: str) -> str {
+    let said: [(str, str)] = [("image-x-generic", "Image"), ("audio-x-generic", "Audio"), ("video-x-generic", "Movie"), ("package-x-generic", "Archive"), ("x-office-document", "Document"), ("x-office-spreadsheet", "Spreadsheet"), ("x-office-presentation", "Presentation"), ("text-html", "Web page"), ("text-x-script", "Script"), ("font-x-generic", "Font")]
+    for s in said { if s.0 == icon { return s.1.clone() } }
+    "File"
+}
+
+/// A size as the Mac says it, in thousands: "512 bytes", "4 KB", "1.2 MB".
+fn size_said(bytes: u64) -> str {
+    if bytes < 1000 { return if bytes == 1 { "1 byte" } else { "$bytes bytes" } }
+    if bytes < 999500 { return "${(bytes + 500) / 1000} KB" }
+    let unit: str = if bytes < 999950000 { "MB" } else { "GB" }
+    let tenths = if bytes < 999950000 { (bytes + 50000) / 100000 } else { (bytes + 50000000) / 100000000 }
+    "${tenths / 10}.${tenths % 10} $unit"
+}
+
+/// Seconds after 1970 as a day and a time, `zone` seconds off UTC ("not known" for none).
+fn when_said(secs: i64, zone: i64) -> str {
+    if secs <= 0 { return "not known" }
+    let local = secs + zone
+    let day = std.i64.div_floor(local, 86400)
+    let of = (local - day * 86400).to_u32()
+    let date = std.time.civil_from_days(day)
+    "${date.day.to_u32()} ${std.time.month_short(date.month)} ${date.year} at ${desk.clock.two(of / 3600)}:${desk.clock.two(of / 60 % 60)}"
+}
+
+fn Info.put(mut i: Info, label: str, value: str) {
+    for k in 0..i.rows.len() { if i.rows[k].0 == label { i.rows[k] = (label.clone(), value.clone()) } }
+}
+
+fn info_job(move argv: Vec<str>) -> Option<Job> needs { desk.ffi.Proc, launch.Posix } {
+    let program: str = argv[0].clone()
+    match job_start(program, move argv, [], INFO_NS, true) {
+        .Ok(job) => .Some(move job)
+        .Err(_) => .None
+    }
+}
+
+/// Opens the card of `file` ("": the desktop folder).
+fn Page.desktop_info_open(mut p: Page, file: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    p.desktop_info_close()
+    let folder: str = p.desktop.listing.folder.clone()
+    let path: str = if file.is_empty() { folder.clone() } else { p.desktop_path(file) }
+    let kind: str = "Folder"
+    let dir = file.is_empty() || is_folder(path)
+    if !dir {
+        kind = kind_said(kind_icon(file))
+        if p.desktop_item(file) is .Some(i) && p.desktop.listing.items[i].entry { kind = "Launcher" }
+        let link = try { std.sys.Fs.stat(path)?.kind == .Symlink } catch { std.sys.IoError { .. } => false }
+        if link { kind = "Link" }
+    }
+    let at: str = folder_of(path)
+    let home: str = p.desktop.home.clone()
+    if !home.is_empty() && (at == home || at.starts_with("$home/")) { at = "~${at[home.len()..at.len()]}" }
+    let title: str = "${shown_name(if file.is_empty() { last_name(folder) } else { file })} Info"
+    let rows: Vec<(str, str)> = [("Kind", kind), ("Size", INFO_ASKED.clone()), ("Where", shown_name(at)), ("Created", INFO_ASKED.clone()), ("Modified", INFO_ASKED.clone())]
+    let job = info_job(["/usr/bin/stat", "--printf=%W %Y %s", "--", path.clone()])
+    p.desktop.files.info = .Some(Info { file: file.clone(), path, title, rows, dir, job: move job })
+    p.desktop_redraw()
+}
+
+fn Page.desktop_info_close(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    let .Some(i) = std.mem.take(mut p.desktop.files.info) else { return }
+    p.desktop_redraw()
+    let .Some(job) = std.mem.take(mut i.job) else { return }
+    job.kill()
+}
+
+/// Takes in what `stat` and `du` have said.
+fn Page.desktop_info_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    let .Some(i) = std.mem.take(mut p.desktop.files.info) else { return }
+    let .Some(job) = std.mem.take(mut i.job) else {
+        p.desktop.files.info = .Some(move i)
+        return
+    }
+    let .Some(said) = job.mind(std.perf.now_ns()) else {
+        i.job = .Some(move job)
+        p.desktop.files.info = .Some(move i)
+        return
+    }
+    let words = std.text.split(said.said.trim(), if i.sizing { "\t" } else { " " })
+    if i.sizing {
+        // what `du` could not read is not counted, and it says so before its sum
+        let sum: str = last_line_of(words[0])
+        let n: u64 = std.num.parse_u64(sum) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+        i.put("Size", if n == 0 { "not known" } else { size_said(n) })
+    } else {
+        let numbers: Vec<u64> = []
+        for w in words {
+            let n: u64 = std.num.parse_u64(w) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+            numbers.push(n)
+        }
+        let told = numbers.len() == 3
+        i.put("Created", if told { when_said(numbers[0].to_i64(), p.desktop.zone) } else { "not known" })
+        i.put("Modified", if told { when_said(numbers[1].to_i64(), p.desktop.zone) } else { "not known" })
+        if i.dir {
+            i.sizing = true
+            i.job = info_job(["/usr/bin/du", "-sb", "--", i.path.clone()])
+            if i.job.is_none() { i.put("Size", "not known") }
+        } else {
+            i.put("Size", if told { size_said(numbers[2]) } else { "not known" })
+        }
+    }
+    p.desktop.files.info = .Some(move i)
+    p.desktop_redraw()
+}
+
+/// The last of what may be several lines.
+fn last_line_of(text: str) -> str {
+    let out: str = ""
+    for line in text.lines() { out = line.clone() }
+    out
+}
+
+/// The card, left of its icon (the desktop's own: in the middle), on the screen.
+fn Page.desktop_info_paint(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let .Some(i) = std.mem.take(mut p.desktop.files.info) else { return }
+    let size = p.desktop_text()
+    let w: f32 = 280.0
+    let h = desk.scene.desk_card_height(size, i.rows.len())
+    let s = p.desktop.screen
+    let x = s.x + (s.w - w) * 0.5
+    let y = s.y + (s.h - h) * 0.4
+    if !i.file.is_empty() && p.desktop_item(i.file) is .Some(k) && p.desktop_cell(k) is .Some(cell) {
+        x = cell.x - w - 4.0
+        if x < s.x + 4.0 { x = cell.x + cell.w + 4.0 }
+        let high = s.y + p.plane.space.top + 4.0
+        y = std.f32.clamp(cell.y, high, std.f32.max(p.desktop.low - h - 4.0, high))
+    }
+    let box_ = engine.geom.rect(std.f32.round(x), std.f32.round(y), w, h)
+    p.v.scene.desktop_card(mut p.text, p.look.chrome, box_, i.title, i.rows.view_of(), size)
+    i.box_ = box_
+    p.desktop.files.info = .Some(move i)
+}

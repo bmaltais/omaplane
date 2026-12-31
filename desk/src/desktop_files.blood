@@ -1,0 +1,346 @@
+/// What is done to the desktop's files, on paths alone: free names and refused ones, a move that never writes over
+/// anything, the freedesktop trash, a copy that appears under its name only when it is whole, and the clipboard's
+/// lists of files. Nothing here follows a link, runs a shell or deletes a person's file.
+namespace desk.app
+
+/// The longest name a file may have, bytes.
+const NAME_MOST: u64 = 255
+/// AT_FDCWD and RENAME_NOREPLACE (renameat2).
+const HERE: i32 = -100
+const NO_OVERWRITE: u32 = 1
+/// The programs that copy, and that clear away a copy of ours that did not finish.
+const COPIER: str = "/bin/cp"
+const CLEARER: str = "/bin/rm"
+
+fn c_path(path: str) -> Vec<u8> {
+    let out = std.bytes.of_str(path)
+    out.push(0u8)
+    out
+}
+
+/// Whether something has this name, a link that leads nowhere included.
+fn there(path: str) -> bool needs { std.sys.Fs } {
+    try { let _ = std.sys.Fs.stat(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Whether it is a folder itself, not a link to one.
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+fn folder_of(path: str) -> str {
+    let cut: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { cut = i } }
+    if cut == 0 { "/" } else { path[0..cut].clone() }
+}
+
+fn last_name(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { from = i + 1 } }
+    path[from..path.len()].clone()
+}
+
+/// Removes a file of our own making. One that stays does no harm.
+fn tidied(file: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(file)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+// Names.
+
+/// Why `name` cannot be a file's, "" where it can.
+fn name_refused(name: str) -> str {
+    if name.is_empty() { return "a name is needed" }
+    if name == "." || name == ".." { return "that name is not a file's" }
+    for i in 0..name.len() {
+        if name.byte(i) == '/' { return "a name cannot hold /" }
+        if name.byte(i) == 0 { return "that name is not a file's" }
+    }
+    if name.starts_with(".") { return "a name that begins with a dot would be hidden" }
+    if name.len() > NAME_MOST { return "the name is too long" }
+    ""
+}
+
+/// Where a name's ending starts (its length: it has none). A folder has none; `.tar.gz` is one ending.
+fn ending_at(name: str, folder: bool) -> u64 {
+    if folder { return name.len() }
+    let dot: u64 = 0
+    for i in 0..name.len() { if name.byte(i) == '.' { dot = i } }
+    if dot == 0 || name.len() - dot > 11 || dot + 1 == name.len() { return name.len() }
+    for i in dot..name.len() { if name.byte(i) == ' ' { return name.len() } }
+    if dot > 4 && std.text.ascii_lower_str(name[0..dot].clone()).ends_with(".tar") { return dot - 4 }
+    dot
+}
+
+/// `stem` without a " copy" or " copy 3" it ends in.
+fn without_copy(stem: str) -> str {
+    let end = stem.len()
+    while end > 0 && stem.byte(end - 1) >= '0' && stem.byte(end - 1) <= '9' { end -= 1 }
+    if end < stem.len() && end > 0 && stem.byte(end - 1) == ' ' { end -= 1 } else { end = stem.len() }
+    let head: str = stem[0..end].clone()
+    if head.len() > 5 && head.ends_with(" copy") { return head[0..head.len() - 5].clone() }
+    stem.clone()
+}
+
+/// The `n`th name to try for a copy of `name`: itself, "x copy.txt", "x copy 2.txt", ... A long stem is cut so that
+/// the whole stays a name.
+fn copy_name(name: str, folder: bool, n: u64) -> str {
+    if n == 0 { return name.clone() }
+    let at = ending_at(name, folder)
+    let ending: str = name[at..name.len()].clone()
+    let stem = without_copy(name[0..at].clone())
+    let added: str = if n == 1 { " copy" } else { " copy $n" }
+    let room = NAME_MOST - std.num.min(ending.len() + added.len(), NAME_MOST)
+    let cut = std.num.min(stem.len(), room)
+    while cut > 0 && cut < stem.len() && !stem.is_char_boundary(cut) { cut -= 1 }
+    "${stem[0..cut]}$added$ending"
+}
+
+fn folder_name(n: u64) -> str { if n == 0 { "untitled folder" } else { "untitled folder ${n + 1}" } }
+
+// Moving, the only way a file of the person's changes its place.
+
+/// Moves `from` to `to` in one step that fails when anything has that name (renameat2, RENAME_NOREPLACE). "" when
+/// done, else why not: nothing has changed then.
+fn move_new(from: str, to: str) -> str needs { desk.ffi.Proc, std.sys.Fs } {
+    if desk.ffi.Proc.renameat2(HERE, c_path(from), HERE, c_path(to), NO_OVERWRITE) == 0 { return "" }
+    if !there(from) { return "it is no longer there" }
+    if there(to) { return TAKEN }
+    "it cannot be moved there (another drive, or not allowed)"
+}
+
+const TAKEN: str = "something with that name is there now"
+
+/// Makes a folder that was not there. False when the name is taken or it cannot be. `mode`: before the umask.
+fn make_new(path: str, mode: u32) -> bool needs { desk.ffi.Proc } { desk.ffi.Proc.mkdir(c_path(path), mode) == 0 }
+
+// The trash (https://specifications.freedesktop.org/trash-spec/), the home's only.
+
+/// The home trash: in `data` ($XDG_DATA_HOME) when that is a whole path, else in `home`/.local/share. "": none.
+fn trash_folder(data: str, home: str) -> str {
+    if data.starts_with("/") { return "$data/Trash" }
+    if home.starts_with("/") { return "$home/.local/share/Trash" }
+    ""
+}
+
+/// Bytes as a URI and a trash note write them: all but the plain ones as %XX.
+fn percent(path: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out: str = ""
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '-' || b == '_' || b == '.' || b == '~'
+        if plain {
+            out.push(path[i..i + 1])
+        } else {
+            let hi = (b / 16u8).to_u64()
+            let lo = (b % 16u8).to_u64()
+            out.push("%")
+            out.push(hex[hi..hi + 1])
+            out.push(hex[lo..lo + 1])
+        }
+    }
+    out
+}
+
+/// What the trash keeps of one file: where it was and when it went (`when`: local, as 2026-01-31T13:00:00).
+fn trash_note(path: str, when: str) -> str { "[Trash Info]\nPath=${percent(path)}\nDeletionDate=$when\n" }
+
+/// Where one that went to the trash lies now: the file, and its note with what that says.
+struct Binned { slot: str, note: str, said: str }
+
+/// When `file` was last written, as the trash writes a date, `zone` seconds off UTC.
+fn written_at(file: str, zone: i64) -> Option<str> needs { std.sys.Fs } {
+    let ns: i64 = try { std.sys.Fs.stat(file)?.modified.ns } catch { std.sys.IoError { .. } => { return .None } }
+    let secs = std.i64.div_floor(ns, 1000000000) + zone
+    let day = std.i64.div_floor(secs, 86400)
+    let of = (secs - day * 86400).to_u32()
+    let date = std.time.civil_from_days(day)
+    .Some("${date.year}-${desk.clock.two(date.month.to_u32())}-${desk.clock.two(date.day.to_u32())}T${desk.clock.two(of / 3600)}:${desk.clock.two(of / 60 % 60)}:${desk.clock.two(of % 60)}")
+}
+
+/// Moves `path` (a link as a link) into the trash at `trash`. Nothing is done when it cannot be: it is never
+/// copied over to another drive nor deleted.
+fn trash_in(path: str, trash: str, zone: i64) -> Result<Binned, str> needs { desk.ffi.Proc, std.sys.Fs } {
+    if trash.is_empty() { return .Err("there is no trash folder") }
+    if !there(path) { return .Err("it is no longer there") }
+    try {
+        std.sys.Fs.make_dir_all("$trash/files")?
+        std.sys.Fs.make_dir_all("$trash/info")?
+    } catch { std.sys.IoError { .. } => { return .Err("the trash cannot be made") } }
+    let name = last_name(path)
+    // the note is written under a name of its own, then given its place; the file system says what time it is
+    let new = "$trash/info/.new-${std.perf.now_ns()}"
+    try { std.sys.Fs.write(new, [])? } catch { std.sys.IoError { .. } => { return .Err("the trash cannot be written") } }
+    let .Some(when) = written_at(new, zone) else {
+        let _ = tidied(new)
+        return .Err("the trash cannot be written")
+    }
+    let said = trash_note(path, when)
+    try { std.sys.Fs.write(new, std.bytes.of_str(said))? } catch { std.sys.IoError { .. } => {
+        let _ = tidied(new)
+        return .Err("the trash cannot be written")
+    } }
+    let out: Result<Binned, str> = .Err("the trash has too many of that name")
+    for n in 1..1000u64 {
+        // a name of its own in the trash, cut where the note's would be too long
+        let added: str = if n == 1 { "" } else { ".$n" }
+        let cut = std.num.min(name.len(), NAME_MOST - 10 - added.len())
+        while cut > 0 && cut < name.len() && !name.is_char_boundary(cut) { cut -= 1 }
+        let at = "${name[0..cut]}$added"
+        let slot = "$trash/files/$at"
+        let note = "$trash/info/$at.trashinfo"
+        if there(slot) { continue }
+        // the note takes the name first, so that no other can
+        let claimed = move_new(new, note)
+        if claimed == TAKEN { continue }
+        if !claimed.is_empty() {
+            out = .Err("the trash cannot be written")
+            break
+        }
+        let why = move_new(path, slot)
+        if why.is_empty() { return .Ok(Binned { slot, note, said: said.clone() }) }
+        // the note, ours, is made ready for the next name
+        if why == TAKEN && move_new(note, new).is_empty() { continue }
+        let _ = tidied(note)
+        return .Err(if why == "it is no longer there" { why } else { "it is on another drive, or may not be moved" })
+    }
+    let _ = tidied(new)
+    out
+}
+
+/// Puts a trashed one back at `to`, if it is still the one (its note says what it said) and nothing is there.
+fn trash_out(b: Binned, to: str) -> str needs { desk.ffi.Proc, std.sys.Fs } {
+    let now: str = said_in(b.note) ?? ""
+    if now != b.said { return "it is no longer in the trash" }
+    let why = move_new(b.slot, to)
+    if !why.is_empty() { return if why == "it is no longer there" { "it is no longer in the trash" } else { why } }
+    let _ = tidied(b.note)
+    ""
+}
+
+// Copying, beside the loop: into a hidden folder of our own, and from there to its name once all of it is there.
+
+struct Copying { job: Job, scratch: str, part: str, folder: str, name: str, dir: bool, clearing: bool = false, why: str = "" }
+
+/// Starts the copy of `from` (a link as a link) into `folder`, to be called `name` or the next free name.
+fn copy_start(from: str, folder: str, name: str) -> Result<Copying, str> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    if !there(from) { return .Err("it is no longer there") }
+    let dir = is_folder(from)
+    if dir && "$folder/".starts_with("$from/") { return .Err("a folder cannot be copied into itself") }
+    let scratch = "$folder/.omaplane-copy-${std.perf.now_ns()}"
+    if !make_new(scratch, 448u32) { return .Err("the folder cannot be written") }
+    let part = "$scratch/part"
+    let argv: Vec<str> = [COPIER.clone(), "-a", "--", from.clone(), part.clone()]
+    match job_start(COPIER.clone(), move argv, [], 0u64, false) {
+        .Ok(job) => .Ok(Copying { job: move job, scratch, part, folder: folder.clone(), name: name.clone(), dir })
+        .Err(why) => {
+            // empty as yet
+            let _ = desk.ffi.Proc.rmdir(c_path(scratch))
+            .Err(why.clone())
+        }
+    }
+}
+
+/// The name a whole copy was given, or why there is none. None while it goes on. After an answer it is over.
+fn Copying.mind(mut c: Copying, now: u64) -> Option<Result<str, str>> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    let .Some(ended) = c.job.mind(now) else { return .None }
+    if c.clearing {
+        return .Some(.Err(c.why.clone()))
+    }
+    let why: str = if ended.end == .Fine { "" } else { "it could not all be copied" }
+    if why.is_empty() {
+        for n in 0..1000u64 {
+            let to = "${c.folder}/${copy_name(c.name, c.dir, n)}"
+            let moved = move_new(c.part, to)
+            if moved == TAKEN { continue }
+            if moved.is_empty() {
+                // empty now; one that is not stays
+                let _ = desk.ffi.Proc.rmdir(c_path(c.scratch))
+                return .Some(.Ok(to))
+            }
+            why = moved
+            break
+        }
+        if why.is_empty() { why = "there are too many of that name" }
+    }
+    // what there is of it is ours alone, in a folder made for it; `rm` follows no link
+    let argv: Vec<str> = [CLEARER.clone(), "-rf", "--", c.scratch.clone()]
+    match job_start(CLEARER.clone(), move argv, [], 0u64, false) {
+        .Ok(job) => {
+            c.job = move job
+            c.clearing = true
+            c.why = why
+            .None
+        }
+        .Err(_) => .Some(.Err(why))
+    }
+}
+
+// The clipboard's lists of files.
+
+const URI_LIST: str = "text/uri-list"
+const GNOME_FILES: str = "x-special/gnome-copied-files"
+
+/// What is written to one who takes `kind` of a copy of `paths`.
+fn files_offered(paths: [str], kind: str) -> str {
+    let out: str = ""
+    if kind == GNOME_FILES {
+        out = "copy"
+        for p in paths { out.push("\nfile://${percent(p)}") }
+    } else if kind == URI_LIST {
+        for p in paths { out.push("file://${percent(p)}\r\n") }
+    } else {
+        for p in paths {
+            if !out.is_empty() { out.push("\n") }
+            out.push(p)
+        }
+    }
+    out
+}
+
+fn hex_of(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10u8) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10u8) }
+    .None
+}
+
+/// The files of this computer a pasted list names: whole paths only, others and broken ones left out.
+fn files_named(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let line: str = line.trim().clone()
+        let at: u64 = if line.starts_with("file:///") { 7 } else if line.starts_with("file://localhost/") { 16 } else { continue }
+        let bytes: Vec<u8> = []
+        let i = at
+        let whole = true
+        while i < line.len() {
+            let b = line.byte(i)
+            if b != '%' {
+                bytes.push(b)
+                i += 1
+                continue
+            }
+            if i + 2 >= line.len() || hex_of(line.byte(i + 1)).is_none() || hex_of(line.byte(i + 2)).is_none() {
+                whole = false
+                break
+            }
+            let v = (hex_of(line.byte(i + 1)) ?? 0u8) * 16u8 + (hex_of(line.byte(i + 2)) ?? 0u8)
+            if v == 0 {
+                whole = false
+                break
+            }
+            bytes.push(v)
+            i += 3
+        }
+        if !whole { continue }
+        let path: str = std.text.from_utf8(bytes) ?? ""
+        while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+        if path.len() < 2 { continue }
+        // no "." or ".." at its end: the name copied is the name given
+        let name = last_name(path)
+        if name == "." || name == ".." || name.is_empty() { continue }
+        if !out.contains(path) { out.push(move path) }
+    }
+    out
+}
