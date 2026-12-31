@@ -237,8 +237,10 @@ part_list() {
   closed "a row"
   await "a row goes to its window" plane "keys=slab."
   settle
-  # by keys: the dock's, then the list's
-  press -M logo -k d -m logo
+  # by keys: the dock's (an app has them: by the search), then the list's
+  super_space
+  press "go to the dock"
+  press -k Return
   await "the dock has the keys" dock "keys true"
   tap -k Return
   await "Enter: the list" menu "open true kind dock form list"

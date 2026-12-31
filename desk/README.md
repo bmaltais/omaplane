@@ -101,7 +101,8 @@ In the window:
   keys are written along the top of the desk only if asked for (`app.keys_line`, "Show the keys along the top").
 - **Undo:** `Ctrl+Z` (or `Z`) back, `Ctrl+Shift+Z` (or `Ctrl+Y`) forward again; see "Undo".
 - **Search:** `/` or `Super+Space` (see "The search").
-- **Dock:** `d`, or `Super+d` also while an app has the keys (see "The dock").
+- **Dock:** `d` (see "The dock").
+- **Show the desktop:** `Super+d`, also while an app has the keys (see "Show the desktop").
 - **Switch:** hold `Alt` and press the key above `Tab`, also while an app has the keys (see "Drawn back").
 - **Window:** `B` board or desk (the other page starts straight), `F` full screen, `Q` close.
 - **Omarchy's keys:** `Super+Enter` and the like, while omaplane has the focus (see "Omarchy's window and app
@@ -126,6 +127,7 @@ with none, the keys for it do nothing.
 | `Super+Shift+N` | the editor |
 | `Super+W`, `Super+Q` | close the app in use |
 | `Super+F` | the app in use maximised, or back |
+| `Super+D` | the desktop shown, or the windows back ("Show the desktop") |
 | `Super+M` | minimise the app in use; with a tile in use, or nothing, bring it (the last one) back |
 | `Super+arrows` | use the nearest app that way; the view goes there if it is out of sight |
 | `Super+C`, `Super+V` | copy and paste, by `Ctrl+Insert` and `Shift+Insert` (no `Ctrl+C` to a terminal) |
@@ -143,6 +145,14 @@ what it is to do elsewhere, before that line; `false` leaves the key alone, so o
 
 ```lua
 omaplane_elsewhere = { ["SUPER + SHIFT + F"] = "my-file-manager", ["SUPER + M"] = false }
+```
+
+`Super+D` is the one Omarchy binds nothing to. It is left alone unless you say what yours does elsewhere: while nothing
+is bound to it, omaplane hears it anyway; if you have bound it (to show Hyprland's desktop, say, which hides omaplane
+as a whole), put your command there, before the line, and omaplane gets it while it has the focus:
+
+```lua
+omaplane_elsewhere = { ["SUPER + D"] = "my-show-desktop" }
 ```
 
 Inside omaplane the browser and editor are the ones Omarchy starts (`omarchy-launch-browser` and so on). One that
@@ -213,6 +223,21 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
 - At most 200 are shown, and no more than the screen has cells for; a line says how many are not.
 - The folder is read in a thread of its own, and again when the kernel says it changed (inotify), which it does not
   for what another machine writes to a network drive. Off, and on a desktop that is not flat, nothing is read.
+
+### Show the desktop
+
+`Super+D`, "Show the desktop" in the search, or `view.desktop [on|off]`: every window goes out of sight, on every
+screen, so that the wallpaper and the desktop's icons are seen and used; again, and they are back as they were, each
+in its place and size and order, a maximised one maximised, a minimised one minimised, the keys with the window that
+had them. The dock, the tabs, things that stand and groups' trays stay; the console goes with the windows.
+
+- Going to a window (the dock, the search, `Super+arrows`), or an app that starts or opens a window, ends it: all
+  come back, that one in front. An app that only marks that it asks for you does not.
+- What you change meanwhile (icons moved) stays.
+- A window out of sight is not drawn, takes no pointer and no keys, and no key closes it. Nothing of this state is
+  kept: a desk that ends like that has lost nothing.
+- It comes and goes at once, with no slide or fade. Off a flat desktop it takes the windows only, the same way. Not on
+  the board, nor from inside a thing.
 
 ## Drawing: Everyday or Movie
 
@@ -1123,7 +1148,7 @@ desktop entry, app id or name. It is one component of the HUD (below).
   is under the pointer stays under it, so the pane's ends may pass the edge of the screen until the pointer goes
   towards them. A file that says no larger picture than at rest grows nothing. Reduced motion: at once. At the left
   and right the dock is still a row, so it grows as at the bottom.
-- **Keys:** `d` while no app has them, `Super+d` any time. `Left` `Right` `Home` `End` (`Ctrl`: move the key),
+- **Keys:** `d` while no app has them (else the search, "Go to the dock"). `Left` `Right` `Home` `End` (`Ctrl`: move the key),
   `Enter` press (`Shift`: one more), `Up`, `Menu` or `Shift+F10` its menu, `Esc` back. Any other key leaves.
 - **Hides**, moves and goes as every component does (see "The HUD"): by default it is away while an app fills the
   view and comes when the pointer rests at its edge.
