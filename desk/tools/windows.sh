@@ -5,7 +5,7 @@
 #   tools/windows.sh [OUT]
 # shellcheck disable=SC2329  # the parts are run by name, by window.sh's checks
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 
 term='foot -o csd.preferred=none -o pad=0x0'

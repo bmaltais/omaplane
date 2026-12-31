@@ -6,7 +6,7 @@
 # its own. With OMAPLANE_HERE=1 it serves them itself (`--host-here`), and with OMAPLANE_APART=1 one started by
 # hand (`desk --host`) waits for it.
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
-# shellcheck source=fresh.sh
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
 source tools/fresh.sh
 here=$PWD
 failed=0

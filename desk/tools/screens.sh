@@ -5,7 +5,7 @@
 #   tools/screens.sh [LOG]
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# shellcheck source=fresh.sh
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
 source tools/fresh.sh
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   [ -x build/desk ] || tools/build.sh

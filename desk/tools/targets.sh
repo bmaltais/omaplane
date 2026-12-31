@@ -6,7 +6,7 @@
 #   tools/targets.sh [DIR]
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# shellcheck source=fresh.sh
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
 source tools/fresh.sh
 [ -x build/desk ] || tools/build.sh
 dir=${1:-$(fresh_out targets)}

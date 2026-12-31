@@ -10,7 +10,7 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# shellcheck source=fresh.sh
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
 source tools/fresh.sh
 here=$PWD
 

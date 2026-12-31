@@ -6,7 +6,7 @@
 #   tools/taskbar.sh [OUT]
 # shellcheck disable=SC2329,SC2016
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 keeper=("${no_keeper[@]}")
 

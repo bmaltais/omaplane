@@ -8,7 +8,7 @@
 #   tools/measure.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# shellcheck source=fresh.sh
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
 source tools/fresh.sh
 blood=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood
 tools/build.sh >/dev/null
