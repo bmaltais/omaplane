@@ -1,0 +1,261 @@
+/// Where the windows of a screen go so that none covers another, each smaller by one common factor, on plain data
+/// (spread_view.blood draws it and acts). First they are only pushed apart from where they lie, as little as that
+/// takes; where that wastes much room (many on one spot) they are laid in rows instead. The same windows give the
+/// same places, in whatever order they are given.
+namespace desk.overview
+
+/// A window: its number, its app's (windows of one app are kept near each other) and where it is seen, px.
+@derive(Copy)
+pub struct Placed { id: u32, app: u32, r: engine.geom.Rect }
+
+/// Turns of pushing apart before the rows take over.
+const TURNS: u64 = 400
+/// How far a window of an app with others goes to their middle before the pushing.
+const PULL: f32 = 0.3
+/// Pushed apart is kept while its factor is this much of the rows'.
+const KEPT: f32 = 0.85
+
+/// The common factor, and in the order given where each window comes to in `area`, `gap` px or less apart.
+pub fn spread(all: [Placed], area: engine.geom.Rect, gap: f32) -> (f32, Vec<engine.geom.Rect>) {
+    if all.is_empty() { return (1.0, []) }
+    let mine: Vec<Placed> = []
+    for w in by_id(all) { mine.push(all[w]) }
+    // never so much that the gaps alone fill the area
+    let room = std.f32.min(area.w, area.h) / (2.0 * mine.len().to_f32())
+    let between = std.f32.max(std.f32.min(gap, room), 1.0)
+    let rows = in_rows(mine.view_of(), area, between)
+    let out: Vec<engine.geom.Rect> = []
+    let factor = rows.0
+    let at: Vec<engine.geom.Rect> = []
+    for r in rows.1 { at.push(r) }
+    if pushed(mine.view_of(), area, between) is .Some(p) && p.0 >= KEPT * rows.0 {
+        factor = p.0
+        at.clear()
+        for r in p.1 { at.push(r) }
+    }
+    for w in all {
+        for i in 0..mine.len() {
+            if mine[i].id == w.id { out.push(at[i]) }
+        }
+    }
+    (factor, out)
+}
+
+/// The places of `all` in the order of their numbers.
+fn by_id(all: [Placed]) -> Vec<u64> {
+    let order: Vec<(u32, u64)> = []
+    for i in 0..all.len() { order.push((all[i].id, i)) }
+    order.sort_by_key { e => e.0 }
+    order.map { e => e.1 }
+}
+
+/// Whether any two are nearer than `gap`.
+fn crowded(all: [Placed], gap: f32) -> bool {
+    for i in 0..all.len() {
+        for j in i + 1..all.len() {
+            let a = all[i].r
+            let b = all[j].r
+            if a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap { return true }
+        }
+    }
+    false
+}
+
+/// Pushed apart from where they lie and then, if they reach past the area, made smaller as a whole. None where
+/// the pushing does not come to an end.
+fn pushed(all: [Placed], area: engine.geom.Rect, gap: f32) -> Option<(f32, Vec<engine.geom.Rect>)> {
+    let n = all.len()
+    let cx: Vec<f32> = []
+    let cy: Vec<f32> = []
+    for w in all {
+        cx.push(w.r.cx())
+        cy.push(w.r.cy())
+    }
+    if crowded(all, gap) {
+        for i in 0..n {
+            let x: f32 = 0.0
+            let y: f32 = 0.0
+            let of: u64 = 0
+            for other in all {
+                if other.app != all[i].app { continue }
+                x += other.r.cx()
+                y += other.r.cy()
+                of += 1
+            }
+            cx[i] = cx[i] + PULL * (x / of.to_f32() - cx[i])
+            cy[i] = cy[i] + PULL * (y / of.to_f32() - cy[i])
+        }
+        let settled = for _ in 0..TURNS {
+            let moved = false
+            for i in 0..n {
+                for j in i + 1..n {
+                    let dx = cx[j] - cx[i]
+                    let dy = cy[j] - cy[i]
+                    let ox = 0.5 * (all[i].r.w + all[j].r.w) + gap - std.f32.abs(dx)
+                    let oy = 0.5 * (all[i].r.h + all[j].r.h) + gap - std.f32.abs(dy)
+                    if ox <= 0.01 || oy <= 0.01 { continue }
+                    moved = true
+                    // the way that is shorter for the shape of the area
+                    if ox / area.w <= oy / area.h {
+                        let by = (0.5 * ox + 0.01) * if dx < 0.0 { -1.0f32 } else { 1.0 }
+                        cx[i] = cx[i] - by
+                        cx[j] = cx[j] + by
+                    } else {
+                        let by = (0.5 * oy + 0.01) * if dy < 0.0 { -1.0f32 } else { 1.0 }
+                        cy[i] = cy[i] - by
+                        cy[j] = cy[j] + by
+                    }
+                }
+            }
+            if !moved { break true }
+        } else {
+            false
+        }
+        if !settled { return .None }
+    }
+    let left = std.f32.MAX
+    let top = std.f32.MAX
+    let right: f32 = -std.f32.MAX
+    let below: f32 = -std.f32.MAX
+    for i in 0..n {
+        left = std.f32.min(left, cx[i] - 0.5 * all[i].r.w)
+        top = std.f32.min(top, cy[i] - 0.5 * all[i].r.h)
+        right = std.f32.max(right, cx[i] + 0.5 * all[i].r.w)
+        below = std.f32.max(below, cy[i] + 0.5 * all[i].r.h)
+    }
+    let factor = std.f32.min(1.0, std.f32.min(area.w / (right - left), area.h / (below - top)))
+    let wide = (right - left) * factor
+    let tall = (below - top) * factor
+    // at full size only as far as it takes to be inside; made smaller, in the middle of what is left over
+    let x = if factor >= 1.0 { std.f32.max(std.f32.min(left, area.x + area.w - wide), area.x) } else { area.x + 0.5 * (area.w - wide) }
+    let y = if factor >= 1.0 { std.f32.max(std.f32.min(top, area.y + area.h - tall), area.y) } else { area.y + 0.5 * (area.h - tall) }
+    let out: Vec<engine.geom.Rect> = []
+    for i in 0..n {
+        let r = all[i].r
+        out.push(engine.geom.rect(x + (cx[i] - 0.5 * r.w - left) * factor, y + (cy[i] - 0.5 * r.h - top) * factor, r.w * factor, r.h * factor))
+    }
+    .Some((factor, out))
+}
+
+/// What rows are filled in the order of: each app's windows together, the apps from the top, then from the left.
+@derive(Copy)
+struct Ranked { app_y: f32, app_x: f32, app: u32, y: f32, x: f32, at: u64 }
+
+fn Ranked.before(a: Ranked, b: Ranked) -> bool {
+    if a.app_y != b.app_y { return a.app_y < b.app_y }
+    if a.app_x != b.app_x { return a.app_x < b.app_x }
+    if a.app != b.app { return a.app < b.app }
+    if a.y != b.y { return a.y < b.y }
+    if a.x != b.x { return a.x < b.x }
+    a.at < b.at
+}
+
+fn ranked(all: [Placed]) -> Vec<u64> {
+    let list: Vec<Ranked> = []
+    for i in 0..all.len() {
+        let x: f32 = 0.0
+        let y: f32 = 0.0
+        let of: u64 = 0
+        for other in all {
+            if other.app != all[i].app { continue }
+            x += other.r.cx()
+            y += other.r.cy()
+            of += 1
+        }
+        let one = Ranked { app_y: y / of.to_f32(), app_x: x / of.to_f32(), app: all[i].app, y: all[i].r.cy(), x: all[i].r.cx(), at: i }
+        let k = list.len()
+        list.push(one)
+        while k > 0 && one.before(list[k - 1]) {
+            list[k] = list[k - 1]
+            k -= 1
+        }
+        list[k] = one
+    }
+    list.map { e => e.at }
+}
+
+/// The rows at factor `s`: how many of `order` each holds, or none when they are too high for the area.
+fn rows_at(all: [Placed], order: [u64], area: engine.geom.Rect, gap: f32, s: f32) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    let wide: f32 = 0.0
+    let high: f32 = 0.0
+    let used: f32 = 0.0
+    let count: u64 = 0
+    for i in order {
+        let w = all[i].r.w * s
+        let h = all[i].r.h * s
+        if w > area.w + 0.001 { return .None }
+        if count > 0 && wide + gap + w > area.w {
+            out.push(count)
+            used += high + gap
+            wide = 0.0
+            high = 0.0
+            count = 0
+        }
+        wide += if count > 0 { gap + w } else { w }
+        high = std.f32.max(high, h)
+        count += 1
+    }
+    out.push(count)
+    if used + high > area.h + 0.001 { return .None }
+    .Some(out)
+}
+
+/// In rows, as large as they fit, each row from the left of its windows, all of it in the middle of the area.
+fn in_rows(all: [Placed], area: engine.geom.Rect, gap: f32) -> (f32, Vec<engine.geom.Rect>) {
+    let order = ranked(all)
+    let most: f32 = 1.0
+    for w in all { most = std.f32.min(most, std.f32.min(area.w / w.r.w, area.h / w.r.h)) }
+    let s = most
+    if rows_at(all, order.view_of(), area, gap, s) is .None {
+        let lo: f32 = 0.0
+        let hi = most
+        for _ in 0..32 {
+            let mid = 0.5 * (lo + hi)
+            if rows_at(all, order.view_of(), area, gap, mid) is .Some(_) { lo = mid } else { hi = mid }
+        }
+        s = lo
+    }
+    let counts = rows_at(all, order.view_of(), area, gap, s) ?? []
+    let out: Vec<engine.geom.Rect> = []
+    for w in all { out.push(w.r) }
+    let tall = gap * (counts.len().to_f32() - 1.0)
+    let first: u64 = 0
+    for count in counts {
+        let high: f32 = 0.0
+        for k in first..first + count { high = std.f32.max(high, all[order[k]].r.h * s) }
+        tall += high
+        first += count
+    }
+    let y = area.y + 0.5 * (area.h - tall)
+    first = 0
+    for count in counts {
+        // within a row as they lie, left to right
+        let row: Vec<u64> = []
+        for k in first..first + count {
+            let i = order[k]
+            let at = row.len()
+            row.push(i)
+            while at > 0 && all[row[at - 1]].r.cx() > all[i].r.cx() {
+                row[at] = row[at - 1]
+                at -= 1
+            }
+            row[at] = i
+        }
+        let high: f32 = 0.0
+        let wide = gap * (count.to_f32() - 1.0)
+        for i in row {
+            high = std.f32.max(high, all[i].r.h * s)
+            wide += all[i].r.w * s
+        }
+        let x = area.x + 0.5 * (area.w - wide)
+        for i in row {
+            let r = all[i].r
+            out[i] = engine.geom.rect(x, y + 0.5 * (high - r.h * s), r.w * s, r.h * s)
+            x += r.w * s + gap
+        }
+        y += high + gap
+        first += count
+    }
+    (s, out)
+}

@@ -1,0 +1,469 @@
+/// All windows of a flat desktop at once (`view.windows`): each screen's windows move apart, none covering another,
+/// smaller by one factor where they do not fit, until one is chosen or the view is left. Where they go is
+/// spread.blood's; the look's `[overview]` says the rest. Only the drawing moves: the camera draws back by the
+/// factor and each object is drawn aside of its place (`Object.off`), a window that fills the screen by its own
+/// matrix. No window is resized and nothing of it is kept. On the desk with no flat desktop the action is
+/// `view.all` (and the switcher of overview_view.blood stays).
+namespace desk.app
+
+/// One window in the view, in this screen's px at full size: where it lies, where it was bound before the last
+/// arranging and where it is bound now.
+@derive(Copy)
+struct Slot { id: u32, home: engine.geom.Rect, was: engine.geom.Rect, to: engine.geom.Rect }
+
+/// What one screen has of the view.
+struct Spreading {
+    /// Spread, or on the way there.
+    up: bool = false
+    /// The share of the time of this way gone, and how far spread it was as the way began (0 to 1).
+    t: f32 = 1.0
+    from: f32 = 0.0
+    /// The share of the way from the last arranging to this one, and the factor before and now.
+    u: f32 = 1.0
+    s0: f32 = 1.0
+    s: f32 = 1.0
+    /// Where the camera is held.
+    pan: [f32; 2] = [0.0, 0.0]
+    slots: Vec<Slot> = []
+    /// The one pointed at or walked to (0: none).
+    chosen: u32 = 0
+    /// Who had the keys.
+    keys: u32 = 0
+    /// The release of the press that left is still to come.
+    eats_up: bool = false
+    /// The window that fills the screen: its place in the view from and to, and the factor (0: none).
+    filled: Option<(engine.geom.Rect, engine.geom.Rect, f32)> = .None
+    /// The names and the ring over the windows.
+    page: Overview = Overview.new()
+}
+
+/// Seconds of the way where the look says none.
+const SPREAD_SECONDS: f32 = 0.2
+/// The pill's height and the ring's width where the look says none.
+const SPREAD_PILL: f32 = 27.0
+const SPREAD_RING: f32 = 3.0
+
+fn part_rect(a: engine.geom.Rect, b: engine.geom.Rect, t: f32) -> engine.geom.Rect { part_way(a, b, t) }
+
+/// Whether this screen shows the view, or is on the way to or from it.
+fn Spreading.there(s: Spreading) -> bool { s.up || s.t < 1.0 }
+
+fn Spreading.moving(s: Spreading) -> bool { s.t < 1.0 || (s.up && s.u < 1.0) }
+
+fn Spreading.has(s: Spreading, id: u32) -> bool { s.slots.any({ w => w.id == id }) }
+
+/// How far spread it is, 0 to 1, by the look's curve.
+fn Page.spread_way(p: Page) -> f32 {
+    let goal: f32 = if p.v.spread.up { 1.0 } else { 0.0 }
+    if p.v.spread.t >= 1.0 { return goal }
+    p.v.spread.from + (goal - p.v.spread.from) * engine.anim.bezier(p.v.spread.t, p.look.motion.curve)
+}
+
+fn Page.spread_seconds(p: Page) -> f32 {
+    let ms = p.look.chrome.over.ms
+    if p.v.anim.reduced || p.look.motion.speed <= 0.0 { 0.0 } else if ms > 0.0 { ms / 1000.0 / p.look.motion.speed } else { SPREAD_SECONDS / p.look.motion.speed }
+}
+
+/// Whether any screen has the view up.
+fn Page.spread_up(p: Page) -> bool { p.v.spread.up || p.views.any({ v => v.view.spread.up }) }
+
+/// Whether object `id` is left out of the view at hand meanwhile: another screen's, a tile, a tray.
+fn Page.spread_hides(p: Page, id: u32) -> bool { p.v.spread.there() && !p.v.spread.has(id) }
+
+/// What this screen shows of windows and things, where each is seen at full size. Minimised ones stay in their bar.
+fn Page.spread_items(p: Page) -> Vec<desk.overview.Placed> {
+    let pan = p.v.spread.pan
+    let apps: Vec<str> = []
+    let out: Vec<desk.overview.Placed> = []
+    for o in p.plane.space.objects {
+        if o.gone || o.mat || o.parked() || p.plane.coming_index(o.id).is_some() || p.stowed_away(o.id) { continue }
+        if o.id == space.CONSOLE_APP && !p.plane.space.console_open() { continue }
+        if (p.screen_view(o.id) ?? p.at) != p.at { continue }
+        let rest = o
+        rest.off = [0.0, 0.0]
+        let r = rest.drawn().moved(-pan[0], -pan[1])
+        let app: str = "#${o.id}"
+        if p.plane.slab_index(o.id) is .Some(i) {
+            r = desk.scene.drawn_body(rest.drawn(), p.look.chrome.frame).moved(-pan[0], -pan[1])
+            if p.v.of_plane.is_large(o.id) { r = p.window_px(p.at, i) }
+            let of: str = p.plane.space.card(o.id).app_id.clone()
+            if !of.is_empty() { app = of }
+        }
+        if r.w < 1.0 || r.h < 1.0 { continue }
+        let k: u64 = 0
+        while k < apps.len() && apps[k] != app { k += 1 }
+        if k == apps.len() { apps.push(app.clone()) }
+        out.push(desk.overview.Placed { id: o.id, app: k.to_u32(), r })
+    }
+    out
+}
+
+/// The room of this screen the windows are laid in: all of it but the margin and what the dock takes.
+fn Page.spread_area(p: Page) -> engine.geom.Rect {
+    let m = p.look.chrome.over.margin
+    let room = p.bar_room(p.v)
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    engine.geom.rect(room.left + m, m, std.f32.max(w - room.left - room.right - 2.0 * m, 64.0), std.f32.max(h - room.bottom - 2.0 * m, 64.0))
+}
+
+/// Arranges `items`: from the start when `fresh`, else from where each is bound now, so that none jumps.
+fn Page.spread_arrange(mut p: Page, items: [desk.overview.Placed], fresh: bool) {
+    let (factor, at) = desk.overview.spread(items, p.spread_area(), p.look.chrome.over.gap)
+    let u = engine.anim.bezier(p.v.spread.u, p.look.motion.curve)
+    let had: Vec<Slot> = p.v.spread.slots.clone()
+    let now = p.v.spread.s0 + (p.v.spread.s - p.v.spread.s0) * u
+    let slots: Vec<Slot> = []
+    for i in 0..items.len() {
+        let w = items[i]
+        let was = w.r
+        for s in had { if !fresh && s.id == w.id { was = part_rect(s.was, s.to, u) } }
+        slots.push(Slot { id: w.id, home: w.r, was, to: at[i] })
+    }
+    p.v.spread.slots = move slots
+    p.v.spread.s0 = if fresh { factor } else { now }
+    p.v.spread.s = factor
+    p.v.spread.u = if fresh { 1.0 } else { 0.0 }
+    p.v.spread.page.old = true
+    p.v.view_old = true
+}
+
+/// Opens or leaves it (`view.windows`); `on` unsaid: the other of the two.
+fn Page.spread_toggle(mut p: Page, on: Option<bool>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !(on ?? !p.spread_up()) {
+        p.spread_end(0)
+        return desk.act.done()
+    }
+    // the desk that is no flat desktop draws back to everything instead
+    if !p.plane.space.flat { return p.perform(.ViewAll, desk.act.call("view.all")) }
+    if p.v.board || p.v.inside.is_some() { return desk.act.no("the windows are not in view here") }
+    if p.spread_up() { return desk.act.done() }
+    if p.menu_open_now() { p.menu_close() } else { p.search_hide() }
+    // a desktop shown has them back first, at once: they spread from where they lie
+    p.windows_back()
+    p.moving.aways = []
+    p.moving.morphs = []
+    p.plane.stretched = []
+    p.let_fall()
+    let back = p.at
+    for i in 0..std.num.max(p.views.len(), 1) {
+        p.turn_to(i)
+        p.v.of_plane.returning = false
+        p.peek_end()
+        let keys = p.v.hands.keys
+        if !p.v.spread.there() { p.v.spread.from = 0.0 } else { p.v.spread.from = p.spread_way() }
+        if keys != 0 { p.v.spread.keys = keys } else if !p.v.spread.there() { p.v.spread.keys = 0 }
+        p.app_leave()
+        p.take_keys()
+        p.v.spread.pan = [p.v.camera.to.pan_x, p.v.camera.to.pan_y]
+        p.v.spread.up = true
+        p.v.spread.t = 0.0
+        p.v.spread.chosen = 0
+        p.v.spread.page.used = true
+        p.v.of_plane.spread = true
+        let items = p.spread_items()
+        p.spread_arrange(items.view_of(), true)
+        p.all_old()
+        if i < p.views.len() { p.views[i].dirty = true }
+    }
+    p.turn_to(back)
+    p.dock_marked()
+    desk.act.done()
+}
+
+/// Leaves the view on every screen: to window `go`, or with 0 all is as before.
+fn Page.spread_end(mut p: Page, go: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.spread_up() { return }
+    let back = p.at
+    for i in 0..std.num.max(p.views.len(), 1) {
+        p.turn_to(i)
+        if !p.v.spread.up { continue }
+        p.v.spread.from = p.spread_way()
+        p.v.spread.up = false
+        p.v.spread.t = 0.0
+        p.v.spread.chosen = 0
+        p.v.spread.page.old = true
+        // (one that has come meanwhile may have them)
+        if p.v.hands.keys == 0 { p.keys_back(p.v.spread.keys) }
+        p.all_old()
+        if i < p.views.len() { p.views[i].dirty = true }
+    }
+    p.turn_to(back)
+    if go != 0 { p.do_(desk.act.call("app.go").word("app", p.plane.space.card(go).name)) }
+    p.dock_marked()
+}
+
+/// The window of this screen's view under `x y`, as it is seen now.
+fn Page.spread_at(p: Page, x: f32, y: f32) -> u32 {
+    let u = engine.anim.bezier(p.v.spread.u, p.look.motion.curve)
+    let e = p.spread_way()
+    for s in p.v.spread.slots {
+        if part_rect(s.home, part_rect(s.was, s.to, u), e).has(x, y) { return s.id }
+    }
+    0
+}
+
+fn Page.spread_choose(mut p: Page, id: u32) {
+    if id == p.v.spread.chosen { return }
+    p.v.spread.chosen = id
+    p.v.spread.page.old = true
+    p.v.spread.page.moved = true
+}
+
+/// An arrow: to the next window that way, from the chosen one, else from the one that had the keys.
+fn Page.spread_arrow(mut p: Page, dx: f32, dy: f32) {
+    let start = if p.v.spread.chosen != 0 { p.v.spread.chosen } else { p.v.spread.keys }
+    let at: Vec<engine.geom.Rect> = []
+    let x = 0.5 * p.v.w.to_f32()
+    let y = 0.5 * p.v.h.to_f32()
+    for s in p.v.spread.slots {
+        at.push(s.to)
+        if s.id == start {
+            x = s.to.cx()
+            y = s.to.cy()
+        }
+    }
+    if desk.overview.toward(at, x, y, dx, dy) is .Some(i) {
+        p.spread_choose(p.v.spread.slots[i].id)
+    } else if p.v.spread.chosen == 0 && !p.v.spread.slots.is_empty() {
+        p.spread_choose(if p.v.spread.has(start) { start } else { p.v.spread.slots[0].id })
+    }
+}
+
+/// Whether the pointer is on the dock, which works as ever.
+fn Page.on_dock(p: Page) -> bool {
+    let tray = p.v.hud.trays[desk.hud.DOCK]
+    tray.shown && tray.panel.has(p.v.at[0], p.v.at[1])
+}
+
+/// An event of the window: true when it was the view's and nothing else should have it.
+fn Page.spread_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let kind = ev.kind
+    let held = ev.mods & (outside.CTRL | outside.ALT | outside.SUPER | outside.SHIFT)
+    if !p.v.spread.up {
+        if kind == outside.UP && p.v.spread.eats_up {
+            p.v.spread.eats_up = false
+            return true
+        }
+        // the Mac's key, while no app has the keys to want it
+        if kind != outside.KEY || ev.key != outside.XK_UP || held != outside.CTRL || ev.mods & outside.REPEAT != 0 { return false }
+        if !p.held() || p.keys_app() != 0 || p.menu_open_now() || p.v.front.shown || p.v.hud.control.up { return false }
+        p.do_(desk.act.call("view.windows"))
+        return true
+    }
+    let key = ev.key
+    if kind == outside.KEY {
+        // a modifier alone is neither here nor there
+        if ev.mods & outside.REPEAT != 0 || (key >= 65505 && key <= 65518) || key == 65027 || key == 65407 { return true }
+        let again = (held == outside.SUPER && (key == 101 || key == 69)) || (held == outside.CTRL && key == outside.XK_UP)
+        if key == outside.XK_ESCAPE || again {
+            p.spread_end(0)
+            return true
+        }
+        // a key with a modifier, and the search's, leaves and does what it does
+        if held & (outside.CTRL | outside.ALT | outside.SUPER) != 0 || key == 47 {
+            p.spread_end(0)
+            return false
+        }
+        if key == outside.XK_LEFT { p.spread_arrow(-1.0, 0.0) } else if key == outside.XK_RIGHT { p.spread_arrow(1.0, 0.0) } else if key == outside.XK_UP { p.spread_arrow(0.0, -1.0) } else if key == outside.XK_DOWN { p.spread_arrow(0.0, 1.0) } else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER { p.spread_end(p.v.spread.chosen) }
+        return true
+    }
+    if kind == outside.MOTION {
+        p.v.at = [ev.x, ev.y]
+        if p.on_dock() {
+            p.spread_choose(0)
+            return false
+        }
+        p.spread_choose(p.spread_at(ev.x, ev.y))
+        return true
+    }
+    if kind == outside.DOWN || kind == outside.RIGHT_DOWN {
+        p.v.at = [ev.x, ev.y]
+        // a press on the dock does what it does, and leaves
+        if p.on_dock() {
+            p.spread_end(0)
+            return false
+        }
+        if kind == outside.DOWN {
+            let under = p.spread_at(ev.x, ev.y)
+            p.v.spread.eats_up = true
+            p.spread_end(under)
+        }
+        return true
+    }
+    // focus lost, or another size: as Esc
+    if kind == outside.KEYS_GONE || kind == outside.SIZE {
+        p.spread_end(0)
+        return false
+    }
+    if kind == outside.UP || kind == outside.RIGHT_UP { return !p.on_dock() }
+    kind == outside.KEY_UP || kind == outside.BUTTON_DOWN || kind == outside.BUTTON_UP || kind == outside.WHEEL || kind == outside.HWHEEL
+}
+
+/// Once a turn of the loop: what has come, gone or changed its size is taken in.
+fn Page.spread_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.v.spread.up { return }
+    if !p.plane.space.flat || p.v.board || p.v.inside.is_some() || p.desktop_shown() {
+        p.spread_end(0)
+        return
+    }
+    let items = p.spread_items()
+    let same = items.len() == p.v.spread.slots.len()
+    if same {
+        for i in 0..items.len() {
+            let a = items[i]
+            let b = p.v.spread.slots[i]
+            if a.id != b.id || std.f32.abs(a.r.x - b.home.x) > 0.5 || std.f32.abs(a.r.y - b.home.y) > 0.5 || std.f32.abs(a.r.w - b.home.w) > 0.5 || std.f32.abs(a.r.h - b.home.h) > 0.5 { same = false }
+        }
+    }
+    // a title may have changed
+    if p.v.rows_new { p.v.spread.page.old = true }
+    if same { return }
+    if !items.any({ w => w.id == p.v.spread.chosen }) { p.v.spread.chosen = 0 }
+    p.spread_arrange(items.view_of(), false)
+    p.all_old()
+}
+
+fn Page.spread_step(mut p: Page, dt: f32) {
+    if !p.v.spread.moving() { return }
+    let seconds = p.spread_seconds()
+    let by = if seconds <= 0.0 { 1.0 } else { dt / seconds }
+    p.v.spread.t = std.f32.min(p.v.spread.t + by, 1.0)
+    p.v.spread.u = std.f32.min(p.v.spread.u + by, 1.0)
+    p.v.spread.page.old = true
+    p.v.spread.page.moved = true
+    // all at rest again: nothing of it stays
+    if !p.v.spread.there() { p.spread_put_back() }
+}
+
+fn Page.spread_put_back(mut p: Page) {
+    for s in p.v.spread.slots {
+        if space.object_index(p.plane.space.objects, s.id) is .Some(k) { p.plane.space.objects[k].off = [0.0, 0.0] }
+    }
+    p.v.spread.slots = []
+    p.v.spread.filled = .None
+    p.v.of_plane.spread = false
+    p.plane.space.held_aside = p.views.any({ v => v.view.spread.there() })
+    let to = engine.geom.View { pan_x: p.v.spread.pan[0], pan_y: p.v.spread.pan[1], eye: engine.geom.EYE_FLAT, ..engine.geom.HOME }
+    p.v.camera.head(to, 0.0)
+    p.all_old()
+    p.moved_anew()
+    p.all_changed = true
+}
+
+/// Draws the camera back and each window aside of its place, as far as the way has come. Called each time the
+/// windows on their way are put where they are drawn (moving.blood).
+fn Page.spread_place(mut p: Page) {
+    if !p.v.spread.there() { return }
+    let e = p.spread_way()
+    let u = engine.anim.bezier(p.v.spread.u, p.look.motion.curve)
+    let z = 1.0 + (p.v.spread.s0 + (p.v.spread.s - p.v.spread.s0) * u - 1.0) * e
+    let pan = p.v.spread.pan
+    let view = engine.geom.View { pan_x: pan[0], pan_y: pan[1], zoom: z, eye: engine.geom.EYE_FLAT, ..engine.geom.HOME }
+    if !same_view(p.v.camera.at, view) {
+        p.v.camera.head(view, 0.0)
+        p.v.view_old = true
+    }
+    let cx = std.f32.floor(p.v.w.to_f32() * 0.5)
+    let cy = std.f32.floor(p.v.h.to_f32() * 0.5)
+    p.v.spread.filled = .None
+    p.plane.space.held_aside = true
+    let moved = false
+    for i in 0..p.v.spread.slots.len() {
+        let s = p.v.spread.slots[i]
+        let now = part_rect(s.home, part_rect(s.was, s.to, u), e)
+        let .Some(k) = space.object_index(p.plane.space.objects, s.id) else { continue }
+        if p.v.of_plane.is_large(s.id) {
+            p.v.spread.filled = .Some((s.home, now, z))
+            continue
+        }
+        let rest = p.plane.space.objects[k]
+        rest.off = [0.0, 0.0]
+        let body = if p.plane.slab_index(s.id) is .Some(_) { desk.scene.drawn_body(rest.drawn(), p.look.chrome.frame) } else { rest.drawn() }
+        // where its corner is on the plane for the camera to have it at `now`
+        let off: [f32; 2] = [(now.x - cx) / z + cx + pan[0] - body.x, (now.y - cy) / z + cy + pan[1] - body.y]
+        if off != p.plane.space.objects[k].off {
+            p.plane.space.objects[k].off = off
+            moved = true
+        }
+    }
+    if moved { p.moved_anew() }
+}
+
+/// `m`, the matrix of the window that fills the screen, drawn where the view has it.
+fn Page.spread_filled(p: Page, m: [f32; 16]) -> [f32; 16] {
+    let .Some(f) = p.v.spread.filled else { return m }
+    let (home, now, _) = f
+    let k = now.w / std.f32.max(home.w, 1.0)
+    let a = k - 1.0 + 2.0 * (now.x - k * home.x) / p.v.w.to_f32()
+    let b = 1.0 - k - 2.0 * (now.y - k * home.y) / p.v.h.to_f32()
+    let out = m
+    for c in 0..4u64 {
+        out[c * 4] = k * m[c * 4] + a * m[c * 4 + 3]
+        out[c * 4 + 1] = k * m[c * 4 + 1] + b * m[c * 4 + 3]
+    }
+    out
+}
+
+/// Whether there is a name or a ring to draw.
+fn Page.spread_marked(p: Page) -> bool { p.v.spread.there() && (p.v.spread.chosen != 0 || (p.look.chrome.over.names && !p.v.spread.slots.is_empty())) }
+
+/// The names and the ring, where the windows are now.
+fn Page.spread_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let over = p.look.chrome.over
+    let pill = if over.pill > 0.0 { over.pill } else { SPREAD_PILL }
+    let ring = if over.ring > 0.0 { over.ring } else { SPREAD_RING }
+    let u = engine.anim.bezier(p.v.spread.u, p.look.motion.curve)
+    let e = p.spread_way()
+    let z = 1.0 + (p.v.spread.s0 + (p.v.spread.s - p.v.spread.s0) * u - 1.0) * e
+    let named: Vec<desk.scene.Named> = []
+    let ringed: Option<engine.geom.Rect> = .None
+    for s in p.v.spread.slots {
+        let chosen = s.id == p.v.spread.chosen
+        if !chosen && !over.names { continue }
+        let r = part_rect(s.home, part_rect(s.was, s.to, u), e)
+        if chosen { ringed = .Some(r.grow(over.ring_out + ring)) }
+        let card = p.plane.space.card(s.id)
+        let name: str = if !card.title.is_empty() { card.title.clone() } else { card.name.clone() }
+        let wide = std.f32.min(desk.scene.pill_width(mut p.text, name), std.f32.max(r.w, pill))
+        let at = engine.geom.rect(std.f32.round(r.cx() - 0.5 * wide), std.f32.round(r.cy() - 0.5 * pill), wide, pill)
+        named.push(desk.scene.Named { r: at, name, icon: 0, chosen, full: true, pill: true })
+    }
+    let corner = p.look.chrome.radius * z + over.ring_out + ring
+    let lit = Lit { night: p.night, accent: kit.colour.accent(p.look.paint, p.accent, p.own, p.night), tint: p.settings.habit.tint, reduced: p.v.anim.reduced, w: p.v.w.to_f32(), h: p.v.h.to_f32() }
+    let look = p.look
+    look.chrome.over.ring = ring
+    p.v.spread.page.t = e
+    p.v.spread.page.paint(mut p.text, look, p.plane.model, p.v.scene.card.lettering, lit, move named, ringed, corner)
+    if p.v.spread.page.again {
+        p.v.ink_old = true
+        p.v.front.old = true
+    }
+}
+
+/// Lends the page the search and the menus draw on to the names and the ring, while there are any.
+fn Page.spread_lend(mut p: Page, g: u64, mut quads: Vec<engine.ffi.FrontVertex>) needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    // (seen or not, this picture has what became of it)
+    p.v.spread.page.moved = false
+    if p.spread_marked() { p.v.front.lent = .Some(p.spread_send(g, engine.ffi.OVER, mut quads)) }
+}
+
+/// The view's page, over the windows.
+fn Page.spread_send(mut p: Page, g: u64, page: u32, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ffi.FrontPage needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.v.spread.page.old { p.spread_build() }
+    let lit = Lit { night: p.night, accent: kit.colour.accent(p.look.paint, p.accent, p.own, p.night), tint: p.settings.habit.tint, reduced: p.v.anim.reduced, w: p.v.w.to_f32(), h: p.v.h.to_f32() }
+    let look = p.look
+    p.v.spread.page.send(g, page, mut p.text, look, lit, mut quads)
+}
+
+/// The view on one line, for the checks: what is chosen, the factor, and where each window comes to.
+fn Page.spread_line(p: Page) -> str {
+    if !p.v.spread.page.used { return "" }
+    if p.v.spread.slots.is_empty() && !p.v.spread.up { return "up false" }
+    let chosen: str = if p.v.spread.chosen == 0 { "none" } else { p.plane.space.card(p.v.spread.chosen).name.clone() }
+    let out = "up ${p.v.spread.up} rest ${!p.v.spread.moving()} factor ${std.f32.round(p.v.spread.s * 1000.0) / 1000.0} chosen $chosen"
+    for s in p.v.spread.slots {
+        out.push(" [${p.plane.space.card(s.id).name} ${s.to.x.to_i32()},${s.to.y.to_i32()},${s.to.w.to_i32()},${s.to.h.to_i32()}]")
+    }
+    out
+}
