@@ -144,7 +144,7 @@ one (it binds `Super+Space` too):
 pcall(dofile, "/usr/share/omaplane/hypr/omaplane.lua")   -- installed; from source: desk/hypr/omaplane.lua in your copy
 ```
 
-To undo it, delete the line. A key you bound to a command of your own does Omarchy's thing again unless you say
+`../install.sh keys` adds that line and `../install.sh no-keys` takes it away. A key you bound to a command of your own does Omarchy's thing again unless you say
 what it is to do elsewhere, before that line; `false` leaves the key alone, so omaplane does not get it:
 
 ```lua
