@@ -129,7 +129,10 @@ part_bar() {
   # what needs none is in it (tools/control.sh has the rest)
   press_on piece quick
   await "the quick settings" control "open true far 1.0 "
-  has "where they lie" control "panel 1548,852,360,168 "
+  # 360 wide, 12 from the right edge and over the bar, as high as what is in it
+  local py ph
+  read -r py ph <<<"$(last control | sed -n 's/.* panel 1548,\([0-9]*\),360,\([0-9]*\) .*/\1 \2/p')"
+  [ $((${py:-0} + ${ph:-0})) = 1020 ] || fail "where the quick settings lie: $(last control)"
   settle
   grim "$dir/quick.png"
   rests "the open quick settings"
