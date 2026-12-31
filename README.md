@@ -83,6 +83,16 @@ desktop, movement.
 Even a flat look is the 3D desk seen from straight above: **Look at the desk from the side** in the search leans it over,
 and you can go on working in it.
 
+**Glass:** the settings, and the same desktop leaned over.
+
+![Glass: a notes window, a terminal and the settings window over a colourful wallpaper, a dock below](docs/looks/glass-settings.webp)
+![Glass leaned over: the two windows are thick slabs that cast shadows on the wallpaper](docs/looks/glass-leaned.webp)
+
+**Skylight:** the Start menu and the settings.
+
+![Skylight: the Start menu with pinned apps and all apps by letter, over two windows and a taskbar](docs/looks/skylight-start.webp)
+![Skylight: the settings window on its Personalisation page, over a notes window and a terminal](docs/looks/skylight-settings.webp)
+
 Glass and Skylight are not exact copies, and both are still being worked on.
 
 ## Omarchy's keys

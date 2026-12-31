@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Writes the Glass look's own pictures (folders, bin, pages) as SVG beside this file.
+"""Writes the Glass look's own pictures (folders, pages) as SVG beside this file; the bin is bin.py's.
 
     python3 -I looks/icons/glass/make.py
 
 Drawn from nothing for omaplane, under the repository's licence (../../../LICENSE): no other system's artwork is
-traced, copied or sampled. A canvas is 64 units square: a folder takes 59 x 47.5 of it, the bin 47.5 x 53, a page
-44 x 56 (the dock's own three are drawn fuller, below). Light comes from above. The desk loads them at 32, 64 and 128 px, so nothing that matters is under 2 units.
+traced, copied or sampled. A canvas is 64 units square: a folder takes 59 x 47.5 of it, a page 44 x 56
+(the dock's own folder is drawn fuller, below). Light comes from above. The desk loads them at 32, 64 and 128 px, so nothing that matters is under 2 units.
 """
 from pathlib import Path
 
@@ -74,69 +74,11 @@ def pressed(d):
 # The dock draws a picture on 52 px of a 64 px tile (room that an app's rounded square does not fill), so the three
 # pictures only the dock shows take more of their canvas: they stand there nearly as large as a folder on the desktop.
 DOCK_FOLDER = "1.5 2 61 61"
-DOCK_BIN = "3.25 2.75 57.5 57.5"
 
 
 # An arrow that drops into a tray.
 folder("folder", "")
 folder("folder-download", pressed("M32 27.5 V40.5 M26 35 L32 41 L38 35 M21 42 V47.5 H43 V42"), DOCK_FOLDER)
-
-
-# The bin: a pail of fluted, see-through glass with a metal lip.
-
-PAIL = "M9 11 L14.2 53.2 Q14.6 56.4 18 57.2 Q24.5 58.7 32 58.7 Q39.5 58.7 46 57.2 Q49.4 56.4 49.8 53.2 L55 11"
-
-
-def sheet(points, fill, folds=""):
-    return (path(f"M{points} Z", fill, "#7d8a98", 0.8, extra=' stroke-opacity="0.8"')
-            + (path(folds, stroke="#8f9cab", width=0.8, alpha=0.75) if folds else ""))
-
-
-RUBBISH = '<g transform="translate(0 1.4)">' + "".join([
-    sheet("11 18 L11.5 7 L19 1.8 L27.5 6 L28 18 L19 23", "#ffffff", "M11.5 7 L20 11.5 L27.5 6 M20 11.5 L19 23"),
-    sheet("34 6 L47 2.2 L53.5 10 L49 23 L36 21", "#7fbbe8", "M47 2.2 L44 13 L53.5 10 M44 13 L36 21"),
-    sheet("22.5 11 L32 3.2 L42 7.5 L44 19 L34 27 L24 23", "#f3c95c", "M32 3.2 L33.5 14.5 L44 19 M33.5 14.5 L24 23"),
-    sheet("15 26 L27 19 L37 27 L33 40 L19 39", "#e98d78", "M27 19 L26 30 L19 39 M26 30 L37 27"),
-    sheet("31 29 L42 20 L50 28 L46 43 L34 42", "#eef1f4", "M42 20 L40 32 L50 28 M40 32 L34 42"),
-    sheet("18 40 L30 35 L45 41 L46 53 L32 56 L19 52", "#f7f8fa", "M30 35 L31 46 L19 52 M31 46 L46 53"),
-]) + "</g>"
-
-
-def ribs(share=1.0):
-    out = []
-    for top, bottom in [(14.5, 18.6), (21, 23.8), (28, 29.2), (36, 34.8), (43, 40.2), (49.5, 45.4)]:
-        out.append(path(f"M{top} 18.5 L{bottom} 52.5", stroke="#6f8193", width=1.5, alpha=0.42 * share))
-        out.append(path(f"M{top + 1.6} 18.5 L{bottom + 1.5} 52.5", stroke="#ffffff", width=1.2, alpha=0.75 * share))
-    return "".join(out)
-
-
-def bin_picture(name, inside=""):
-    glass = 0.62 if inside else 1.0
-    picture(name, [
-        "<defs>",
-        gradient("glass", [(0, "#aebdca", 0.92), (0.17, "#f4f8fb", 0.66), (0.5, "#cfdae4", 0.50),
-                           (0.82, "#eef4f8", 0.66), (1, "#9aabba", 0.92)], across=True),
-        gradient("lip", [(0, "#ffffff", 1), (1, "#b4c0cb", 1)]),
-        gradient("foot", [(0, "#eef2f5", 0.9), (1, "#a5b3c0", 0.95)]),
-        "</defs>",
-        shadow('<ellipse cx="32" cy="56.5" rx="20" ry="4"/>', 1.5, 0.4),
-        # the far side of the mouth, dark inside
-        '<ellipse cx="32" cy="11" rx="23" ry="5.4" fill="#62717f" opacity="0.62"/>',
-        inside,
-        path(PAIL + " Q50 16.4 32 16.4 Q14 16.4 9 11 Z", "url(#glass)", alpha=glass),
-        ribs(glass),
-        path("M14 51.5 Q32 55.6 50 51.5 L49.8 53.2 Q49.4 56.4 46 57.2 Q39.5 58.7 32 58.7 Q24.5 58.7 18 57.2 "
-             "Q14.6 56.4 14.2 53.2 Z", "url(#foot)"),
-        path(PAIL, stroke="#566676", width=1.2, alpha=0.75),
-        # the lip: the far half, then the near half over what is inside
-        path("M9 11 C9 3.9 55 3.9 55 11", stroke="#657584", width=1.2, alpha=0.0 if inside else 0.9),
-        path("M9 11 C9 18.2 55 18.2 55 11", stroke="#5f6f7f", width=3.8, alpha=0.85),
-        path("M9 11 C9 18.2 55 18.2 55 11", stroke="url(#lip)", width=2.2),
-    ], DOCK_BIN)
-
-
-bin_picture("bin-empty")
-bin_picture("bin-full", RUBBISH)
 
 
 # Pages: white with a turned corner; what is on one says its kind.
