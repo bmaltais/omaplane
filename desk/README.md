@@ -950,8 +950,8 @@ is open and under the same guard as on the settings pages. Esc closes it (out of
 go through the tiles. `tools/control.sh` tries it against made-up commands.
 
 Wi-Fi and Bluetooth are switched by a press on their disc alone: `Ctrl+Z` takes back the other tiles, never those two.
-With `ask_offline = 1` in `[bar]` (the start, and Glass), the Wi-Fi disc asks before it takes the computer's only
-connection away. The Mac does not ask; this computer is often reached from afar. `0` switches at once.
+The Wi-Fi disc asks before it takes the computer's only connection away, in every look. The Mac does not ask; a
+computer may be reached from afar.
 
 ## Settings pages
 
@@ -1073,13 +1073,14 @@ Networks are listed when the Wi-Fi page opens, after a change made on it, and by
 never by a timer, never for another page. Undo, "put back" and the reset never switch, join, leave or forget.
 
 **Before the computer goes offline** it is asked (Cancel is chosen): switching Wi-Fi off, leaving or forgetting the
-network in use, and joining another, when `nmcli` shows no other connection (wired, tethered, mobile). An answer that
-cannot be read counts as "no other".
+network in use, and joining another, when `nmcli` shows no other connection that reaches the internet (wired, tethered,
+mobile; a cable to another machine only is none). An answer that cannot be read counts as "no other". A join with a
+password looks once more when it is sent, for the cable may have gone since.
 
 **The password** is typed into a masked field, held in one buffer of 128 bytes that is zeroed when the field closes,
 joins or fails, and is handed to `nmcli --ask` on its standard input. It is in no argument, environment, file, log,
 undo step or clipboard; nothing can be pasted into the field. A failed join is told in our own words, and the profile
-`nmcli` made for it is deleted.
+`nmcli` made for it is deleted: only one that was not there right before the join.
 
 A network's or a device's name is what others send over the air: it is shown cleaned, and never becomes an argument
 (a network goes by its UUID or BSSID, a device by its address). `src/wireless_list.blood` has the commands and reads

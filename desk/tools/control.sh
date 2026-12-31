@@ -92,7 +92,7 @@ case "$me $*" in
   "nmcli radio wifi on") put wifi true ;;
   "nmcli radio wifi off") put wifi false ;;
   # asked before the Wi-Fi goes off: with its wire this computer stays on the network (tools/wireless.sh has the rest)
-  "nmcli -t -f DEVICE,TYPE,STATE device") printf 'eth0:ethernet:connected\nwlan0:wifi:connected\n' ;;
+  "nmcli -t -f DEVICE,TYPE,STATE,IP4-CONNECTIVITY device") printf 'eth0:ethernet:connected:full\nwlan0:wifi:connected:full\n' ;;
   "nmcli -t -f TYPE,STATE,CONNECTION device")
     echo "ethernet:connected:Made-up wire"
     case "$(get wifi-device yes) $(get wifi true)" in

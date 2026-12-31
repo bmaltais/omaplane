@@ -78,12 +78,17 @@ case "$me $*" in
   "nmcli radio wifi off") put wifi false ;;
   "nmcli -t -f TYPE,STATE,CONNECTION device")
     if on && [ "$(now)" != 0 ]; then echo "wifi:connected:$(esc "$(name_of "$(now)")")"; else echo "wifi:disconnected:"; fi ;;
-  "nmcli -t -f DEVICE,TYPE,STATE device")
-    if on && [ "$(now)" != 0 ]; then echo "wlan0:wifi:connected"; else echo "wlan0:wifi:disconnected"; fi
-    if [ "$(get wire no)" = yes ]; then echo "eth0:ethernet:connected"; else echo "eth0:ethernet:unavailable"; fi
-    echo "lo:loopback:connected (externally)" ;;
+  "nmcli -t -f DEVICE,TYPE,STATE,IP4-CONNECTIVITY device")
+    if on && [ "$(now)" != 0 ]; then echo "wlan0:wifi:connected:full"; else echo "wlan0:wifi:disconnected:none"; fi
+    case "$(get wire no)" in
+      yes) echo "eth0:ethernet:connected:full" ;;
+      nowhere) echo "eth0:ethernet:connected:limited" ;;
+      *) echo "eth0:ethernet:unavailable:none" ;;
+    esac
+    echo "lo:loopback:connected (externally):unknown" ;;
   "nmcli -t -f IN-USE,BSSID,SIGNAL,SECURITY,SSID device wifi list --rescan "*)
     slow
+    sleep "$(get slowscan 0)"
     air | while IFS='|' read -r n s sec name; do
       mark=' '
       [ "$n" = "$(now)" ] && mark='*'
@@ -271,6 +276,19 @@ put slow 0
 until_ "the known one in use" 1 shows "$(net current 2)" 'under <Connected>'
 [ "$(asked 'nmcli --wait 30 connection up uuid 00000000-0000-0000-0000-000000000002')" = 1 ] || fail "up: $(grep ' up ' "$state/calls")"
 
+# while the networks are older than the saved connections, the row of the one just left has no keys: they would be
+# the new one's
+[ -n "$(at "set:do:1:$(net current 2)")" ] || fail "no Forget on the one in use"
+put slowscan 3
+press "set:net:$(net known 1)"
+until_ "Home joined" 1 asked 'nmcli --wait 30 connection up uuid 00000000-0000-0000-0000-000000000001'
+no_keys() { [ -n "$(row "$(net current 2)")" ] && [ -z "$(at "set:do:1:$(net current 2)")" ] && echo yes || echo no; }
+until_ "no keys on the one just left" yes no_keys
+put slowscan 0
+until_ "Home in use" 1 shows "$(net current 1)" 'under <Connected>'
+press "set:net:$(net known 2)"
+until_ "Cafe again" 1 shows "$(net current 2)" 'under <Connected>'
+
 # ---- the password
 press "set:net:$(net other 4)"
 until_ "the field under its network" 1 shows "$(net other 4)/secret" secret
@@ -311,6 +329,47 @@ for word in Zq9 Wr0ng; do
   [ -z "$found" ] || fail "the password ($word) is written in: $found"
 done
 say "the password: arguments $(tr '\n' ' ' <"$state/secret.args")| input $(wc -l <"$state/secret.input") lines, one a join"
+
+# one saved meanwhile by another program is not this join's to delete
+press "set:net:$(net other 5)"
+until_ "a field" 1 shows "$(net other 5)/secret" secret
+echo 5 >>"$state/saved"
+key 'Wr0ng-secret'
+key -k Return
+until_ "it is known now" 1 shows "$(net known 5)" 'lock says'
+[ "$(asked 'nmcli --wait 30 connection delete uuid 00000000-0000-0000-0000-000000000005')" = 0 ] || fail "deleted a saved connection that was not its own"
+key -k Escape
+grep -vx 5 "$state/saved" >"$state/saved.new"
+mv "$state/saved.new" "$state/saved"
+go bluetooth
+go wifi
+until_ "among the others again" 1 shows "$(net other 5)" 'lock says'
+
+# the wire goes while the password is typed: asked, and what was typed is not sent
+n=$(asked 'nmcli --ask')
+press "set:net:$(net other 5)"
+until_ "a field" 1 shows "$(net other 5)/secret" secret
+put wire no
+key 'Wr0ng-secret'
+key -k Return
+asks "This computer would be offline"
+cancel
+[ "$(asked 'nmcli --ask')" = "$n" ] || fail "sent though the wire had gone"
+[ -z "$(row "$(net other 5)/secret")" ] || fail "the field stayed under the question"
+# agreed to before the field opened: not asked again
+press "set:net:$(net other 5)"
+asks "This computer would be offline"
+agree
+until_ "a field" 1 shows "$(net other 5)/secret" secret
+key 'Wr0ng-secret'
+key -k Return
+until_ "sent" $((n + 1)) asked 'nmcli --ask'
+[ -z "$(question)" ] || fail "asked twice"
+until_ "refused" 1 shows "$(net other 5)" 'under <Wrong password>'
+until_ "its own is deleted" 1 asked 'nmcli --wait 30 connection delete uuid 00000000-0000-0000-0000-000000000005'
+until_ "the list is read again" 1 shows "$(net other 5)" 'lock says'
+key -k Escape
+put wire yes
 
 # Esc closes the field; leaving the page closes it too
 press "set:net:$(net other 5)"
@@ -364,11 +423,13 @@ until_ "forgotten" 1 asked 'nmcli --wait 30 connection delete uuid 00000000-0000
 until_ "now among the others" 1 shows "$(net other 1)" 'says <Home net>'
 
 # leaving the only connection asks; no name was ever an argument
-put wire no
+# (a cable that leads to another machine only is no other connection)
+put wire nowhere
 press "set:do:0:$(net current 4)"
 asks "This computer would be offline"
 cancel
 [ "$(asked 'nmcli --wait 30 connection down')" = 0 ] || fail "left though cancelled"
+put wire no
 grep -E 'Home|Cafe|Open air|Flat|31m|Office' "$state/calls" && fail "a network's name was an argument"
 
 # ---- the switch: asked first, and no undo switches it
@@ -475,16 +536,6 @@ disc
 asks "This computer would be offline"
 agree
 until_ "off by the disc, once agreed" false value_of wifi
-# a look that does not ask
-put wifi true
-mkdir -p "$XDG_CONFIG_HOME/omaplane/bars"
-printf '[bar]\nask_offline = 0\n' >"$XDG_CONFIG_HOME/omaplane/bars/glass-control.toml"
-start control-unasked
-open_it
-until_ "the tile" 1 has '{wifi on'
-disc
-until_ "off at once" false value_of wifi
-[ -z "$(question)" ] || fail "asked though the look says not"
 
 ! grep -h 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out"/*.log || fail "messages of the card"
 ! grep -m 3 -h 'views differ' "$out"/*.log || fail "a view shows a stale picture"
