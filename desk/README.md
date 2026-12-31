@@ -290,7 +290,8 @@ the app that opens it, as Open With does. While a name is being typed, `Space` i
 | anything else, sound and film too | its icon, name, kind, size and date |
 
 The file is only read, by three threads of its own, so that one on a drive that hangs holds neither the desk nor the
-other two. A pipe or a device is not opened. Nothing in a file is run or followed. Checked by `tools/quicklook.sh`.
+other two; nor does it hold up the desk's end or a restart, which wait half a second for the threads that only read,
+once all that is kept is written, and then go without them. A pipe or a device is not opened. Nothing in a file is run or followed. Checked by `tools/quicklook.sh`.
 
 A look's `[desk]` sizes it: `quick_ms`; `quick_share` and `quick_tall` (the most of the screen's width and of the
 height the bars leave, %); `quick_least_w`, `quick_least_h`, `quick_inset` (round a picture); `quick_wide`,

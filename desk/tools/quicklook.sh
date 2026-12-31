@@ -2,6 +2,7 @@
 # Quick Look on the icons of a made-up desktop folder, in a hidden sway: Space, Esc, the arrows, the wheel, a text,
 # a large and a small picture, a folder, a PDF, a file that is none of them, a pipe, a link, a file that goes.
 #   tools/quicklook.sh [OUT]
+# And that the desk restarts and quits past a reader that hangs.
 # shellcheck disable=SC2329  # `stop` is run by the trap
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -193,8 +194,38 @@ says "reduced movement" '\[e-folder\] folder 3'
 shot reduced-after
 key space
 says "and closed at once" '^quick: open false going false'
-[ ! -e "$D/ran-it" ] && [ ! -e "ran-it" ] || fail "a file was run"
 kill -0 "$desk" 2>/dev/null || fail "the desk ended"
+# a reader that hangs (held on purpose, as on a drive that does not answer) holds up neither a quit nor a restart
+kill "$desk"; wait "$desk" 2>/dev/null
+export OMAPLANE_CHECK_HELD=a-long.txt
+start
+said() { # the words of an action, typed into the search
+  wtype -s 100 -d 30 "/"; sleep 0.5; wtype -d 30 "$1"; sleep 0.5
+}
+ms() { date +%s%3N; }
+pick a-long.txt
+key space
+says "a file that is never read" 'open true \[a-long.txt\] reading'
+said "restart omaplane"
+from=$(ms)
+key Return
+for _ in $(seq 80); do [ "$(grep -c '^desktop: on true.*\[' "$out/desk.log")" != 0 ] && grep -A100000 'a file is still being read' "$out/desk.log" | grep -q '^desktop: on true.*\[' && break; sleep 0.05; done
+took=$(($(ms) - from))
+if grep -A100000 'a file is still being read' "$out/desk.log" | grep -q '^desktop: on true' && [ "$took" -lt 2000 ]; then echo "  ok: restarted past a hung reader in $took ms"; else fail "restart with a hung reader: $took ms"; fi
+sleep 1
+pick a-long.txt
+key space
+says "held again" 'open true \[a-long.txt\] reading'
+said "quit the desk"
+from=$(ms)
+key Return
+for _ in $(seq 80); do kill -0 "$desk" 2>/dev/null || break; sleep 0.05; done
+took=$(($(ms) - from))
+if ! kill -0 "$desk" 2>/dev/null && [ "$took" -lt 2000 ]; then echo "  ok: quit past a hung reader in $took ms"; else fail "quit with a hung reader: $took ms"; fi
+wait "$desk" 2>/dev/null || fail "the desk did not end well with a hung reader"
+desk=
+unset OMAPLANE_CHECK_HELD
+[ ! -e "$D/ran-it" ] && [ ! -e "ran-it" ] || fail "a file was run"
 for left in "$XDG_RUNTIME_DIR"/omaplane-quick-*; do [ ! -e "$left" ] || fail "a page's folder was left behind"; done
 grep -iE 'panic|error' "$out/desk.log" | head -3
 if [ "$failed" = 0 ]; then echo "quicklook: ok, pictures in $out"; else echo "quicklook: FAILED, pictures and log in $out"; fi
