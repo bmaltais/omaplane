@@ -1,5 +1,5 @@
-/// Windows on their way, as the look says they move (`[move_open]`, `[move_close]`; kit/src/movement.blood). A
-/// window that comes or goes is drawn on the front layer as a minimised one is (stow.blood): from its own
+/// Windows on their way, as the look says they move (`[move_open]`, `[move_close]`, `[move_tile]`;
+/// kit/src/movement.blood). A window that comes or goes is drawn on the front layer as a minimised one is (stow.blood): from its own
 /// pictures, with a shadow, partly clear; its bar's words are not in it. Input is at once where the window is or
 /// was: only the picture moves.
 namespace desk.app
@@ -11,8 +11,18 @@ struct Stood { id: u32, view: u64, up: bool, r: engine.geom.Rect, size: (f32, f3
 /// pictures held by the plane (`Plane.gone_keys`).
 struct Ghost { id: u32, view: u64, t: f32, going: bool, r: engine.geom.Rect, size: (f32, f32), bits: Vec<Bit> }
 
+/// A window on its way to another place and size (`[move_tile]`): its own window is drawn in between, with its bar,
+/// its words and its shadow, the app's newest picture stretched to it. `from`: where it was drawn; `t`: the share of
+/// the time gone, and `waited` s since then for an app that has not drawn its new size.
+@derive(Copy)
+struct Morph { id: u32, from: engine.geom.Rect, t: f32 = 0.0, waited: f32 = 0.0 }
+
+/// The longest an app is waited for with its old picture stretched, s.
+const LATE: f32 = 0.6
+
 /// What the desk knows of windows on their way from one turn to the next.
 struct Moving {
+    morphs: Vec<Morph> = []
     /// Nothing is seen yet: what is there at the first turn has not just come.
     ready: bool = false
     stood: Vec<Stood> = []
@@ -56,6 +66,9 @@ fn Page.moves(p: Page, of: u64) -> bool {
 
 /// Whether `id` is drawn on the front layer in place of its own window.
 fn Page.on_ghost(p: Page, id: u32) -> bool { p.moving.ghosts.any({ g => !g.going && g.id == id }) }
+
+/// Whether any window is on its way.
+fn Page.windows_moving(p: Page) -> bool { !p.moving.ghosts.is_empty() || !p.moving.morphs.is_empty() }
 
 /// Once a turn of the loop: who has just come, and who has just gone.
 fn Page.moving_mind(mut p: Page) {
@@ -114,6 +127,7 @@ fn gone_from(m: kit.look.Move, seen: f32) -> f32 {
 
 /// Moves the windows on their way on by `dt` seconds.
 fn Page.moving_step(mut p: Page, dt: f32) {
+    p.morph_step(dt)
     if p.moving.ghosts.is_empty() { return }
     let speed = p.look.motion.speed
     let had = p.moving.ghosts.len()
@@ -131,6 +145,85 @@ fn Page.moving_step(mut p: Page, dt: f32) {
     for g in p.moving.ghosts { for b in g.bits { if b.key != 0 { keys.push(b.key) } } }
     p.plane.gone_keys.retain { k => keys.contains(k) }
     p.stow_changed()
+}
+
+/// The window `id` is about to be given another place or size: it goes there from where it is drawn now.
+fn Page.morph_from(mut p: Page, id: u32) {
+    if !p.moves(kit.look.TILE) || p.plane.slab_index(id).is_none() { return }
+    let from = p.plane.space.object(id).drawn()
+    p.moving.morphs.retain { m => m.id != id }
+    p.moving.morphs.push(Morph { id, from })
+}
+
+fn part_way(a: engine.geom.Rect, b: engine.geom.Rect, t: f32) -> engine.geom.Rect {
+    engine.geom.rect(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.w + (b.w - a.w) * t, a.h + (b.h - a.h) * t)
+}
+
+/// Puts the windows on their way where they are drawn: called each time the heights have been worked out, which
+/// puts every object back where it is (lift.blood).
+fn Page.moving_place(mut p: Page) {
+    for k in 0..p.moving.morphs.len() {
+        let m = p.moving.morphs[k]
+        let .Some(i) = p.plane.slab_index(m.id) else { continue }
+        let to_be = size_of(p.plane.slabs[i], p.now())
+        let has: (f32, f32) = (p.plane.slabs[i].w.to_f32(), p.plane.slabs[i].h.to_f32())
+        let o = p.plane.space.object(m.id)
+        let out = o.outline()
+        let to = engine.geom.rect(out.x, out.y, out.w + to_be.0.to_f32() - has.0, out.h + to_be.1.to_f32() - has.1)
+        let now = part_way(m.from, to, p.look.chrome.moves[kit.look.TILE].way(m.t))
+        o.cut = [out.w - now.w, out.h - now.h]
+        o.off = [now.x - out.x - 0.5 * o.cut[0], now.y - out.y - 0.5 * o.cut[1]]
+        p.plane.space.put(o)
+        p.plane.stretched.retain { s => s.0 != m.id }
+        p.plane.stretched.push((m.id, std.f32.max(has.0 + now.w - out.w, 1.0) / std.f32.max(has.0, 1.0), std.f32.max(has.1 + now.h - out.h, 1.0) / std.f32.max(has.1, 1.0)))
+        p.moved_anew()
+    }
+}
+
+/// Windows are drawn elsewhere: all that is built of them is old.
+fn Page.moved_anew(mut p: Page) {
+    p.v.parts_old = true
+    p.v.solid_old = true
+    p.v.ink_old = true
+    p.v.apps_old = true
+    p.v.things_old = true
+}
+
+/// How much wider and higher than itself window `id`'s pictures are drawn.
+fn Plane.stretch_of(pl: Plane, id: u32) -> (f32, f32) {
+    for s in pl.stretched { if s.0 == id { return (s.1, s.2) } }
+    (1.0, 1.0)
+}
+
+fn Page.morph_step(mut p: Page, dt: f32) {
+    if p.moving.morphs.is_empty() { return }
+    let m = p.look.chrome.moves[kit.look.TILE]
+    let seconds = m.seconds(p.look.motion.speed, p.v.anim.reduced)
+    let done: Vec<u32> = []
+    for k in 0..p.moving.morphs.len() {
+        let at = p.moving.morphs[k]
+        p.moving.morphs[k].t = if seconds <= 0.0 { 1.0 } else { std.f32.min(at.t + dt / seconds, 1.0) }
+        let .Some(i) = p.plane.slab_index(at.id) else {
+            done.push(at.id)
+            continue
+        }
+        if at.t < 1.0 { continue }
+        p.moving.morphs[k].waited += dt
+        // an app may keep a little less than it was given (a terminal keeps to whole cells)
+        let to_be = size_of(p.plane.slabs[i], p.now())
+        let there = std.num.max(to_be.0 - p.plane.slabs[i].w, p.plane.slabs[i].w - to_be.0) < 48 && std.num.max(to_be.1 - p.plane.slabs[i].h, p.plane.slabs[i].h - to_be.1) < 48
+        if there || at.waited > LATE { done.push(at.id) }
+    }
+    for id in done {
+        p.moving.morphs.retain { x => x.id != id }
+        p.plane.stretched.retain { s => s.0 != id }
+        if space.object_index(p.plane.space.objects, id) is .Some(k) {
+            p.plane.space.objects[k].cut = [0.0, 0.0]
+            p.plane.space.objects[k].off = [0.0, 0.0]
+        }
+        p.moved_anew()
+        p.all_changed = true
+    }
 }
 
 /// What the front layer has of windows coming and going in the view at hand.
