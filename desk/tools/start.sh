@@ -26,6 +26,8 @@ entries() {
       $((6 + (i % 3) * 11)) "$colour" $((8 + i % 4 * 3)) >"$out/icons/$n.svg"
     entry "test-${n,,}" "$n" "foot -o csd.preferred=none -a test-${n,,} -T $n sleep 600"
     printf 'Icon=%s\nCategories=%s;\n' "$out/icons/$n.svg" "${kinds[$i]}" >>"$out/data/applications/test-${n,,}.desktop"
+    # one has an action of its own
+    [ "$n" != Bravo ] || printf 'Actions=new;\n[Desktop Action new]\nName=Fresh window\nExec=sleep 600\n' >>"$out/data/applications/test-bravo.desktop"
     i=$((i + 1))
   done
 }
@@ -171,10 +173,54 @@ part_start() {
   await "of the search" search "[Bravo]"
   settle
   has "the pane stays where it was" launcher "pane 544,156,832,864"
+  has "the best match over its group" launcher "heads(Best match"
+  has "its details beside" launcher "detail(Bravo: App)"
+  has "and what can be done with it" launcher "[act Open "
+  has "the app's own action" launcher "[act Fresh window "
+  has "pin" launcher "[act Pin to Start "
+  has "keep" launcher "[act Pin to taskbar "
   aside
   shot found
+  # Right goes into the actions, Enter does one, Esc goes back. (never Enter on Open or an app's own action)
+  press -k Right -k Down -k Down
+  has "on the pin" launcher "on-act Pin to Start"
+  press -k Return
+  await "pinned from the search" launcher "[act Unpin from Start "
+  press -k Return
+  await "and unpinned" launcher "[act Pin to Start "
+  press -k Escape
+  has "back to the rows, the pane stays" launcher "shown true found"
+  [[ "$(last launcher)" != *" on-act "* ]] || fail "Esc did not leave the actions"
+  # settings: their own sign, what can be done, a tab; the inner ones are left out
+  wtype -s 100 -k Escape
+  settle
+  open_it
+  wtype -s 100 -d 20 night
+  await "a setting found" launcher "[row Day or night "
+  settle
+  aside
+  shot found-setting
+  press_on cell tab Settings
+  await "the Settings tab" launcher "tab Settings"
+  has "no apps there" launcher "heads(Best match"
+  shot found-tab
+  wtype -s 100 -k Escape
+  settle
+  open_it
+  wtype -s 100 -d 20 corner
+  await "corners found" launcher "shown true found"
+  settle
+  [[ "$(last launcher)" != *"Alerts: Corner"* ]] || fail "an inner setting is listed: $(last launcher)"
+  aside
+  shot found-corner
+  wtype -s 100 -k Escape
+  settle
+  open_it
+  wtype -s 100 -d 20 brav
+  await "Bravo again" launcher "[row Bravo "
+  settle
   # a press on the first row does it
-  click 960 250
+  press_on cell row Bravo
   shut "a row"
   await "Bravo started" dock "[Bravo:1"
   settle
@@ -218,6 +264,12 @@ part_start() {
   press_on cell tile "Utilities & Tools"
   aside
   shot night-category
+  press_on cell back key
+  wtype -s 100 -d 20 brav
+  await "rows by night" launcher "[row Bravo "
+  settle
+  aside
+  shot night-found
   run "${trial[@]}" --do 'setting.set dock.align 0'
   await "the bar at the left" dock "{start 22,1056 44}"
   settle
