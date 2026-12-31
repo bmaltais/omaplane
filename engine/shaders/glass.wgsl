@@ -27,6 +27,8 @@ struct Pane {
     line_lit: f32, line_far: f32, line_all: f32, glow: f32, shade: f32, night_shine: f32,
     // above 0 the bend dies away from the edge as exp(-depth / reach), px, and ends at the rim's width
     bend_reach: f32,
+    // how wide the bright line is, px
+    line_wide: f32,
 }
 var<immediate> m: Pane;
 /// The light, on the screen (y down): from the upper left.
@@ -101,7 +103,8 @@ struct V { @builtin(position) clip: vec4f, @location(0) depth: f32, @location(1)
     let side = dot(n, LIGHT);
     let lit = pow(max(side, 0.0), 1.5);
     let far = pow(max(-side, 0.0), 1.5);
-    let line = 1.0 - smoothstep(0.6, 2.0, abs(f.depth - 0.8));
+    let wide = select(1.0, 0.5 * m.line_wide, m.line_wide > 0.0);
+    let line = 1.0 - smoothstep(0.6 * wide, 2.0 * wide, abs(f.depth - 0.8 * wide));
     let glow = m.glow * t * t * (0.35 + lit + 0.6 * far);
     let shine = saturate(line * (m.line_all + m.line_lit * lit + m.line_far * far) + glow) * select(1.0, m.night_shine, night);
     c = mix(c, vec3f(1.0), shine);
