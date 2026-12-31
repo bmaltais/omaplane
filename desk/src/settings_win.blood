@@ -11,6 +11,9 @@ const SETTINGS_TITLE: str = "Settings"
 /// the window's top, which is not cut.
 const FLAT_BED: f32 = 0.4
 const SOLID_BED: f32 = 1.5
+/// How far short of the window's bottom the scrolled page is cut: what holds the ground under words reaches past
+/// them.
+const EDGE: f32 = 4.0
 
 /// What the window shows, one for all views. `slide`: the setting whose slider is held. `list`: the row whose
 /// menu is to be opened, at the pointer, once the press is over (the menu needs the lettering); `back`: the row
@@ -19,7 +22,35 @@ const SOLID_BED: f32 = 1.5
 struct SettingsWin {
     id: u32 = 0
     page: str = ""
-    scroll: u64 = 0
+    /// How far the page and the column are scrolled, px, where they are gliding to and the most they go.
+    scroll: f32 = 0.0
+    to: f32 = 0.0
+    most: f32 = 0.0
+    side: f32 = 0.0
+    side_to: f32 = 0.0
+    side_most: f32 = 0.0
+    /// What a notch of the wheel moves each, and where the column ends, from the content's left.
+    row: f32 = 40.0
+    side_row: f32 = 32.0
+    side_edge: f32 = 0.0
+    /// When the wheel or a key last scrolled and when the glide last stepped (std.perf ns; 0: at rest).
+    turned: u64 = 0
+    stepped: u64 = 0
+    /// The chosen page is to be brought into the column's sight.
+    seek: bool = false
+    /// The pages gone through, for the back and forward keys.
+    past: Vec<str> = []
+    ahead: Vec<str> = []
+    /// The control the keys are on, by its part's name ("": the keys have not been used).
+    hand: str = ""
+    stops: Vec<Stop> = []
+    /// The folders of wallpapers as they were when their page was come to, and the sound as it was last shown.
+    walls: Vec<kit.wallpaper.Folder> = []
+    walls_at: str = ""
+    heard: str = ""
+    /// The column reaches the window's top with the title keys in it: there is no title bar.
+    bare: bool = false
+    keys_at: [f32; 2] = [0.0, 0.0]
     slide: str = ""
     /// The value under the hand of a slider of Omarchy's, sent when let go.
     held: Option<f32> = .None
@@ -31,6 +62,14 @@ struct SettingsWin {
     /// What its controls stand out of its top by, in the look in use.
     rise: f32 = 0.0
 }
+
+/// What the keys go through: the control's name, the column or the page, and where it lies from the window's top
+/// with nothing scrolled.
+struct Stop { name: str, column: bool, top: f32, bottom: f32 }
+
+/// How long after the last turn the bar of a page is still shown, ns, and how fast the glide closes in, ns.
+const BAR_STAYS: u64 = 700000000
+const GLIDE_NS: f32 = 55000000.0
 
 /// Whether `id` is the settings window.
 fn Plane.is_settings(pl: Plane, id: u32) -> bool { id != 0 && pl.settings_win.id == id && pl.slab_index(id) is .Some(_) }
@@ -76,16 +115,22 @@ fn Page.settings_omarchy(p: Page) -> Vec<desk.settings_page.ShownRow> {
     out
 }
 
-/// Closed, the window shows none of them.
-fn Page.settings_watch(mut p: Page) {
-    if !p.plane.is_settings(p.plane.settings_win.id) { p.system_hides("settings") }
+/// Closed, the window shows none of them. Open, the wallpapers' folders are read when their page is come to, and
+/// a sound that changed elsewhere is drawn.
+fn Page.settings_watch(mut p: Page) needs { std.sys.Fs } {
+    if !p.plane.is_settings(p.plane.settings_win.id) {
+        p.system_hides("settings")
+        return
+    }
+    p.settings_walls_read()
+    if !p.plane.settings_win.heard.is_empty() && p.plane.settings_win.heard != p.settings_heard() { p.settings_redraw() }
 }
 
 /// The window's page for the checks (--stats): its name, where its column's pages and its rows' controls are, and
 /// what Omarchy's rows on it show. "" while it is closed.
 fn Page.settings_line(p: Page) -> str {
     if !p.plane.is_settings(p.plane.settings_win.id) { return "" }
-    let out: str = "${p.plane.settings_win.page} scroll ${p.plane.settings_win.scroll}"
+    let out: str = "${p.plane.settings_win.page} scroll ${p.plane.settings_win.to.to_u32()} of ${p.plane.settings_win.most.to_u32()} column ${p.plane.settings_win.side_to.to_u32()} of ${p.plane.settings_win.side_most.to_u32()} hand ${p.plane.settings_win.hand}"
     let (w, h): (f32, f32) = (p.v.w.to_f32(), p.v.h.to_f32())
     let shown: Vec<str> = []
     for i in 0..p.v.parts.len() {
@@ -110,7 +155,10 @@ fn Page.settings_shown(p: Page) -> (kit.pages.Pages, Vec<desk.settings_page.Show
     // what is wrong in a file is said by `desk --pages`; here it would be said at every step of a slider
     let said: Vec<str> = []
     let pages = desk.settings_page.pages(p.settings, mut said)
-    let shown = desk.settings_page.shown(pages, p.settings, p.settings_omarchy().view_of(), mut said)
+    let system = p.settings_omarchy()
+    for row in p.settings_sound() { system.push(row.clone()) }
+    for row in p.settings_walls() { system.push(row.clone()) }
+    let shown = desk.settings_page.shown(pages, p.settings, system.view_of(), mut said)
     (pages, shown)
 }
 
@@ -127,8 +175,17 @@ fn Page.open_settings(mut p: Page, page: str) -> desk.act.Answer needs { std.sys
         p.settings_goto(page)
     }
     if !p.plane.is_settings(p.plane.settings_win.id) {
-        if page.is_empty() { p.settings_goto(p.plane.settings_win.page.clone()) }
-        let k = p.plane.add_slab(0u32, pages.sizes.wide.to_i64(), pages.sizes.tall.to_i64(), p.middle(), p.aspect())
+        if page.is_empty() { p.settings_show(p.plane.settings_win.page.clone()) }
+        let z = pages.sizes
+        p.plane.settings_win.bare = z.keys_room > 0.0
+        p.plane.settings_win.keys_at = [z.keys_x, z.keys_y]
+        p.plane.settings_win.past.clear()
+        p.plane.settings_win.ahead.clear()
+        p.plane.settings_win.hand = ""
+        p.plane.settings_win.walls_at = ""
+        // without a title bar the window is that much lower, and as high in all
+        let tall = if p.plane.settings_win.bare { z.tall - p.look.chrome.bar } else { z.tall }
+        let k = p.plane.add_slab(0u32, z.wide.to_i64(), std.f32.max(tall, 64.0).to_i64(), p.middle(), p.aspect())
         p.plane.slabs[k].phase = .Own
         p.plane.slabs[k].app_id = SETTINGS_APP
         p.plane.slabs[k].title = SETTINGS_TITLE
@@ -139,17 +196,21 @@ fn Page.open_settings(mut p: Page, page: str) -> desk.act.Answer needs { std.sys
         p.plane.stud_bars(desk.scene.key_rise(p.look), p.look.chrome)
         p.slabs_moved()
     }
+    p.settings_walls_read()
     p.settings_redraw()
     let _ = p.go_to(p.plane.settings_win.id)
     p.answer(p.plane.settings_win.id)
 }
 
-/// The window's parts, appended to the page's: `at` is the window's corner on the plane. Beds come before what
-/// lies in them, as each makes the face the next ones name (`desk.scene.ON_WINDOW`).
-fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
+/// The window's parts, appended to the page's: `at` is the window's corner on the plane and `tall` how high its
+/// content is. Beds come before what lies in them, as each makes the face the next ones name
+/// (`desk.scene.ON_WINDOW`). The column and the page are each scrolled by themselves: what of them lies outside
+/// its place is cut away, and a switch or a slider shows once it is wholly in.
+fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
     let (pages, shown) = p.settings_shown()
     if shown.is_empty() { return }
     let z = pages.sizes
+    z.tall = tall
     let n = page_at(shown, p.plane.settings_win.page)
     p.plane.settings_win.page = shown[n].name.clone()
     let query: str = p.plane.settings_win.query.text.clone()
@@ -169,8 +230,10 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
     let ours: Vec<u64> = []
     for b in page.boxes { for r in b.rows { if desk.omarchy.find(r.id) is .Some(k) { ours.push(k) } } }
     p.system_shows("settings", at_page, move ours)
-    let laid = desk.settings_page.laid_out(z, column, page, (p.look.parts.switch_w, p.look.parts.switch_h))
+    p.plane.settings_win.heard = if page.boxes.any({ b => b.rows.any({ r => r.id.starts_with("mixer.") }) }) { p.settings_heard() } else { "" }
+    let laid = desk.settings_page.laid_out(z, column, page, (if z.switch_w > 0.0 { z.switch_w } else { p.look.parts.switch_w }, if z.switch_h > 0.0 { z.switch_h } else { p.look.parts.switch_h }))
     let made: Vec<desk.scene.Part> = []
+    let stops: Vec<Stop> = []
     let flat = z.box_shade > 0.0
     let thick = groove_depth(p.look) + if flat { FLAT_BED } else { SOLID_BED }
     let edge: f32 = if flat { 0.0 } else { std.f32.min(p.look.panel.edge, SOLID_BED) }
@@ -178,58 +241,133 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
     // by night the raised face is dark, and a knob under a coloured track is to stay light, as the Mac's does
     let light = p.night && p.look.parts.accent_switch < 0.5
     let beds: u32 = 0
+    let hand: str = p.plane.settings_win.hand.clone()
+    let ringed: Option<engine.geom.Rect> = .None
+    let ringed_cut: [f32; 2] = [0.0, 0.0]
 
-    // the column
+    // a colour of the file's for the window's ground, by day or by night
+    let ground = if p.night { z.ground_night } else { z.ground }
+    if ground > 0.0 && z.keys_room > 0.0 {
+        let under = piece(desk.scene.SET_GROUND, "set:ground", moved(laid.window, at, 0.0), top, "")
+        under.icon = ground.to_u32()
+        under.extra = desk.scene.window_corner(p.look)
+        under.rank = 1
+        made.push(move under)
+    }
+    let side_colour = if p.night { z.side_night } else { z.side_fill }
+    let box_colour = if p.night { z.box_night } else { z.box_fill }
+
+    // the column, scrolled under the search field
     if laid.side.w > 0.0 {
-        beds += 1
-        made.push(bed("set:side", moved(laid.side, at, 0.0), top, thick, edge, z.side_radius, if flat { z.side_shade } else { 0.0 }))
-        let field = piece(desk.scene.SET_SEARCH, "set:search", moved(laid.search, at, 0.0), top + beds, query)
+        if z.keys_room > 0.0 {
+            // ink alone, on the window's own face: the title keys are drawn after it, and lie on it
+            let panel = piece(desk.scene.SET_PANEL, "set:side", moved(laid.side, at, 0.0), top, "")
+            panel.extra = z.side_radius
+            panel.at = [z.side_shade, 0.0]
+            panel.rank = 1
+            panel.icon = side_colour.to_u32()
+            made.push(move panel)
+        } else {
+            beds += 1
+            made.push(bed("set:side", moved(laid.side, at, 0.0), top, thick, edge, z.side_radius, if flat { z.side_shade } else { 0.0 }))
+        }
+        let on: u32 = if z.keys_room > 0.0 { top } else { top + beds }
+        let field = piece(desk.scene.SET_SEARCH, "set:search", moved(laid.search, at, 0.0), on, query)
         field.other = "Search"
         field.size = z.size
         field.extra = z.search_radius
         field.rank = 0
+        field.icon = (if p.night { z.field_night } else { z.field_fill }).to_u32()
         let caret = p.plane.settings_win.query.caret
         let anchor = p.plane.settings_win.query.anchor
         field.at = [caret.to_f32(), anchor.to_f32()]
         field.fixed = if p.plane.settings_win.typing { 1.0 } else { 0.0 }
         made.push(move field)
+        let from = laid.search.y + laid.search.h + z.line_inset * 0.5
+        let until = laid.side.y + laid.side.h - z.line_inset * 0.5
+        let end: f32 = if laid.items.is_empty() { 0.0 } else { laid.items[laid.items.len() - 1].rect.y + laid.items[laid.items.len() - 1].rect.h }
+        let most = std.f32.max(end - until, 0.0)
+        p.plane.settings_win.side_most = most
+        p.plane.settings_win.side_row = z.side_row
+        // the chosen one is brought into sight
+        if p.plane.settings_win.seek && n < laid.items.len() && !searching {
+            let r = laid.items[n].rect
+            let lead = laid.items[0].rect.y - from
+            let to = p.plane.settings_win.side_to
+            let want = std.f32.clamp(to, r.y + r.h - until, std.f32.max(r.y - from - lead, 0.0))
+            p.plane.settings_win.side_to = want
+            p.plane.settings_win.side = want
+        }
+        p.plane.settings_win.seek = false
+        p.plane.settings_win.side_to = std.f32.clamp(p.plane.settings_win.side_to, 0.0, most)
+        p.plane.settings_win.side = std.f32.clamp(p.plane.settings_win.side, 0.0, most)
+        let up = std.f32.round(p.plane.settings_win.side)
+        let cut: [f32; 2] = [at[1] + from, at[1] + until]
         for i in 0..laid.items.len() {
             let item = laid.items[i]
             let entry = column[i].clone()
-            let part = piece(desk.scene.SET_PAGE, "set:page:${entry.name}", moved(item.rect, at, 0.0), top + beds, entry.title)
+            let name = "set:page:${entry.name}"
+            stops.push(Stop { name: name.clone(), column: true, top: item.rect.y, bottom: item.rect.y + item.rect.h })
+            if item.rect.y + item.rect.h - up <= from || item.rect.y - up >= until { continue }
+            let part = piece(desk.scene.SET_PAGE, name, moved(item.rect, at, up), on, entry.title)
             part.at = [at[0] + item.words.x, 0.0]
-            part.bar = moved(item.sign, at, 0.0)
+            part.bar = moved(item.sign, at, up)
             part.extra = z.side_pill
             part.size = z.size
             part.fixed = if !searching && i == n { 1.0 } else { 0.0 }
             part.rank = 0
+            part.cut = cut
+            if entry.tint is .Some(tint) { part.icon = tint + 1 }
             if pages.sign(entry.sign) is .Some(sign) { part.sign = strokes_of(sign) }
+            if name == hand {
+                ringed = .Some(part.r)
+                ringed_cut = cut
+            }
             made.push(move part)
         }
+        if most > 0.0 {
+            let high = until - from
+            let thumb = std.f32.max(high * high / (high + most), 24.0)
+            let y = from + (high - thumb) * up / most
+            made.push(piece(desk.scene.SET_BAR, "set:bar:side", moved(engine.geom.rect(laid.side.x + laid.side.w - 8.0, y, 5.0, thumb), at, 0.0), on, ""))
+        }
     }
+    p.plane.settings_win.side_edge = laid.side.x + laid.side.w
 
-    // the page, scrolled by whole rows
+    // the page's name, and the keys back and forward
+    if z.nav > 0.0 {
+        for k in 0..2u64 {
+            let r = if k == 0 { laid.back } else { laid.forward }
+            let there = if k == 0 { !p.plane.settings_win.past.is_empty() } else { !p.plane.settings_win.ahead.is_empty() }
+            let key = piece(desk.scene.SET_NAV, if k == 0 { "set:nav:back" } else { "set:nav:forward" }, moved(r, at, 0.0), top, "")
+            key.fixed = if there { 1.0 } else { 0.0 }
+            key.at = [k.to_f32(), 0.0]
+            key.icon = if p.night { box_colour.to_u32() } else { 0u32 }
+            key.rank = 0
+            made.push(move key)
+        }
+    }
     let title = words("set:title", moved(laid.title, at, 0.0), top, page.title, z.size_title, engine.palette.INK)
     title.weight = 700
     made.push(move title)
     let from = laid.title.y + laid.title.h
-    let rows: Vec<engine.geom.Rect> = []
-    for b in laid.boxes { for r in b.rows { rows.push(r.rect) } }
-    for key in laid.keys { rows.push(key) }
-    // no further than shows the last row
-    let most: u64 = 0
-    while !rows.is_empty() && most + 1 < rows.len() && rows[rows.len() - 1].y + rows[rows.len() - 1].h - (rows[most].y - rows[0].y) > z.tall { most += 1 }
-    p.plane.settings_win.scroll = std.num.min(p.plane.settings_win.scroll, most)
-    let skip = p.plane.settings_win.scroll
-    let up: f32 = if skip > 0 { rows[skip].y - from } else { 0.0 }
+    let most = std.f32.max(laid.high - z.tall, 0.0)
+    p.plane.settings_win.most = most
+    p.plane.settings_win.row = z.row
+    p.plane.settings_win.to = std.f32.clamp(p.plane.settings_win.to, 0.0, most)
+    p.plane.settings_win.scroll = std.f32.clamp(p.plane.settings_win.scroll, 0.0, most)
+    let up = std.f32.round(p.plane.settings_win.scroll)
+    // on the plane, and from the window's corner as it is scrolled
+    let cut: [f32; 2] = [at[1] + from, at[1] + z.tall - EDGE]
+    let view: (f32, f32) = (from + up, z.tall - EDGE + up)
 
-    let view: (f32, f32) = (from + up, z.tall + up)
     for k in 0..laid.boxes.len() {
         let b = laid.boxes[k].clone()
         let box_of = page.boxes[k].clone()
-        if b.header.h > 0.0 && wholly_in(b.header, view) {
+        if b.header.h > 0.0 && seen_of(b.header, view) {
             let head = words("set:head:$k", moved(engine.geom.rect(b.header.x + z.line_inset, b.header.y + b.header.h - z.row_more - 4.0, b.header.w - 2.0 * z.line_inset, z.row_more), at, up), top, box_of.title, z.size, engine.palette.INK)
             head.weight = 700
+            head.cut = cut
             // of what was found, the page's name goes to the page
             if !box_of.page.is_empty() {
                 head.name = "set:link:page.${box_of.page}"
@@ -238,98 +376,172 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
             }
             made.push(move head)
         }
-        let first: Option<engine.geom.Rect> = .None
-        let last = b.rect
-        for r in b.rows {
-            if !wholly_in(r.rect, view) { continue }
-            if first is .None { first = .Some(r.rect) }
-            last = r.rect
-        }
-        let .Some(start) = first else { continue }
-        beds += 1
-        let face = top + beds
-        made.push(bed("set:box:$k", moved(engine.geom.rect(b.rect.x, start.y, b.rect.w, last.y + last.h - start.y), at, up), top, thick, edge, z.box_radius, z.box_shade))
         for i in 0..b.rows.len() {
-            let r = b.rows[i].clone()
-            if !wholly_in(r.rect, view) { continue }
             let row = box_of.rows[i].clone()
-            // under the controls in pointing: a right click anywhere on a changed row puts it back, and a click anywhere
-            // on a link's row goes where it says
-            if row.changed || row.way == .Link {
-                let name: str = if row.way == .Link { "set:link:${row.id}" } else { "set:row:${row.id}" }
-                let all = piece(desk.scene.SET_HIT, name, moved(r.rect, at, up), face, "")
-                all.rank = 1
-                made.push(move all)
-            }
-            if r.rect.y > start.y {
-                made.push(piece(desk.scene.SET_HAIR, "set:line:${row.id}", moved(engine.geom.rect(r.rect.x + z.line_inset, r.rect.y, r.rect.w - 2.0 * z.line_inset, 1.0), at, up), face, ""))
-            }
-            let label = words("set:label:${row.id}", moved(r.label, at, up), face, row.label, z.size, if row.dim { engine.palette.MUTE } else { engine.palette.INK })
-            made.push(move label)
-            if !row.under.is_empty() {
-                let under = engine.geom.rect(r.rect.x + z.line_inset, r.rect.y + r.rect.h - z.row_more - 3.0, r.rect.w - 2.0 * z.line_inset, z.row_more)
-                made.push(words("set:under:${row.id}", moved(under, at, up), face, row.under, z.size_small, engine.palette.MUTE))
-            }
-            if z.mark > 0.0 && row.changed {
-                let dot = piece(desk.scene.SET_DOT, "set:mark:${row.id}", moved(engine.geom.rect(r.rect.x + 3.0, r.label.y + (r.label.h - z.mark) * 0.5, z.mark, z.mark), at, up), face, "")
-                dot.colour = engine.palette.ACCENT_TEXT
-                made.push(move dot)
-            }
-            let control = moved(r.control, at, up)
-            if row.way == .Switch {
-                let sw = desk.scene.part(desk.scene.SWITCH, "set:${row.id}", control, face)
-                sw.fixed = row.value
-                if light { sw.colour = engine.palette.INK }
-                made.push(move sw)
-            } else if row.way == .Slider {
-                let sl = desk.scene.part(desk.scene.SLIDER, "set:${row.id}", control, face)
-                if light { sl.colour = engine.palette.INK }
-                sl.fixed = if row.to > row.from { (row.value - row.from) / (row.to - row.from) * 100.0 } else { 0.0 }
-                made.push(move sl)
-                for e in 0..r.ends.len() {
-                    let end = words("set:end:${row.id}:$e", moved(r.ends[e], at, up), face, row.ends[e], z.size_small, engine.palette.MUTE)
-                    end.at = [0.0, if e == 0 { 0.0 } else { 2.0 }]
-                    made.push(move end)
+            let r = b.rows[i].rect
+            if row.way == .Pictures {
+                for c in 0..b.rows[i].choices.len() {
+                    let one = b.rows[i].choices[c]
+                    stops.push(Stop { name: "set:wall:$c", column: false, top: one.y, bottom: one.y + one.h + z.row_more })
                 }
-            } else if row.way == .Dots {
-                for c in 0..r.choices.len() {
-                    let dot = piece(desk.scene.SET_DOT, "set:${row.id}=$c", moved(r.choices[c], at, up), face, "")
-                    // past the look's own places is a colour of the person's, which the one in use paints
-                    dot.colour = if c.to_u32() < kit.colour.ACCENTS { engine.palette.ACCENT_DOT + c.to_u32() } else { engine.palette.FILL }
-                    dot.fixed = if c.to_f32() == row.value { 1.0 } else { 0.0 }
-                    dot.rank = 0
+            } else {
+                stops.push(Stop { name: stop_name(row), column: false, top: r.y, bottom: r.y + r.h })
+            }
+        }
+        let start = std.f32.max(b.rect.y, view.0)
+        let end = std.f32.min(b.rect.y + b.rect.h, view.1)
+        if end - start >= 2.0 {
+            beds += 1
+            let face = top + beds
+            let plate = bed("set:box:$k", moved(engine.geom.rect(b.rect.x, start, b.rect.w, end - start), at, up), top, thick, edge, std.f32.min(z.box_radius, (end - start) * 0.5), z.box_shade)
+            plate.icon = box_colour.to_u32()
+            made.push(move plate)
+            for i in 0..b.rows.len() {
+                let r = b.rows[i].clone()
+                if !seen_of(r.rect, view) { continue }
+                let row = box_of.rows[i].clone()
+                let first = made.len()
+                if row.way == .Pictures {
+                    for c in 0..r.choices.len() {
+                        let cell = r.choices[c]
+                        let whole = engine.geom.rect(cell.x, cell.y, cell.w, cell.h + z.row_more)
+                        if !seen_of(whole, view) { continue }
+                        let tile = piece(desk.scene.SET_THUMB, "set:wall:$c", moved(cell, at, up), face, row.choices[c])
+                        tile.other = row.files[c].clone()
+                        tile.extra = std.f32.min(z.box_radius * 0.6, 8.0)
+                        tile.size = z.size_small
+                        tile.fixed = if c.to_f32() == row.value { 1.0 } else { 0.0 }
+                        tile.bar = moved(engine.geom.rect(cell.x, cell.y + cell.h + 2.0, cell.w, z.row_more), at, up)
+                        tile.rank = 0
+                        if tile.name == hand {
+                            ringed = .Some(tile.r.grow(2.0))
+                            ringed_cut = cut
+                        }
+                        made.push(move tile)
+                    }
+                    for j in first..made.len() { made[j].cut = cut }
+                    continue
+                }
+                // under the controls in pointing: a right click anywhere on a changed row puts it back, a click
+                // anywhere on a link's row goes where it says, and one on a device takes it
+                if row.changed || row.way == .Link || row.way == .Pick {
+                    let name: str = if row.way == .Link { "set:link:${row.id}" } else if row.way == .Pick { "set:pick:${row.id}" } else { "set:row:${row.id}" }
+                    let all = piece(desk.scene.SET_HIT, name, moved(r.rect, at, up), face, "")
+                    all.rank = if row.way == .Pick { 0u32 } else { 1u32 }
+                    made.push(move all)
+                }
+                if i > 0 {
+                    let line = piece(desk.scene.SET_HAIR, "set:line:${row.id}", moved(engine.geom.rect(r.rect.x + z.line_inset, r.rect.y, r.rect.w - 2.0 * z.line_inset, 1.0), at, up), face, "")
+                    line.fixed = z.line_shade
+                    made.push(move line)
+                }
+                if stop_name(row) == hand {
+                    ringed = .Some(moved(r.rect.grow(-3.0), at, up))
+                    ringed_cut = cut
+                }
+                made.push(words("set:label:${row.id}", moved(r.label, at, up), face, row.label, z.size, if row.dim { engine.palette.MUTE } else { engine.palette.INK }))
+                if !row.under.is_empty() {
+                    let under = engine.geom.rect(r.rect.x + z.line_inset, r.rect.y + r.rect.h - z.row_more - 3.0, r.rect.w - 2.0 * z.line_inset, z.row_more)
+                    made.push(words("set:under:${row.id}", moved(under, at, up), face, row.under, z.size_small, engine.palette.MUTE))
+                }
+                if z.mark > 0.0 && row.changed {
+                    let dot = piece(desk.scene.SET_DOT, "set:mark:${row.id}", moved(engine.geom.rect(r.rect.x + 3.0, r.label.y + (r.label.h - z.mark) * 0.5, z.mark, z.mark), at, up), face, "")
+                    dot.colour = engine.palette.ACCENT_TEXT
                     made.push(move dot)
                 }
-            } else if row.way == .Key {
-                let key = piece(desk.scene.SET_KEY, "set:key:${row.id}", control, face, row.says)
-                key.size = z.size
-                key.extra = z.side_pill
-                key.rank = 0
-                key.fixed = 1.0
-                made.push(move key)
-            } else if row.way == .Status {
-                let said = words("set:status:${row.id}", control, face, row.says, z.size, engine.palette.MUTE)
-                said.at = [0.0, 2.0]
-                made.push(move said)
-            } else {
-                let name: str = if row.way == .Link { "set:link:${row.id}" } else { "set:${row.id}" }
-                let list = piece(desk.scene.SET_LIST, name, control, face, if row.way == .Link { "" } else { row.says })
-                list.size = z.size
-                list.rank = 0
-                made.push(move list)
+                let control = moved(r.control, at, up)
+                // a solid one cannot be cut: it shows once it is wholly in sight
+                let solid = wholly_in(r.control, view)
+                if row.way == .Switch {
+                    if solid {
+                        let sw = desk.scene.part(desk.scene.SWITCH, "set:${row.id}", control, face)
+                        sw.fixed = row.value
+                        if light { sw.colour = engine.palette.INK }
+                        if z.switch_w > 0.0 {
+                            sw.extra = 1.0
+                            sw.at = [z.switch_off, 0.0]
+                        }
+                        made.push(move sw)
+                    }
+                } else if row.way == .Slider {
+                    if solid {
+                        let sl = desk.scene.part(desk.scene.SLIDER, "set:${row.id}", control, face)
+                        if light { sl.colour = engine.palette.INK }
+                        sl.fixed = if row.to > row.from { (row.value - row.from) / (row.to - row.from) * 100.0 } else { 0.0 }
+                        made.push(move sl)
+                    }
+                    for e in 0..r.ends.len() {
+                        let end = words("set:end:${row.id}:$e", moved(r.ends[e], at, up), face, row.ends[e], z.size_small, engine.palette.MUTE)
+                        end.at = [0.0, if e == 0 { 0.0 } else { 2.0 }]
+                        made.push(move end)
+                    }
+                } else if row.way == .Dots {
+                    for c in 0..r.choices.len() {
+                        let dot = piece(desk.scene.SET_DOT, "set:${row.id}=$c", moved(r.choices[c], at, up), face, "")
+                        // past the look's own places is a colour of the person's, which the one in use paints
+                        dot.colour = if c.to_u32() < kit.colour.ACCENTS { engine.palette.ACCENT_DOT + c.to_u32() } else { engine.palette.FILL }
+                        dot.fixed = if c.to_f32() == row.value { 1.0 } else { 0.0 }
+                        dot.rank = 0
+                        made.push(move dot)
+                    }
+                } else if row.way == .Key {
+                    let key = piece(desk.scene.SET_KEY, "set:key:${row.id}", control, face, row.says)
+                    key.size = z.size
+                    key.extra = z.side_pill
+                    key.rank = 0
+                    key.fixed = 1.0
+                    made.push(move key)
+                } else if row.way == .Status {
+                    let said = words("set:status:${row.id}", control, face, row.says, z.size, engine.palette.MUTE)
+                    said.at = [0.0, 2.0]
+                    made.push(move said)
+                } else if row.way == .Pick {
+                    if row.value != 0.0 { made.push(piece(desk.scene.SET_TICK, "set:tick:${row.id}", control, face, "")) }
+                } else {
+                    let name: str = if row.way == .Link { "set:link:${row.id}" } else { "set:${row.id}" }
+                    let list = piece(desk.scene.SET_LIST, name, control, face, if row.way == .Link { "" } else { row.says })
+                    list.size = z.size
+                    list.rank = 0
+                    made.push(move list)
+                }
+                for j in first..made.len() { made[j].cut = cut }
             }
         }
-        if b.note.h > 0.0 && wholly_in(b.note, view) { made.push(words("set:note:$k", moved(b.note, at, up), top, box_of.note, z.size_small, engine.palette.MUTE)) }
+        if b.note.h > 0.0 && seen_of(b.note, view) {
+            let note = words("set:note:$k", moved(b.note, at, up), top, box_of.note, z.size_small, engine.palette.MUTE)
+            note.cut = cut
+            made.push(move note)
+        }
     }
     for i in 0..laid.keys.len() {
-        if !wholly_in(laid.keys[i], view) { continue }
         let name: str = if page.keys[i] == desk.settings_page.RESET { "set:reset" } else { "set:back" }
+        stops.push(Stop { name: name.clone(), column: false, top: laid.keys[i].y, bottom: laid.keys[i].y + laid.keys[i].h })
+        if !seen_of(laid.keys[i], view) { continue }
         let key = piece(desk.scene.SET_KEY, name, moved(laid.keys[i], at, up), top, page.keys[i])
         key.size = z.size
         key.extra = z.side_pill
         key.rank = 0
+        key.cut = cut
+        if name == hand {
+            ringed = .Some(key.r.grow(2.0))
+            ringed_cut = cut
+        }
         made.push(move key)
     }
+    // the content's bar, while it moves
+    if most > 0.0 && p.plane.settings_win.turned != 0 {
+        let high = z.tall - from - 6.0
+        let thumb = std.f32.max(high * high / (high + most), 24.0)
+        made.push(piece(desk.scene.SET_BAR, "set:bar:page", moved(engine.geom.rect(z.wide - 9.0, from + (high - thumb) * up / most, 5.0, thumb), at, 0.0), top, ""))
+    }
+    if ringed is .Some(r) {
+        // above every bed, so that nothing hides it
+        let ring = piece(desk.scene.SET_RING, "set:ring", r, top + beds, "")
+        ring.extra = z.side_pill
+        ring.cut = ringed_cut
+        made.push(move ring)
+    }
+    p.plane.settings_win.stops = stops
     let id = p.plane.settings_win.id
     for part in mut made {
         // the window they stand on
@@ -338,8 +550,16 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
     }
 }
 
-/// Whether `r` lies wholly between the two heights: what does not is not shown, so nothing is cut.
-fn wholly_in(r: engine.geom.Rect, view: (f32, f32)) -> bool { r.y >= view.0 - 0.5 && r.y + r.h <= view.1 }
+/// What the keys call a row.
+fn stop_name(row: desk.settings_page.ShownRow) -> str {
+    if row.way == .Link { "set:link:${row.id}" } else if row.way == .Pick { "set:pick:${row.id}" } else if row.way == .Key { "set:key:${row.id}" } else if row.way == .Dots { "set:dots:${row.id}" } else { "set:${row.id}" }
+}
+
+/// Whether `r` lies wholly between the two heights.
+fn wholly_in(r: engine.geom.Rect, view: (f32, f32)) -> bool { r.y >= view.0 - 0.5 && r.y + r.h <= view.1 + 0.5 }
+
+/// Whether any of `r` lies between them.
+fn seen_of(r: engine.geom.Rect, view: (f32, f32)) -> bool { r.y + r.h > view.0 && r.y < view.1 }
 
 /// `r`, from the window's corner, as it lies on the plane, `up` px higher.
 fn moved(r: engine.geom.Rect, at: [f32; 2], up: f32) -> engine.geom.Rect { engine.geom.rect(at[0] + r.x, at[1] + r.y - up, r.w, r.h) }
@@ -399,8 +619,25 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
         p.plane.settings_win.typing = false
         p.settings_redraw()
     }
+    // the pointer takes over from the keys
+    if !p.plane.settings_win.hand.is_empty() {
+        p.plane.settings_win.hand = ""
+        p.settings_redraw()
+    }
     if !name.starts_with("set:") { return }
     let what: str = name[4..name.len()].clone()
+    if what.starts_with("nav:") {
+        p.settings_back(what == "nav:forward")
+        return
+    }
+    if what.starts_with("pick:") {
+        p.settings_pick(what[5..what.len()].clone())
+        return
+    }
+    if what.starts_with("wall:") {
+        p.settings_wall(std.num.parse_u64(what[5..what.len()].clone()) catch { std.Malformed { .. } | std.Overflow => { return } })
+        return
+    }
     for prefix in ["page:", "link:page."] {
         if what.starts_with(prefix) {
             p.settings_goto(what[prefix.len()..what.len()].clone())
@@ -433,9 +670,16 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
     let kind = p.v.parts[hit.to_u64() - 1].kind
     if kind == desk.scene.SWITCH {
         let on = p.v.parts[hit.to_u64() - 1].fixed != 0.0
+        if what.starts_with("mixer.") {
+            p.loud_mute(mixer_side(what))
+            p.settings_redraw()
+            return
+        }
         p.do_(desk.act.call("setting.set").word("id", what).num("value", if on { 0.0 } else { 1.0 }))
     } else if kind == desk.scene.SLIDER {
-        p.plane.settings_win.slide = what
+        p.plane.settings_win.slide = what.clone()
+        // a sound's drag is one step, as the sound tab's
+        if what.starts_with("mixer.") { p.hold(LEFT_HELD) }
         p.settings_slide(x, y)
     } else if kind == desk.scene.SETTING && p.v.parts[hit.to_u64() - 1].item == desk.scene.SET_DOT {
         let parts = std.text.split(what, "=")
@@ -447,6 +691,14 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
     }
 }
 
+/// A device's row was taken: it is the one in use.
+fn Page.settings_pick(mut p: Page, id: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let at: u64 = id.find("=") catch { NotFound => { return } }
+    let side = mixer_side(id)
+    p.do_(desk.act.call(if side == 0 { "sound.output" } else { "sound.input" }).word("name", id[at + 1..id.len()].clone()))
+    p.settings_redraw()
+}
+
 /// The held slider follows the pointer.
 fn Page.settings_slide(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let id: str = p.plane.settings_win.slide.clone()
@@ -455,6 +707,11 @@ fn Page.settings_slide(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
     let .Some(share) = p.along(at, x, y, 0.0) else { return }
     let .Some(row) = p.settings_row(id) else { return }
     let to = row.from + share * (row.to - row.from)
+    if id.starts_with("mixer.") {
+        p.loud_volume(mixer_side(id), to)
+        p.settings_redraw()
+        return
+    }
     // one of Omarchy's follows the hand on screen, and is sent when let go (`settings_let_go`)
     if desk.omarchy.find(id) is .Some(_) {
         let at_step = std.f32.round(to)
@@ -559,18 +816,45 @@ fn Page.settings_redraw(mut p: Page) {
     p.v.ink_old = true
 }
 
-/// The window shows the page `page`, and searches for nothing.
+/// The window shows the page `page`, and searches for nothing; the one before is kept for the back key.
 fn Page.settings_goto(mut p: Page, page: str) {
+    let was: str = p.plane.settings_win.page.clone()
+    if !was.is_empty() && !page.is_empty() && was != page {
+        p.plane.settings_win.past.push(was.clone())
+        if p.plane.settings_win.past.len() > 64 { let _ = p.plane.settings_win.past.remove(0) catch { std.NotFound { .. } => { return } } }
+        p.plane.settings_win.ahead.clear()
+    }
+    p.settings_show(page)
+}
+
+fn Page.settings_show(mut p: Page, page: str) {
     p.plane.settings_win.page = page.clone()
     p.plane.settings_win.typing = false
+    p.plane.settings_win.seek = true
     p.settings_find("")
+}
+
+/// Back to the page before, or on again to the one come back from.
+fn Page.settings_back(mut p: Page, on: bool) {
+    if (if on { p.plane.settings_win.ahead.is_empty() } else { p.plane.settings_win.past.is_empty() }) { return }
+    let page: str = try {
+        if on { p.plane.settings_win.ahead.pop()? } else { p.plane.settings_win.past.pop()? }
+    } catch { std.NotFound { .. } => { return } }
+    let was: str = p.plane.settings_win.page.clone()
+    if on { p.plane.settings_win.past.push(was) } else { p.plane.settings_win.ahead.push(was) }
+    p.settings_show(page)
 }
 
 /// The search field holds `text`, and the page is shown from its top.
 fn Page.settings_find(mut p: Page, text: str) {
     p.plane.settings_win.query = desk.scene.Editor { text: text.clone(), caret: text.len(), anchor: text.len() }
-    p.plane.settings_win.scroll = 0
+    p.settings_top()
     p.settings_redraw()
+}
+
+fn Page.settings_top(mut p: Page) {
+    p.plane.settings_win.scroll = 0.0
+    p.plane.settings_win.to = 0.0
 }
 
 /// The keys go to `to` (0: the desk): a field of the window's that was typed in no longer is.
@@ -583,9 +867,16 @@ fn Page.settings_keys_to(mut p: Page, to: u32) {
 
 /// A key while the window has the keys: Ctrl+F and what the search field takes of it. False: not the field's, and
 /// the desk's own window has it (`Page.app_key`: Ctrl+Z, Ctrl+W; letters do nothing there).
-fn Page.settings_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool {
+fn Page.settings_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.Unsafe } {
     let id = p.plane.settings_win.id
-    if p.keys_app() != id || !p.plane.is_settings(id) || p.v.hands.hold is .Move || mods & (outside.SUPER | outside.ALT) != 0 { return false }
+    if p.keys_app() != id || !p.plane.is_settings(id) || p.v.hands.hold is .Move || mods & outside.SUPER != 0 { return false }
+    // Alt and an arrow: back and forward, as in a browser
+    if mods & outside.ALT != 0 {
+        if mods & outside.CTRL != 0 || !(key == outside.XK_LEFT || key == outside.XK_RIGHT) { return false }
+        p.settings_back(key == outside.XK_RIGHT)
+        return true
+    }
+    if mods & outside.CTRL == 0 && p.settings_hand_key(key, mods) { return true }
     let ctrl = mods & outside.CTRL != 0
     let escape = key == outside.XK_ESCAPE && !ctrl
     if ctrl && (key == 102 || key == 70) {
@@ -607,22 +898,74 @@ fn Page.settings_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool {
     } else {
         let before: str = p.plane.settings_win.query.text.clone()
         if !p.plane.settings_win.query.key(key, mods, character) { return false }
-        if p.plane.settings_win.query.text != before { p.plane.settings_win.scroll = 0 }
+        if p.plane.settings_win.query.text != before { p.settings_top() }
     }
     p.settings_redraw()
     true
 }
 
-/// The wheel over the window: a row a notch.
+/// The wheel over the window: a row a notch, the column's over the column. It glides there.
 fn Page.settings_wheel(mut p: Page, down: f32) {
-    p.v.wheel_part += down
-    let steps = std.f32.trunc(p.v.wheel_part)
-    p.v.wheel_part -= steps
-    if steps == 0.0 { return }
-    let at = p.plane.settings_win.scroll.to_f32() + steps
-    // the far end is held where the rows are laid out (`settings_parts`)
-    p.plane.settings_win.scroll = std.f32.max(at, 0.0).to_u64()
+    if down == 0.0 { return }
+    let column = p.settings_over_column()
+    let win = p.plane.settings_win.clone()
+    if column {
+        p.plane.settings_win.side_to = std.f32.clamp(win.side_to + down * win.side_row, 0.0, win.side_most)
+    } else {
+        p.plane.settings_win.to = std.f32.clamp(win.to + down * win.row, 0.0, win.most)
+    }
+    p.settings_glides()
+}
+
+/// Whether the pointer is over the window's column.
+fn Page.settings_over_column(p: Page) -> bool {
+    let at = p.id_of("set:side")
+    if at == 0 { return false }
+    p.along(at, p.v.at[0], p.v.at[1], 0.0) is .Some(share) && share >= 0.0 && share <= 1.0
+}
+
+/// Something is to be scrolled: it glides from now, or jumps where movement is reduced.
+fn Page.settings_glides(mut p: Page) {
+    let now = std.perf.now_ns()
+    if p.v.anim.reduced {
+        p.plane.settings_win.scroll = p.plane.settings_win.to
+        p.plane.settings_win.side = p.plane.settings_win.side_to
+    }
+    p.plane.settings_win.turned = now
+    if p.plane.settings_win.stepped == 0 { p.plane.settings_win.stepped = now - 8000000u64 }
     p.settings_redraw()
+}
+
+/// Whether the window's page or column is on its way, or its bar still shown.
+fn Page.settings_moving(p: Page) -> bool { p.plane.settings_win.turned != 0 }
+
+/// A step of the glide, once a turn of the loop.
+fn Page.settings_glide(mut p: Page) {
+    let turned = p.plane.settings_win.turned
+    if turned == 0 { return }
+    let now = std.perf.now_ns()
+    let past = now - std.num.min(p.plane.settings_win.stepped, now)
+    // no more often than a screen shows
+    if past < 7000000u64 { return }
+    p.plane.settings_win.stepped = now
+    let share = std.f32.clamp(past.to_f32() / GLIDE_NS, 0.0, 1.0)
+    let win = p.plane.settings_win.clone()
+    let at = glided(win.scroll, win.to, share)
+    let side = glided(win.side, win.side_to, share)
+    let rests = at == win.to && side == win.side_to && now - std.num.min(turned, now) > BAR_STAYS
+    if rests {
+        p.plane.settings_win.turned = 0
+        p.plane.settings_win.stepped = 0
+    }
+    if at == win.scroll && side == win.side && !rests { return }
+    p.plane.settings_win.scroll = at
+    p.plane.settings_win.side = side
+    p.settings_redraw()
+}
+
+fn glided(from: f32, to: f32, share: f32) -> f32 {
+    let at = from + (to - from) * share
+    if std.f32.abs(to - at) < 0.6 { to } else { at }
 }
 
 /// What the window's controls stand out of its top by, px: what lies over the window rests on that.
@@ -630,3 +973,155 @@ pub fn controls_rise(look: kit.look.Look) -> f32 { groove_depth(look) + SOLID_BE
 
 /// How far a switch's or slider's groove goes into what it is in, px.
 fn groove_depth(look: kit.look.Look) -> f32 { std.f32.max(-look.parts.well_floor, 0.0) }
+
+/// Tab goes round the search field, the column and the page, the arrows along them, Space and Enter use what is in
+/// hand, and a ring says what that is. False: not one of these.
+fn Page.settings_hand_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.Unsafe } {
+    let typing = p.plane.settings_win.typing
+    let hand: str = p.plane.settings_win.hand.clone()
+    let stops = p.plane.settings_win.stops.clone()
+    let in_column = hand.starts_with("set:page:")
+    if key == outside.XK_TAB || key == outside.XK_LEFT_TAB {
+        let back = key == outside.XK_LEFT_TAB || mods & outside.SHIFT != 0
+        // 0 the field, 1 the column, 2 the page
+        let zone: u32 = if typing { 0 } else if hand.is_empty() { if back { 1u32 } else { 0u32 } } else if in_column { 1 } else { 2 }
+        let next = (zone + if back { 2u32 } else { 1u32 }) % 3
+        p.plane.settings_win.typing = next == 0
+        p.plane.settings_win.hand = ""
+        if next == 1 {
+            let chosen = "set:page:${p.plane.settings_win.page}"
+            for s in stops { if s.column && (p.plane.settings_win.hand.is_empty() || s.name == chosen) { p.plane.settings_win.hand = s.name.clone() } }
+        } else if next == 2 {
+            for s in stops {
+                if !s.column {
+                    p.settings_hand_on(s.name)
+                    break
+                }
+            }
+        }
+        p.settings_redraw()
+        return true
+    }
+    if typing || hand.is_empty() { return false }
+    if key == outside.XK_ESCAPE {
+        p.plane.settings_win.hand = ""
+        p.settings_redraw()
+        return true
+    }
+    let same: Vec<str> = []
+    for s in stops { if s.column == in_column { same.push(s.name.clone()) } }
+    let at: u64 = 0
+    for i in 0..same.len() { if same[i] == hand { at = i } }
+    let up = key == outside.XK_UP
+    let down = key == outside.XK_DOWN
+    let left = key == outside.XK_LEFT
+    let right = key == outside.XK_RIGHT
+    let pictured = hand.starts_with("set:wall:")
+    if up || down || (pictured && (left || right)) {
+        if same.is_empty() { return true }
+        let to = if up || left { std.num.max(at, 1u64) - 1 } else { std.num.min(at + 1, same.len() - 1) }
+        // in the column the page follows, as the Mac's does
+        if in_column {
+            p.plane.settings_win.hand = same[to].clone()
+            p.settings_goto(same[to][9..same[to].len()].clone())
+        } else {
+            p.settings_hand_on(same[to])
+        }
+    } else if in_column {
+        if right || key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER || key == 32 {
+            for s in stops {
+                if !s.column {
+                    p.settings_hand_on(s.name)
+                    break
+                }
+            }
+        }
+    } else if left || right {
+        p.settings_use(hand, if left { -1 } else { 1 })
+    } else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER || key == 32 {
+        p.settings_use(hand, 0)
+    } else {
+        return false
+    }
+    p.settings_redraw()
+    true
+}
+
+/// The keys go to the row `name` of the page, which is scrolled into sight.
+fn Page.settings_hand_on(mut p: Page, name: str) {
+    p.plane.settings_win.hand = name.clone()
+    let win = p.plane.settings_win.clone()
+    if p.plane.slab_index(win.id) is .None { return }
+    let bare: f32 = if win.bare { 0.0 } else { p.look.chrome.bar }
+    let tall = p.plane.space.object(win.id).drawn().h - bare - desk.scene.RIM
+    let under: f32 = if win.bare { 2.0 * win.keys_at[1] } else { 56.0 }
+    for s in win.stops {
+        if s.name != name { continue }
+        let to = std.f32.clamp(win.to, s.bottom + 10.0 - tall, std.f32.max(s.top - under - 36.0, 0.0))
+        p.plane.settings_win.to = std.f32.clamp(to, 0.0, win.most)
+        p.settings_glides()
+    }
+}
+
+/// The control `name` is used by a key: `way` 0 as a press does, else a step down or up.
+fn Page.settings_use(mut p: Page, name: str, way: i32) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.Unsafe } {
+    if !name.starts_with("set:") { return }
+    let what: str = name[4..name.len()].clone()
+    if what == "back" || what == "reset" {
+        if way != 0 { return }
+        if what == "reset" {
+            p.plane.settings_win.ask = true
+            p.settings_opened()
+        } else {
+            p.do_(desk.act.call("settings.put_back").word("page", p.plane.settings_win.page))
+        }
+        return
+    }
+    for prefix in ["link:page.", "key:", "pick:", "wall:"] {
+        if !what.starts_with(prefix) { continue }
+        if way != 0 { return }
+        let rest: str = what[prefix.len()..what.len()].clone()
+        if prefix == "link:page." {
+            p.settings_goto(rest)
+        } else if prefix == "key:" {
+            p.system_press(rest)
+        } else if prefix == "pick:" {
+            p.settings_pick(rest)
+        } else {
+            p.settings_wall(std.num.parse_u64(rest) catch { std.Malformed { .. } | std.Overflow => { return } })
+        }
+        return
+    }
+    let id: str = if what.starts_with("dots:") { what[5..what.len()].clone() } else { what.clone() }
+    let .Some(row) = p.settings_row(id) else { return }
+    if row.dim { return }
+    if row.way == .Switch {
+        if id.starts_with("mixer.") { p.loud_mute(mixer_side(id)) } else { p.do_(desk.act.call("setting.set").word("id", id).num("value", if row.value != 0.0 { 0.0 } else { 1.0 })) }
+    } else if row.way == .Slider {
+        if way == 0 { return }
+        // a twentieth of the way, or one step where that is more
+        let by = std.f32.max((row.to - row.from) / 20.0, row.step)
+        let to = std.f32.clamp(row.value + by * way.to_f32(), row.from, row.to)
+        if id.starts_with("mixer.") {
+            p.loud_volume(mixer_side(id), to)
+        } else if desk.omarchy.find(id) is .Some(_) {
+            let _ = p.system_set(id, std.f32.round(to))
+        } else {
+            p.do_(desk.act.call("setting.set").word("id", id).num("value", to))
+        }
+    } else if way != 0 && (row.way == .List || row.way == .Dots) {
+        if row.choices.is_empty() { return }
+        let n = row.choices.len().to_i64()
+        let k = ((row.value.to_i64() + way.to_i64() + n) % n).to_u64()
+        let call = if id == desk.settings_page.LOOK { desk.act.call("look").word("which", row.choices[k]) } else { desk.act.call("setting.set").word("id", id).num("value", k.to_f32()) }
+        p.do_(call)
+    } else if way == 0 && row.way == .List {
+        // the menu at the row, not where the pointer happens to be
+        let at = p.id_of(name)
+        if at != 0 && p.v.scene.middle(at, p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at) is .Some(middle) {
+            p.v.at = [middle.0, middle.1]
+        }
+        p.plane.settings_win.list = id
+        p.settings_opened()
+    }
+}

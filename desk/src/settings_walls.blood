@@ -1,0 +1,111 @@
+/// The settings window's wallpaper row: small pictures of what can be chosen — the look's own, those offered by
+/// name (a day's and its night's are one) and the person's own file — the one in use marked. A press sets it by
+/// the actions there are. Each small picture is made once, by the icons' loader off the loop, and lies on the
+/// icons' sheet; nothing is made while nothing is shown.
+namespace desk.app
+
+
+fn Page.settings_walls(p: Page) -> Vec<desk.settings_page.ShownRow> {
+    let folders = p.plane.settings_win.walls.clone()
+    if folders.is_empty() { return [] }
+    let night = p.night
+    let names: Vec<str> = ["As the look"]
+    let kept: Vec<str> = [""]
+    let line: str = p.settings.work.walls.lookup(if night { "night" } else { "day" }) ?? ""
+    let files: Vec<str> = [match kit.wallpaper.meant(line, "") {
+        .Picture(path) => wall_picture_name(path, night)
+        .Wash(path) => wall_picture_name(path, night)
+        .None => ""
+    }]
+    for w in kit.wallpaper.offered(folders.view_of()) {
+        names.push(w.name.clone())
+        kept.push(w.kept.clone())
+        files.push(wall_picture_name(kit.wallpaper.located(w.kept, folders.view_of(), night), night))
+    }
+    let habit = p.settings.habit
+    let own: str = habit.wall_file.clone()
+    if !own.is_empty() && !kit.wallpaper.is_named(own) && !kept.contains(own) {
+        names.push("Own picture")
+        kept.push(own.clone())
+        files.push(wall_picture_name(own, night))
+    }
+    let show = habit.wall_show.to_u32()
+    let value: f32 = -1.0
+    if show == kit.wallpaper.AS_LOOK { value = 0.0 }
+    if show == kit.wallpaper.PICTURE {
+        for i in 1..kept.len() { if kept[i] == own { value = i.to_f32() } }
+    }
+    [desk.settings_page.ShownRow { id: "wallpaper.pictures", label: "Wallpaper", way: .Pictures, value, choices: names, kept, files }]
+}
+
+fn wall_picture_name(path: str, night: bool) -> str {
+    if path.is_empty() { return "" }
+    "$WALL_PICTURE${if night { "n" } else { "d" }}$path"
+}
+
+/// Reads the folders of wallpapers, when the window comes to their page: not at each picture drawn.
+fn Page.settings_walls_read(mut p: Page) needs { std.sys.Fs } {
+    let page: str = p.plane.settings_win.page.clone()
+    if page == p.plane.settings_win.walls_at { return }
+    p.plane.settings_win.walls_at = page.clone()
+    let (pages, _) = p.settings_shown()
+    let here = pages.pages.any({ one => one.name == page && one.boxes.any({ b => b.rows.any({ r => r.id == "wallpaper.pictures" }) }) })
+    // once read they are kept: the search finds the row on any page
+    if !here { return }
+    p.plane.settings_win.walls = kit.wallpaper.folders(p.settings.wall_roots().view_of())
+    p.settings_redraw()
+}
+
+/// A small picture was pressed.
+fn Page.settings_wall(mut p: Page, at: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let .Some(row) = p.settings_row("wallpaper.pictures") else { return }
+    if at >= row.kept.len() { return }
+    if row.kept[at].is_empty() {
+        p.do_(desk.act.call("setting.set").word("id", "wallpaper.show").num("value", kit.wallpaper.AS_LOOK.to_f32()))
+    } else {
+        p.do_(desk.act.call("wallpaper.set").word("path", row.kept[at]))
+    }
+    p.settings_redraw()
+}
+
+/// The pictures' quads for this view, on the box they lie in, cut where the page is.
+fn Page.settings_pictures(mut p: Page) -> Vec<engine.ffi.ShowVertex> {
+    let out: Vec<engine.ffi.ShowVertex> = []
+    let id = p.plane.settings_win.id
+    if p.v.board || !p.plane.is_settings(id) || p.v.far.contains(id) || p.plane.space.object(id).folded() { return out }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let o = p.plane.space.object(id)
+    let seen = engine.geom.sheet_matrix(engine.geom.view(w, h, p.v.camera.at), o.pose(p.plane.space.floor))
+    // on the box's own top
+    let z = groove_depth(p.look) + SOLID_BED + 0.3
+    for r in 0..4u64 { seen[12 + r] += seen[8 + r] * z }
+    for i in 0..p.v.parts.len() {
+        let part = p.v.parts[i]
+        if part.kind != desk.scene.SETTING || part.item != desk.scene.SET_THUMB || part.other.is_empty() { continue }
+        let slot = p.icons.get(part.other.clone(), 128.0)
+        if slot != 0 { wall_quad(mut out, seen, w, h, part.r, part.cut, slot - 1) }
+    }
+    out
+}
+
+/// The wide middle of the square picture of slot `slot` over `r`, what of it lies between the two heights.
+fn wall_quad(mut out: Vec<engine.ffi.ShowVertex>, m: [f32; 16], w: f32, h: f32, r: engine.geom.Rect, cut: [f32; 2], slot: u32) {
+    let top = std.f32.max(r.y, cut[0])
+    let bottom = std.f32.min(r.y + r.h, cut[1])
+    if bottom - top < 1.0 { return }
+    let (from_x, from_y, size) = engine.ffi.icon_place(slot)
+    let side = size.to_f32()
+    let high = std.f32.round(side * 0.625)
+    let lead = std.f32.floor((side - high) * 0.5)
+    let v0 = lead + high * (top - r.y) / r.h
+    let v1 = lead + high * (bottom - r.y) / r.h
+    let xs: [f32; 4] = [r.x, r.x + r.w, r.x + r.w, r.x]
+    let ys: [f32; 4] = [top, top, bottom, bottom]
+    let us: [f32; 4] = [0.0, side, side, 0.0]
+    let vs: [f32; 4] = [v0, v0, v1, v1]
+    for i in [0u64, 1, 2, 0, 2, 3] {
+        let q = seen_at(m, xs[i], ys[i], w, h)
+        out.push(engine.ffi.ShowVertex { clip: q.0, at: [from_x.to_f32() + us[i], from_y.to_f32() + vs[i]], how: [0.0, desk.scene.TOP] })
+    }
+}
