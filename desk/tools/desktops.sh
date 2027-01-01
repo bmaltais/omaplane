@@ -18,6 +18,7 @@ entries() {
 trial=(--do 'app.close console' --do 'look Glass' --do 'app.start test-alpha' --do 'app.start test-bravo')
 apps_up() { await "both apps" plane "| slab.2 "; settle; }
 shot() { point "to 1200 300"; settle; sleep 0.5; grim "$dir/$1.png"; }
+shot_here() { sleep 0.5; grim "$dir/$1.png"; }
 super() { wtype -s 100 -M logo -M ctrl -k "$1" -m ctrl -m logo; settle; }
 dock_app() { last dock | grep -o "\[$1:[0-9]*\*\? [0-9]*,[0-9]*\]" | grep -o '[0-9]*,[0-9]*\]' | tr ',]' '  '; }
 saved() { cat "$XDG_STATE_HOME/omaplane/plane" 2>/dev/null; }
@@ -154,6 +155,198 @@ part_late() {
   [ "$(of slab.1 1)" -gt 3000 ] || fail "the late window is not on the desktop in use: $(place slab.1)"
 }
 
+# the slide, slowed to seconds: both desktops seen half way, close beside one another; turned round and cut short
+# by a press it leaves nothing aside. Pictures at four times in each look.
+painted() { magick "$1" -fuzz 8% -fill black +opaque "$2" -fuzz 0 -fill white +opaque black -format '%[fx:round(mean*w*h)]' info:; }
+across() { wtype -s 60 -M logo -M ctrl -k "$1" -m ctrl -m logo; }
+part_slide() {
+  entry test-red Red 'foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=cc2222 -a test-red -T Red sleep 600'
+  entry test-green Green 'sh -c "sleep 5; exec foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=22aa22 -a test-green -T Green sleep 600"'
+  local look n t r g
+  for look in Glass Skylight; do
+    rm -rf "$XDG_STATE_HOME" "$XDG_CONFIG_HOME/omaplane"
+    run --preset "$look" --change overall.speed=7 --do 'app.close console' --do 'app.start test-red' --do 'app.start test-green'
+    await "$look: Red's window" apps "1 "
+    across d
+    await "$look: a second desktop" desktops "at 2 of 2"
+    await "$look: Green's window" apps "2 "
+    sleep 4
+    settle
+    shot "$look-second"
+    across Left
+    n=0
+    for t in 0.1 0.35 0.2 0.2 0.25 1.2; do
+      sleep $t
+      n=$((n + 1))
+      grim "$dir/$look-slide$n.png"
+    done
+    sleep 4
+    settle
+    shot "$look-first"
+    # (a window's keys have a little of each colour: a window's body is far more)
+    local bg half=0
+    bg=$(painted "$dir/$look-first.png" '#22aa22')
+    for n in 1 2 3 4 5 6; do
+      r=$(painted "$dir/$look-slide$n.png" '#cc2222') g=$(painted "$dir/$look-slide$n.png" '#22aa22')
+      say "$look, picture $n of the slide: $r px of Red, $g of Green"
+      [ "$r" -le 20000 ] || [ "$g" -le 20000 ] || half=$n
+    done
+    say "$look: both desktops are seen in picture $half"
+    [ "$half" != 0 ] || fail "$look: both desktops are not seen half way"
+    [ "$bg" -lt 5000 ] || fail "$look: the desktop left is still seen"
+    # turned round midway
+    across Right
+    sleep 1
+    across Left
+    sleep 5
+    settle
+    shot "$look-turned"
+    n=$(differ "$dir/$look-first.png" "$dir/$look-turned.png" "1920x900+0+60")
+    say "$look: turned round, $n pixels differ from the desktop at rest"
+    [ "$n" -lt 500 ] || fail "$look: a turned slide leaves something behind"
+    # a press ends it at once
+    across Right
+    sleep 0.6
+    click 1900 600
+    sleep 0.3
+    shot "$look-cut"
+    n=$(differ "$dir/$look-second.png" "$dir/$look-cut.png" "1920x900+0+60")
+    say "$look: cut short by a press, $n pixels differ from the desktop at rest"
+    [ "$n" -lt 500 ] || fail "$look: a press did not end the slide"
+  done
+}
+
+# the desktop's icons are on every desktop: small in the strip's pictures, and with both desktops of a slide
+part_icons() {
+  entry test-red Red 'foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=cc2222 -a test-red -T Red sleep 600'
+  mkdir -p "$dir/files/Box" "$HOME/.config"
+  echo made >"$dir/files/one.txt"
+  printf 'XDG_DESKTOP_DIR="%s/files"\n' "$dir" >"$HOME/.config/user-dirs.dirs"
+  run --preset Glass --change overall.speed=7 --do 'app.close console' --do 'app.start test-red'
+  await "Red's window" apps "1 "
+  await "the files" desktop "[one.txt "
+  across d
+  await "a second desktop" desktops "at 2 of 2"
+  sleep 4
+  settle
+  shot second
+  across Left
+  sleep 0.9
+  grim "$dir/half-way.png"
+  sleep 5
+  settle
+  shot first
+  [ "$(differ "$dir/first.png" "$dir/second.png" "200x300+1720+40")" -lt 200 ] || fail "the icons are not the same on both desktops"
+  super_e
+  await "All windows" windows "up true"
+  point "to 960 12"
+  sleep 4
+  settle
+  grim "$dir/strip.png"
+}
+
+# Task View shows the windows of the desktop the strip points at, Mission Control does not
+part_peek() {
+  entry test-red Red 'foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=cc2222 -a test-red -T Red sleep 600'
+  entry test-green Green 'sh -c "sleep 5; exec foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=22aa22 -a test-green -T Green sleep 600"'
+  local look r g
+  for look in Skylight Glass; do
+    rm -rf "$XDG_STATE_HOME" "$XDG_CONFIG_HOME/omaplane"
+    run --change app.shells=0 --do 'app.close console' --do "look $look" --do 'app.start test-red' --do 'app.start test-green'
+    await "$look: Red's window" apps "1 "
+    across d
+    await "$look: a second desktop" desktops "at 2 of 2"
+    await "$look: Green's window" apps "2 "
+    sleep 1
+    across Left
+    await "$look: back on the first" desktops "at 1 of 2"
+    settle
+    open_all
+    # shellcheck disable=SC2046
+    point "to $(strip_at 1)"
+    settle
+    # shellcheck disable=SC2046
+    point "to $(strip_at 2)"
+    settle
+    shot_here "$look-peek"
+    r=$(painted "$dir/$look-peek.png" '#cc2222') g=$(painted "$dir/$look-peek.png" '#22aa22')
+    say "$look, pointing at the second desktop: $r px of Red, $g of Green"
+    if [ "$look" = Skylight ]; then
+      [ "$g" -gt 100000 ] && [ "$r" -lt 20000 ] || fail "$look: the second desktop's window is not the one shown"
+    else
+      [ "$r" -gt 50000 ] || fail "$look: the windows changed"
+    fi
+    point "to 300 500"
+    settle
+    shot_here "$look-unpeek"
+    r=$(painted "$dir/$look-unpeek.png" '#cc2222') g=$(painted "$dir/$look-unpeek.png" '#22aa22')
+    say "$look, off the strip: $r px of Red, $g of Green"
+    [ "$r" -gt 50000 ] && [ "$g" -lt 20000 ] || fail "$look: the one in use is not shown again"
+    # left by a key while another is shown, the windows are where they were
+    # shellcheck disable=SC2046
+    point "to $(strip_at 2)"
+    settle
+    press -k Escape
+    await "$look: out of All windows" windows "up false"
+    settle
+    shot_here "$look-left"
+    [ "$(painted "$dir/$look-left.png" '#cc2222')" -gt 100000 ] || fail "$look: the window of the one in use did not come back"
+    open_all
+    # shellcheck disable=SC2046
+    point "to $(strip_at 2)"
+    settle
+    # shellcheck disable=SC2046
+    click $(strip_at 2)
+    await "$look: a press goes there" desktops "at 2 of 2"
+    await "$look: out" windows "up false"
+    settle
+    shot_here "$look-there"
+    [ "$(painted "$dir/$look-there.png" '#22aa22')" -gt 100000 ] || fail "$look: the window of the second is not seen"
+  done
+}
+
+# two screens: each slides its own width, with its own windows only, and both are as they were after
+part_screens() {
+  entry test-red Red 'foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=cc2222 -a test-red -T Red sleep 600'
+  entry test-green Green 'foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=22aa22 -a test-green -T Green sleep 600'
+  SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock)
+  export SWAYSOCK
+  swaymsg -q create_output
+  sleep 1
+  run --preset Skylight --change app.shells=0 --change overall.speed=7 --do 'app.close console' --do 'app.start test-red' --do 'app.start test-green' --do 'app.move slab.1 300 200' --do 'app.move slab.2 2300 200'
+  await "the windows" plane "slab.2 running"
+  sleep 5
+  settle
+  shot_here screens-rest
+  across d
+  sleep 0.6
+  grim "$dir/screens-slide.png"
+  sleep 4
+  settle
+  across Left
+  sleep 0.6
+  grim "$dir/screens-back.png"
+  sleep 4
+  settle
+  shot_here screens-after
+  local p r g
+  for p in slide back; do
+    # a screen's picture shows its own window only
+    r=$(painted "$dir/screens-$p.png[1920x1080+1920+0]" '#cc2222') g=$(painted "$dir/screens-$p.png[1920x1080+0+0]" '#22aa22')
+    say "mid $p: $r px of Red on the second screen, $g of Green on the first"
+    [ "$r" -lt 5000 ] && [ "$g" -lt 5000 ] || fail "a screen's slide shows the other's window"
+  done
+  r=$(painted "$dir/screens-slide.png[1920x1080+0+0]" '#cc2222') g=$(painted "$dir/screens-slide.png[1920x1080+1920+0]" '#22aa22')
+  say "mid slide, each screen's own: $r px of Red on the first, $g of Green on the second"
+  [ "$r" -gt 20000 ] && [ "$g" -gt 20000 ] || fail "a screen does not show the desktop it leaves"
+  # (the keys may have gone to the other window: the windows' bodies are compared)
+  for p in cc2222 22aa22; do
+    r=$(painted "$dir/screens-rest.png" "#$p") g=$(painted "$dir/screens-after.png" "#$p")
+    say "#$p: $r px before, $g after going and coming back"
+    [ "$((r - g))" -lt 500 ] && [ "$((g - r))" -lt 500 ] || fail "two screens are not as they were"
+  done
+}
+
 # All windows' strip by hand, in each look: one more, a card dragged onto it, a press there, one closed, undone
 super_e() { press -M logo -k e -m logo; }
 # the x and y of `{NAME x,y ...}` of the strip, and of the shut after it
@@ -246,6 +439,11 @@ strip_part() { # look, a y on the strip
   open_all
   press -M ctrl -k Right -m ctrl
   await "Ctrl and an arrow go across from All windows" desktops "at 2 of 2"
+  # the Mac stays in the view
+  if [ "$1" = Glass ]; then
+    await "and All windows stays" windows "up true rest true"
+    press -k Escape
+  fi
   # undo after a close: Alpha's move, which ended on the third, goes back from where the close left it
   click 1700 500
   await "the desk has the keys" plane "keys= "
@@ -256,4 +454,4 @@ strip_part() { # look, a y on the strip
 part_glass() { strip_part Glass 12; }
 part_skylight() { strip_part Skylight 940; }
 
-checks desktops "$@" -- one two three late glass skylight
+checks desktops "$@" -- one two three late slide icons screens peek glass skylight

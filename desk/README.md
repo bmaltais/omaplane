@@ -501,6 +501,10 @@ widest screen again and 200; when a screen comes or goes, everything moves by th
   `Super+Ctrl+Left`, `Right` and `D` are Omarchy's and stay Omarchy's; omaplane has them only where they are not bound.
 - Going to a window (its icon, the search, a window that asks) goes to its desktop. All screens change together.
   The slide is the look's `[desktops]` (`ms`, `x1 y1 x2 y2`); none with reduced motion.
+- **The slide** (`src/desk_slide.blood`) does not cross the stride: the desktop left is drawn close beside the new
+  one, `slide_gap` px between the screens' edges (48, chosen), and the view begins that much away. Its windows are
+  drawn aside (`Object.off`) and nothing of it is kept; each screen slides its own width. A turn midway goes on from
+  what is seen; a press ends it at once. Several desktops away is one step. The wallpaper stands still.
 - The plane's file has one more line, `@desktops count N at K stride S left X span W`, which an older omaplane
   passes over. With one desktop there is no line and nothing is other than without desktops.
 - **The strip** (`src/strip.blood`, `strip_draw.blood`): All windows shows the desktops, with one too, each a small
@@ -513,10 +517,16 @@ widest screen again and 200; when a screen comes or goes, everything moves by th
   always grown), `pad` (the pictures' top below the strip's), `tile` (the pictures' height), `gap`, `inset`,
   `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
   at the end), `mark` (a bar under the one in use, else a ring), `shut_left`. `bar_here = 1`: the bar's apps are the
-  windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac).
+  windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac). `peek = 1` (Skylight): while
+  the strip points at another desktop, the windows spread below are that one's; off the strip, the one in use again.
+  `lone_plain = 1` (Glass): one desktop is "Desktop". `stay = 1` (Glass): `Ctrl+Left`, `Right` go across and stay in
+  All windows. The strip's pictures have the desktop's icons (no names) on the screen that has them.
 - A new window opens on the desktop in use, also when its start was asked on another. The desktop's icons are on
   every desktop. A switch lets a window in the hand lie down first.
-- Not yet: "Move to" in a window's menu, names of one's own, 3D things and icons in the strip's pictures. The pictures
+- **Move to**: a window's title menu (Skylight) and the Window menu (Glass) list the desktops, the one it is on
+  greyed, and "New desktop" (`app.desktop` with the count makes one for it); the view stays. With one desktop the
+  list has that one and the new one. Checked by `tools/menus.sh`. All windows' cards have no menu yet.
+- Not yet: names of one's own, 3D things in the strip's pictures. The pictures
   of a desktop not in use are its windows' last frames.
 - Checked by `tools/desktops.sh` (with `OMAPLANE_BEFORE=/path/to/an/older/build/desk`, one desktop is compared
   with it to the pixel).
@@ -1397,7 +1407,7 @@ from the right; the first stays. With a menu open, the pointer on another title 
 | `Head / Name` | `Name` in the submenu `Head` |
 
 A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
-in use), `{windows}` (its app's windows, the one in use ticked), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
+in use), `{windows}` (its app's windows, the one in use ticked), `{desks}` (the window to another desktop: `Move to / {desks}`), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
 `{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
 

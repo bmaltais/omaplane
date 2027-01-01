@@ -21,9 +21,10 @@ const STRIP_GROUND: f32 = 0.72
 struct Carried { id: u32, from: [f32; 2], to: [f32; 2], moved: bool = false }
 
 /// What one screen has of the strip. `open`: how far it has grown (0: at rest, names only), on its way to `goal`.
-/// `over`: the desktop pointed at (the count: the one more).
+/// `over`: the desktop pointed at (the count: the one more). `shown`: the desktop whose windows are spread below, if
+/// not the one in use.
 @derive(Copy)
-struct Strip { open: f32 = 0.0, goal: f32 = 0.0, over: Option<u32> = .None, on_shut: bool = false, drag: Option<Carried> = .None }
+struct Strip { open: f32 = 0.0, goal: f32 = 0.0, over: Option<u32> = .None, on_shut: bool = false, drag: Option<Carried> = .None, shown: Option<u32> = .None }
 
 /// Where the strip's parts lie, window px: its ground, each desktop's picture and name, and the one more (with
 /// `new_tile` a picture with a name after the others, else a round key).
@@ -145,6 +146,33 @@ fn Page.strip_marked(mut p: Page, over: Option<u32>, on_shut: bool) {
     p.v.spread.page.moved = true
 }
 
+/// The desktop whose windows All windows shows.
+fn Page.spread_desk(p: Page) -> u32 { p.v.spread.strip.shown ?? p.plane.space.desks.at }
+
+/// The windows of desktop `n` are spread below the strip (none: those of the one in use), as Windows does while
+/// the strip points at one (`peek`).
+fn Page.strip_show(mut p: Page, n: Option<u32>) {
+    if n == p.v.spread.strip.shown { return }
+    p.v.spread.strip.shown = n
+    p.strip_aside()
+    let items = p.spread_items()
+    p.spread_arrange(items.view_of(), true)
+    p.all_old()
+}
+
+/// While another desktop is shown, the windows of the one in use wait out of sight.
+fn Page.strip_aside(mut p: Page) {
+    let by: f32 = if p.v.spread.strip.shown.is_some() { SLIDE_AWAY } else { 0.0 }
+    let changed = false
+    for i in 0..p.plane.space.objects.len() {
+        let o = p.plane.space.objects[i]
+        if o.gone || o.off[0] == by || p.plane.space.desk_of(o) != p.plane.space.desks.at { continue }
+        p.plane.space.objects[i].off = [by, 0.0]
+        changed = true
+    }
+    if changed { p.moved_anew() }
+}
+
 /// Ends All windows at once, with no way back to animate: a desktop is to be left, or closed.
 fn Page.strip_cut(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     p.spread_end(0)
@@ -164,14 +192,7 @@ fn Page.strip_press(mut p: Page, at: StripAt, x: f32, y: f32) needs { host.wire.
     let hit = at.hit(x, y)
     for i in 0..at.pictures.len() {
         if d.count <= 1 || p.v.spread.strip.over != .Some(i.to_u32()) || !at.shut(i, p.look.chrome.desktops.shut_left).has(x, y) { continue }
-        let open = p.v.spread.strip.open
-        p.strip_cut()
-        p.do_(desk.act.call("desktop.close").num("n", (i + 1).to_f32()))
-        let _ = p.spread_toggle(.Some(true))
-        p.v.spread.strip.open = open
-        p.v.spread.strip.goal = open
-        let items = p.spread_items()
-        p.spread_arrange(items.view_of(), false)
+        p.strip_anew(desk.act.call("desktop.close").num("n", (i + 1).to_f32()))
         return
     }
     let .Some(n) = hit else { return }
@@ -182,6 +203,24 @@ fn Page.strip_press(mut p: Page, at: StripAt, x: f32, y: f32) needs { host.wire.
         return
     }
     p.strip_go(n)
+}
+
+/// Does `call`, which changes what desktop is seen, and has All windows and its strip again as they were.
+fn Page.strip_anew(mut p: Page, move call: desk.act.Call) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let open = p.v.spread.strip.open
+    p.strip_cut()
+    p.do_(call)
+    let _ = p.spread_toggle(.Some(true))
+    p.v.spread.strip.open = open
+    p.v.spread.strip.goal = open
+    let items = p.spread_items()
+    p.spread_arrange(items.view_of(), false)
+}
+
+/// What desktop `n` is called; with one, where the look says so, by no number (the Mac).
+fn Page.desk_named(p: Page, n: u64) -> str {
+    if p.plane.space.desks.count <= 1 && p.look.chrome.desktops.lone_plain { return "Desktop" }
+    "Desktop ${n + 1}"
 }
 
 /// Out of All windows and to desktop `n`.
@@ -231,6 +270,12 @@ fn Page.strip_event(mut p: Page, ev: outside.Event) -> Option<bool> needs { host
         let over: Option<u32> = .None
         if on { over = at.hit(ev.x, ev.y) }
         let shut = over is .Some(i) && i < p.plane.space.desks.count && at.shut(i.to_u64(), p.look.chrome.desktops.shut_left).has(ev.x, ev.y)
+        if p.look.chrome.desktops.peek {
+            let other: Option<u32> = .None
+            if over is .Some(i) && i < p.plane.space.desks.count && i != p.plane.space.desks.at { other = .Some(i) }
+            // (a close key half outside its picture keeps its desktop shown)
+            if !(over.is_none() && p.v.spread.strip.over is .Some(i) && i < p.plane.space.desks.count && at.shut(i.to_u64(), p.look.chrome.desktops.shut_left).has(ev.x, ev.y)) { p.strip_show(other) }
+        }
         // (a close key half outside its picture keeps its desktop pointed at)
         if !shut && p.v.spread.strip.over is .Some(i) && i < p.plane.space.desks.count && at.shut(i.to_u64(), p.look.chrome.desktops.shut_left).has(ev.x, ev.y) {
             p.strip_marked(.Some(i), true)
@@ -285,7 +330,7 @@ fn Page.strip_ink(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.
     let over = p.v.spread.strip.over
     let carried = p.v.spread.strip.drag is .Some(c) && c.moved
     let names: Vec<str> = []
-    for i in 0..at.pictures.len() { names.push("Desktop ${i + 1}") }
+    for i in 0..at.pictures.len() { names.push(p.desk_named(i)) }
     if v.new_tile && at.new.is_some() { names.push("New desktop") }
     let shut: Option<engine.geom.Rect> = .None
     if over is .Some(i) && i < d.count && d.count > 1 && !carried { shut = .Some(at.shut(i.to_u64(), v.shut_left)) }
@@ -342,7 +387,28 @@ fn Page.strip_windows(p: Page, n: u32, tile: engine.geom.Rect, seen: f32, mut ou
     }
 }
 
-/// The strip's ground, and each desktop's picture on it: the wallpaper and the windows there, live.
+/// The desktop's icons in the picture at `tile`, which every desktop has (on the screen that has them).
+fn Page.strip_icons(mut p: Page, tile: engine.geom.Rect, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    let screen = p.desktop.screen
+    if !p.desktop.on || p.v.spread.pan[0] != screen.x || p.v.spread.pan[1] != screen.y { return }
+    let k = tile.w / std.f32.max(p.v.w.to_f32(), 1.0)
+    for i in 0..p.desktop.listing.items.len() {
+        let .Some(cell) = p.desktop_cell(i) else { continue }
+        let picture = p.desktop_picture(cell)
+        let at = engine.geom.rect(tile.x + (picture.x - screen.x) * k, tile.y + (picture.y - screen.y) * k, picture.w * k, picture.h * k)
+        let icon: str = p.desktop.listing.items[i].icon.clone()
+        let slot = p.icons.get(icon, picture.w)
+        if slot == 0 || at.y + at.h > tile.y + tile.h { continue }
+        let (x, y, side) = engine.ffi.icon_place(slot - 1)
+        let s = side.to_f32()
+        let first = quads.len().to_u32()
+        quad(mut quads, p.v.w.to_f32(), p.v.h.to_f32(), at, [x.to_f32(), y.to_f32(), x.to_f32() + s, y.to_f32() + s], [0.0, 0.0, 0.0, 0.0])
+        out.push(engine.ffi.FrontWindow { key: engine.ffi.SHEET_KEY, first, count: 6, under: engine.ffi.OVER_PAGES })
+    }
+}
+
+/// The strip's ground, and each desktop's picture on it: the wallpaper, the desktop's icons and the windows there,
+/// live.
 fn Page.strip_pictures(mut p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
     if !p.strip_has() { return }
     let v = p.look.chrome.desktops
@@ -371,6 +437,7 @@ fn Page.strip_pictures(mut p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut qu
             quad(mut quads, p.v.w.to_f32(), p.v.h.to_f32(), tile, [x.to_f32(), top, x.to_f32() + s, top + high], [0.0, 0.0, 0.0, 0.0])
             out.push(engine.ffi.FrontWindow { key: engine.ffi.SHEET_KEY, first, count: 6, under: engine.ffi.OVER_PAGES })
         }
+        p.strip_icons(tile, mut out, mut quads)
         p.strip_windows(n.to_u32(), tile, e, mut out, mut quads)
     }
 }

@@ -56,9 +56,10 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
 # nmcli, bluetoothctl and omarchy-shell of a made-up computer. $SYSTEM_STATE holds what it is like.
 state=$SYSTEM_STATE
 me=$(basename "$0")
-printf '%s' "$me" >>"$state/calls"
-printf ' %q' "$@" >>"$state/calls"
-echo >>"$state/calls"
+# in one write: two of them run at the same time, and their lines would mix
+line=$me
+for a in "$@"; do printf -v line '%s %q' "$line" "$a"; done
+printf '%s\n' "$line" >>"$state/calls"
 get() { cat "$state/$1" 2>/dev/null || echo "$2"; }
 put() { echo "$2" >"$state/$1"; }
 addr() { echo "00:00:00:00:00:0$1"; }
