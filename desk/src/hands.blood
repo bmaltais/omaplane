@@ -193,12 +193,12 @@ fn Page.grip_under(p: Page, x: f32, y: f32, met: u32) -> Option<Under> {
         let w = s.w.to_f32()
         let h = s.h.to_f32()
         // a slab still without its window has no size to change; the settings window has its own
-        if (s.win != 0 || p.plane.is_settings(s.id) || p.plane.is_browse(s.id)) && desk.scene.grip_spot(ax, ay, w, h, chrome.frame, chrome.bar, chrome.grip[0], chrome.grip[1], chrome.grip_corner) is .Some(spot) { return .Some(.Slab { win: s.id, spot }) }
+        if (s.win != 0 || p.plane.is_own_win(s.id)) && desk.scene.grip_spot(ax, ay, w, h, chrome.frame, chrome.bar, chrome.grip[0], chrome.grip[1], chrome.grip_corner) is .Some(spot) { return .Some(.Slab { win: s.id, spot }) }
         if ax >= -chrome.frame && ax < w + chrome.frame && ay >= -chrome.bar && ay < h + chrome.frame {
             return if s.id == met { .None } else { .Some(p.spot_of(e.1, at)) }
         }
     }
-    if met != 0 && p.plane.slab_index(met) is .Some(i) && (p.plane.slabs[i].win != 0 || p.plane.is_settings(met) || p.plane.is_browse(met)) { .Some(.Ground) } else { .None }
+    if met != 0 && p.plane.slab_index(met) is .Some(i) && (p.plane.slabs[i].win != 0 || p.plane.is_own_win(met)) { .Some(.Ground) } else { .None }
 }
 
 /// Whether `x y` is in the border round the window that fills the view.
@@ -260,7 +260,7 @@ fn Page.grab_at(p: Page, id: u32, spot: desk.scene.Spot) -> Grab {
         let ways = p.settings_edges(edges)
         return if ways.0 == 0 && ways.1 == 0 { .Move } else { .Size { dx: ways.0, dy: ways.1 } }
     }
-    if p.plane.is_browse(id) { return .Size { dx: edges.0, dy: edges.1 } }
+    if p.plane.is_browse(id) || p.plane.is_viewer(id) { return .Size { dx: edges.0, dy: edges.1 } }
     // a maximised one moves by its rim, unless the look has it resized by it (maxed.blood)
     if p.plane.slabs[i].win == 0 || (p.plane.maxed(id) && !p.loosens(id)) { .Move } else { .Size { dx: edges.0, dy: edges.1 } }
 }
@@ -438,6 +438,11 @@ fn Page.app_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, 
         p.settings_slide(x, y)
         return true
     }
+    // the viewer's picture is held
+    if p.plane.viewer.drag is .Some(_) && p.v.hands.hold is .Spent {
+        p.viewer_drag(x, y)
+        return true
+    }
     match p.v.hands.hold {
         // a drag's pointer is on whatever is under it (dragging.blood)
         .App { win } => {
@@ -611,7 +616,7 @@ fn Page.hold_by_keys(mut p: Page, id: u32, size: bool) -> desk.act.Answer {
     let .Some(i) = p.plane.slab_index(id) else { return desk.act.no("only a window is moved or sized by the keys") }
     if p.plane.space.object(id).parked() || p.plane.maxed(id) || p.v.of_plane.is_large(id) { return desk.act.no("it is minimised or fills the screen") }
     if !(p.v.hands.hold is .Nothing) { return desk.act.no("the hand holds something already") }
-    if size && p.plane.slabs[i].win == 0 && !p.plane.is_settings(id) && !p.plane.is_browse(id) { return desk.act.no("its window has not come") }
+    if size && p.plane.slabs[i].win == 0 && !p.plane.is_own_win(id) { return desk.act.no("its window has not come") }
     let was: [i64; 2] = [p.plane.slabs[i].w, p.plane.slabs[i].h]
     // taken by its middle: where the pointer is, a menu that was open does not say (keyed_anchor)
     let o = p.plane.space.object(id)
@@ -784,6 +789,17 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
         if left_button { p.v.hands.hold = .Spent }
         return true
     }
+    // so may the viewer's
+    if under is .Slab { win: on, spot: .Bar } && p.plane.is_viewer(on) && p.viewer_has(x, y) {
+        p.pick(on)
+        p.point(on, x, y)
+        p.past.last = .Bar(on)
+        if left_button {
+            p.viewer_press(x, y, false)
+            p.v.hands.hold = .Spent
+        }
+        return true
+    }
     match under {
         .Slab { win, spot: .Window } => {
             p.pick(win)
@@ -798,6 +814,12 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
                 p.past.last = .Bar(win)
                 if turns { p.browse_press(win, x, y, code == outside.RIGHT_BUTTON) }
                 if left_button { p.v.hands.hold = .Spent }
+            } else if p.plane.is_viewer(win) {
+                p.past.last = .Bar(win)
+                if left_button {
+                    p.viewer_press(x, y, false)
+                    p.v.hands.hold = .Spent
+                }
             } else if p.plane.is_settings(win) {
                 p.past.last = .Bar(win)
                 // no menu of a control's: a desk control's rows are not these
@@ -894,6 +916,7 @@ fn Page.app_release(mut p: Page, x: f32, y: f32, code: u32) -> bool needs { host
         .Size { .. } | .Spent => {
             if code == outside.LEFT_BUTTON {
                 p.v.hands.hold = .Nothing
+                p.plane.viewer.drag = .None
                 p.settings_let_go()
             }
         }
@@ -950,6 +973,10 @@ fn Page.app_wheel(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire
                         p.browse_wheel(win, down)
                         return true
                     }
+                    if p.plane.is_viewer(win) {
+                        p.viewer_wheel(down)
+                        return true
+                    }
                     if p.is_quick(win) {
                         // a finger steps once for each notch's worth it has gone; sideways says nothing
                         let step = down
@@ -969,6 +996,7 @@ fn Page.app_wheel(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire
                 .Slab { win, .. } => {
                     if p.plane.is_settings(win) && !p.is_far(win) && p.name_of(p.hit(x, y)).starts_with("set:") { p.settings_wheel(down) }
                     if p.plane.is_browse(win) && !p.is_far(win) && p.browse_has(x, y) { p.browse_wheel(win, down) }
+                    if p.plane.is_viewer(win) && !p.is_far(win) && p.viewer_has(x, y) { p.viewer_wheel(down) }
                     return !p.is_far(win)
                 }
                 _ => { return false }
@@ -1161,9 +1189,10 @@ priv fn Page.size_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 3], fr
         let top = if to.centred[1] { to.y + (to.h - h) / 2 } else if edge_y < 0 { to.y + to.h - h } else { to.y }
         to = Sized { x: left, y: top, w, h, ..to }
     }
-    // a files window gets no smaller than its look allows
-    if p.plane.is_browse(win) {
-        let (w, h) = (std.num.max(to.w, p.plane.browse.look.wide_least.to_i64()), std.num.max(to.h, p.plane.browse.look.tall_least.to_i64()))
+    // a files window and the viewer get no smaller than their looks allow
+    if p.plane.is_browse(win) || p.plane.is_viewer(win) {
+        let least: (f32, f32) = if p.plane.is_browse(win) { (p.plane.browse.look.wide_least, p.plane.browse.look.tall_least) } else { (p.plane.viewer.look.wide_least, p.plane.viewer.look.tall_least) }
+        let (w, h) = (std.num.max(to.w, least.0.to_i64()), std.num.max(to.h, least.1.to_i64()))
         let left = if edge_x < 0 { to.x + to.w - w } else { to.x }
         let top = if edge_y < 0 { to.y + to.h - h } else { to.y }
         to = Sized { x: left, y: top, w, h, ..to }

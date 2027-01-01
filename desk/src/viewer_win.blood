@@ -1,0 +1,361 @@
+/// The viewer: a slab of the desk's own (`Phase.Own`) that shows one picture file, laid out as the look's file says
+/// (viewer_look.blood). There is one; another file is shown in it. The file is read by the viewer's own threads
+/// (viewer_pages.blood) under a serial, and an answer for a file no longer wanted is dropped. Nothing is written.
+namespace desk.app
+
+pub const VIEWER_APP: str = "omaplane.viewer"
+const VIEWER_TITLE: str = "Viewer"
+/// The picture's place on the card: a key of the apps' layer above Quick Look's.
+const VIEWER_KEY: u64 = 3298534883328
+/// A step of zoom by a key and by a notch of the wheel.
+const VIEWER_STEP: f32 = 1.25
+const VIEWER_NOTCH: f32 = 1.15
+
+/// The window. `serial`: what it was last asked; `got`: what it was last answered. `beside`: the pictures of the
+/// file's folder. `pw ph`: the page's size, as turned; `w h`: its pixels; `send`: those on their way to the card;
+/// `key`: the picture there (0: none). `scale` counts when `fit` does not; `off`: the page's middle from the room's.
+/// `room`: where the picture lies in the window's content, as last laid. `pending`: the read to be asked for; two at
+/// most are under way (`flying`), so that the keys held down queue nothing.
+struct Viewing {
+    id: u32 = 0
+    calls: Vec<desk.act.Call> = []
+    path: str = ""
+    beside: Vec<str> = []
+    serial: u64 = 0
+    got: u64 = 0
+    asked: u64 = 0
+    late: bool = false
+    turns: u32 = 0
+    back: u32 = 246
+    why: str = ""
+    pw: u32 = 0
+    ph: u32 = 0
+    w: u32 = 0
+    h: u32 = 0
+    send: Vec<u8> = []
+    key: u64 = 0
+    fit: bool = true
+    scale: f32 = 1.0
+    off: [f32; 2] = [0.0, 0.0]
+    room: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    drag: Option<(f32, f32)> = .None
+    pending: Option<PageJob> = .None
+    flying: Vec<u64> = []
+    look: ViewerLook = ViewerLook {}
+    of_look: str = ""
+}
+
+fn Plane.is_viewer(pl: Plane, id: u32) -> bool { id != 0 && pl.viewer.id == id && pl.slab_index(id) is .Some(_) }
+
+/// A window of the desk's own that has parts on it and a size a person gives it.
+fn Plane.is_own_win(pl: Plane, id: u32) -> bool { pl.is_settings(id) || pl.is_browse(id) || pl.is_viewer(id) }
+
+/// The layout of the look in use, read when another look is. (A file of the program's own.)
+fn Page.viewer_relook(mut p: Page) needs { std.sys.Fs } {
+    if p.plane.viewer.of_look == p.named { return }
+    p.plane.viewer.of_look = p.named.clone()
+    let named: str = p.settings.kept.head.settings.clone()
+    let dir = "${p.settings.store.shelf.folders.path(.Settings)}/../viewer"
+    let text: str = said_in("$dir/${if named.is_empty() { "plain" } else { named }}.toml") ?? (said_in("$dir/plain.toml") ?? "")
+    p.plane.viewer.look = viewer_look_read(text)
+}
+
+/// What is wrong with asking for `path` to be shown, "" for nothing; `~` is the home.
+fn viewer_path(path: str, home: str) -> (str, str) {
+    let to: str = path.clone()
+    if to.starts_with("~/") { to = "$home${to[1..to.len()]}" }
+    if !to.is_empty() && !to.starts_with("/") { return (to, "a file is named by its whole path") }
+    if !to.is_empty() && !viewer_takes(to) { return (to, "the viewer shows PNG, JPEG, WebP and BMP pictures") }
+    (to, "")
+}
+
+/// Shows `path` in the viewer's window, which is opened if there is none; "": the window as it is, or an empty one.
+fn Page.viewer_open(mut p: Page, path: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
+    let (to, why) = viewer_path(path, p.plane.browse.home)
+    if !why.is_empty() { return desk.act.no(why) }
+    p.viewer_relook()
+    if !p.plane.is_viewer(p.plane.viewer.id) {
+        if p.plane.slabs.len() + p.plane.coming.len() >= SLABS { return desk.act.no("there are $SLABS apps on the plane; close one first") }
+        let look = p.plane.viewer.look.clone()
+        let wide = std.f32.min(look.wide, p.v.w.to_f32() - 32.0)
+        let tall = std.f32.min(look.tall, p.v.h.to_f32() - 96.0)
+        let k = p.plane.add_slab(0u32, wide.to_i64(), tall.to_i64(), p.middle(), p.aspect())
+        p.plane.slabs[k].phase = .Own
+        p.plane.slabs[k].app_id = VIEWER_APP
+        p.plane.slabs[k].title = ""
+        p.plane.slabs[k].name = VIEWER_TITLE
+        p.plane.slabs[k].icon = desk.scene.VIEWER_ICON
+        p.viewer_gone()
+        p.plane.viewer.id = p.plane.slabs[k].id
+        p.plane.card_slabs()
+        p.plane.stud_bars(desk.scene.key_rise(p.look), p.look.chrome)
+        p.slabs_moved()
+        if !to.is_empty() { p.viewer_show(to) }
+    } else if !to.is_empty() {
+        p.viewer_show(to)
+    }
+    let id = p.plane.viewer.id
+    let _ = p.go_to(id)
+    p.settings_redraw()
+    p.answer(id)
+}
+
+/// What the window had of a file is let go of.
+fn Page.viewer_gone(mut p: Page) {
+    p.plane.viewer.id = 0
+    p.plane.viewer.path = ""
+    p.plane.viewer.beside = []
+    p.plane.viewer.serial += 1
+    p.plane.viewer.got = p.plane.viewer.serial
+    p.plane.viewer.pending = .None
+    p.plane.viewer.late = false
+    p.plane.viewer.why = ""
+    p.plane.viewer.send = []
+    p.plane.viewer.key = 0
+    p.plane.view_keys.clear()
+    p.plane.viewer.drag = .None
+}
+
+/// The window is to show the file at `path`, fitted and as it is.
+fn Page.viewer_show(mut p: Page, path: str) {
+    p.plane.viewer.path = path.clone()
+    p.plane.viewer.turns = 0
+    p.viewer_ask()
+    p.viewer_titled()
+}
+
+/// The file is asked for (again), fitted anew.
+fn Page.viewer_ask(mut p: Page) {
+    p.plane.viewer.serial += 1
+    p.plane.viewer.asked = std.perf.now_ns()
+    p.plane.viewer.late = false
+    p.plane.viewer.why = ""
+    p.plane.viewer.fit = true
+    p.plane.viewer.off = [0.0, 0.0]
+    p.plane.viewer.back = p.viewer_back()
+    p.plane.viewer.pending = .Some(PageJob { serial: p.plane.viewer.serial, path: p.plane.viewer.path.clone(), turns: p.plane.viewer.turns, back: p.plane.viewer.back })
+    p.settings_redraw()
+}
+
+/// The grey a see-through picture lies over: the ground's.
+fn Page.viewer_back(p: Page) -> u32 {
+    let ground = if p.night { p.plane.viewer.look.ground_night } else { p.plane.viewer.look.ground }
+    if ground != 0 { ((ground - 1) >> 8) & 255 } else if p.night { 40u32 } else { 246u32 }
+}
+
+/// The file's place among those beside it.
+fn Page.viewer_at(p: Page) -> Option<u64> {
+    let name: str = last_name(p.plane.viewer.path)
+    for i in 0..p.plane.viewer.beside.len() { if p.plane.viewer.beside[i] == name { return .Some(i) } }
+    .None
+}
+
+/// "3 of 7", "" where it is not known.
+fn Page.viewer_position(p: Page) -> str {
+    let .Some(i) = p.viewer_at() else { return "" }
+    "${i + 1} of ${p.plane.viewer.beside.len()}"
+}
+
+/// The window's title: the file's name and its place.
+fn Page.viewer_titled(mut p: Page) {
+    let .Some(s) = p.plane.slab_index(p.plane.viewer.id) else { return }
+    let at = p.viewer_position()
+    let name: str = if p.plane.viewer.path.is_empty() { "" } else { shown_name(last_name(p.plane.viewer.path)) }
+    // (a window without a title bar says it in its toolbar)
+    let title: str = if p.plane.viewer.look.bare || name.is_empty() { "" } else if at.is_empty() { name } else { "$name — $at" }
+    if p.plane.slabs[s].title == title { return }
+    p.plane.slabs[s].title = title
+    p.plane.card_slabs()
+}
+
+/// An answer of a reader's.
+fn Page.viewer_got(mut p: Page, move got: PageRead) {
+    p.plane.viewer.flying.retain { s => s != got.serial }
+    if got.serial != p.plane.viewer.serial || p.plane.viewer.path.is_empty() { return }
+    p.plane.viewer.got = got.serial
+    p.plane.viewer.late = false
+    p.plane.viewer.beside = std.mem.take(mut got.beside)
+    p.plane.viewer.why = got.why.clone()
+    p.plane.viewer.pw = got.pw
+    p.plane.viewer.ph = got.ph
+    p.plane.viewer.w = got.w
+    p.plane.viewer.h = got.h
+    p.plane.viewer.send = std.mem.take(mut got.pixels)
+    p.plane.viewer.key = 0
+    p.plane.view_keys.clear()
+    p.viewer_titled()
+    p.viewer_lay()
+    p.settings_redraw()
+}
+
+/// Sends the picture that waits to the card.
+fn Page.viewer_upload(mut p: Page, g: u64) needs { engine.ffi.Shows } {
+    if p.plane.viewer.send.is_empty() { return }
+    let px = std.mem.take(mut p.plane.viewer.send)
+    let key = VIEWER_KEY + p.plane.viewer.got
+    let w = p.plane.viewer.w
+    let h = p.plane.viewer.h
+    if engine.ffi.Shows.picture(g, key, w, h, px.view_of(), 0, 0, w, h) != .Yes {
+        p.plane.viewer.why = "There is no room for this picture on the graphics card"
+        p.settings_redraw()
+        return
+    }
+    p.plane.viewer.key = key
+    p.plane.view_keys = [key]
+    p.viewer_lay()
+    p.settings_redraw()
+}
+
+/// The picture is the window's, as large and as far along as it is now, cut to its room.
+fn Page.viewer_lay(mut p: Page) {
+    let .Some(s) = p.plane.slab_index(p.plane.viewer.id) else { return }
+    let v: (u32, u32, u32, u32) = (p.plane.viewer.pw, p.plane.viewer.ph, p.plane.viewer.w, p.plane.viewer.h)
+    let room: [f32; 4] = p.plane.viewer.room
+    let key = p.plane.viewer.key
+    let layers: Vec<Layer> = []
+    if key != 0 && p.plane.viewer.why.is_empty() && !p.plane.viewer.late && room[2] > 0.0 {
+        let page = (v.0.to_f32(), v.1.to_f32())
+        let scale = if p.plane.viewer.fit { viewer_fit(page.0, page.1, room[2], room[3]) } else { p.plane.viewer.scale }
+        let off: [f32; 2] = [viewer_held(p.plane.viewer.off[0], page.0 * scale, room[2]), viewer_held(p.plane.viewer.off[1], page.1 * scale, room[3])]
+        p.plane.viewer.scale = scale
+        p.plane.viewer.off = off
+        if viewer_seen(page, scale, (off[0], off[1]), (room[2], room[3]), (v.2.to_f32(), v.3.to_f32())) is .Some(seen) {
+            layers.push(Layer { surface: key, x: room[0].to_i64() + seen.x, y: room[1].to_i64() + seen.y, w: seen.w, h: seen.h, popup: false, pw: v.2, ph: v.3, src: seen.src })
+        }
+    }
+    p.plane.slabs[s].layers = move layers
+    p.v.apps_old = true
+}
+
+/// Whether there is a picture that can be zoomed and turned.
+fn Page.viewer_seeing(p: Page) -> bool { !p.plane.viewer.path.is_empty() && p.plane.viewer.got == p.plane.viewer.serial && p.plane.viewer.why.is_empty() }
+
+/// Zoomed `by` times, the point `at` (from the room's middle) staying where it is.
+fn Page.viewer_zoom(mut p: Page, by: f32, at: (f32, f32)) {
+    if !p.viewer_seeing() { return }
+    let room: [f32; 4] = p.plane.viewer.room
+    let fit = viewer_fit(p.plane.viewer.pw.to_f32(), p.plane.viewer.ph.to_f32(), room[2], room[3])
+    p.viewer_scaled(viewer_zoomed(p.plane.viewer.scale, by, fit), at)
+}
+
+fn Page.viewer_scaled(mut p: Page, to: f32, at: (f32, f32)) {
+    if !p.viewer_seeing() { return }
+    let was = p.plane.viewer.scale
+    p.plane.viewer.off = [viewer_about(p.plane.viewer.off[0], at.0, was, to), viewer_about(p.plane.viewer.off[1], at.1, was, to)]
+    p.plane.viewer.scale = to
+    p.plane.viewer.fit = false
+    p.viewer_lay()
+    p.settings_redraw()
+}
+
+/// To the picture `by` on in the folder.
+fn Page.viewer_step(mut p: Page, by: i64) {
+    let n = p.plane.viewer.beside.len()
+    if n == 0 { return }
+    // one that has gone from the folder: on from where its name would stand
+    let at = p.viewer_at()
+    let from: u64 = at ?? 0u64
+    let to = if at is .Some(_) { viewer_place(from, n, by) } else if by > 0 { 0u64 } else { n - 1 }
+    if at is .Some(_) && to == from { return }
+    let folder: str = folder_of(p.plane.viewer.path)
+    let name: str = p.plane.viewer.beside[to].clone()
+    p.viewer_show(if folder == "/" { "/$name" } else { "$folder/$name" })
+}
+
+/// `viewer.do`, the toolbar's keys and the keyboard's.
+fn Page.viewer_do(mut p: Page, what: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.plane.is_viewer(p.plane.viewer.id) { return desk.act.no("no viewer is open") }
+    if what == "previous" { p.viewer_step(-1) }
+    else if what == "next" { p.viewer_step(1) }
+    else if what == "first" { p.viewer_step(-1000000) }
+    else if what == "last" { p.viewer_step(1000000) }
+    else if what == "zoom-in" { p.viewer_zoom(VIEWER_STEP, (0.0, 0.0)) }
+    else if what == "zoom-out" { p.viewer_zoom(1.0 / VIEWER_STEP, (0.0, 0.0)) }
+    else if what == "actual" { p.viewer_scaled(1.0, (0.0, 0.0)) }
+    else if what == "fit" {
+        p.plane.viewer.fit = true
+        p.plane.viewer.off = [0.0, 0.0]
+        p.viewer_lay()
+        p.settings_redraw()
+    } else if what == "turn-left" || what == "turn-right" {
+        if p.viewer_seeing() {
+            p.plane.viewer.turns = (p.plane.viewer.turns + if what == "turn-right" { 1u32 } else { 3u32 }) % 4
+            p.viewer_ask()
+        }
+    } else if what == "open-default" {
+        if p.plane.viewer.path.is_empty() { return desk.act.no("no picture is open") }
+        let answer = p.act_by_hand(desk.act.call("app.start").word("what", "xdg-open ${shell_quoted(p.plane.viewer.path)}"))
+        if !answer.done { p.looks_show([answer.why.clone()]) }
+        return answer
+    } else if what == "choose" {
+        return p.browse_open("~/Pictures", false)
+    }
+    desk.act.done()
+}
+
+/// Once a turn of the loop.
+fn Page.viewer_turn(mut p: Page, jobs: std.sync.Channel<PageJob>, done: std.sync.Channel<PageRead>) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    // closed by whatever way
+    if p.plane.viewer.id != 0 && p.plane.slab_index(p.plane.viewer.id) is .None { p.viewer_gone() }
+    for c in std.mem.take(mut p.plane.viewer.calls) {
+        let answer = if c.name == "viewer.open" { p.viewer_open(c.text("file") ?? "") } else { p.viewer_do(c.text("what") ?? "") }
+        if !answer.done { p.looks_show([answer.why.clone()]) }
+    }
+    while true {
+        match done.try_recv() {
+            .Ok(got) => { p.viewer_got(move got) }
+            .Err(_) => { break }
+        }
+    }
+    if p.plane.viewer.id == 0 { return }
+    p.viewer_relook()
+    // the ground behind a see-through picture is another by night
+    if p.viewer_seeing() && p.plane.viewer.back != p.viewer_back() { p.viewer_ask() }
+    if p.plane.viewer.flying.len() < 2 && std.mem.take(mut p.plane.viewer.pending) is .Some(job) {
+        p.plane.viewer.flying.push(job.serial)
+        let _ = jobs.try_send(move job)
+    }
+    if p.plane.viewer.got != p.plane.viewer.serial && !p.plane.viewer.late && std.perf.now_ns() - p.plane.viewer.asked > BROWSE_LATE_NS {
+        p.plane.viewer.late = true
+        p.viewer_lay()
+        p.settings_redraw()
+    }
+}
+
+/// Something is still to be read or sent to the card.
+fn Page.viewer_busy(p: Page) -> bool { !p.plane.viewer.calls.is_empty() || !p.plane.viewer.send.is_empty() || p.plane.viewer.got != p.plane.viewer.serial }
+
+/// How long the loop may wait, `ms` being what else allows.
+fn Page.viewer_wait(p: Page, ms: i32) -> i32 {
+    if !p.viewer_busy() { return ms }
+    let most: i32 = if p.plane.viewer.late { BROWSE_SELDOM } else { BROWSE_SOON }
+    if ms < 0 { most } else { std.num.min(ms, most) }
+}
+
+/// The window on one line, for the checks (--stats): its state, and where its parts are.
+fn Page.viewer_line(p: Page) -> str {
+    if p.plane.viewer.id == 0 { return "" }
+    let v = p.plane.viewer
+    let state: str = if v.path.is_empty() { "empty" } else if v.got != p.plane.viewer.serial { if v.late { "slow" } else { "loading" } } else if !v.why.is_empty() { "failed" } else if v.key == 0 { "loading" } else { "ready" }
+    let shown: str = ""
+    if p.plane.slab_index(v.id) is .Some(s) && !p.plane.slabs[s].layers.is_empty() {
+        let l = p.plane.slabs[s].layers[0]
+        shown = "${l.w}x${l.h}"
+    }
+    let out = "{${v.id} $state file <${last_name(v.path)}> at <${p.viewer_position()}> page ${v.pw}x${v.ph} pixels ${v.w}x${v.h} scale ${std.f32.round(v.scale * 1000.0).to_i32()} off ${v.off[0].to_i32()},${v.off[1].to_i32()} fit ${v.fit} turns ${v.turns} shown <$shown> why <${v.why}>}"
+    out.push(p.parts_said("pv:${v.id}:"))
+    out
+}
+
+/// Where each part whose name begins with `head` is seen, as ` [what x,y]`.
+fn Page.parts_said(p: Page, head: str) -> str {
+    let out: str = ""
+    let (w, h): (f32, f32) = (p.v.w.to_f32(), p.v.h.to_f32())
+    for i in 0..p.v.parts.len() {
+        let name: str = p.v.parts[i].name.clone()
+        if !name.starts_with(head) || p.v.parts[i].item != desk.scene.SET_HIT && p.v.parts[i].rank != 0 { continue }
+        let short: str = name[head.len()..name.len()].clone()
+        if p.v.scene.middle((i + 1).to_u32(), w, h, p.v.camera.at) is .Some(at) { out.push(" [$short ${at.0.to_i32()},${at.1.to_i32()}]") }
+    }
+    out
+}
