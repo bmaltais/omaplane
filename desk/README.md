@@ -50,6 +50,7 @@ tools/hyprkeys.sh                                                  # hypr/omapla
 tools/shells.sh                                                    # shells that stay, and what is started inside opens inside (Omarchy, ghostty, Chrome)
 tools/front.sh                                                     # the search, the right-click menu and the dock (needs foot)
 tools/clip.sh                                                      # copy and paste, inside and with the desktop (needs foot, wl-clipboard)
+tools/scroll.sh                                                    # a wheel's and a finger's scrolling as an app hears them (needs bwrap, ImageMagick)
 tools/card.sh                                                      # pictures on the card against test clients, and a full card
 tools/objects.sh                                                   # the glowing cube on a window, a floating window
 tools/sample.sh                                                    # what a thing's app brings: a made-up land, its feed, and the weather
@@ -569,6 +570,14 @@ and `Enter` goes into it. A key goes to one place: the app that has the keys, el
 the page's keys. A slab is a part like the others, named `slab.N` (its window's number), pointed at and focused
 as they are. The board's page does not show the slabs; their apps run on and are there again on the desk.
 
+**Scrolling.** A mouse wheel reaches an app in notches. A finger on a touchpad, or a continuous source (a trackpoint's
+button), reaches it at once, by the length the compositor sent and named as what it is, and when the fingers lift the
+app gets `axis_stop` for each axis scrolled, so that it coasts by itself. The app that was scrolled gets it, wherever
+the pointer is by then. Scrolling that goes on to something else (`Ctrl` and the view's zoom, a panel, another app,
+bare ground) ends the app's part of the gesture there. The length is the same however large the window is seen, as a
+notch is. The desk's own panels and Settings scroll as they do by a wheel. An app with a `wl_seat` under 5 gets the
+lengths alone.
+
 A further window of an app that is on the plane (a message opened in a mail program) comes right beside the window it
 was opened from (that of its process with the keys, else used last), else resting on it, its title bar left in reach.
 If that one had the keys, the new one gets them and the view goes to it, and back when it is closed; with another app
@@ -771,7 +780,8 @@ sent as it is. While the desk shows an app, it is told to draw its next picture 
 
 Not yet: joining an app that already runs, finding other computers' apps in the search, the pointer's shape,
 the clipboard, drag and drop, sound, coding on a graphics card, and picking a link up again. The app draws without
-the card there.
+the card there. An omaplane there from before finger scrolling had an end passes a finger's lengths on as it did,
+and no end.
 
 From a small old computer, 3 to 7 ms away (2026-12-30): foot 1180x836 with lines scrolling and chromium
 1080x780 with a page scrolling, before and after pictures were made small and two were let be on the way:

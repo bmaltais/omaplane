@@ -90,6 +90,8 @@ pub fn Host.apply_command(mut h: Host, c: host.api.Command) needs { host.wire.Wi
         .Button { code, down } => h.button(code, down)
         .Wheel { dx, dy } => h.wheel(dx, dy)
         .Scroll { dx, dy } => h.scroll(dx, dy)
+        .Continuous => h.slid.continuous = true
+        .ScrollStop => h.scroll_stop()
         .Key { code, down } => h.key(code, down)
         .Mods { depressed, latched, locked, group } => h.given_mods(host.wire.Mods { depressed, latched, locked, group })
         .Repeat { rate, delay } => h.repeat_as(rate, delay)
@@ -295,16 +297,49 @@ fn Host.wheel(mut h: Host, dx: i32, dy: i32) needs { host.wire.Wire } {
     }
 }
 
+/// wl_pointer.axis_source's numbers.
+const FINGER: u32 = 1
+const CONTINUOUS: u32 = 2
+
+/// The scrolling by a length that has not ended: the surface it went to (0: none), the axes (bits: 1 down, 2 across),
+/// and its source. `continuous`: the next one's source is (`Command.Continuous`).
+@derive(Copy)
+struct Slid { on: u64 = 0, axes: u32 = 0, source: u32 = 0, continuous: bool = false }
+
 /// The same by a length, in 1/256 px: a program scrolls by just that, at once, with no notch's glide of its own.
 fn Host.scroll(mut h: Host, dx: i32, dy: i32) needs { host.wire.Wire } {
     let now = h.millis()
     let x = std.num.clamp(dx, -1000000i32, 1000000i32)
     let y = std.num.clamp(dy, -1000000i32, 1000000i32)
+    let source = if h.slid.continuous { CONTINUOUS } else { FINGER }
+    h.slid.continuous = false
+    // a gesture is one app's: what another had of it ends first
+    if h.slid.on != 0 && h.client_of(h.slid.on) != h.client_of(h.pointer_on) { h.scroll_stop() }
     for p in h.devices(h.pointer_on, host.wire.POINTER) {
-        // axis_source finger
-        if h.version_of(p) >= 5 { h.send(p, 6u32, [.Uint(1u32)]) }
+        if h.version_of(p) >= 5 { h.send(p, 6u32, [.Uint(source)]) }
         if y != 0 { h.send(p, 4u32, [.Uint(now), .Uint(0u32), .Fixed(y.to_f32() / 256.0)]) }
         if x != 0 { h.send(p, 4u32, [.Uint(now), .Uint(1u32), .Fixed(x.to_f32() / 256.0)]) }
+        h.pointer_frame(p)
+    }
+    if h.pointer_on == 0 { return }
+    let axes = (if y != 0 { 1u32 } else { 0u32 }) | (if x != 0 { 2u32 } else { 0u32 })
+    h.slid = Slid { on: h.pointer_on, axes: h.slid.axes | axes, source }
+}
+
+/// wl_pointer.axis_stop, once for each axis scrolled, to the app that was scrolled, wherever the pointer is now. It
+/// is owed no more, and nothing is said when its surface is gone.
+fn Host.scroll_stop(mut h: Host) needs { host.wire.Wire } {
+    let slid = h.slid
+    // a `Continuous` may already have come for the scroll that follows
+    h.slid = Slid { continuous: slid.continuous }
+    if slid.axes == 0 || h.surface_index(slid.on).is_none() { return }
+    let now = h.millis()
+    for p in h.devices(slid.on, host.wire.POINTER) {
+        if h.version_of(p) < 5 { continue }
+        h.send(p, 6u32, [.Uint(slid.source)])
+        for axis in 0..2u32 {
+            if slid.axes & (1u32 << axis) != 0 { h.send(p, 7u32, [.Uint(now), .Uint(axis)]) }
+        }
         h.pointer_frame(p)
     }
 }

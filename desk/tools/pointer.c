@@ -1,5 +1,6 @@
 /* A virtual pointer that stays for a whole check, one command a line on stdin: `to X Y`, `down`, `up`,
- * `wheel NOTCHES` (up positive), `sleep MS`. After tools/headless.sh's marker only, so that it can never move a real pointer. */
+ * `wheel NOTCHES` (up positive), `finger DX DY` and `slide DX DY` (a finger's and a continuous source's lengths in px,
+ * right and down positive), `lift` and `rest` (their ends), `sleep MS`. After tools/headless.sh's marker only, so that it can never move a real pointer. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,18 @@ static uint32_t now(void) {
     return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
 }
 
+/* Both axes of one frame, of `source`: lengths, or with `stop` their ends. wlroots puts a source on the axis
+ * named last, so it is said after each. */
+static void scroll(struct zwlr_virtual_pointer_v1 *p, uint32_t source, double dx, double dy, int stop) {
+    const double length[2] = {dy, dx};
+    for (uint32_t axis = 0; axis < 2; axis++) {
+        if (!stop && length[axis] == 0) continue;
+        if (stop) zwlr_virtual_pointer_v1_axis_stop(p, now(), axis);
+        else zwlr_virtual_pointer_v1_axis(p, now(), axis, (wl_fixed_t)(length[axis] * 256));
+        zwlr_virtual_pointer_v1_axis_source(p, source);
+    }
+}
+
 int main(void) {
     const char *mark = getenv("OMAPLANE_HEADLESS"), *run = getenv("XDG_RUNTIME_DIR");
     if (!mark || !*mark || !run || strcmp(mark, run)) {
@@ -42,6 +55,7 @@ int main(void) {
     char line[128];
     while (fgets(line, sizeof line, stdin)) {
         int x, y, n;
+        double dx, dy;
         if (sscanf(line, "to %d %d", &x, &y) == 2)
             zwlr_virtual_pointer_v1_motion_absolute(p, now(), x, y, 1920, 1080);
         else if (!strncmp(line, "down", 4))
@@ -64,6 +78,14 @@ int main(void) {
         }
         else if (sscanf(line, "wheel %d", &x) == 1)
             zwlr_virtual_pointer_v1_axis(p, now(), WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(-15 * x));
+        else if (sscanf(line, "finger %lf %lf", &dx, &dy) == 2)
+            scroll(p, WL_POINTER_AXIS_SOURCE_FINGER, dx, dy, 0);
+        else if (sscanf(line, "slide %lf %lf", &dx, &dy) == 2)
+            scroll(p, WL_POINTER_AXIS_SOURCE_CONTINUOUS, dx, dy, 0);
+        else if (!strncmp(line, "lift", 4))
+            scroll(p, WL_POINTER_AXIS_SOURCE_FINGER, 0, 0, 1);
+        else if (!strncmp(line, "rest", 4))
+            scroll(p, WL_POINTER_AXIS_SOURCE_CONTINUOUS, 0, 0, 1);
         else if (sscanf(line, "sleep %d", &x) == 1)
             usleep(x * 1000);
         else
