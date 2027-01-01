@@ -48,6 +48,8 @@ export OMAPLANE_REOPEN="${OMAPLANE_REOPEN:-0}"
 export OMAPLANE_PERSON="${OMAPLANE_PERSON:-Robin Example}"
 # nor does one read or set the computer's own settings: the check of those brings made-up commands and their folder
 export OMAPLANE_SYSTEM="${OMAPLANE_SYSTEM:-0}"
+# nor does the weather thing read where the person lives or ask the network: a check with made-up weather sets 1
+export OMAPLANE_WEATHER="${OMAPLANE_WEATHER:-0}"
 # no desk here asks the person's AI model tools: the check of that tab brings its own
 export OMAPLANE_MODELS="${OMAPLANE_MODELS:-0}"
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$dir/sway.config" >"$dir/sway.log" 2>&1 &

@@ -82,7 +82,7 @@ mkdir -p "$dir/videos"
 cd "$desk"
 status=0
 env HOME="$dir/home" XDG_CACHE_HOME="$dir/cache" XDG_STATE_HOME="$dir/home/.local/state" XDG_DATA_HOME="$dir/home/.local/share" XDG_DATA_DIRS="$dir/share" \
-  OMAPLANE_MUSICD="$(command -v musicd || echo "$FILM_MUSICD")" OMAPLANE_WEATHER_NOW="$FILM_NOW" \
+  OMAPLANE_MUSICD="$(command -v musicd || echo "$FILM_MUSICD")" OMAPLANE_WEATHER=1 OMAPLANE_WEATHER_NOW="$FILM_NOW" \
   GSETTINGS_BACKEND=keyfile timeout 110 build/desk --stats --movie "$dir/$scene.film" --live >"$out/$scene.log" 2>&1 || status=$?
 echo "desk ended with $status"
 film=$(find "$dir/videos" -name '*.mp4' | head -1)

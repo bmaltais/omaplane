@@ -25,8 +25,8 @@ fn here(move answer: Result<Reading, str>) -> Vec<Machine> {
 /// The section lines and the cards over them.
 fn all_of(machines: [Machine]) -> Vec<desk.panel.Line> {
     let out: Vec<desk.panel.Line> = []
-    for l in live(machines) { out.push(l.clone()) }
-    for l in lines(machines) { out.push(l.clone()) }
+    for l in live(machines, false) { out.push(l.clone()) }
+    for l in lines(machines, false) { out.push(l.clone()) }
     out
 }
 
@@ -51,25 +51,27 @@ fn line(all: [desk.panel.Line], i: u64) -> str {
 
 test "what runs has a card on top, and the rest a flat line a model in its machine's section" {
     let all = all_of(here(read(LOCAL)))
-    assert all.len() == 6
+    assert all.len() == 7
     assert line(all, 0) == "= Running"
     assert line(all, 1) == "card Tiny Chat 4B | This computer · Running | Stop | stop 0 tiny-chat"
     assert line(all, 2) == "# This computer | 1 running · 1 failed marked"
-    assert line(all, 3) == "Big Talker 70B | Does not fit · needs 48.0 GiB |  rests | start 0 big-talker"
-    assert line(all, 4) == "Small Voice | Voice | Start | start 0 small-voice"
-    assert line(all, 5) == "broken | Image | Failed: Out of memory while loading | Start | start 0 broken"
+    // what runs is in its machine's own list too, in its order, with the key that stops it
+    assert line(all, 3) == "Tiny Chat 4B | Running | Stop | stop 0 tiny-chat"
+    assert line(all, 4) == "Big Talker 70B | Does not fit · needs 48.0 GiB |  rests | start 0 big-talker"
+    assert line(all, 5) == "Small Voice | Voice | Start | start 0 small-voice"
+    assert line(all, 6) == "broken | Image | Failed: Out of memory while loading | Start | start 0 broken"
     assert running(here(read(LOCAL)))
 }
 
 test "a heading says how many run and how much memory is free, and its meter how much is used" {
     let m = Machine { host: "someone@crunchbox" }
     m.heard(read("{\"models\": {\"a\": {\"unit\": \"active\"}}, \"ram_available_gib\": 30.0, \"ram_total_gib\": 120.0, \"vram_total_gib\": 9.0}"), 10)
-    let all = lines([move m])
+    let all = lines([move m], false)
     assert line(all, 0) == "# crunchbox | 1 running · 30 GiB free"
-    assert line(all, 1) == "~ All of them are under Running"
+    assert line(all, 1) == "a | Running | Stop | stop 0 a"
     assert metered(all) == 0.75
     // no total said, no meter
-    assert metered(lines(here(read(LOCAL)))) == -1.0
+    assert metered(lines(here(read(LOCAL)), false)) == -1.0
 }
 
 test "a machine of shared memory: its free memory, a warning before the answer, a model that starts" {
@@ -85,18 +87,18 @@ test "answers cut off, empty, of words or of another shape say why, and make no 
         let part: str = LOCAL[0..cut * 16].clone()
         assert read(part) is .Err(_)
     }
-    assert line(lines(here(read(""))), 0) == "# This computer | No answer"
-    assert line(lines(here(read(""))), 1) == "~ No answer"
-    assert line(lines(here(read("Error: the engine is not set up\n"))), 1) == "~ the engine is not set up"
-    assert line(lines(here(read("ssh: connect to host crunchbox port 22: No route to host"))), 1).starts_with("~ ssh: connect to host crunchbox")
-    assert line(lines(here(read("[1, 2]"))), 1) == "~ Answer not understood"
-    assert line(lines(here(read("{\"other\": 1}"))), 1) == "~ Answer not understood"
-    assert line(lines(here(read("{\"models\": {}}"))), 1) == "~ No model set up"
-    assert line(lines(here(read("{\"models\": {\"x\": 3}}"))), 1) == "x |  | Start | start 0 x"
-    assert lines(here(read(""))).len() == 2
-    assert live(here(read(""))).is_empty()
-    assert line(live([]), 0) == "~ No machine known yet"
-    assert line(lines([Machine { host: "" }]), 1) == "~ Asking…"
+    assert line(lines(here(read("")), false), 0) == "# This computer | No answer"
+    assert line(lines(here(read("")), false), 1) == "~ No answer"
+    assert line(lines(here(read("Error: the engine is not set up\n")), false), 1) == "~ the engine is not set up"
+    assert line(lines(here(read("ssh: connect to host crunchbox port 22: No route to host")), false), 1).starts_with("~ ssh: connect to host crunchbox")
+    assert line(lines(here(read("[1, 2]")), false), 1) == "~ Answer not understood"
+    assert line(lines(here(read("{\"other\": 1}")), false), 1) == "~ Answer not understood"
+    assert line(lines(here(read("{\"models\": {}}")), false), 1) == "~ No model set up"
+    assert line(lines(here(read("{\"models\": {\"x\": 3}}")), false), 1) == "x |  | Start | start 0 x"
+    assert lines(here(read("")), false).len() == 2
+    assert live(here(read("")), false).is_empty()
+    assert line(live([], false), 0) == "~ No machine known yet"
+    assert line(lines([Machine { host: "" }], false), 1) == "~ Asking…"
 }
 
 test "the hosts answer: its keys, and why not" {
@@ -108,6 +110,35 @@ test "the hosts answer: its keys, and why not" {
     assert hosts("") is .Err(_)
     assert hosts("{\"a\": ") is .Err(_)
     assert hosts("Error: no such file") is .Err(_)
+}
+
+/// Each line of the sections as its name, how its switch stands and its act.
+fn switched(machines: [Machine]) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in lines(machines, true) {
+        let .Row { name, small, on, rest, key, act, .. } = l.clone() else { continue }
+        assert !key.is_empty()
+        out.push("$name ${if on { "on" } else { "off" }}${if rest { " rests" } else { "" }} | $small | $act")
+    }
+    move out
+}
+
+test "with switches every model has one, on another computer too, and the card above has no key" {
+    let m = Machine { host: "someone@crunchbox" }
+    m.heard(read(LOCAL), 10)
+    let all = [move m]
+    let s = switched(all)
+    assert s.len() == 4
+    assert s[0] == "Tiny Chat 4B on | Running | stop 0 tiny-chat"
+    assert s[1] == "Big Talker 70B off rests | needs 48.0 GiB | start 0 big-talker"
+    assert s[2] == "Small Voice off | Voice | start 0 small-voice"
+    assert line(live(all, true), 1) == "card Tiny Chat 4B | crunchbox · Running |  | "
+    assert desk.panel.presses(live(all, true)).is_empty() && desk.panel.stops(live(all, true), "").is_empty()
+    // while it changes it stands where it goes, and waits
+    all[0].asks("small-voice", true)
+    assert switched(all)[2] == "Small Voice on rests | Starting… | stop 0 small-voice"
+    all[0].asks("tiny-chat", false)
+    assert switched(all)[0] == "Tiny Chat 4B off rests | Stopping… | start 0 tiny-chat"
 }
 
 /// The line of the small voice, in whichever place it is.

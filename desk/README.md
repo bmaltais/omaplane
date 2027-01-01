@@ -392,7 +392,8 @@ had them. The dock, the tabs, things that stand and groups' trays stay; the cons
 
 A look with `[switch] cards = 1` (Skylight) switches when `Alt` is let go of, not at the key: while it is held, a
 pane in the middle of the screen shows a live card for each window of the desk, the last used first, with its sign
-and title, the chosen one ringed. The key above `Tab` again goes on, with `Shift` back, the arrows too. Letting go
+and title, the chosen one ringed. A card's picture (here, in the snap offer and over the taskbar) is the window
+without its title bar, and the card as wide as the window's shape asks. The key above `Tab` again goes on, with `Shift` back, the arrows too. Letting go
 goes there (a minimised window comes back), `Esc` or a press beside the pane leaves all as it was, a press on a card
 goes to it. The pane comes after `after` ms (150), so that a tap only switches. The cards are Snap Assist's (`[snap]`:
 `card_*`, `assist_*`) with a picture `high` and `pad` round them; more windows than fit a row shrink to `least` of
@@ -409,12 +410,14 @@ Every window of a flat desktop at once, none covering another, as the Mac's Miss
   and "overview"), and by "All windows" in the menu of the sign. Off a flat desktop the action is `view.all`.
 - **Where they go:** near where they lie, windows of one app near each other. As they are if they cover nothing; else
   pushed apart, and all made smaller by one factor where there is no room. Several screens show their own, all at
-  once. A window that fills a screen is among the others. Minimised ones stay in the dock. The wallpaper and the dock
-  stay; the top bar goes, and the desktop's icons.
+  once. A window that fills a screen is among the others. Minimised ones stay in the dock, as on the Mac, but where
+  the look shows them (`[overview] minimised = 1`, in even rows only; Skylight, as Windows does): those are cards
+  among the others, and a press on one brings its window back. The wallpaper and the dock stay; the top bar goes, and
+  the desktop's icons.
 - **In even rows** (`[overview] row = H`, Skylight 288): in place of the above, each window is a card as high as the
   others and as wide as its own shape, under a head with its sign and name and without its own title bar, the one
-  used last first, the rows centred and at most `H` high. The one pointed at or walked to has a close key at its
-  head's end. They are live pictures over a veil of black (`veil`, a
+  used last first, the rows centred and at most `H` high. The cards are never faded: they fly from where the windows
+  lie and back. The one pointed at or walked to has a close key at its head's end. They are live pictures over a veil of black (`veil`, a
   share) on the desktop, so the windows themselves do not move. A window of the desk's own (Settings) has no picture: its
   card shows its sign. The
   layout is `even_rows` of `src/spread.blood`.
@@ -514,7 +517,9 @@ The mixing desk is the console of `../apps/console` on the computer's real sound
 for every app on the plane that makes sound (a program outside the desk gets none). The dial is the volume, the
 mute key mutes, the meter is the level; all three follow changes made elsewhere. From `--do`, or right click a
 dial or key: `sound.volume APP PERCENT` and `sound.mute APP [on|off]`, APP being an app's name, `speakers` or
-`microphone`; `Ctrl+Z` takes them back. The console grows away from the windows and never moves one.
+`microphone`; `Ctrl+Z` takes them back. The console grows away from the windows and never moves one. A column
+added on its left moves its left edge, not the columns that were there: `app.move` puts the edge it has at that
+moment where asked.
 
 Meters are read only while the console is in view, and never switch the microphone on: its meter moves while
 another program records. Without a sound system the two columns are there, off, and come alive when one starts.
@@ -1726,6 +1731,9 @@ A list asked for by the pointer may be placed and told so (also under `[menu_row
 On a flat desktop the right button opens a menu as it goes down; let go after a drag it takes the row it is on, or
 closes the menu off all rows; after a click the menu stays.
 
+A menu of something on the plane closes once the view moves, leans, turns or zooms, for what it is of moves away
+under it; a menu of the dock, the bar or the HUD stays, as those do.
+
 On a pane of glass the line between two groups is a share of the ink (twice `day_fill` or `night_fill`), not a
 colour.
 
@@ -2246,16 +2254,21 @@ system that comes or restarts.
 machines `startdgx` knows, and the paid subscriptions, as one piece that folds (`src/panel.blood`).
 
 - **Running**, on top: each model that runs, starts or stops, on whichever machine, on a raised card with its name,
-  its machine, its state and its **Stop** key (at rest while a start or stop we asked for is under way). Nothing
-  runs: no such part. It is not listed again in its machine's section.
+  its machine and its state. Nothing runs: no such part. In a look with keys the card has its **Stop** key (at rest
+  while a start or stop we asked for is under way); with switches it has none, the model's line being the one switch.
 - **Sections that fold**, one for the subscriptions and one a machine; opening one shuts the others, and a press on
   the open one shuts it. Shut, a section is one line: chevron, name and, at the right, how many run there and how
   many failed, its free memory or why it gives nothing, with a meter of the memory used where the machine says its
   total; for the subscriptions, the fullest of their limits. At first this computer's is open; which one is open is
   kept while omaplane runs.
-- **Models that are stopped** are flat lines: the name, and its kind at the right. Pointed at, or reached by the
-  keys, a line takes a tint and shows its **Start** key there. One that does not fit says what it needs and has no
-  key; one that failed says why under its name until it runs.
+- **Each machine's section lists all its models**, running ones too, in their order, as flat lines: the name, and
+  at the right its kind, or that it is **Running**, **Starting…** or **Stopping…**. Pointed at, or reached by the
+  keys, a line takes a tint and shows its **Start** or **Stop** key there. One that does not fit says what it needs
+  and has no key; one that failed says why under its name until it runs.
+- **Switches** (`list_switches`: Glass and Skylight) stand in place of the keys, always: on when the model runs or
+  starts, at rest while our start or stop is under way, with the word beside it; one that does not fit has a switch
+  at rest and what it needs. They are the switch of the look's Settings window, its `switch_w`, `switch_h`,
+  `switch_off` and `switch_round` (`looks/settings/*.toml`).
 - **Motion:** a section slides open and shut, what is under it and the tab's own edge moving with it, the chevron
   turning; the wheel glides the list by px. Lines are cut at the edge they pass under. It takes the time and curve
   of the tab's opening, and with reduced motion none. A list longer than 70 % of the window's height scrolls

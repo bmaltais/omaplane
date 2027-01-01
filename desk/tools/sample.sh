@@ -222,7 +222,7 @@ part_weather() {
   mkdir -p "$HOME/.local/state/omarchy/settings" "$XDG_CACHE_HOME/omaplane/weather"
   cp "$wx/weather.json" "$HOME/.local/state/omarchy/settings/"
   cp "$wx"/forecast_* "$wx"/heights_* "$XDG_CACHE_HOME/omaplane/weather/"
-  export OMAPLANE_WEATHER_NOW=$now https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9
+  export OMAPLANE_WEATHER=1 OMAPLANE_WEATHER_NOW=$now https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9
 
   run --set 4 --times
   settle
