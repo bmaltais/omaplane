@@ -1,0 +1,143 @@
+/// The reading and writing of a file an app was given (bundle_files.blood). No file is lost or spoilt: a new file is
+/// written beside the old one, flushed and put in its place (`std.os.save_atomic`, which keeps the old one's rights),
+/// so that whatever fails leaves the old one whole.
+namespace desk.app
+
+/// The most a box of text takes, and the most an app's bytes may be.
+const FILE_TEXT_MOST: u64 = 2097152
+const FILE_BYTES_MOST: u64 = 16777216
+/// The tags of a file (tags.blood), which a file put in another's place would lose.
+const FILE_TAGS: str = "user.xdg.tags"
+
+/// What a file held when it was last read or written.
+@derive(Copy, std.Eq)
+struct FileMark { len: u64, sum: u32 }
+
+fn file_mark(bytes: [u8]) -> FileMark { FileMark { len: bytes.len(), sum: std.hash.crc32(bytes) } }
+
+/// A file as the person chose it: where it is, what that leads to, and whether the chosen name is itself a link.
+struct FileSpot { path: str, real: str, linked: bool }
+
+fn file_linked(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.read_link(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Where `path` leads: the file it points to, else it in its folder as that folder really is. "": nowhere.
+fn file_real(path: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.resolve(path)?
+    } catch { std.sys.IoError { .. } => {
+        if file_linked(path) { return "" }
+        let folder: str = folder_of(path)
+        try { "${std.sys.Fs.resolve(folder)?}/${last_name(path)}" } catch { std.sys.IoError { .. } => path.clone() }
+    } }
+}
+
+fn file_spot(path: str) -> FileSpot needs { std.sys.Fs } { FileSpot { path: path.clone(), real: file_real(path), linked: file_linked(path) } }
+
+/// Whether the file `path` leads to is a plain file, its size, and its rights (`st_mode`). None: not there.
+fn file_kind(path: str) -> Option<(bool, u64, u32)> needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        let mode: u16 = st.mode
+        .Some((st.kind == .File, st.len, mode.to_u32()))
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// The bytes of the file at `path`, of `most` at the most; else why not, in words.
+fn file_read(path: str, most: u64) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    let .Some(kind) = file_kind(path) else { return .Err("it is not there") }
+    // a pipe or a device would be waited on for ever
+    if !kind.0 { return .Err("it is not a plain file") }
+    if kind.1 > most { return .Err("it is larger than ${most / 1048576} MB") }
+    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => { return .Err("it cannot be read") } }
+    if bytes.len() > most { return .Err("it is larger than ${most / 1048576} MB") }
+    .Ok(move bytes)
+}
+
+const BOM: str = "\u{feff}"
+
+/// The text these bytes are, and whether they began with a byte order mark (which is not part of the text). Line ends
+/// stay as they are. What is not UTF-8 is refused: saved again it would be damaged.
+fn file_text(bytes: [u8]) -> Result<(str, bool), str> {
+    let text: str = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => { return .Err("it is not UTF-8 text") } }
+    if text.starts_with(BOM) { return .Ok((text[BOM.len()..text.len()].clone(), true)) }
+    .Ok((move text, false))
+}
+
+fn file_bytes(text: str, bom: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if bom { out.push_bytes(std.bytes.of_str(BOM).view_of()) }
+    out.push_bytes(std.bytes.of_str(text).view_of())
+    out
+}
+
+enum FileWrote { Done { mark: FileMark }, Changed, Failed { why: str } }
+
+/// The permission bits a new file gets: those the person's umask leaves (`/proc/self/status`), 0644 when not known.
+fn file_new_mode() -> u32 needs { std.sys.Fs } {
+    let said: str = said_in("/proc/self/status") ?? ""
+    for line in std.text.split(said, "\n") {
+        if !line.starts_with("Umask:") { continue }
+        let digits: str = line[6..line.len()].trim().clone()
+        let mask: u32 = 0
+        for i in 0..digits.len() {
+            let c = digits.byte(i)
+            if c < '0' || c > '7' { return 420u32 }
+            mask = mask * 8 + (c - '0').to_u32()
+        }
+        return 438u32 & ~mask
+    }
+    420u32
+}
+
+/// Puts `bytes` in the file at `spot`. `seen`: what it held when read or written last (none: it was not there).
+/// `force`: the person said to write over whatever it holds now. `Changed`: it is another than was seen, and nothing
+/// was written.
+fn file_write(spot: FileSpot, bytes: [u8], seen: Option<FileMark>, force: bool) -> FileWrote needs { std.sys.Fs, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+    let path: str = spot.path.clone()
+    // a link is written through only when the link itself was chosen, and only while it leads where it did
+    if file_linked(path) != spot.linked || file_real(path) != spot.real || spot.real.is_empty() {
+        return if !spot.linked && !file_linked(path) { .Failed { why: "its folder is not there any more" } }
+            else { .Failed { why: "the name is a link that leads elsewhere now" } }
+    }
+    let real: str = spot.real.clone()
+    if !is_folder(folder_of(real)) { return .Failed { why: "its folder is not there any more" } }
+    let old = file_kind(real)
+    if old is .Some(k) {
+        if !k.0 { return .Failed { why: "it is not a plain file" } }
+        // (a rename would go round a file's own rights; 2: W_OK)
+        if k.2 & 146u32 == 0 || desk.ffi.Proc.access(c_path(real), 2) != 0 { return .Failed { why: "it is read-only" } }
+    } else if spot.linked {
+        return .Failed { why: "the link leads nowhere" }
+    }
+    if !force {
+        if old is .Some(k) {
+            let .Some(was) = seen else { return .Changed }
+            if k.1 != was.len { return .Changed }
+            match file_read(real, std.num.max(was.len, 1u64)) {
+                .Ok(now) => { if file_mark(now.view_of()) != was { return .Changed } }
+                .Err(why) => { return .Failed { why: why.clone() } }
+            }
+        } else if seen.is_some() {
+            return .Changed
+        }
+    }
+    let tags: Vec<u8> = Vec.filled(1024, 0u8)
+    let tagged: i64 = if old.is_some() { DeskWatch.attr_get(c_path(real), c_path(FILE_TAGS), mut tags, 1024u64) } else { -1i64 }
+    let why: str = ""
+    try {
+        std.os.save_atomic(real, bytes)?
+    } catch {
+        std.os.Errno { code } => {
+            why = if code == 28 || code == 122 { "the disk is full" } else if code == 13 || code == 1 { "its folder may not be written in" } else if code == 30 { "the drive is read-only" } else { "it could not be written (error $code)" }
+        }
+    }
+    if !why.is_empty() { return .Failed { why } }
+    if old.is_none() { let _ = desk.ffi.Proc.chmod(c_path(real), file_new_mode()) }
+    if tagged > 0 { let _ = DeskWatch.attr_set(c_path(real), c_path(FILE_TAGS), tags.view_of()[0..tagged.to_u64()], tagged.to_u64(), 0) }
+    .Done { mark: file_mark(bytes) }
+}

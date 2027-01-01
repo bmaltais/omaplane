@@ -9,7 +9,8 @@ const EDIT_THUMB: f32 = 6.0
 /// An answer's line to the app holds 512 KB (runner/), the text as JSON in it too.
 const EDIT_SENT_MOST: u64 = 500000
 
-fn edit_kept_file(id: str) -> Option<str> needs { std.sys.Env } { state_file("apps/$id.text") }
+/// Where the text of the app whose kept things are named `stem` is (bundle_kept_stem).
+fn edit_kept_file(stem: str) -> Option<str> needs { std.sys.Env } { if stem.is_empty() { .None } else { state_file("apps/$stem.text") } }
 
 /// The box of window `k` when it is shown and has the keys: whenever no field of the app's does.
 fn Page.bundle_typing(p: Page, k: u64) -> bool {
@@ -25,11 +26,12 @@ fn Page.bundle_has_box(p: Page, k: u64) -> bool {
 /// What an answer says of the box: the text it is set to, and what is asked of it.
 fn Page.bundle_edit_heard(mut p: Page, k: u64, said: BundleSaid) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
     let named: str = ""
-    for part in p.plane.bundles.wins[k].parts { if part.kind == B_EDIT { named = part.id.clone() } }
+    let family: str = ""
+    for part in p.plane.bundles.wins[k].parts { if part.kind == B_EDIT { named = part.id.clone(); family = part.family.clone() } }
     if named.is_empty() { return }
     let set: Option<(str, u64)> = match said.set { .Some(s) => .Some((s.text.clone(), s.serial)), .None => .None }
     if p.plane.bundles.wins[k].edit.is_empty() {
-        let kept: Option<(u64, str)> = match edit_kept_file(p.plane.bundles.wins[k].info.id) {
+        let kept: Option<(u64, str)> = match edit_kept_file(p.plane.bundles.wins[k].kept) {
             .Some(file) => match said_in(file) { .Some(text) => edit_kept_read(text), .None => .None }
             .None => .None
         }
@@ -42,6 +44,10 @@ fn Page.bundle_edit_heard(mut p: Page, k: u64, said: BundleSaid) needs { std.sys
     } else {
         p.plane.bundles.wins[k].edit[0].id = named.clone()
         if set is .Some(s) && s.1 != p.plane.bundles.wins[k].edit[0].serial { p.plane.bundles.wins[k].edit[0].set(s.0, s.1) }
+    }
+    if p.plane.bundles.wins[k].edit[0].family != family {
+        p.plane.bundles.wins[k].edit[0].family = move family
+        p.plane.bundles.wins[k].edit[0].cell = 0.0
     }
     for f in said.finds {
         if f.id == named { p.plane.bundles.wins[k].edit[0].find(f) }
@@ -129,12 +135,13 @@ fn bundle_edit_draw(mut boxed: Vec<EditBox>, mut l: Laid, theme: BundleTheme, sh
                     l.parts[n].fixed = 0.32
                 }
             }
-            let pieces = edit_pieces(e.doc.widths, row, e.left, cols)
+            let pieces = edit_pieces(e.doc.widths, row, e.left, cols, !e.family.is_empty())
             for i in 0..pieces.len() {
                 let (col, piece) = (pieces[i].0, pieces[i].1.clone())
                 let n = l.put(desk.scene.SET_CODE, "t~$shown.$i", std.f32.floor(left + col * cell), cy, std.f32.max(w - pad - col * cell, 0.0), high, piece)
                 l.parts[n].size = size
                 l.parts[n].colour = colour
+                l.parts[n].other = e.family.clone()
             }
             if typing && caret >= a && (caret < z || last && caret <= z) {
                 let c = e.doc.widths.column_in(row, caret - a) - first
@@ -229,6 +236,7 @@ fn Page.bundle_edit_key(mut p: Page, k: u64, key: u32, mods: u32, ch: u32) -> bo
 
 /// A row of the desk's Edit menu for the box. A paste is asked of the clipboard by the loop, which has the window.
 fn Page.bundle_edit_do(mut p: Page, k: u64, what: str) {
+    if p.file_choosing(p.plane.bundles.wins[k].id) { return }
     // the box takes the keys back from a field
     p.plane.bundles.wins[k].focus = ""
     p.plane.bundles.wins[k].menu = ""
@@ -251,6 +259,7 @@ fn Page.bundle_paste_box(p: Page) -> Option<u64> {
 }
 
 fn Page.bundle_edit_pasted(mut p: Page, k: u64, text: str) needs { desk.ffi.Proc } {
+    if p.file_choosing(p.plane.bundles.wins[k].id) { return }
     if p.term_there(k) {
         p.term_paste(k, text)
         return
@@ -264,11 +273,17 @@ fn Page.bundle_edit_pasted(mut p: Page, k: u64, text: str) needs { desk.ffi.Proc
 }
 
 /// Writes the text of window `k`'s box to the disk, when it has changed since it last was.
-fn Page.bundle_edit_keep(mut p: Page, k: u64) needs { std.sys.Env, std.os.Libc, std.sys.Stdio } {
+fn Page.bundle_edit_keep(mut p: Page, k: u64) needs { std.sys.Env, std.os.Libc, std.sys.Stdio, desk.ffi.Proc } {
     if p.plane.bundles.wins[k].edit.is_empty() { return }
     let rev = p.plane.bundles.wins[k].edit[0].doc.rev()
     if rev == p.plane.bundles.wins[k].edit[0].kept_rev { return }
-    let why: str = match edit_kept_file(p.plane.bundles.wins[k].info.id) {
+    // a file as it is on the drive needs no copy, and none of it is left behind
+    if p.file_hold(p.plane.bundles.wins[k].id, 0) is .Some(_) && !p.plane.bundles.wins[k].edit[0].doc.is_changed() {
+        p.file_forget_kept(k)
+        p.plane.bundles.wins[k].edit[0].unkept_since = 0
+        return
+    }
+    let why: str = match edit_kept_file(p.plane.bundles.wins[k].kept) {
         .Some(file) => write_whole(file, edit_kept_text(p.plane.bundles.wins[k].edit[0]))
         .None => "there is no folder for it"
     }
@@ -284,18 +299,14 @@ fn Page.bundle_edit_keep(mut p: Page, k: u64) needs { std.sys.Env, std.os.Libc, 
 }
 
 /// All texts not yet written are, as the desk ends.
-fn Page.bundle_edits_keep(mut p: Page) needs { std.sys.Env, std.os.Libc, std.sys.Stdio } {
+fn Page.bundle_edits_keep(mut p: Page) needs { std.sys.Env, std.os.Libc, std.sys.Stdio, desk.ffi.Proc } {
     for k in 0..p.plane.bundles.wins.len() { p.bundle_edit_keep(k) }
 }
 
 /// Once a turn of the loop: a column's width is measured, the app is told what changed, and the text is kept.
-fn Page.bundle_edit_turn(mut p: Page, k: u64) needs { std.sys.Env, std.os.Libc, std.sys.Stdio, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.bundle_edit_turn(mut p: Page, k: u64) needs { std.sys.Env, std.os.Libc, std.sys.Stdio, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, desk.ffi.Proc } {
     if p.plane.bundles.wins[k].edit.is_empty() { return }
-    if p.plane.bundles.wins[k].edit[0].cell == 0.0 {
-        let style = p.text.fixed_style(400)
-        p.plane.bundles.wins[k].edit[0].cell = p.text.run(style, "0000000000").width / 10.0
-        p.settings_redraw()
-    }
+    p.bundle_edit_measure(k)
     let now = std.perf.now_ns()
     if p.plane.bundles.wins[k].waits.is_empty() && p.plane.bundles.wins[k].why.is_empty() && p.plane.bundles.wins[k].edit[0].untold() && now - p.plane.bundles.wins[k].edit[0].told_at >= EDIT_TELL_NS {
         let line = p.plane.bundles.wins[k].edit[0].edited(now)
@@ -329,4 +340,36 @@ fn Page.bundle_edit_rows(p: Page, id: u32, k: u64) -> Vec<desk.scene.MenuRow> {
         menu_row(1, "Paste", edit_call(name, "paste"), "Ctrl+V", true)
         menu_row(1, "Select All", edit_call(name, "select-all"), "Ctrl+A", e.doc.buf.len() > 0)
     ]
+}
+
+/// A column is a figure's width of the box's font. Where its letters differ in width, each is measured: the plain
+/// ones once, any other as it comes to be seen.
+fn Page.bundle_edit_measure(mut p: Page, k: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let family: str = p.plane.bundles.wins[k].edit[0].family.clone()
+    let fresh = p.plane.bundles.wins[k].edit[0].cell == 0.0
+    if family.is_empty() && !fresh { return }
+    let style = if family.is_empty() { p.text.fixed_style(400) } else { p.text.family_style(family, 400) }
+    let cell: f32 = if fresh { p.text.run(style, "0000000000").width / 10.0 } else { p.plane.bundles.wins[k].edit[0].cell }
+    let unknown: Vec<str> = []
+    if fresh {
+        p.plane.bundles.wins[k].edit[0].cell = cell
+        p.plane.bundles.wins[k].edit[0].doc.widths.forget()
+        p.plane.bundles.wins[k].edit[0].follow = true
+        if !family.is_empty() {
+            for c in 32u32..127u32 {
+                let one: [u8; 1] = [c.to_u8()]
+                let letter: str = std.text.from_utf8_slice(one) catch { std.Malformed { .. } => { continue } }
+                unknown.push(letter.clone())
+            }
+        }
+    }
+    if !family.is_empty() && cell > 0.0 {
+        let e = p.plane.bundles.wins[k].edit[0]
+        for line in e.top..std.num.min(e.top + e.rows, e.doc.buf.lines()) { e.doc.widths.unknown(e.doc.buf.line(line), mut unknown) }
+        for g in unknown {
+            let wide = p.text.run(style, g).width / cell
+            p.plane.bundles.wins[k].edit[0].doc.widths.learn(g, wide)
+        }
+    }
+    if fresh || !unknown.is_empty() { p.settings_redraw() }
 }
