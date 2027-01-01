@@ -23,17 +23,27 @@ const GENERAL: u32 = 1
 const NAMED: u32 = 2
 const OPENS: u32 = 4
 const PREVIEW: u32 = 8
+const MORE: u32 = 16
+const COMMENTS: u32 = 32
+const SHARING: u32 = 64
 
 /// What is asked, one after another.
 const ASK_STAT: u32 = 0
 const ASK_SIZE: u32 = 1
 const ASK_DISK: u32 = 2
 const ASK_PEEK: u32 = 3
-const ASKED: u32 = 4
+const ASK_DIMS: u32 = 4
+const ASK_FROM: u32 = 5
+const ASK_COMMENT: u32 = 6
+const ASK_ME: u32 = 7
+const ASKED: u32 = 8
 
 /// One window. `file`: whose ("": the desktop folder itself); `ino`: its number on the disk, by which it is found
 /// under another name. `bytes`, `disk`: its size and what it takes (-1: not known), `said`: whether both and the
 /// times have been asked. `text`, `picture`: its preview. `opens`: the app that opens it ("": none known).
+/// `attrs`: it may carry extended attributes (a file or a folder); `noted`: its file system keeps them, so there
+/// is a Comments section, `comment` what it holds. `from`: where it was downloaded from, `dims`: a picture's size
+/// (both "": not known). `mode`, `owner`, `group`: who may do what with it, shown and never changed.
 struct InfoWin {
     id: u32
     file: str
@@ -51,6 +61,16 @@ struct InfoWin {
     peeks: bool = false
     text: Vec<str> = []
     picture: str = ""
+    attrs: bool = false
+    noted: bool = false
+    comment: str = ""
+    from: str = ""
+    dims: str = ""
+    mode: u32 = 0
+    owner: str = ""
+    group: str = ""
+    /// Who the person is, as `stat` names an owner.
+    me: str = ""
     ask: u32 = 0
     job: Option<Job> = .None
 }
@@ -161,13 +181,21 @@ fn info_job(move argv: Vec<str>) -> Option<Job> needs { desk.ffi.Proc, launch.Po
 fn InfoWin.asks(mut i: InfoWin) needs { desk.ffi.Proc, launch.Posix } {
     while i.ask < ASKED {
         let job: Option<Job> = if i.ask == ASK_STAT {
-            info_job(["/usr/bin/stat", "--printf=%W %Y %s %b %B", "--", i.path.clone()])
+            info_job(["/usr/bin/stat", "--printf=%W %Y %s %b %B %a %U %G", "--", i.path.clone()])
         } else if i.ask == ASK_SIZE && i.dir {
             info_job(["/usr/bin/du", "-sb", "--", i.path.clone()])
         } else if i.ask == ASK_DISK && i.dir {
             info_job(["/usr/bin/du", "-sB1", "--", i.path.clone()])
         } else if i.ask == ASK_PEEK && i.peeks {
             info_job(["/usr/bin/head", "-c", PEEK_BYTES, "--", i.path.clone()])
+        } else if i.ask == ASK_DIMS && !i.picture.is_empty() {
+            info_job(["/usr/bin/file", "-b", "--", i.path.clone()])
+        } else if i.ask == ASK_FROM && i.attrs {
+            info_job(["/usr/bin/getfattr", "--only-values", "--absolute-names", "-n", "user.xdg.origin.url", "--", i.path.clone()])
+        } else if i.ask == ASK_COMMENT && i.attrs {
+            info_job(["/usr/bin/getfattr", "--only-values", "--absolute-names", "-n", "user.xdg.comment", "--", i.path.clone()])
+        } else if i.ask == ASK_ME {
+            info_job(["/usr/bin/id", "-un"])
         } else {
             .None
         }
@@ -179,8 +207,26 @@ fn InfoWin.asks(mut i: InfoWin) needs { desk.ffi.Proc, launch.Posix } {
     }
 }
 
-/// Takes in one answer.
-fn InfoWin.told(mut i: InfoWin, said: str) {
+/// Takes in one answer. `code`: how the program ended.
+fn InfoWin.told(mut i: InfoWin, said: str, code: i32) {
+    if i.ask == ASK_ME {
+        i.me = if code == 0 { shown_name(said.trim().clone()) } else { "" }
+        return
+    }
+    if i.ask == ASK_DIMS {
+        i.dims = if code == 0 { dims_said(said) } else { "" }
+        return
+    }
+    if i.ask == ASK_FROM {
+        i.from = if code == 0 { shown_name(said.trim().clone()) } else { "" }
+        return
+    }
+    if i.ask == ASK_COMMENT {
+        // an attribute that is not there still says that they are kept
+        i.noted = code == 0 || said.contains("No such attribute")
+        i.comment = if code == 0 { said.clone() } else { "" }
+        return
+    }
     if i.ask == ASK_PEEK {
         i.text = peeked(said)
         return
@@ -199,13 +245,63 @@ fn InfoWin.told(mut i: InfoWin, said: str) {
         let v: u64 = std.num.parse_u64(w) catch { std.Malformed { .. } | std.Overflow => 0u64 }
         n.push(v.to_i64())
     }
-    if n.len() != 5 { return }
+    if n.len() != 8 { return }
+    i.mode = octal(words[5])
+    i.owner = shown_name(words[6].clone())
+    i.group = shown_name(words[7].clone())
     i.created = n[0]
     i.modified = n[1]
     if !i.dir {
         i.bytes = n[2]
         i.disk = n[3] * n[4]
     }
+}
+
+/// `stat`'s permission bits, written in eights.
+fn octal(said: str) -> u32 {
+    let n: u32 = 0
+    for k in 0..said.len() { if said.byte(k) >= 48 && said.byte(k) < 56 { n = n * 8 + (said.byte(k).to_u32() - 48) } }
+    n
+}
+
+/// A picture's size as `file` says it ("PNG image data, 800 x 600, …", "…, 800x600, components 3"), the last such
+/// pair of it: a JPEG says its density first.
+fn dims_said(said: str) -> str {
+    let out: str = ""
+    for part in std.text.split(said.trim(), ", ") {
+        let sides = std.text.split(part.replace(" x ", "x"), "x")
+        if sides.len() != 2 { continue }
+        let w: u64 = std.num.parse_u64(sides[0].trim()) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+        let h: u64 = std.num.parse_u64(sides[1].trim()) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+        if w > 1 && h > 1 { out = "$w × $h" }
+    }
+    out
+}
+
+/// What the three bits of `mode` from `shift` let one do.
+fn may_said(mode: u32, shift: u32) -> str {
+    let bits = (mode >> shift) & 7
+    if bits & 6 == 6 { "Read & Write" } else if bits & 4 != 0 { "Read only" } else if bits & 2 != 0 { "Write only" } else { "No Access" }
+}
+
+/// The line over who may: said only of a file that is the person's own, for whom the bits tell it.
+fn can_said(mode: u32) -> str {
+    let bits = (mode >> 6) & 7
+    if bits & 6 == 6 { "You can read and write" } else if bits & 4 != 0 { "You can only read" } else { "You cannot read this" }
+}
+
+/// `said` cut into lines of `most` bytes or a little less, at whole letters.
+fn cut_lines(said: str, most: u64, lines: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while from < said.len() && out.len() < lines {
+        let end = std.num.min(said.len(), from + most)
+        while end > from && !said.is_char_boundary(end) { end -= 1 }
+        if end == from { break }
+        out.push(said[from..end].clone())
+        from = end
+    }
+    out
 }
 
 /// The last of what may be several lines.
@@ -260,9 +356,12 @@ fn info_parts_of(i: InfoWin, wide: f32, most: f32, now: i64, zone: i64, twelve: 
     out.push(info_words("info:sized", wide - 74.0, 16.0, 64.0, if i.bytes < 0 { INFO_ASKED } else { size_said(i.bytes.to_u64()) }, 13.0, 400u32, false, 2.0))
     out.push(info_words("info:when", 46.0, 34.0, wide - 56.0, "Modified: ${when_said(i.modified, zone, now, twelve)}", 11.0, 400u32, true, 0.0))
     let y: f32 = 48.0
-    let sections: [(u32, str)] = [(GENERAL, "General:"), (NAMED, "Name & Extension:"), (OPENS, "Open with:"), (PREVIEW, "Preview:")]
+    let sections: [(u32, str)] = [(GENERAL, "General:"), (MORE, "More Info:"), (NAMED, "Name & Extension:"), (COMMENTS, "Comments:"), (OPENS, "Open with:"), (PREVIEW, "Preview:"), (SHARING, "Sharing & Permissions:")]
     for s in sections {
         // one we have nothing for is left out
+        if s.0 == MORE && i.from.is_empty() && i.dims.is_empty() { continue }
+        if s.0 == COMMENTS && !i.noted { continue }
+        if s.0 == SHARING && i.owner.is_empty() { continue }
         if s.0 == OPENS && i.opens.is_empty() { continue }
         if s.0 == PREVIEW && i.text.is_empty() && i.picture.is_empty() { continue }
         out.push(info_part(desk.scene.SET_HAIR, "info:line", engine.geom.rect(0.0, y, wide, 1.0), "", 1u32))
@@ -288,6 +387,50 @@ fn info_parts_of(i: InfoWin, wide: f32, most: f32, now: i64, zone: i64, twelve: 
                 if !row.0.is_empty() { out.push(info_words("info:label", 0.0, y, 67.0, row.0, 11.0, 400u32, false, 2.0)) }
                 out.push(info_words("info:value", 72.0, y, wide - 76.0, row.1, 11.0, 400u32, false, 0.0))
                 y += 14.0
+            }
+            y += 2.0
+        } else if s.0 == MORE {
+            let rows: Vec<(str, str)> = []
+            if !i.dims.is_empty() { rows.push(("Dimensions:", i.dims.clone())) }
+            let label: str = "Where from:"
+            for line in cut_lines(i.from, 32, 4) {
+                rows.push((label.clone(), line.clone()))
+                label = ""
+            }
+            y += 8.0
+            for row in rows {
+                if !row.0.is_empty() { out.push(info_words("info:label", 0.0, y, 75.0, row.0, 11.0, 400u32, false, 2.0)) }
+                out.push(info_words("info:value", 80.0, y, wide - 84.0, row.1, 11.0, 400u32, false, 0.0))
+                y += 14.0
+            }
+            y += 2.0
+        } else if s.0 == COMMENTS {
+            let lines: Vec<str> = []
+            for line in text_lines(i.comment, 6, PEEK_WIDE) { for part in cut_lines(line, 38, 6) { lines.push(part.clone()) } }
+            let high = std.f32.max(lines.len().to_f32() * 14.0 + 12.0, 44.0)
+            out.push(info_box(y + 2.0, wide, high))
+            let at = y + 14.0
+            for line in lines {
+                out.push(info_words("info:text", 22.0, at, wide - 44.0, line, 11.0, 400u32, false, 0.0))
+                at += 14.0
+            }
+            y += high + 10.0
+        } else if s.0 == SHARING {
+            y += 8.0
+            let mine = !i.me.is_empty() && i.owner == i.me
+            if mine {
+                out.push(info_words("info:can", 16.0, y, wide - 32.0, can_said(i.mode), 11.0, 400u32, false, 0.0))
+                y += 18.0
+            }
+            let half = std.f32.round(wide * 0.55)
+            out.push(info_words("info:col", 16.0, y, half - 20.0, "Name", 11.0, 600u32, true, 0.0))
+            out.push(info_words("info:col", half, y, wide - half - 12.0, "Privilege", 11.0, 600u32, true, 0.0))
+            y += 16.0
+            let who: [(str, u32)] = [(if mine { "${i.owner} (Me)" } else { i.owner.clone() }, 6), (i.group.clone(), 3), ("everyone", 0)]
+            for w in who {
+                out.push(info_words("info:who", 16.0, y, half - 20.0, w.0, 11.0, 400u32, false, 0.0))
+                out.push(info_words("info:may", half, y, wide - half - 12.0, may_said(i.mode, w.1), 11.0, 400u32, false, 0.0))
+                y += 16.0
             }
             y += 2.0
         } else if s.0 == NAMED || s.0 == OPENS {
@@ -373,6 +516,11 @@ fn Page.info_about(mut p: Page, mut i: InfoWin) needs { desk.ffi.Proc, launch.Po
     i.text = []
     i.picture = ""
     i.peeks = false
+    i.attrs = st_kind == 0 || st_kind == 1
+    i.noted = false
+    i.comment = ""
+    i.from = ""
+    i.dims = ""
     if !i.file.is_empty() && p.desktop_item(i.file) is .Some(at) {
         i.icon = p.desktop.listing.items[at].icon.clone()
         if p.desktop.listing.items[at].entry { i.kind = "Launcher" }
@@ -421,6 +569,8 @@ fn Page.desktop_info_open(mut p: Page, file: str) -> str needs { desk.ffi.Proc, 
     let id = p.plane.slabs[k].id
     let i = InfoWin { id, file: file.clone(), path: path.clone(), ino: 0, icon: "", kind: "", dir: false }
     p.info_about(mut i)
+    // the file's own sign, for a look that puts one before the title
+    p.plane.slabs[k].icon = i.icon.clone()
     let title = info_title(i)
     p.plane.slabs[k].title = title.clone()
     p.plane.slabs[k].name = title.clone()
@@ -492,7 +642,7 @@ fn Page.desktop_info_mind(mut p: Page, again: bool) needs { desk.ffi.Proc, launc
         }
         if i is .Some(job) {
             if job.mind(std.perf.now_ns(), mut p.plane.uncollected) is .Some(ended) {
-                p.desktop.files.infos[k].told(ended.said)
+                p.desktop.files.infos[k].told(ended.said, ended.code)
                 p.desktop.files.infos[k].ask += 1
                 p.desktop.files.infos[k].asks()
                 p.info_fit(k)
