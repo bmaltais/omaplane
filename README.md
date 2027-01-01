@@ -69,7 +69,7 @@ the other.
 
 ```sh
 cd "$(mktemp -d)"
-v=0.4.0
+v=0.5.0
 curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v-1-x86_64.pkg.tar.zst
 curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v-1-x86_64.pkg.tar.zst.sha256
 ```
@@ -93,7 +93,8 @@ app=~/.local/share/omaplane-app
 mkdir -p $app/program
 bsdtar -xf omaplane-$v-1-x86_64.pkg.tar.zst usr
 cp -R usr/lib/omaplane/looks usr/share/omaplane/hypr usr/share/licenses $app/
-cp --remove-destination usr/lib/omaplane/omaplane $app/program/
+rm -r usr/lib/omaplane/looks
+cp -R --remove-destination usr/lib/omaplane/. $app/program/
 ```
 
 **5. Start it.** That is all it needs:
@@ -217,7 +218,9 @@ and you can go on working in it.
 ![Skylight: the Start menu with pinned apps and all apps by letter, over two windows and a taskbar](docs/looks/skylight-start.webp)
 ![Skylight: the settings window on its Personalisation page, over a notes window and a terminal](docs/looks/skylight-settings.webp)
 
-Glass and Skylight are not exact copies, and both are still being worked on.
+In both you can have several desktops, work with the files on the desktop, and reach everything in Omarchy's own menu
+(`Super+Space` on its desktop) from the search and the settings. They are not exact copies, and both are still being
+worked on.
 
 ## Omarchy's keys
 
