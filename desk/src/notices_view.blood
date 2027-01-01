@@ -42,6 +42,9 @@ struct Notices {
     widgets: Vec<Widget> = []
     colours: Vec<[f32; 4]> = []
     none: str = ""
+    /// The word of a pointed card's key ("": none), and whether the words of an empty pane have a plate.
+    show: str = ""
+    plated: bool = true
     less: str = ""
     clear: str = ""
     /// The notices as last read, the keys cleared here, and the apps whose stacks are unfolded.
@@ -205,6 +208,8 @@ fn Page.notice_gather(mut p: Page) {
     p.v.hud.notices.colours = colours
     p.v.hud.notices.widgets = move widgets
     p.v.hud.notices.none = b.pane.text("none") ?? "No notifications"
+    p.v.hud.notices.show = b.pane.text("card_key") ?? ""
+    p.v.hud.notices.plated = pane_number(b, "none_plate", around, (0.0, 1.0), 1.0) > 0.0
     p.v.hud.notices.less = b.pane.text("less") ?? "Show less"
     p.v.hud.notices.clear = b.pane.text("clear") ?? "Clear all"
 }
@@ -347,7 +352,7 @@ fn notice_chip(mut d: NoticeDraw, mut ty: engine.text.Type, r: engine.geom.Rect,
 }
 
 /// One card at `y`: its height. `behind` says how many cards of its stack show behind it.
-fn notice_card(s: NoticeStyle, mut ty: engine.text.Type, mut d: NoticeDraw, over: Option<engine.geom.Rect>, x: f32, y: f32, n: desk.notices.Notice, when: str, face: u32, behind: u64) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn notice_card(s: NoticeStyle, mut ty: engine.text.Type, mut d: NoticeDraw, over: Option<engine.geom.Rect>, x: f32, y: f32, n: desk.notices.Notice, when: str, face: u32, behind: u64, show: str) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let title: str = if n.summary.is_empty() { n.app.clone() } else { n.summary.clone() }
     let room = s.width - s.words_x - 10.0
     let lines: Vec<str> = if n.body.is_empty() { [] } else { desk.scene.wrapped(mut ty, n.body, s.size, 400, room) }
@@ -371,6 +376,10 @@ fn notice_card(s: NoticeStyle, mut ty: engine.text.Type, mut d: NoticeDraw, over
         d.parts.push(control_box(tile, 0.24 * s.icon, N_CHIP))
         d.parts.push(notice_middle(mut ty, tile.cx(), tile.cy(), desk.scene.initial(n.app), 17.0, 600, N_INK))
     }
+    let close = engine.geom.rect(x - 7.0, y - 6.0, 22.0, 22.0)
+    let pointed = notice_over(over, r) || notice_over(over, close)
+    // a pointed card has the look's key that shows it, at its foot (the card's own press is what it does)
+    let pill: f32 = if pointed && !show.is_empty() { std.f32.round(ty.run(ty.style(400, false), show).width * 12.0 + 32.0) } else { 0.0 }
     let wx = x + s.words_x
     let when_wide = ty.run(ty.style(400, false), when).width * 11.0
     d.parts.push(control_words(r.x + r.w - 15.0 - when_wide - 1.0, top + 0.5 * s.line, when_wide + 1.0, when, 11.0, 400, N_SECOND, true))
@@ -378,11 +387,15 @@ fn notice_card(s: NoticeStyle, mut ty: engine.text.Type, mut d: NoticeDraw, over
     d.parts.push(control_words(wx, top + 0.5 * s.line, title_room, desk.scene.cut_to(mut ty, title, s.size, 700, title_room), s.size, 700, N_INK, false))
     for k in 0..shown {
         let whole: str = if k + 1 == shown && lines.len() > shown { "${lines[k]} ${lines[k + 1]}" } else { lines[k].clone() }
-        d.parts.push(control_words(wx, top + (1.5 + k.to_f32()) * s.line, room, desk.scene.cut_to(mut ty, whole, s.size, 400, room), s.size, 400, N_INK, false))
+        let wide = if k + 1 == shown && pill > 0.0 { room - pill - 4.0 } else { room }
+        d.parts.push(control_words(wx, top + (1.5 + k.to_f32()) * s.line, wide, desk.scene.cut_to(mut ty, whole, s.size, 400, wide), s.size, 400, N_INK, false))
     }
     // the round key on its corner, only when pointed at; its spot lies before the card's
-    let close = engine.geom.rect(x - 7.0, y - 6.0, 22.0, 22.0)
-    let pointed = notice_over(over, r) || notice_over(over, close)
+    if pill > 0.0 {
+        let key = engine.geom.rect(r.x + r.w - pill - 10.0, y + h - 32.0, pill, 22.0)
+        d.parts.push(control_box(key, 11.0, N_CHIP))
+        d.parts.push(notice_middle(mut ty, key.cx(), key.cy(), show, 12.0, 400, N_INK))
+    }
     d.spot(DO_CLOSE, n.app, n.key, close)
     d.spot(DO_CARD, n.app, n.key, r)
     if pointed { notice_chip(mut d, mut ty, close, "") }
@@ -462,8 +475,13 @@ fn notice_layout(n: Notices, at: NoticeIn, mut ty: engine.text.Type) -> NoticeDr
     if stacks.is_empty() {
         // its words stand where the Mac's do
         let r = engine.geom.rect(x, y + 14.0, s.width, 48.0)
-        d.cuts.push(.Plate(r, s.radius))
-        d.parts.push(notice_middle(mut ty, r.cx(), r.cy(), n.none, 15.0, 700, N_INK))
+        // on a plate of its own, or alone over the wallpaper as a name is
+        if n.plated {
+            d.cuts.push(.Plate(r, s.radius))
+        } else {
+            d.parts.push(notice_middle(mut ty, r.cx(), r.cy() + 1.0, n.none, 15.0, 700, N_SHADE))
+        }
+        d.parts.push(notice_middle(mut ty, r.cx(), r.cy(), n.none, 15.0, 700, if n.plated { N_INK } else { N_HEADING }))
         y += 62.0 + s.gap
     } else if first == 0 {
         notice_name(mut d, x + 2.0, y + 20.0, s.width - 110.0, "Notification Center", 17.0)
@@ -494,12 +512,12 @@ fn notice_layout(n: Notices, at: NoticeIn, mut ty: engine.text.Type) -> NoticeDr
             y += 25.0 + s.gap
             for item in stack.items {
                 if y + 61.0 > bottom { break }
-                y += notice_card(s, mut ty, mut d, over, x, y, item, item.when, notice_face(at.faces.view_of(), item.app), 0) + s.gap
+                y += notice_card(s, mut ty, mut d, over, x, y, item, item.when, notice_face(at.faces.view_of(), item.app), 0, n.show) + s.gap
             }
             y += s.gap
         } else {
             let behind = stack.items.len() - 1
-            let h = notice_card(s, mut ty, mut d, over, x, y, stack.items[0], stack.items[0].when, notice_face(at.faces.view_of(), stack.app), behind)
+            let h = notice_card(s, mut ty, mut d, over, x, y, stack.items[0], stack.items[0].when, notice_face(at.faces.view_of(), stack.app), behind, n.show)
             y += h + s.behind * std.num.min(behind, 2u64).to_f32() + s.gap
         }
         block += 1

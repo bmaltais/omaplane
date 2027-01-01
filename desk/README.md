@@ -1487,8 +1487,9 @@ The notices are Omarchy's: its shell stays the notification service, and only it
 codes are already hidden there). They are stacked by app, newest first; a press on a stack unfolds it; the key on a
 card's corner and the header's keys clear them **here only**, until omaplane is started again, since Omarchy has no
 way to clear its history. A press on a card brings forward the windows of the app it is named after, if that app is
-open; nothing else of a notice is run, shown as markup, written to disk or said in the log. A new one shows at the
-next turn of the desk (at the latest when the minute turns).
+open (a pointed card says so on a key at its foot, where `[bar] card_key` has a word); nothing else of a notice is run, shown as markup, written to disk or said in the log. A new one shows at the
+next turn of the desk (at the latest when the minute turns). With `[bar] none_plate = 0` the words
+of an empty pane stand alone over the wallpaper.
 
 `[bar]` holds its sizes, words, colours and the time it takes; `[calendar]`, `[clock]`, `[load]` and `[battery]` are
 the widgets (`piece = round`: small, two beside each other; `wide`: a row, `tall` high), in that order.
