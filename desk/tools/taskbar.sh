@@ -132,10 +132,10 @@ part_bar() {
   grep -q "Pin to taskbar" "$dir/menu.txt" || fail "the menu's words: $(cat "$dir/menu.txt")"
   wtype -s 100 -k Escape
   settle
-  # the clock opens the month over the bar: a pane 336 wide, 12 from the right edge and over the bar
+  # the clock opens the month over the bar: a pane 336 wide, 12 from the right edge and over the bar, its Focus session under the dates
   press_on piece clock
   await "the month" clock "open true far 1.0 "
-  has "where the month lies" clock "pane 1572,610,336,410 "
+  has "where the month lies" clock "pane 1572,562,336,458 "
   settle
   grim "$dir/month.png"
   last clock >"$dir/month.txt"
@@ -194,6 +194,8 @@ part_bar() {
     settle
     press_on app Alpha
     shot "group-$n"
+    # (the list is shut first: the press that shuts one reaches no key, and its shadow would pass for a difference)
+    press -k Escape; settle
     read -r x y <<<"$(app Bravo)"
     point "to $x $y"
     settle
