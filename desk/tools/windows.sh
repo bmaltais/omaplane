@@ -23,6 +23,8 @@ entries() {
 windows() { await "$1" windows "$2"; }
 super_e() { press -M logo -k e -m logo; }
 shot() { grim "$out/$1.png"; }
+# x,y,w,h of the card of the window named $1 in the view
+card_of() { last windows | grep -o "\[$1 [0-9]*,[0-9]*,[0-9]*,[0-9]*" | cut -d' ' -f2; }
 # the middle of the window named $1 in the view
 there() {
   last windows | grep -o "\[$1 [0-9]*,[0-9]*,[0-9]*,[0-9]*" | cut -d' ' -f2 | awk -F, '{printf "%d %d", $1 + $3 / 2, $2 + $4 / 2}'
@@ -158,6 +160,73 @@ part_more() {
 
 # as the Windows-like look has them: even rows of cards, each as high as the others, over a veil; a press on a
 # card goes to its window (a minimised one comes back), and Esc leaves all as it was
+part_group() {
+  run --do 'app.close console' --do 'look Skylight' --do 'app.start test-one' --do 'app.start test-two' --do 'app.start test-three' \
+    --do 'app.move slab.1 100 200' --do 'app.move slab.2 650 300' --do 'app.move slab.3 1200 400'
+  until_ "they run" "slab.3 running"
+  sleep 1.5
+  settle
+  # two halves by the keys and the offer: a snap group
+  click 250 350
+  await "the last has the keys" plane "keys=slab.1 "
+  press -M logo -k Left -m logo
+  await "a half, and the offer" menu "kind assist"
+  settle
+  local x y other
+  read -r x y <<<"$(last menu | grep -oE 'row second words [0-9]+,[0-9]+' | grep -oE '[0-9]+,[0-9]+$' | tr , ' ')"
+  click "$x" "$y"
+  await "the other half is taken" menu "open false"
+  settle
+  sleep 0.5
+  shot group-tiled
+  # (the third over both)
+  super_e
+  windows "spread" "up true rest true factor 1.0 "
+  settle
+  shot group-cards
+  # (as high as each other, the one on the left ending where the other begins)
+  local l r
+  IFS=, read -r -a l <<<"$(card_of slab.1)"
+  IFS=, read -r -a r <<<"$(card_of slab.2)"
+  [ "${l[1]},${l[3]}" = "${r[1]},${r[3]}" ] && [ $((r[0] - l[0] - l[2])) -ge 0 ] && [ $((r[0] - l[0] - l[2])) -le 3 ] || fail "the halves are not side by side in one card: $(last windows)"
+  # shellcheck disable=SC2046
+  click $(there slab.3)
+  windows "the third's card" "up false"
+  await "has the keys" plane "keys=slab.3 "
+  settle
+  sleep 0.5
+  shot group-under
+  [ "$(differ "$out/group-tiled.png" "$out/group-under.png" "1920x1000+0+0")" -gt 0 ] || fail "the third does not lie over the halves"
+  # the arrows have the card as one: both ways from the third lead to it and back
+  super_e
+  windows "again" "up true rest true"
+  press -k Right
+  press -k Left
+  settle
+  shot group-ringed
+  press -k Return
+  windows "Enter on the card" "up false"
+  settle
+  sleep 0.5
+  # a press on the card's head brings both forward too
+  super_e
+  windows "a third time" "up true rest true"
+  # shellcheck disable=SC2046
+  click $(there slab.3)
+  windows "the third again" "up false"
+  settle
+  super_e
+  windows "and open" "up true rest true"
+  local left top wide
+  IFS=, read -r left top wide _ <<<"$(card_of slab.1)"
+  click $((left + wide)) $((top - 20))
+  windows "a press on the head" "up false"
+  settle
+  sleep 0.5
+  shot group-forward
+  [ "$(differ "$out/group-tiled.png" "$out/group-forward.png" "1920x1000+0+0")" = 0 ] || fail "not both came forward as they were"
+}
+
 part_rows() {
   run --do 'app.close console' --do 'look Skylight' --do 'app.start test-one' --do 'app.start test-two' --do 'app.start test-three'
   until_ "they run" "slab.3 running"
@@ -465,4 +534,4 @@ part_ways() {
   normal "with the setting off"
 }
 
-checks windows "$@" -- view more staysglass stayssky ways plain swapsky swapglass rows
+checks windows "$@" -- view group more staysglass stayssky ways plain swapsky swapglass rows

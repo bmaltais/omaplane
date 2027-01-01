@@ -286,6 +286,12 @@ keys size one window, which then leaves its group, as does a window moved, minim
 none, and no group is kept when the desk ends. A third window snapped after a shared edge was moved does not join,
 as the zones are no longer where the others stand.
 
+In All windows with cards in rows (Skylight's Task View) a group is one card beside the single windows, its windows
+in it as they lie on the screen, under one head that says their titles. One ring goes round it, the arrows take it as
+one, and a press on it brings every window of it forward, the pressed one on top with the keys. It has no close key,
+and it is not carried to another desktop. A maximised window of a group has a card of its own. Checked by
+`tools/windows.sh` (`group`).
+
 A window standing where tiling put it keeps its corners and shadow unless the look's `[window]` says
 `zoned_square = 1` (square corners) or `zoned_shadow = 0` (none). Skylight squares it and keeps the shadow, as
 measured. What stands where is not kept over a restart.
