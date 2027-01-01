@@ -162,12 +162,15 @@ banner_part() {
   say "banner: gone $((t2 - t1)) ms after it was first said"
   [ $((t2 - t1)) -gt 4300 ] && [ $((t2 - t1)) -lt 6200 ] || fail "it stayed $((t2 - t1)) ms"
   sleep 1
+  # from the start of a minute: the clock's turning is a picture of its own
+  [ "$(date +%-S)" -lt 55 ] || sleep 6
   local n
   n=$(lines)
   sleep 2
   say "lines said in 2 s after it went: $(($(lines) - n))"
   [ "$(($(lines) - n))" -le 1 ] || fail "the desk goes on after a banner"
   # pointed at, it stays past its time, and goes soon after the pointer leaves
+  [ "$(date +%-S)" -lt 48 ] || sleep 14
   write "$(kept f2 fullscreen Mail 'Pointed Sender' 'Held by the pointer')"
   until_ "in place" 1 has ' off 0 '
   read -r x y <<<"$(spot card)"
