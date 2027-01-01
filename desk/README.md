@@ -914,7 +914,8 @@ window. It is a first version.
 - **A slider** (`"kind":"slider"`, `apps/ebb`): `value`, `min`, `max` (whole numbers, 0 to 100 unless said),
   `steps` (0 to 64 places it is marked at and stops on), `low` and `high` (a sign at each end, as a key's), `words`
   (its value as the app says it) and `enabled`. It is drawn as the settings window's, and sends
-  `{"slide":{"id","value"}}` while it is dragged, the next one when the app has answered. A `switch` is drawn as the
+  `{"slide":{"id","value"}}` while it is dragged (its role's colours by day and night: `knob`, as `white`, `way`
+  gone and `rest`), the next one when the app has answered. A `switch` is drawn as the
   settings window's too, where the look gives that a size.
 - **A colour of the app's own.** A `key` may say `"swatch":"#rrggbb"`: a well of paint, drawn in that colour in every
   look, with the theme's `border` and, when `on` or `chosen`, a ring of the ink (`apps/paint`). With the theme's
