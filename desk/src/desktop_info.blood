@@ -68,6 +68,10 @@ struct InfoWin {
     dims: str = ""
     /// The file's tags, as the listing has them (tags.blood).
     tags: Vec<str> = []
+    /// Whether it keeps tags at all, and the tags' field while it is typed in: their names, parted by commas.
+    tagged: bool = false
+    entry: Option<desk.scene.Editor> = .None
+    accessed: i64 = 0
     mode: u32 = 0
     owner: str = ""
     group: str = ""
@@ -186,7 +190,7 @@ fn info_job(move argv: Vec<str>) -> Option<Job> needs { desk.ffi.Proc, launch.Po
 fn InfoWin.asks(mut i: InfoWin) needs { desk.ffi.Proc, launch.Posix } {
     while i.ask < ASKED {
         let job: Option<Job> = if i.ask == ASK_STAT {
-            info_job(["/usr/bin/stat", "--printf=%W %Y %s %b %B %a %U %G", "--", i.path.clone()])
+            info_job(["/usr/bin/stat", "--printf=%W %Y %s %b %B %a %U %G %X", "--", i.path.clone()])
         } else if i.ask == ASK_SIZE && i.dir {
             info_job(["/usr/bin/du", "-sb", "--", i.path.clone()])
         } else if i.ask == ASK_DISK && i.dir {
@@ -250,7 +254,8 @@ fn InfoWin.told(mut i: InfoWin, said: str, code: i32) {
         let v: u64 = std.num.parse_u64(w) catch { std.Malformed { .. } | std.Overflow => 0u64 }
         n.push(v.to_i64())
     }
-    if n.len() != 8 { return }
+    if n.len() != 9 { return }
+    i.accessed = n[8]
     i.mode = octal(words[5])
     i.owner = shown_name(words[6].clone())
     i.group = shown_name(words[7].clone())
@@ -350,9 +355,29 @@ fn info_box(y: f32, w: f32, h: f32) -> desk.scene.Part {
     part
 }
 
+/// The tags as the box says them and is typed over.
+fn tags_said(tags: [str]) -> str {
+    let shown: Vec<str> = []
+    for t in tags { shown.push(shown_name(t)) }
+    std.text.join(shown, ", ")
+}
+
+/// What the box's `text` asks of a file with `tags`: each name with whether it is put on or taken off.
+fn tags_asked(tags: [str], text: str) -> Vec<(str, bool)> {
+    let named: Vec<str> = []
+    for part in std.text.split(text, ",") {
+        let name: str = part.trim().clone()
+        if !name.is_empty() && !named.contains(name) { named.push(move name) }
+    }
+    let out: Vec<(str, bool)> = []
+    for t in tags { if !named.contains(shown_name(t)) { out.push((t.clone(), false)) } }
+    for n in named { if !tags.any({ t => shown_name(t) == n }) { out.push((n.clone(), true)) } }
+    out
+}
+
 /// The window's parts for `wide`, with no more than `most` of height, and how high its content is. `now`, `zone`,
 /// `twelve`: how its dates are said.
-fn info_parts_of(i: InfoWin, wide: f32, most: f32, now: i64, zone: i64, twelve: bool) -> (Vec<desk.scene.Part>, f32) {
+priv fn info_parts_of(i: InfoWin, wide: f32, most: f32, now: i64, zone: i64, twelve: bool, full: bool) -> (Vec<desk.scene.Part>, f32) {
     let out: Vec<desk.scene.Part> = []
     let name: str = shown_name(if i.file.is_empty() { last_name(i.path) } else { i.file })
     // the head: the picture, the name and the size beside it, the date under the name
@@ -361,10 +386,29 @@ fn info_parts_of(i: InfoWin, wide: f32, most: f32, now: i64, zone: i64, twelve: 
     out.push(info_words("info:sized", wide - 74.0, 16.0, 64.0, if i.bytes < 0 { INFO_ASKED } else { size_said(i.bytes.to_u64()) }, 13.0, 400u32, false, 2.0))
     out.push(info_words("info:when", 46.0, 34.0, wide - 56.0, "Modified: ${when_said(i.modified, zone, now, twelve)}", 11.0, 400u32, true, 0.0))
     let y: f32 = 48.0
+    // the Mac's tag box, under the head: the tags, typed into
+    if full && i.tagged {
+        let field = info_part(desk.scene.SET_ENTRY, "info:tags", engine.geom.rect(10.0, y, wide - 20.0, 22.0), "", 0u32)
+        field.extra = 5.0
+        field.size = 11.0
+        field.other = "Add Tags…"
+        match i.entry {
+            .Some(e) => {
+                field.text = e.text.clone()
+                field.fixed = 1.0
+                field.at = [e.caret.to_f32(), e.anchor.to_f32()]
+            }
+            .None => { field.text = tags_said(i.tags) }
+        }
+        out.push(move field)
+        y += 28.0
+    }
+    // a file's last reading is always there to be said (a folder's is the desk's own)
+    let read = full && !i.dir && i.accessed > 0
     let sections: [(u32, str)] = [(GENERAL, "General:"), (MORE, "More Info:"), (NAMED, "Name & Extension:"), (COMMENTS, "Comments:"), (OPENS, "Open with:"), (PREVIEW, "Preview:"), (SHARING, "Sharing & Permissions:")]
     for s in sections {
         // one we have nothing for is left out
-        if s.0 == MORE && i.from.is_empty() && i.dims.is_empty() { continue }
+        if s.0 == MORE && i.from.is_empty() && i.dims.is_empty() && !read { continue }
         if s.0 == COMMENTS && !i.noted { continue }
         if s.0 == SHARING && i.owner.is_empty() { continue }
         if s.0 == OPENS && i.opens.is_empty() { continue }
@@ -387,7 +431,7 @@ fn info_parts_of(i: InfoWin, wide: f32, most: f32, now: i64, zone: i64, twelve: 
             }
             rows.push(("Created:", when_said(i.created, zone, 0, twelve)))
             rows.push(("Modified:", when_said(i.modified, zone, 0, twelve)))
-            if !i.tags.is_empty() {
+            if !i.tags.is_empty() && !full {
                 let label: str = "Tags:"
                 for line in cut_lines(shown_name(std.text.join(i.tags, ", ")), 30, 3) {
                     rows.push((label.clone(), line.clone()))
@@ -400,6 +444,17 @@ fn info_parts_of(i: InfoWin, wide: f32, most: f32, now: i64, zone: i64, twelve: 
                 out.push(info_words("info:value", 72.0, y, wide - 76.0, row.1, 11.0, 400u32, false, 0.0))
                 y += 14.0
             }
+            // locked: its owner may not write it. Shown, never changed.
+            if full && i.mode != 0 {
+                y += 4.0
+                let mark = info_part(desk.scene.SET_KEY, "info:check", engine.geom.rect(72.0, y - 6.0, 12.0, 12.0), "", 1u32)
+                mark.fixed = 1.0
+                mark.extra = 3.0
+                out.push(move mark)
+                if i.mode & 128 == 0 { out.push(info_part(desk.scene.SET_TICK, "info:locked", engine.geom.rect(72.0, y - 6.0, 13.0, 12.0), "", 1u32)) }
+                out.push(info_words("info:value", 90.0, y, wide - 94.0, "Locked", 11.0, 400u32, false, 0.0))
+                y += 14.0
+            }
             y += 2.0
         } else if s.0 == MORE {
             let rows: Vec<(str, str)> = []
@@ -409,6 +464,7 @@ fn info_parts_of(i: InfoWin, wide: f32, most: f32, now: i64, zone: i64, twelve: 
                 rows.push((label.clone(), line.clone()))
                 label = ""
             }
+            if read { rows.push(("Accessed:", when_said(i.accessed, zone, 0, twelve))) }
             y += 8.0
             for row in rows {
                 if !row.0.is_empty() { out.push(info_words("info:label", 0.0, y, 75.0, row.0, 11.0, 400u32, false, 2.0)) }
@@ -576,13 +632,49 @@ fn props_parts_of(i: InfoWin, wide: f32, zone: i64, twelve: bool) -> (Vec<desk.s
 /// How wide the look's Properties dialog is (0: it has the Info window).
 fn Page.props_wide(p: Page) -> f32 { p.settings.desk_value(kit.hold.PROPS_WIDE, 0.0) }
 
-/// `Esc` and `Enter` close the dialog, while it has the keys.
-fn Page.props_event(mut p: Page, ev: outside.Event) -> bool {
-    if ev.kind != outside.KEY || ev.mods & (outside.SUPER | outside.ALT | outside.CTRL) != 0 || p.props_wide() <= 0.0 { return false }
-    if ev.key != KEY_ESCAPE && ev.key != outside.XK_ENTER && ev.key != outside.XK_KEYPAD_ENTER { return false }
+/// The keys of the window that has them: what the tags' box takes while it is typed in (`Enter` keeps it, `Esc`
+/// leaves the tags as they were), and `Esc` and `Enter` closing the Properties dialog.
+fn Page.info_event(mut p: Page, ev: outside.Event) -> bool {
+    if ev.kind != outside.KEY || ev.mods & (outside.SUPER | outside.ALT) != 0 { return false }
     let .Some(k) = p.info_index(p.keys_app()) else { return false }
+    let enter = ev.key == outside.XK_ENTER || ev.key == outside.XK_KEYPAD_ENTER
+    if p.desktop.files.infos[k].entry is .Some(e) {
+        let typed = e.clone()
+        if enter {
+            p.info_tags_keep(k)
+        } else if ev.key == KEY_ESCAPE {
+            p.desktop.files.infos[k].entry = .None
+        } else if typed.key(ev.key, ev.mods, ev.ch) {
+            p.desktop.files.infos[k].entry = .Some(move typed)
+        } else {
+            return false
+        }
+        p.info_fit(k)
+        return true
+    }
+    if ev.mods & outside.CTRL != 0 || p.props_wide() <= 0.0 || (ev.key != KEY_ESCAPE && !enter) { return false }
     p.desktop.files.infos[k].closing = true
     true
+}
+
+/// Asks the loop to write what the box was left saying (tags.blood).
+fn Page.info_tags_keep(mut p: Page, k: u64) {
+    let .Some(typed) = std.mem.replace(mut p.desktop.files.infos[k].entry, .None) else { return }
+    let file: str = p.desktop.files.infos[k].file.clone()
+    let .Some(tags) = p.tags_of(file) else { return }
+    for asked in tags_asked(tags.view_of(), typed.text) {
+        p.desktop.files.tagging.push((asked.0.clone(), asked.1, [p.desktop_path(file)]))
+    }
+}
+
+/// The keys go to `to`: a box left typed in elsewhere is as it was.
+fn Page.info_keys_to(mut p: Page, to: u32) {
+    for k in 0..p.desktop.files.infos.len() {
+        if p.desktop.files.infos[k].id != to && p.desktop.files.infos[k].entry is .Some(_) {
+            p.desktop.files.infos[k].entry = .None
+            p.info_fit(k)
+        }
+    }
 }
 
 // The windows.
@@ -602,8 +694,11 @@ fn Page.info_made(p: Page, k: u64) -> (Vec<desk.scene.Part>, f32) {
     // from where it first comes to the line the dock leaves free
     let most = std.f32.max(p.above_dock() - p.settings.desk_value(kit.hold.INFO_Y, INFO_Y) - p.look.chrome.bar - 8.0, 200.0)
     let shown: InfoWin = p.desktop.files.infos[k].clone()
-    shown.tags = p.tags_of(shown.file) ?? []
-    let made = info_parts_of(shown, p.info_wide(), most, p.desktop.today, p.desktop.zone, p.settings.habit.clock_twelve)
+    let tags = p.tags_of(shown.file)
+    shown.tagged = tags.is_some()
+    shown.tags = tags ?? []
+    let full = p.settings.desk_value(kit.hold.INFO_FULL, 0.0) > 0.0
+    let made = info_parts_of(shown, p.info_wide(), most, p.desktop.today, p.desktop.zone, p.settings.habit.clock_twelve, full)
     let ink = p.settings.desk_value(kit.hold.INFO_LINE, 0.0)
     for part in mut made.0 { if part.name == "info:line" { part.fixed = ink } }
     made
@@ -745,6 +840,25 @@ fn Page.info_press(mut p: Page, x: f32, y: f32) {
         }
         return
     }
+    if name == "info:tags" {
+        let on = p.v.parts[p.hit(x, y).to_u64() - 1].role
+        let .Some(k) = p.info_index(on) else { return }
+        if p.desktop.files.infos[k].entry is .Some(_) { return }
+        let said = tags_said((p.tags_of(p.desktop.files.infos[k].file) ?? []).view_of())
+        let field = desk.scene.Editor.new()
+        field.most = 200
+        field.insert(if said.is_empty() { "" } else { "$said, " })
+        p.desktop.files.infos[k].entry = .Some(move field)
+        p.info_fit(k)
+        return
+    }
+    // a press elsewhere keeps what was typed
+    for k in 0..p.desktop.files.infos.len() {
+        if p.desktop.files.infos[k].entry is .Some(_) {
+            p.info_tags_keep(k)
+            p.info_fit(k)
+        }
+    }
     if !name.starts_with("info:fold:") { return }
     let bit = std.num.parse_u64(name[10..name.len()].clone()) catch { std.Malformed { .. } | std.Overflow => { return } }
     let role = p.v.parts[p.hit(x, y).to_u64() - 1].role
@@ -810,6 +924,9 @@ fn Page.desktop_info_mind(mut p: Page, again: bool) needs { desk.ffi.Proc, launc
                 p.info_about(mut changed)
                 changed.open = open
                 p.desktop.files.infos[k] = move changed
+                p.info_fit(k)
+            } else {
+                // (its tags may be others)
                 p.info_fit(k)
             }
         }
