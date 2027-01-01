@@ -75,17 +75,22 @@ fn Page.spread_hides(p: Page, id: u32) -> bool { p.v.spread.there() && (p.spread
 /// Whether the view is the look's even rows: cards with live pictures over a veil, the windows themselves not drawn.
 fn Page.spread_rows(p: Page) -> bool { p.look.chrome.over.row > 0.0 }
 
-/// What this screen shows of windows and things, where each is seen at full size. Minimised ones stay in their bar.
+/// What this screen shows of windows and things, where each is seen at full size. Minimised ones stay in their bar,
+/// but where the look has them among the cards: each then as the window it was.
 fn Page.spread_items(p: Page) -> Vec<desk.overview.Placed> {
     let pan = p.v.spread.pan
     let apps: Vec<str> = []
     let out: Vec<desk.overview.Placed> = []
     for o in p.plane.space.objects {
-        if o.gone || o.mat || o.parked() || p.plane.coming_index(o.id).is_some() || p.stowed_away(o.id) { continue }
+        if o.gone || o.mat || p.plane.coming_index(o.id).is_some() { continue }
+        let carded = o.parked() && p.look.chrome.over.minimised && p.spread_rows() && p.plane.slab_index(o.id) is .Some(_)
+        if !carded && (o.parked() || p.stowed_away(o.id)) { continue }
         if o.id == space.CONSOLE_APP && !p.plane.space.console_open() { continue }
         if (p.screen_view(o.id) ?? p.at) != p.at { continue }
-        let rest = o
+        let rest = if carded { o.whole() } else { o }
         rest.off = [0.0, 0.0]
+        // (a parked one keeps its tile's fold: the window is not drawn as one here)
+        if carded { rest.fold = 0.0 }
         let r = rest.drawn().moved(-pan[0], -pan[1])
         let app: str = "#${o.id}"
         if p.plane.slab_index(o.id) is .Some(i) {
@@ -154,6 +159,17 @@ fn Page.spread_row_places(p: Page, items: [desk.overview.Placed]) -> Vec<engine.
     out
 }
 
+/// Where the window of `s` is seen now, `u` of the way from the last arranging and `e` spread: on the way from
+/// where it lies to its place. A minimised one lies nowhere: its card is at its place while the view is up, until it
+/// is brought back and flies there like the others. None: it is not seen.
+fn Page.spread_seen(p: Page, s: Slot, u: f32, e: f32) -> Option<engine.geom.Rect> {
+    let to = part_rect(s.was, s.to, u)
+    if space.object_index(p.plane.space.objects, s.id) is .Some(k) && p.plane.space.objects[k].parked() {
+        return if p.v.spread.up { .Some(to) } else { .None }
+    }
+    .Some(part_rect(s.home, to, e))
+}
+
 /// The veil over the desktop and the live pictures on it, as far as the way has come.
 fn Page.spread_pictures(p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
     if !p.v.spread.there() || !p.spread_rows() { return }
@@ -162,8 +178,11 @@ fn Page.spread_pictures(p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads
     let veil = engine.geom.rect(0.0, 0.0, p.v.w.to_f32(), p.v.h.to_f32() - p.bar_room(p.v).bottom)
     let dark: Vec<Bit> = [Bit { r: engine.geom.rect(0.0, 0.0, veil.w, veil.h), square: true }]
     p.bits_drawn(dark, (veil.w, veil.h), veil, veil, 0.0, false, engine.ffi.UNDER_PAGES, p.look.chrome.over.veil * e, mut out, mut quads)
-    for s in p.v.spread.slots {
-        let r = part_rect(s.home, part_rect(s.was, s.to, u), e)
+    // the one used last on top, as the windows lie that they come from and go back to
+    let slots = p.v.spread.slots.clone()
+    slots.sort_by_key { s => if space.object_index(p.plane.space.objects, s.id) is .Some(k) { p.plane.space.objects[k].used } else { 0u32 } }
+    for s in slots {
+        let .Some(r) = p.spread_seen(s, u, e) else { continue }
         let .Some(k) = p.plane.slab_index(s.id) else { continue }
         if p.plane.slabs[k].layers.is_empty() { continue }
         p.picture_drawn(k, r, engine.ffi.OVER, 1.0, mut out, mut quads)
@@ -260,7 +279,7 @@ fn Page.spread_at(p: Page, x: f32, y: f32) -> u32 {
     let u = engine.anim.bezier(p.v.spread.u, p.look.motion.curve)
     let e = p.spread_way()
     for s in p.v.spread.slots {
-        let r = part_rect(s.home, part_rect(s.was, s.to, u), e)
+        let .Some(r) = p.spread_seen(s, u, e) else { continue }
         let head = p.look.chrome.over.head
         if engine.geom.rect(r.x, r.y - head, r.w, r.h + head).has(x, y) { return s.id }
     }
@@ -516,7 +535,7 @@ fn Page.spread_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.f
     for s in p.v.spread.slots {
         let chosen = s.id == p.v.spread.chosen
         if !chosen && !over.names { continue }
-        let r = part_rect(s.home, part_rect(s.was, s.to, u), e)
+        let .Some(r) = p.spread_seen(s, u, e) else { continue }
         if chosen { ringed = .Some(engine.geom.rect(r.x, r.y - over.head, r.w, r.h + over.head).grow(over.ring_out + ring)) }
         let card = p.plane.space.card(s.id)
         let name: str = if !card.title.is_empty() { card.title.clone() } else { card.name.clone() }
@@ -526,7 +545,9 @@ fn Page.spread_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.f
             if slot != 0 { icons.push((slot, desk.scene.assist_sign(a, at))) }
             let shut: Option<desk.scene.Shut> = if chosen && p.spread_rows() { .Some(desk.scene.Shut { side: SHUT, fill: if p.v.spread.on_shut { p.look.chrome.colours[0] } else { 0u32 } }) } else { .None }
             let head = desk.scene.Head { line: a.card_line[n], face: a.card[n], round: a.round, sign: a.icon, shut, bare: if p.spread_rows() && !(p.plane.slab_index(s.id) is .Some(k) && !p.plane.slabs[k].layers.is_empty()) { std.f32.round(r.h) } else { 0.0 } }
-            named.push(desk.scene.Named { r: at, figure: name.clone(), name, icon: slot, chosen, full: true, head: .Some(head) })
+            // without a picture its tile has the app's letter, as in the switcher and the title bar
+            let app: str = if p.plane.slab_index(s.id) is .Some(k) { p.plane.slabs[k].name.clone() } else { name.clone() }
+            named.push(desk.scene.Named { r: at, figure: app, name, icon: slot, chosen, full: true, head: .Some(head) })
             continue
         }
         let wide = std.f32.min(desk.scene.pill_width(mut p.text, name), std.f32.max(r.w, pill))
@@ -538,7 +559,8 @@ fn Page.spread_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.f
     let lit = Lit { night: p.night, accent: kit.colour.accent(p.look.paint, p.accent, p.own, p.night), tint: p.settings.habit.tint, reduced: p.v.anim.reduced, w: p.v.w.to_f32(), h: p.v.h.to_f32() }
     let look = p.look
     look.chrome.over.ring = ring
-    p.v.spread.page.t = e
+    // cards are the windows on their way: never faded (a page fades with all that lies under it, the bar too)
+    p.v.spread.page.t = if p.spread_rows() { 1.0 } else { e }
     p.v.spread.page.paint(mut p.text, look, p.plane.model, p.v.scene.card.lettering, lit, move named, ringed, corner)
     if p.v.spread.page.again {
         p.v.ink_old = true

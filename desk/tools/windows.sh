@@ -157,7 +157,7 @@ part_more() {
 }
 
 # as the Windows-like look has them: even rows of cards, each as high as the others, over a veil; a press on a
-# card goes to its window, and Esc leaves all as it was
+# card goes to its window (a minimised one comes back), and Esc leaves all as it was
 part_rows() {
   run --do 'app.close console' --do 'look Skylight' --do 'app.start test-one' --do 'app.start test-two' --do 'app.start test-three'
   until_ "they run" "slab.3 running"
@@ -181,6 +181,20 @@ part_rows() {
   click $(there slab.1)
   windows "a press on a card leaves" "up false"
   await "and goes to its window" plane "focus=slab.1 "
+  # a minimised one is among the cards, and a press on it brings it back
+  press -M logo -k m -m logo
+  await "one is minimised" plane "slab.1 parked"
+  settle
+  super_e
+  windows "open with one minimised" "up true rest true"
+  has "the minimised one is a card" windows "[slab.1 "
+  settle
+  shot rows-minimised
+  # shellcheck disable=SC2046
+  click $(there slab.1)
+  windows "its card leaves" "up false"
+  await "and brings it back" plane "keys=slab.1 "
+  [[ "$(plane)" != *"slab.1 parked"* ]] || fail "still minimised: $(plane)"
 
   # one that fills the screen is a card like the others, and a card's close key closes its window in the view
   local x y

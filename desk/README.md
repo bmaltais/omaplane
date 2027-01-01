@@ -391,7 +391,8 @@ had them. The dock, the tabs, things that stand and groups' trays stay; the cons
 
 A look with `[switch] cards = 1` (Skylight) switches when `Alt` is let go of, not at the key: while it is held, a
 pane in the middle of the screen shows a live card for each window of the desk, the last used first, with its sign
-and title, the chosen one ringed. The key above `Tab` again goes on, with `Shift` back, the arrows too. Letting go
+and title, the chosen one ringed. A card's picture (here, in the snap offer and over the taskbar) is the window
+without its title bar, and the card as wide as the window's shape asks. The key above `Tab` again goes on, with `Shift` back, the arrows too. Letting go
 goes there (a minimised window comes back), `Esc` or a press beside the pane leaves all as it was, a press on a card
 goes to it. The pane comes after `after` ms (150), so that a tap only switches. The cards are Snap Assist's (`[snap]`:
 `card_*`, `assist_*`) with a picture `high` and `pad` round them; more windows than fit a row shrink to `least` of
@@ -408,12 +409,14 @@ Every window of a flat desktop at once, none covering another, as the Mac's Miss
   and "overview"), and by "All windows" in the menu of the sign. Off a flat desktop the action is `view.all`.
 - **Where they go:** near where they lie, windows of one app near each other. As they are if they cover nothing; else
   pushed apart, and all made smaller by one factor where there is no room. Several screens show their own, all at
-  once. A window that fills a screen is among the others. Minimised ones stay in the dock. The wallpaper and the dock
-  stay; the top bar goes, and the desktop's icons.
+  once. A window that fills a screen is among the others. Minimised ones stay in the dock, as on the Mac, but where
+  the look shows them (`[overview] minimised = 1`, in even rows only; Skylight, as Windows does): those are cards
+  among the others, and a press on one brings its window back. The wallpaper and the dock stay; the top bar goes, and
+  the desktop's icons.
 - **In even rows** (`[overview] row = H`, Skylight 288): in place of the above, each window is a card as high as the
   others and as wide as its own shape, under a head with its sign and name and without its own title bar, the one
-  used last first, the rows centred and at most `H` high. The one pointed at or walked to has a close key at its
-  head's end. They are live pictures over a veil of black (`veil`, a
+  used last first, the rows centred and at most `H` high. The cards are never faded: they fly from where the windows
+  lie and back. The one pointed at or walked to has a close key at its head's end. They are live pictures over a veil of black (`veil`, a
   share) on the desktop, so the windows themselves do not move. A window of the desk's own (Settings) has no picture: its
   card shows its sign. The
   layout is `even_rows` of `src/spread.blood`.
