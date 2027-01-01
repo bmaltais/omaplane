@@ -2,7 +2,7 @@
 /// the one that played last. The bus is the truth; nothing is kept here but its last word. Nothing of a track is
 /// read, so none can be shown or written down.
 ///
-/// Spoken in D-Bus's own protocol over the session bus's socket (dbus.blood): one descriptor for the owner's poll,
+/// Spoken in D-Bus's own protocol over the session bus's socket (bus/): one descriptor for the owner's poll,
 /// no thread, no library. Without a bus, or once it is gone, there are no players. It is tried once: a session
 /// without a bus does not get one later.
 namespace console.player
@@ -46,44 +46,29 @@ struct One {
     pause: bool = false
 }
 
-/// The talk with the bus, apart from the socket: what was read goes in `got`, what is to be sent waits in `out`.
+/// The talk with the bus: its line (bus.Link) and what is known of the players.
 struct Talk {
-    got: std.bytes.Bytes = std.bytes.Bytes.new()
-    out: Vec<u8> = []
-    /// The bus has let us in.
-    inside: bool = false
-    /// What was said is no D-Bus: the talk is over.
-    broken: bool = false
-    /// Bytes of a too long message still to be passed over.
-    skip: u64 = 0
-    serial: u32 = 0
+    link: bus.Link = bus.Link {}
     /// Questions without an answer yet: serial, what, and of which name.
     asked: Vec<(u32, u32, str)> = []
     players: Vec<One> = []
     stamps: u64 = 0
 }
 
-fn Talk.send(mut t: Talk, flags: u8, to: Method, args: [str]) {
-    t.serial += 1
-    for b in call(t.serial, flags, to, args) { t.out.push(b) }
-}
+fn Talk.send(mut t: Talk, flags: u8, to: bus.Method, args: [str]) { let _ = t.link.call(flags, to, args) }
 
-fn Talk.bus(mut t: Talk, member: str, args: [str]) { t.send(0u8, Method { of: BUS, path: BUS_OBJECT, interface: BUS, member: member.clone() }, args) }
+fn Talk.bus(mut t: Talk, member: str, args: [str]) { let _ = t.link.bus(member, args) }
 
 /// Notes what the next message asks; false when it is already asked or too much is open.
 fn Talk.ask(mut t: Talk, what: u32, of: str) -> bool {
     for a in t.asked { if a.1 == what && a.2 == of { return false } }
     if t.asked.len() >= MOST_ASKED { return false }
-    t.asked.push((t.serial + 1, what, of.clone()))
+    t.asked.push((t.link.serial + 1, what, of.clone()))
     true
 }
 
-/// The first words: who we are (by the socket's own credentials), and what we want to hear of.
+/// What we want to hear of, after the hello.
 fn Talk.start(mut t: Talk) {
-    let hello = "?AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n"
-    t.out.push(0u8)
-    for i in 1..hello.len() { t.out.push(hello.byte(i)) }
-    t.bus("Hello", [])
     t.bus("AddMatch", ["type='signal',sender='$BUS',interface='$BUS',member='NameOwnerChanged',arg0namespace='org.mpris.MediaPlayer2'"])
     t.bus("AddMatch", ["type='signal',interface='$PROPERTIES',member='PropertiesChanged',path='$OBJECT',arg0='$INTERFACE_OF_PLAYER'"])
     // asked after the matches, so that nothing comes and goes unseen between
@@ -92,60 +77,12 @@ fn Talk.start(mut t: Talk) {
 
 /// Takes in what has come.
 fn Talk.take(mut t: Talk) {
-    while !t.broken {
-        if t.skip > 0 {
-            let n = std.num.min(t.skip, t.got.len())
-            t.got.consume(n)
-            t.skip -= n
-            if t.skip > 0 { return }
-        }
-        if !t.inside {
-            if !t.line() { return }
-            continue
-        }
-        if t.got.len() < 16 { return }
-        let head: Vec<u8> = []
-        for i in 0..16u64 { head.push(t.got.byte(i)) }
-        let .Some(size) = length(head) else {
-            t.broken = true
-            return
-        }
-        if size > MOST_MESSAGE {
-            t.skip = size
-            continue
-        }
-        if t.got.len() < size { return }
-        let bytes: Vec<u8> = Vec.with_capacity(size)
-        for i in 0..size { bytes.push(t.got.byte(i)) }
-        t.got.consume(size)
-        let .Some(m) = message(move bytes) else {
-            t.broken = true
-            return
-        }
-        t.hear(m)
-    }
+    while t.link.next() is .Some(m) { t.hear(m.clone()) }
 }
 
-/// One line of the way in; false when no whole one is there.
-fn Talk.line(mut t: Talk) -> bool {
-    let end: u64 = 0
-    while end + 1 < t.got.len() && !(t.got.byte(end) == 13 && t.got.byte(end + 1) == 10) { end += 1 }
-    if end + 1 >= t.got.len() {
-        if t.got.len() > 4096 { t.broken = true }
-        return false
-    }
-    let ok = end >= 2 && t.got.byte(0) == 79 && t.got.byte(1) == 75
-    // REJECTED or ERROR
-    let no = end >= 1 && (t.got.byte(0) == 82 || t.got.byte(0) == 69)
-    t.got.consume(end + 2)
-    if ok { t.inside = true }
-    if no { t.broken = true }
-    true
-}
-
-fn Talk.hear(mut t: Talk, move m: Message) {
+fn Talk.hear(mut t: Talk, move m: bus.Message) {
     let body = m.body.clone()
-    if m.kind == RETURN || m.kind == FAILURE {
+    if m.kind == bus.RETURN || m.kind == bus.FAILURE {
         let what: u32 = 0
         let of = ""
         for a in t.asked {
@@ -155,7 +92,7 @@ fn Talk.hear(mut t: Talk, move m: Message) {
             }
         }
         t.asked.retain { a => a.0 != m.reply_serial }
-        if m.kind == FAILURE { return }
+        if m.kind == bus.FAILURE { return }
         if what == NAMES && m.signature == "as" {
             let end = body.array(4)
             while body.at < end && !body.bad {
@@ -170,7 +107,7 @@ fn Talk.hear(mut t: Talk, move m: Message) {
         }
         return
     }
-    if m.kind != SIGNAL { return }
+    if m.kind != bus.SIGNAL { return }
     if m.member == "NameOwnerChanged" && m.sender == BUS && m.signature == "sss" {
         let name = body.str()
         let _ = body.str()
@@ -211,11 +148,11 @@ fn Talk.meet(mut t: Talk, name: str, owner: str) {
 fn Talk.ask_all(mut t: Talk, i: u64) {
     let name: str = t.players[i].name.clone()
     let owner: str = t.players[i].owner.clone()
-    if t.ask(ALL, name) { t.send(0u8, Method { of: owner, path: OBJECT, interface: PROPERTIES, member: "GetAll" }, [INTERFACE_OF_PLAYER]) }
+    if t.ask(ALL, name) { t.send(0u8, bus.Method { of: owner, path: OBJECT, interface: PROPERTIES, member: "GetAll" }, [INTERFACE_OF_PLAYER]) }
 }
 
 /// Takes the properties the dictionary at `body` holds for player `i`.
-fn Talk.properties(mut t: Talk, i: u64, mut body: In) {
+fn Talk.properties(mut t: Talk, i: u64, mut body: bus.In) {
     let end = body.array(8)
     while body.at < end && !body.bad {
         body.align(8)
@@ -286,12 +223,10 @@ fn Talk.press(mut t: Talk, key: Key) {
         .Play => if !t.players[i].playing && !t.players[i].pause { "Play" } else { "PlayPause" }
         .Next => "Next"
     }
-    t.send(UNANSWERED, Method { of: owner, path: OBJECT, interface: INTERFACE_OF_PLAYER, member }, [])
+    t.send(UNANSWERED, bus.Method { of: owner, path: OBJECT, interface: INTERFACE_OF_PLAYER, member }, [])
 }
 
 pub struct Player {
-    /// The socket; -1 without one.
-    raw: i32 = -1
     /// The bus was tried; it is not tried again.
     tried: bool = false
     talk: Talk = Talk {}
@@ -300,113 +235,22 @@ pub struct Player {
 /// Not connected: no players, and `fd` is -1.
 pub fn none() -> Player { Player {} }
 
-/// The sockets a bus address names that can be tried, in its order: whether it is an abstract one, and its name.
-fn places(address: str) -> Vec<(bool, str)> {
-    let out: Vec<(bool, str)> = []
-    for one in std.text.split(address, ";") {
-        if !one.starts_with("unix:") { continue }
-        let pairs: str = one[5..one.len()].clone()
-        for pair in std.text.split(pairs, ",") {
-            let abstract = pair.starts_with("abstract=")
-            if !abstract && !pair.starts_with("path=") { continue }
-            let from: u64 = if abstract { 9 } else { 5 }
-            let value: str = pair[from..pair.len()].clone()
-            if unescaped(value) is .Some(name) { out.push((abstract, name)) }
-        }
-    }
-    out
-}
-
-/// A value of an address with its `%XX` read.
-fn unescaped(value: str) -> Option<str> {
-    let out = std.bytes.Bytes.new()
-    let i: u64 = 0
-    while i < value.len() {
-        if value.byte(i) != 37 {
-            out.push_byte(value.byte(i))
-            i += 1
-            continue
-        }
-        if i + 2 >= value.len() { return .None }
-        let hi = hex(value.byte(i + 1))
-        let lo = hex(value.byte(i + 2))
-        if hi > 15 || lo > 15 { return .None }
-        out.push_byte(hi * 16u8 + lo)
-        i += 3
-    }
-    try {
-        .Some(out.to_str()?)
-    } catch {
-        std.Malformed { .. } => .None
-    }
-}
-
-fn hex(c: u8) -> u8 {
-    if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { 255u8 }
-}
-
-/// An abstract socket has no file, and the standard library only connects to files.
-pub extern service Sockets {
-    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket"
-    fn connect(fd: i32, @ptr address: [u8], length: u32) -> i32 = "connect"
-    fn close(fd: i32) -> i32 = "close"
-}
-
-const AF_UNIX: i32 = 1
-/// SOCK_STREAM | SOCK_CLOEXEC
-const STREAM: i32 = 524289
-
-/// A socket connected to the abstract name.
-fn abstract_socket(name: str) -> Option<std.os.Fd> needs { Sockets, std.os.Libc } {
-    // a sockaddr_un: the family, a zero where a path would start, the name
-    if name.len() > 107 { return .None }
-    let address: Vec<u8> = [1u8, 0u8, 0u8]
-    for i in 0..name.len() { address.push(name.byte(i)) }
-    let raw = Sockets.socket(AF_UNIX, STREAM, 0i32)
-    if raw < 0 { return .None }
-    if Sockets.connect(raw, address, address.len().to_u32()) == 0 { return .Some(std.os.from_raw(raw)) }
-    let _ = Sockets.close(raw)
-    .None
-}
-
-fn path_socket(path: str) -> Option<std.os.Fd> needs { std.sys.Unix } {
-    try {
-        return .Some(std.sys.Unix.connect(path)?)
-    } catch {
-        std.sys.IoError { .. } => { return .None }
-    }
-}
-
 /// Connects to the session's bus. With none there, or tried before, nothing happens and `fd` stays -1.
-pub fn Player.connect(mut p: Player) needs { std.sys.Env, std.sys.Unix, std.sys.Net, Sockets, std.os.Libc } {
+pub fn Player.connect(mut p: Player) needs { std.sys.Env, std.sys.Unix, std.sys.Net, bus.Sockets, std.os.Libc } {
     if p.tried { return }
     p.tried = true
-    let address: str = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? ""
-    for place in places(address) {
-        let found = if place.0 { abstract_socket(place.1) } else { path_socket(place.1) }
-        let .Some(fd) = move found else { continue }
-        let set: Result<(), std.sys.IoError> = try { std.sys.Net.set_nonblocking(fd, true)? }
-        p.raw = std.os.into_raw(move fd)
-        if set is .Err(_) {
-            p.drop_bus()
-            continue
-        }
-        p.talk.start()
-        p.flush()
-        return
-    }
+    if !p.talk.link.connect(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "") { return }
+    p.talk.start()
+    p.flush()
 }
 
 /// The descriptor to wait on; -1 when there is no bus.
-pub fn Player.fd(p: Player) -> i32 { p.raw }
+pub fn Player.fd(p: Player) -> i32 { p.talk.link.raw }
 
 pub fn Player.keys(p: Player) -> Keys { p.talk.keys() }
 
 fn Player.drop_bus(mut p: Player) needs { std.os.Libc } {
-    if p.raw >= 0 {
-        let _closed: Result<(), std.os.Errno> = try { std.os.close(std.os.from_raw(p.raw))? }
-    }
-    p.raw = -1
+    p.talk.link.close()
     p.talk = Talk {}
 }
 
@@ -418,13 +262,7 @@ pub fn Player.close(mut p: Player) needs { std.os.Libc } {
 
 /// Sends what waits.
 pub fn Player.flush(mut p: Player) needs { std.sys.Net, std.os.Libc } {
-    if p.raw < 0 || p.talk.out.is_empty() { return }
-    let bytes = std.mem.take(mut p.talk.out)
-    let fd = std.os.from_raw(p.raw)
-    let sent: Result<(), std.sys.IoError> = try { std.sys.Net.send(fd, bytes)? }
-    p.raw = std.os.into_raw(move fd)
-    // a bus that does not take these few bytes is taken for gone, rather than waited for
-    if sent is .Err(_) { p.drop_bus() }
+    if !p.talk.link.flush() { p.drop_bus() }
 }
 
 /// Reads what the bus has sent and takes it in; never waits. True when the keys show something else.
@@ -432,21 +270,14 @@ pub fn Player.read(mut p: Player) -> bool needs { std.sys.Net, std.os.Libc } {
     let was = p.keys()
     // a bus that never stops is read again at the next turn
     for _ in 0..64u64 {
-        if p.raw < 0 { break }
-        let fd = std.os.from_raw(p.raw)
-        let got: Result<u64, std.sys.IoError> = try { std.sys.Net.recv_upto(fd, mut p.talk.got, 65536)? }
-        p.raw = std.os.into_raw(move fd)
-        match got {
-            .Ok(n) => {
-                if n == 0 { p.drop_bus() }
-            }
-            .Err(e) => {
-                if !(e.kind is .WouldBlock) { p.drop_bus() }
-                break
-            }
+        if p.fd() < 0 { break }
+        let .Some(n) = p.talk.link.receive() else {
+            p.drop_bus()
+            break
         }
         p.talk.take()
-        if p.talk.broken { p.drop_bus() }
+        if p.talk.link.broken { p.drop_bus() }
+        if n == 0 { break }
     }
     p.flush()
     was != p.keys()

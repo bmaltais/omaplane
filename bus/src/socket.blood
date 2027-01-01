@@ -1,0 +1,94 @@
+/// The way onto the session's bus: the socket its address names, never waited on.
+namespace bus
+
+/// The sockets a bus address names that can be tried, in its order: whether it is an abstract one, and its name.
+fn places(address: str) -> Vec<(bool, str)> {
+    let out: Vec<(bool, str)> = []
+    for one in std.text.split(address, ";") {
+        if !one.starts_with("unix:") { continue }
+        let pairs: str = one[5..one.len()].clone()
+        for pair in std.text.split(pairs, ",") {
+            let abstract = pair.starts_with("abstract=")
+            if !abstract && !pair.starts_with("path=") { continue }
+            let from: u64 = if abstract { 9 } else { 5 }
+            let value: str = pair[from..pair.len()].clone()
+            if unescaped(value) is .Some(name) { out.push((abstract, name)) }
+        }
+    }
+    out
+}
+
+/// A value of an address with its `%XX` read.
+fn unescaped(value: str) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < value.len() {
+        if value.byte(i) != 37 {
+            out.push_byte(value.byte(i))
+            i += 1
+            continue
+        }
+        if i + 2 >= value.len() { return .None }
+        let hi = hex(value.byte(i + 1))
+        let lo = hex(value.byte(i + 2))
+        if hi > 15 || lo > 15 { return .None }
+        out.push_byte(hi * 16u8 + lo)
+        i += 3
+    }
+    try {
+        .Some(out.to_str()?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+}
+
+fn hex(c: u8) -> u8 {
+    if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { 255u8 }
+}
+
+/// An abstract socket has no file, and the standard library only connects to files.
+pub extern service Sockets {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    fn connect(fd: i32, @ptr address: [u8], length: u32) -> i32 = "connect"
+    fn close(fd: i32) -> i32 = "close"
+}
+
+const AF_UNIX: i32 = 1
+/// SOCK_STREAM | SOCK_CLOEXEC
+const STREAM: i32 = 524289
+
+/// A socket connected to the abstract name.
+fn abstract_socket(name: str) -> Option<std.os.Fd> needs { Sockets, std.os.Libc } {
+    // a sockaddr_un: the family, a zero where a path would start, the name
+    if name.len() > 107 { return .None }
+    let address: Vec<u8> = [1u8, 0u8, 0u8]
+    for i in 0..name.len() { address.push(name.byte(i)) }
+    let raw = Sockets.socket(AF_UNIX, STREAM, 0i32)
+    if raw < 0 { return .None }
+    if Sockets.connect(raw, address, address.len().to_u32()) == 0 { return .Some(std.os.from_raw(raw)) }
+    let _ = Sockets.close(raw)
+    .None
+}
+
+fn path_socket(path: str) -> Option<std.os.Fd> needs { std.sys.Unix } {
+    try {
+        return .Some(std.sys.Unix.connect(path)?)
+    } catch {
+        std.sys.IoError { .. } => { return .None }
+    }
+}
+
+/// A socket onto the bus of `address`, set not to block; none where no bus answers.
+pub fn open(address: str) -> Option<std.os.Fd> needs { std.sys.Unix, std.sys.Net, Sockets, std.os.Libc } {
+    for place in places(address) {
+        let found = if place.0 { abstract_socket(place.1) } else { path_socket(place.1) }
+        let .Some(fd) = move found else { continue }
+        let set: Result<(), std.sys.IoError> = try { std.sys.Net.set_nonblocking(fd, true)? }
+        if set is .Ok(_) { return .Some(move fd) }
+        let _closed: Result<(), std.os.Errno> = try { std.os.close(move fd)? }
+    }
+    .None
+}
+
+/// The first words to a bus: who we are is said by the socket's own credentials.
+pub const HELLO: str = "?AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n"

@@ -1,0 +1,82 @@
+/// A sign's menu (com.canonical.dbusmenu), out of what `GetLayout` answers: rows of words, with separators, rows
+/// that cannot be chosen, ticks and submenus. Bounded in rows and depth; the words are cut and cleaned.
+namespace bus.tray
+
+const MENU: str = "com.canonical.dbusmenu"
+
+pub const MOST_ROWS: u64 = 300
+pub const MOST_DEPTH: u32 = 4
+pub const MOST_LABEL: u64 = 80
+
+pub struct Node {
+    /// The item's own number of the row: what its Event carries.
+    id: i32
+    label: str = ""
+    on: bool = true
+    separator: bool = false
+    checked: bool = false
+    sub: Vec<Node> = []
+}
+
+/// A label without the underlines that mark its access keys: one is dropped, two are one.
+fn unmarked(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '_' {
+            if i + 1 < s.len() && s.byte(i + 1) == '_' {
+                out.push_byte('_')
+                i += 1
+            }
+        } else {
+            out.push_byte(s.byte(i))
+        }
+        i += 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn signed(v: u32) -> i32 { if v <= 2147483647u32 { v.to_i32() } else { -(4294967295u32 - v).to_i32() - 1 } }
+
+/// One `(ia{sv}av)`; none for a row that is not to be seen. `left`: how many rows may still be taken.
+fn node(mut r: bus.In, depth: u32, mut left: u64) -> Option<Node> {
+    r.align(8)
+    let out = Node { id: signed(r.u32()) }
+    let seen = true
+    let end = r.array(8)
+    while r.at < end && !r.bad {
+        r.align(8)
+        let key = r.str()
+        let of = r.signature()
+        if of == "s" && (key == "label" || key == "type") {
+            let v = r.str()
+            if key == "type" { out.separator = v == "separator" } else { out.label = plain(unmarked(v), MOST_LABEL) }
+        } else if of == "b" && (key == "enabled" || key == "visible") {
+            let v = r.u32() == 1u32
+            if key == "enabled" { out.on = v } else { seen = v }
+        } else if of == "i" && key == "toggle-state" {
+            out.checked = r.u32() == 1u32
+        } else {
+            let _ = r.skip(of, 0, 0)
+        }
+    }
+    let end = r.array(1)
+    while r.at < end && !r.bad {
+        let of = r.signature()
+        if of == "(ia{sv}av)" && depth < MOST_DEPTH && left > 0 {
+            left -= 1
+            if node(mut r, depth + 1, mut left) is .Some(child) { out.sub.push(child.clone()) }
+        } else {
+            let _ = r.skip(of, 0, 0)
+        }
+    }
+    if seen { .Some(move out) } else { .None }
+}
+
+/// The rows of the menu whose root is at `r`.
+fn layout(mut r: bus.In) -> Vec<Node> {
+    let left = MOST_ROWS
+    let root = node(mut r, 0, mut left)
+    if r.bad { return [] }
+    if root is .Some(n) { n.sub.clone() } else { [] }
+}
