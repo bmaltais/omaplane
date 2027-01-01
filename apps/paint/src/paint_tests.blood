@@ -1,0 +1,213 @@
+namespace paint
+
+fn app() -> App { App.new(60, 40) }
+
+fn hears(mut a: App, line: str) {
+    let v: std.json.Value = std.json.decode<std.json.Value>(line) catch { std.json.Bad { .. } => .Null }
+    assert !(v is .Null)
+    a.hear(v)
+}
+
+/// A stroke from one place to another with a tool.
+fn drag(mut a: App, tool: str, x0: f64, y0: f64, x1: f64, y1: f64) {
+    a.take(tool)
+    a.down(x0, y0, false)
+    a.to([(x1, y1)], false)
+    a.up()
+}
+
+fn at(a: App, x: u64, y: u64) -> u32 { a.pic.colour_at(x.to_f64(), y.to_f64()) ?? 0x123456u32 }
+
+test "the pencil is hard, the brush and the shapes draw, the eraser gives the paper back" {
+    let a = app()
+    a.width = 0
+    drag(mut a, "pencil", 2.0, 2.0, 12.0, 2.0)
+    assert at(a, 2, 2) == 0 && at(a, 12, 2) == 0 && at(a, 13, 2) == WHITE && at(a, 5, 3) == WHITE
+    a.width = 2
+    drag(mut a, "brush", 5.0, 20.0, 40.0, 20.0)
+    assert at(a, 20, 20) == 0
+    drag(mut a, "eraser", 20.0, 10.0, 20.0, 30.0)
+    assert at(a, 20, 20) == WHITE && at(a, 8, 20) == 0
+    a.one = 0xed1c24
+    a.width = 1
+    drag(mut a, "line", 30.0, 5.0, 50.0, 5.0)
+    assert at(a, 40, 5) == 0xed1c24
+    drag(mut a, "rect", 30.0, 25.0, 50.0, 38.0)
+    assert at(a, 30, 31) == 0xed1c24 && at(a, 40, 31) == WHITE
+    drag(mut a, "oval", 4.0, 26.0, 18.0, 38.0)
+    assert at(a, 4, 32) != WHITE && at(a, 11, 32) == WHITE
+    drag(mut a, "arrow", 30.0, 12.0, 55.0, 12.0)
+    assert at(a, 50, 12) == 0xed1c24
+    assert a.pic.objects.len() == 7
+}
+
+test "the right button draws with the second colour, and a colour can be picked up" {
+    let a = app()
+    a.two = 0x22b14c
+    a.take("brush")
+    a.down(10.0, 10.0, true)
+    a.up()
+    assert at(a, 10, 10) == 0x22b14c
+    a.take("line")
+    a.take("pick")
+    a.down(10.0, 10.0, false)
+    assert a.one == 0x22b14c && a.tool == "line"
+}
+
+test "every step undoes and does again, a clear one too" {
+    let a = app()
+    drag(mut a, "line", 5.0, 5.0, 30.0, 5.0)
+    drag(mut a, "line", 5.0, 15.0, 30.0, 15.0)
+    a.clear()
+    assert at(a, 10, 5) == WHITE && at(a, 10, 15) == WHITE
+    a.undo()
+    assert at(a, 10, 5) == 0 && at(a, 10, 15) == 0
+    a.undo()
+    assert at(a, 10, 5) == 0 && at(a, 10, 15) == WHITE
+    a.redo()
+    assert at(a, 10, 15) == 0
+    a.undo()
+    a.undo()
+    assert at(a, 10, 5) == WHITE && !a.pic.can_undo() && a.pic.can_redo()
+    a.key("y", true, false)
+    assert at(a, 10, 5) == 0
+    a.key("Z", true, true)
+    assert at(a, 10, 15) == 0
+    a.key("z", true, false)
+    assert at(a, 10, 15) == WHITE
+}
+
+test "the bucket fills what is closed in, and the fill is one step" {
+    let a = app()
+    drag(mut a, "rect", 10.0, 10.0, 40.0, 30.0)
+    a.one = 0x00a2e8
+    a.take("bucket")
+    a.down(20.0, 20.0, false)
+    assert at(a, 20, 20) == 0x00a2e8 && at(a, 2, 2) == WHITE && at(a, 45, 35) == WHITE
+    a.undo()
+    assert at(a, 20, 20) == WHITE && at(a, 10, 20) == 0
+}
+
+test "what is chosen moves and is taken away, and both undo; the eraser's strokes are not chosen" {
+    let a = app()
+    drag(mut a, "line", 5.0, 5.0, 25.0, 5.0)
+    a.take("select")
+    a.down(15.0, 5.0, false)
+    assert a.selected != 0 && at(a, 15, 5) == WHITE
+    a.to([(15.0, 25.0)], false)
+    a.up()
+    assert at(a, 15, 25) == 0 && at(a, 15, 5) == WHITE && !a.frame().is_empty()
+    a.key("Down", false, true)
+    assert at(a, 15, 35) == 0 && at(a, 15, 25) == WHITE
+    a.key("Delete", false, false)
+    assert a.selected == 0 && at(a, 15, 35) == WHITE
+    a.undo()
+    a.undo()
+    a.undo()
+    assert at(a, 15, 5) == 0 && at(a, 15, 35) == WHITE
+    // a drag taken back leaves all where it was
+    a.down(15.0, 5.0, false)
+    a.to([(15.0, 30.0)], false)
+    a.cancel()
+    assert at(a, 15, 5) == 0 && at(a, 15, 30) == WHITE
+    drag(mut a, "eraser", 40.0, 30.0, 50.0, 30.0)
+    a.take("select")
+    a.down(45.0, 30.0, false)
+    assert a.selected == 0
+}
+
+test "Escape takes back the stroke under way" {
+    let a = app()
+    a.take("brush")
+    a.down(5.0, 5.0, false)
+    a.to([(30.0, 30.0)], false)
+    a.cancel()
+    assert at(a, 5, 5) == WHITE && at(a, 18, 18) == WHITE && !a.pic.can_undo()
+}
+
+test "text is typed where one clicks, shown while typed, and put down by Return" {
+    let a = App.new(200, 80)
+    assert a.font.width("Hi", 20.0) > 10.0
+    a.take("text")
+    a.down(10.0, 30.0, false)
+    a.up()
+    for k in ["H", "i", "!", "BackSpace"] { a.key(k, false, false) }
+    // tools' letters are letters while typing
+    a.key("b", false, false)
+    assert a.typing() && a.tool == "text" && a.pic.objects.is_empty()
+    let seen: Vec<u8> = Vec.filled(200 * 80 * 4, 0u8)
+    a.paint(shot.Rect { w: 200.0, h: 80.0 }, mut seen.items.slice_mut(0, 200 * 80 * 4))
+    a.key("Return", false, false)
+    assert !a.typing() && a.pic.objects.len() == 1 && a.pic.objects[0].text == "Hib"
+    let dark: u64 = 0
+    for y in 0..80u64 { for x in 0..200u64 { if at(a, x, y) != WHITE { dark += 1 } } }
+    assert dark > 20
+}
+
+test "a picture is held to the limits, and the oldest objects become paper" {
+    assert fits(1920, 1200) && fits(2048, 1000) && !fits(2049, 10) && !fits(2000, 1200) && !fits(0, 5)
+    let a = app()
+    a.fresh(5000, 5000)
+    assert a.pic.w == 60 && !a.note.is_empty()
+    a.width = 0
+    for i in 0..OBJECTS_MOST + 5 { drag(mut a, "line", 0.0, (i % 40).to_f64(), 59.0, (i % 40).to_f64()) }
+    assert a.pic.objects.len() == OBJECTS_MOST
+    for _ in 0..400u32 { a.undo() }
+    // 200 steps back, and what became paper stays
+    assert a.pic.objects.len() == OBJECTS_MOST - 200 && at(a, 30, 2) == 0
+}
+
+test "a PNG there and back, and what is see-through lies on white" {
+    let a = app()
+    a.one = 0x3f48cc
+    drag(mut a, "line", 5.0, 5.0, 30.0, 5.0)
+    let file = a.pic.png() ?? []
+    assert file.len() > 60
+    let back = Pic.from_png(file.view_of())
+    assert back is .Some(_)
+    if back is .Some(p) {
+        assert p.w == 60 && p.h == 40 && p.flat.pixels == a.pic.flat.pixels && p.colour_at(10.0, 5.0) == .Some(0x3f48cc)
+    }
+    let clear = image.Image { w: 2, h: 1, pixels: [0, 0, 0, 0, 255, 0, 0, 128] }
+    let file = try { image.png_encode(clear)? } catch { _ => [] }
+    if Pic.from_png(file.view_of()) is .Some(p) {
+        assert p.colour_at(0.0, 0.0) == .Some(WHITE) && p.colour_at(1.0, 0.0) == .Some(0xff7f7f)
+    } else { assert false }
+    assert Pic.from_png([1u8, 2, 3]) is .None
+}
+
+test "events: strokes in, the changed rectangle out, and what is kept comes back" {
+    let h = started(std.json.decode<std.json.Value>("{\"start\":{\"abi\":1,\"view\":{\"w\":900,\"h\":700}}}") catch { std.json.Bad { .. } => .Null })
+    let first = h.answer()
+    assert first.parts.len() > 40 && first.paint is .Some(_)
+    hears(mut h, "{\"stroke\":{\"id\":\"canvas\",\"phase\":\"down\",\"points\":[[100,100,1]],\"button\":\"left\",\"mods\":[]}}")
+    let _ = h.answer()
+    hears(mut h, "{\"stroke\":{\"id\":\"canvas\",\"phase\":\"move\",\"points\":[[140,100,1]],\"button\":\"left\",\"mods\":[]}}")
+    let during = h.answer()
+    // only what changed is sent, and no keys
+    assert during.parts.is_empty() && during.paint is .Some(p) && p.rect[2] < 80 && p.rect[3] < 30
+    hears(mut h, "{\"stroke\":{\"id\":\"canvas\",\"phase\":\"up\",\"points\":[],\"button\":\"left\",\"mods\":[]}}")
+    let after = h.answer()
+    assert after.paint is .None && !after.parts.is_empty() && h.pic.can_undo()
+    hears(mut h, "{\"context\":{\"id\":\"k3\"}}")
+    hears(mut h, "{\"press\":{\"id\":\"k6\"}}")
+    hears(mut h, "{\"press\":{\"id\":\"w3\"}}")
+    hears(mut h, "{\"press\":{\"id\":\"rect\"}}")
+    assert h.one == COLOURS[6] && h.two == COLOURS[3] && h.width == 3 && h.tool == "rect"
+    hears(mut h, "{\"press\":{\"id\":\"new\"}}")
+    hears(mut h, "{\"text\":{\"id\":\"new-w\",\"value\":\"321\"}}")
+    hears(mut h, "{\"text\":{\"id\":\"new-h\",\"value\":\"123\"}}")
+    hears(mut h, "{\"press\":{\"id\":\"create\"}}")
+    assert h.pic.w == 321 && h.pic.h == 123 && !h.asking
+    let kept = h.answer().state
+    let again = started(std.json.decode<std.json.Value>("{\"start\":{\"state\":\"$kept\"}}") catch { std.json.Bad { .. } => .Null })
+    assert again.tool == "rect" && again.one == COLOURS[6] && again.two == COLOURS[3] && again.pic.w == 321
+}
+
+test "zoom keeps what is seen inside the picture" {
+    let a = App.new(1920, 1080)
+    a.zoom_by(1)
+    assert ZOOMS[a.zoom] == 2.0 && a.x > 0.0 && a.x <= 1920.0 - a.room_w / 2.0
+    a.zoom_by(-10)
+    assert ZOOMS[a.zoom] == 0.25 && a.x == 0.0 && a.y == 0.0
+}

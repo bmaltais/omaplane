@@ -1,0 +1,236 @@
+/// Paint: pictures drawn with the pointer. The events come in as JSON, the parts and the painted rectangle go out
+/// (desk/README.md, "Apps in one file"). The picture stays in the app's memory: `State` holds only where.
+namespace paint
+
+/// All zero at first.
+@repr(C) @derive(Copy)
+pub struct State { at: u64, made: u32, spare: u32 }
+
+/// The answer did not fit the host's buffer.
+const TOO_SMALL: u32 = 0xffffffff
+
+@derive(std.Json)
+pub struct Painted { id: str, w: u64, h: u64, rect: Vec<u64> }
+
+@derive(std.Json)
+pub struct Answer {
+    parts: Vec<Part>,
+    @std.Json(omit_empty) menus: Vec<Menu> = []
+    @std.Json(omit_empty) gone: Vec<str> = []
+    @std.Json(omit_empty) order: Vec<str> = []
+    @std.Json(omit_empty) paint: Option<Painted> = .None
+    @std.Json(omit_empty) state: str = ""
+}
+
+fn member(v: std.json.Value, name: str) -> std.json.Value {
+    try { v.get(name)? } catch { std.NotFound { .. } => std.json.Value.Null }
+}
+
+fn text_of(v: std.json.Value, name: str) -> str { (member(v, name).as_str() ?? "").clone() }
+
+fn number(v: std.json.Value, name: str) -> Option<f64> { member(v, name).as_f64() }
+
+/// The window's content and what the look's bars take of it.
+fn App.sized(mut app: App, view: std.json.Value, values: std.json.Value) {
+    if number(values, "above") is .Some(n) { app.above = n }
+    if number(values, "beside") is .Some(n) { app.beside = n }
+    if number(view, "w") is .Some(n) { app.view_w = n }
+    if number(view, "h") is .Some(n) { app.view_h = n }
+    app.room_w = std.f64.max(app.view_w - app.beside, 40.0)
+    app.room_h = std.f64.max(app.view_h - app.above, 40.0)
+}
+
+/// What is kept between two runs: the tool, the colours, the width and the picture's size, but not the picture.
+fn App.kept(app: App) -> str { "${app.tool},${app.one},${app.two},${app.width},${app.pic.w},${app.pic.h}" }
+
+fn App.restore(mut app: App, text: str) {
+    let said = std.text.split(text, ",")
+    if said.len() != 6 { return }
+    let n: Vec<u64> = []
+    for i in 1..6u64 { n.push(std.num.parse_u64(said[i]) catch { std.Malformed { .. } | std.Overflow => { return } }) }
+    app.take(said[0])
+    app.one = (n[0] & 0xffffff).to_u32()
+    app.two = (n[1] & 0xffffff).to_u32()
+    app.width = std.num.min(n[2], WIDTHS.len() - 1)
+    if fits(n[3], n[4]) { app.fresh(n[3], n[4]) }
+}
+
+/// A key, a menu's row or a part was pressed.
+fn App.press(mut app: App, id: str) {
+    if app.typing() { app.finish() }
+    if TOOLS.any({ t => t == id }) { app.take(id) }
+    else if id == "undo" { app.undo() }
+    else if id == "redo" { app.redo() }
+    else if id == "clear" { app.clear() }
+    else if id == "delete" { app.delete() }
+    else if id == "new" { app.ask(true) }
+    else if id == "cancel" { app.ask(false) }
+    else if id == "create" {
+        let w = std.num.parse_u64(app.wide) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+        let h = std.num.parse_u64(app.high) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+        app.fresh(w, h)
+    } else if id == "zoom-in" { app.zoom_by(1) }
+    else if id == "zoom-out" { app.zoom_by(-1) }
+    else if id == "zoom" { app.zoom_by(0) }
+    else if id == "now2" {
+        app.key("x", false, false)
+    } else {
+        for i in 0..SIZES.len() { if id == "s$i" { app.fresh(SIZES[i].0, SIZES[i].1) } }
+        for i in 0..WIDTHS.len() {
+            if id == "w$i" {
+                app.finish()
+                app.width = i
+                app.changed = true
+            }
+        }
+        for i in 0..COLOURS.len() {
+            if id == "k$i" {
+                app.one = COLOURS[i]
+                app.changed = true
+            }
+        }
+    }
+}
+
+fn App.stroke(mut app: App, v: std.json.Value) {
+    let phase: str = text_of(v, "phase")
+    if phase == "cancel" {
+        app.cancel()
+        return
+    }
+    let points: Vec<(f64, f64)> = []
+    if member(v, "points") is .List { items } {
+        for i in 0..items.len() {
+            let .List { items: at } = items[i] else { continue }
+            if at.len() < 2 { continue }
+            points.push((std.f64.clamp(at[0].as_f64() ?? 0.0, -3000.0, 5000.0), std.f64.clamp(at[1].as_f64() ?? 0.0, -3000.0, 5000.0)))
+        }
+    }
+    let straight = member(v, "mods") is .List { items } && items.len() > 0 && text_of(v, "button") == "left" && has(member(v, "mods"), "shift")
+    if phase == "down" && !points.is_empty() {
+        app.down(points[0].0, points[0].1, text_of(v, "button") == "right")
+        let rest: Vec<(f64, f64)> = []
+        for i in 1..points.len() { rest.push(points[i]) }
+        app.to(rest.view_of(), straight)
+    } else {
+        app.to(points.view_of(), straight)
+        if phase == "up" { app.up() }
+    }
+}
+
+fn has(list: std.json.Value, word: str) -> bool {
+    let .List { items } = list else { return false }
+    for i in 0..items.len() { if (items[i].as_str() ?? "") == word { return true } }
+    false
+}
+
+/// One event.
+pub fn App.hear(mut app: App, v: std.json.Value) {
+    let stroke = member(v, "stroke")
+    let press = member(v, "press")
+    let chosen = member(v, "menu_row")
+    let key = member(v, "key")
+    let field = member(v, "text")
+    let second = member(v, "context")
+    let size = member(v, "size")
+    let values = member(v, "values")
+    let frame = app.frame()
+    if stroke is .Object { .. } { app.stroke(stroke) }
+    else if press is .Object { .. } { app.press(text_of(press, "id")) }
+    else if chosen is .Object { .. } { app.press(text_of(chosen, "id")) }
+    else if key is .Object { .. } {
+        let mods = member(key, "mods")
+        app.key(text_of(key, "name"), has(mods, "ctrl"), has(mods, "shift"))
+    } else if field is .Object { .. } {
+        let id: str = text_of(field, "id")
+        if id == "new-w" { app.wide = text_of(field, "value") }
+        if id == "new-h" { app.high = text_of(field, "value") }
+    } else if second is .Object { .. } {
+        // the right button on a colour: the second colour
+        let id: str = text_of(second, "id")
+        for i in 0..COLOURS.len() {
+            if id == "k$i" {
+                app.two = COLOURS[i]
+                app.changed = true
+            }
+        }
+    } else if size is .Object { .. } { app.sized(size, .Null) }
+    else if values is .Object { .. } { app.sized(.Null, values) }
+    let now = app.frame()
+    if now != frame {
+        app.mark(frame)
+        app.mark(now)
+    }
+}
+
+/// The answer: the keys and words when they changed, and the rectangle to paint.
+pub fn App.answer(mut app: App) -> Answer {
+    let a = Answer { parts: [] }
+    if app.changed {
+        a.parts = app.parts()
+        for p in a.parts { a.order.push(p.id.clone()) }
+        if !app.asking { for id in CARD { a.gone.push(id.clone()) } }
+        a.menus = app.menus()
+        a.state = app.kept()
+        app.changed = false
+    }
+    let r = app.pic.within(app.dirty)
+    if !r.is_empty() { a.paint = .Some(Painted { id: "canvas", w: app.pic.w, h: app.pic.h, rect: [r.x.to_u64(), r.y.to_u64(), r.w.to_u64(), r.h.to_u64()] }) }
+    app.dirty = nothing()
+    a
+}
+
+fn put(a: Answer, mut out: [u8]) -> u32 {
+    let text: str = std.json.encode(a)
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() > out.len() { return TOO_SMALL }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+fn read(ev: [u8]) -> std.json.Value {
+    let text: str = std.text.from_utf8_slice(ev) catch { std.Malformed { .. } => { return .Null } }
+    std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => .Null }
+}
+
+/// The app as it opens on the `start` event.
+pub fn started(v: std.json.Value) -> App {
+    let start = member(v, "start")
+    let app = App.new(SIZES[1].0, SIZES[1].1)
+    app.sized(member(start, "view"), member(start, "values"))
+    app.restore(text_of(start, "state"))
+    app.changed = true
+    app.all()
+    app
+}
+
+@export("oa_state_size")
+pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
+
+@export("oa_start")
+pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let app = started(read(ev))
+    let a = app.answer()
+    s.at = std.hot.box_new(move app)
+    s.made = 1
+    put(a, mut out)
+}
+
+@export("oa_event")
+pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    if s.made == 0 { return start(mut s, ev, mut out) }
+    let app: App = std.hot.box_take(s.at)
+    app.hear(read(ev))
+    let a = app.answer()
+    std.hot.box_put(s.at, move app)
+    put(a, mut out)
+}
+
+/// The rectangle's pixels, RGBA, into `out`.
+@export("oa_paint")
+pub fn paint(mut s: State, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) {
+    if s.made == 0 { return }
+    let app: App = std.hot.box_take(s.at)
+    app.paint(shot.Rect { x: x.to_f64(), y: y.to_f64(), w: w.to_f64(), h: h.to_f64() }, mut out)
+    std.hot.box_put(s.at, move app)
+}

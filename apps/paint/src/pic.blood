@@ -1,0 +1,253 @@
+/// The picture: its paper (`base`), what was drawn on it as objects, and `flat`, the two together. Every change is
+/// one step that undoes. An app has 64 MB, so the size is limited and the oldest objects become paper when there are
+/// too many: they stay seen, but can no longer be undone or moved.
+namespace paint
+
+/// The longest side of a picture, and the most pixels (1920 by 1200).
+pub const SIDE_MOST: u64 = 2048
+pub const PIXELS_MOST: u64 = 2304000
+/// Objects kept apart from the paper, and the points of all of them.
+pub const OBJECTS_MOST: u64 = 300
+pub const POINTS_MOST: u64 = 60000
+/// Steps that can be undone.
+const UNDO_MOST: u64 = 200
+/// The rows of one fill, at the most.
+pub const FILL_MOST: u64 = 20000
+/// An object with this as its `value` cannot be picked up: the eraser's strokes and a cleared picture.
+pub const FIXED: u64 = 1
+
+pub const WHITE: u32 = 0xffffff
+
+/// A change, said so that doing it gives the change that takes it back.
+pub enum Step {
+    Put { at: u64, o: shot.Object }
+    Take { id: u64 }
+    Shift { id: u64, dx: f64, dy: f64 }
+}
+
+pub struct Pic {
+    pub w: u64
+    pub h: u64
+    base: svg.Canvas
+    pub flat: svg.Canvas
+    pub objects: Vec<shot.Object>
+    undo: Vec<Step>
+    redo: Vec<Step>
+    next_id: u64
+}
+
+/// Whether a picture may be `w` by `h`.
+pub fn fits(w: u64, h: u64) -> bool { w >= 1 && h >= 1 && w <= SIDE_MOST && h <= SIDE_MOST && w * h <= PIXELS_MOST }
+
+fn sheet(w: u64, h: u64) -> svg.Canvas { svg.Canvas { width: w, height: h, pixels: Vec.filled<u8>(w * h * 4, 255u8) } }
+
+/// A white picture; `w` by `h` must fit.
+pub fn Pic.new(w: u64, h: u64) -> Pic { Pic { w, h, base: sheet(w, h), flat: sheet(w, h), objects: [], undo: [], redo: [], next_id: 1 } }
+
+pub fn nothing() -> shot.Rect { shot.Rect {} }
+
+/// The box round two boxes, of which either may be empty.
+pub fn join(a: shot.Rect, b: shot.Rect) -> shot.Rect {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    shot.union(a, b)
+}
+
+/// A box as whole pixels of the picture.
+pub fn Pic.within(p: Pic, r: shot.Rect) -> shot.Rect {
+    if r.is_empty() { return nothing() }
+    let x = std.f64.clamp(std.f64.floor(r.x), 0.0, p.w.to_f64())
+    let y = std.f64.clamp(std.f64.floor(r.y), 0.0, p.h.to_f64())
+    let right = std.f64.clamp(std.f64.ceil(r.right()), 0.0, p.w.to_f64())
+    let bottom = std.f64.clamp(std.f64.ceil(r.bottom()), 0.0, p.h.to_f64())
+    if right <= x || bottom <= y { nothing() } else { shot.Rect { x, y, w: right - x, h: bottom - y } }
+}
+
+/// Draws one object onto a canvas whose corner is the place `at` of the picture.
+pub fn draw_on(mut c: svg.Canvas, o: shot.Object, f: shot.Font, at: shot.Rect) {
+    let painter = shot.Painter.on(std.mem.replace(mut c, svg.Canvas { width: 0, height: 0, pixels: [] }))
+    shot.draw_object(mut painter, o, f, svg.tf_translate(-at.x, -at.y), at, [])
+    c = painter.into_canvas()
+}
+
+/// Makes `r` of `flat` again from the paper and the objects that reach it.
+pub fn Pic.redraw(mut p: Pic, r: shot.Rect, f: shot.Font) {
+    let r = p.within(r)
+    if r.is_empty() { return }
+    let part = shot.crop(p.base, r) catch { _ => { return } }
+    for o in p.objects { if !o.reach(f).intersect(r).is_empty() { draw_on(mut part, o, f, r) } }
+    let (x, y, wide) = (r.x.to_u64(), r.y.to_u64(), part.width)
+    for row in 0..part.height { p.flat.pixels.copy_from_slice(((y + row) * p.w + x) * 4, part.pixels.view_of(), row * wide * 4, wide * 4) }
+}
+
+pub fn Pic.index_of(p: Pic, id: u64) -> Option<u64> {
+    for i in 0..p.objects.len() { if p.objects[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Does a step. The step that takes it back (none when it did nothing), and what of the picture to make again.
+fn Pic.apply(mut p: Pic, move s: Step, f: shot.Font) -> (Option<Step>, shot.Rect) {
+    match move s {
+        .Put { at, o } => {
+            let (id, r) = (o.id, o.reach(f))
+            let _ = try p.objects.insert(std.num.min(at, p.objects.len()), move o)
+            (.Some(Step.Take { id }), r)
+        }
+        .Take { id } => {
+            let .Some(at) = p.index_of(id) else { return (.None, nothing()) }
+            let o = try { p.objects.remove(at)? } catch { std.NotFound { .. } => { return (.None, nothing()) } }
+            let r = o.reach(f)
+            (.Some(Step.Put { at, o: move o }), r)
+        }
+        .Shift { id, dx, dy } => {
+            let .Some(at) = p.index_of(id) else { return (.None, nothing()) }
+            let was = p.objects[at].reach(f)
+            p.objects[at].move_by(dx, dy)
+            (.Some(Step.Shift { id, dx: -dx, dy: -dy }), join(was, p.objects[at].reach(f)))
+        }
+    }
+}
+
+fn Pic.remember(mut p: Pic, move s: Step) {
+    if p.undo.len() >= UNDO_MOST { let _ = try p.undo.remove(0) }
+    p.undo.push(move s)
+    p.redo.clear()
+}
+
+/// An id for an object about to be made.
+pub fn Pic.fresh(mut p: Pic) -> u64 {
+    p.next_id += 1
+    p.next_id
+}
+
+/// Adds an object that `flat` does not show yet when `drawn` is false. What of the picture changed.
+pub fn Pic.add(mut p: Pic, move o: shot.Object, drawn: bool, f: shot.Font) -> shot.Rect {
+    let (id, r) = (o.id, p.within(o.reach(f)))
+    if !drawn { draw_on(mut p.flat, o, f, shot.Rect { w: p.w.to_f64(), h: p.h.to_f64() }) }
+    p.objects.push(move o)
+    p.remember(Step.Take { id })
+    p.settle(f)
+    r
+}
+
+/// Takes an object away.
+pub fn Pic.remove(mut p: Pic, id: u64, f: shot.Font) -> shot.Rect {
+    let (back, r) = p.apply(Step.Take { id }, f)
+    if back is .Some(step) { p.remember(move step) }
+    p.redraw(r, f)
+    p.within(r)
+}
+
+pub fn Pic.shift(mut p: Pic, id: u64, dx: f64, dy: f64, f: shot.Font) -> shot.Rect {
+    let (back, r) = p.apply(Step.Shift { id, dx, dy }, f)
+    if back is .Some(step) { p.remember(move step) }
+    p.redraw(r, f)
+    p.within(r)
+}
+
+pub fn Pic.can_undo(p: Pic) -> bool { !p.undo.is_empty() }
+pub fn Pic.can_redo(p: Pic) -> bool { !p.redo.is_empty() }
+
+pub fn Pic.undo(mut p: Pic, f: shot.Font) -> shot.Rect {
+    let step = try { p.undo.pop()? } catch { std.NotFound { .. } => { return nothing() } }
+    let (back, r) = p.apply(move step, f)
+    if back is .Some(s) { p.redo.push(move s) }
+    p.redraw(r, f)
+    p.within(r)
+}
+
+pub fn Pic.redo(mut p: Pic, f: shot.Font) -> shot.Rect {
+    let step = try { p.redo.pop()? } catch { std.NotFound { .. } => { return nothing() } }
+    let (back, r) = p.apply(move step, f)
+    if back is .Some(s) { p.undo.push(move s) }
+    p.redraw(r, f)
+    p.within(r)
+}
+
+fn Pic.points(p: Pic) -> u64 {
+    let n: u64 = 0
+    for o in p.objects { n += o.points.len() }
+    n
+}
+
+/// Whether a step is about object `id`.
+fn step_of(s: Step, id: u64) -> bool {
+    match s {
+        .Put { o, .. } => o.id == id
+        .Take { id: t } => t == id
+        .Shift { id: t, .. } => t == id
+    }
+}
+
+/// Past the limits the oldest objects become paper. The newest always stays.
+fn Pic.settle(mut p: Pic, f: shot.Font) {
+    while p.objects.len() > 1 && (p.objects.len() > OBJECTS_MOST || p.points() > POINTS_MOST) {
+        let o = try { p.objects.remove(0)? } catch { std.NotFound { .. } => { return } }
+        draw_on(mut p.base, o, f, shot.Rect { w: p.w.to_f64(), h: p.h.to_f64() })
+        let id = o.id
+        p.undo.retain { s => !step_of(s, id) }
+        p.redo.retain { s => !step_of(s, id) }
+    }
+}
+
+/// Takes an object out for a while, as one being dragged: no step. `set_down` puts it back.
+pub fn Pic.lift(mut p: Pic, id: u64, f: shot.Font) -> Option<(u64, shot.Object)> {
+    let .Some(at) = p.index_of(id) else { return .None }
+    let o = try { p.objects.remove(at)? } catch { std.NotFound { .. } => { return .None } }
+    p.redraw(o.reach(f), f)
+    .Some((at, move o))
+}
+
+pub fn Pic.set_down(mut p: Pic, at: u64, move o: shot.Object, f: shot.Font) {
+    let r = o.reach(f)
+    let _ = try p.objects.insert(std.num.min(at, p.objects.len()), move o)
+    p.redraw(r, f)
+}
+
+/// The topmost object under a point that can be picked up.
+pub fn Pic.hit(p: Pic, f: shot.Font, x: f64, y: f64, slop: f64) -> Option<u64> {
+    let i = p.objects.len()
+    while i > 0 {
+        i -= 1
+        if p.objects[i].value != FIXED && p.objects[i].hit(f, x, y, slop) { return .Some(p.objects[i].id) }
+    }
+    .None
+}
+
+/// The colour of a pixel of the picture, as 0xRRGGBB.
+pub fn Pic.colour_at(p: Pic, x: f64, y: f64) -> Option<u32> {
+    if x < 0.0 || y < 0.0 || x >= p.w.to_f64() || y >= p.h.to_f64() { return .None }
+    .Some(shot.color_at(p.flat, x.to_i64(), y.to_i64()).to_hex())
+}
+
+/// The bucket: the area of one colour round a point takes `colour`. `.None`: the area is too intricate.
+pub fn Pic.pour(mut p: Pic, x: f64, y: f64, colour: u32, f: shot.Font) -> Option<shot.Rect> {
+    if p.colour_at(x, y) is .Some(was) && was == colour { return .Some(nothing()) }
+    let .Some(runs) = shot.flood(p.flat, std.f64.floor(x).to_i64(), std.f64.floor(y).to_i64(), 24u32, FILL_MOST) else { return .None }
+    if runs.is_empty() { return .Some(nothing()) }
+    let o = shot.Object { id: p.fresh(), kind: .Fill, x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0, points: move runs, style: shot.Style { color: shot.Color.rgb(colour) } }
+    .Some(p.add(move o, false, f))
+}
+
+/// The picture as a PNG file.
+pub fn Pic.png(p: Pic) -> Option<Vec<u8>> {
+    try { .Some(image.png_encode(shot.to_image(p.flat))?) } catch { _ => .None }
+}
+
+/// A PNG (or any picture `image` reads) as a picture to draw on, what is see-through in it laid on white. `.None`: not
+/// a picture, or one larger than the limits.
+pub fn Pic.from_png(bytes: [u8]) -> Option<Pic> {
+    let read = try { image.decode(bytes, image.Caps { max_pixels: PIXELS_MOST })? } catch { _ => { return .None } }
+    if !fits(read.w.to_u64(), read.h.to_u64()) { return .None }
+    let c = shot.from_image(move read)
+    let i: u64 = 0
+    while i + 4 <= c.pixels.len() {
+        // `from_image` gives colours multiplied by their alpha: what is left of the paper is added
+        let clear = 255u32 - c.pixels[i + 3].to_u32()
+        if clear != 0 { for k in 0..4u64 { c.pixels[i + k] = std.num.min(c.pixels[i + k].to_u32() + clear, 255u32).to_u8() } }
+        i += 4
+    }
+    let (w, h) = (c.width, c.height)
+    let flat = svg.Canvas { width: w, height: h, pixels: c.pixels.clone() }
+    .Some(Pic { w, h, base: move c, flat: move flat, objects: [], undo: [], redo: [], next_id: 1 })
+}
