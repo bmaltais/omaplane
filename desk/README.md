@@ -651,6 +651,11 @@ folder). The dock's file key and the person's default file manager are as they w
 - **Size.** As any window: its edges, the maximise key (Glass's green one fills the room, not the screen), a double
   click on its bar, `Super+F`, and snapping to the sides.
 - **Signs.** Desktop, Documents, Downloads, Pictures, Music and Videos carry the side column's sign on their folder.
+- **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
+  Trash too), a crumb of the path, another Files window or the desktop, and the desktop's icons onto a window. A drag
+  moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
+  another of the column's drives. What takes them is marked (`drop`) and the pointer says copy or no; `Esc` ends it.
+  It is one step of Undo. No picture of the files follows the pointer, and nothing is dragged to or from another app.
 - **Pictures.** Among the icons a picture shows itself, as on the desktop ("Pictures as themselves" above, the same
   thread and caches), 32 at once in a window.
 - **A long copy** says in every Files window what is copied, where to and how far (`du` beside the loop), with a key
@@ -661,7 +666,7 @@ folder). The dock's file key and the person's default file manager are as they w
 - **A slow drive.** Folders are read on three threads of the window's own, and rename, new folder, move and the
   Trash run on one more, so a folder that does not answer says "Still loading…" and can be left. Copies, undo, Get
   Info and Quick Look still ask a little of the drive on the desk's own loop, as the desktop's icons do.
-- **Not yet:** columns view, tabs, search in a folder, dragging files, full screen,
+- **Not yet:** columns view, tabs, search in a folder, full screen,
   more than one window from the search, Open and Save dialogs.
 
 The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.

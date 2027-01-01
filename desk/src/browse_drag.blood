@@ -1,0 +1,198 @@
+/// Files dragged: from a files window onto a folder, a place of its column, another window or the desktop, and the
+/// desktop's icons onto a window. A drag moves, or copies with the look's key (`drag_copy`) and to another drive;
+/// `Esc` ends it with nothing done. What is done is done by the window's own moves and copies, so nothing is written
+/// over and Undo takes it back.
+namespace desk.app
+
+/// What a place under the pointer does with what is dragged: nothing, it takes them (a folder among the files, a
+/// place of the column, a window's own folder), the Trash, or it is where they are from.
+const DROP_NONE: u32 = 0
+const DROP_ITEM: u32 = 1
+const DROP_SIDE: u32 = 2
+const DROP_FOLDER: u32 = 3
+const DROP_TRASH: u32 = 4
+const DROP_HOME: u32 = 5
+
+/// What a press that was no drag does to the choice when it is let go: nothing, leaves `file` alone chosen, or takes
+/// it from the chosen.
+const CLICK_KEEPS: u32 = 0
+const CLICK_ONLY: u32 = 1
+const CLICK_LETS_GO: u32 = 2
+
+/// `from`: the window they are dragged from (0: the desktop) and `folder`, where they are. `file` and `click`: the one pressed and what that
+/// was. Under the
+/// pointer: `into`, the folder, of window `on` (0: the desktop's), and what it does (`kind`).
+struct FilesDrag { from: u32, folder: str, paths: Vec<str>, start: [f32; 2] = [0.0, 0.0], file: str = "", click: u32 = 0, moved: bool = false, into: str = "", on: u32 = 0, kind: u32 = 0, copy: bool = false }
+
+/// Whether a drag copies: with the look's key (`ctrl` or `alt`), or to another drive; where the key is `Ctrl`,
+/// `Shift` moves there too.
+fn drag_copies(mods: u32, key: str, drive: str, into: str) -> bool {
+    let ctrl = key == "ctrl"
+    if mods & (if ctrl { outside.CTRL } else { outside.ALT }) != 0 { return true }
+    !(ctrl && mods & outside.SHIFT != 0) && drive != into
+}
+
+/// The drive `path` is on, by those the column lists ("": none of them).
+fn drive_of(path: str, places: [SidePlace]) -> str {
+    let out: str = ""
+    for s in places { if s.what == "drive" && s.path.len() > out.len() && (path == s.path || path.starts_with("${s.path}/")) { out = s.path.clone() } }
+    out
+}
+
+/// What the folder `into` does with `paths` from the folder `from`: `kind` where it takes them.
+fn drop_kind(paths: [str], from: str, into: str, kind: u32, copy: bool, trash: str) -> u32 {
+    if into.is_empty() { return DROP_NONE }
+    if kind == DROP_TRASH { return DROP_TRASH }
+    // nothing is put inside the Trash by hand, and no folder into itself
+    if !trash.is_empty() && (into == trash || into.starts_with("$trash/")) { return DROP_NONE }
+    for path in paths { if into == path || into.starts_with("$path/") { return DROP_NONE } }
+    if !copy && into == from { return DROP_HOME }
+    kind
+}
+
+/// A press on a file of window `k` may become a drag of the chosen ones.
+fn Page.browse_drag_start(mut p: Page, k: u64, file: str, x: f32, y: f32, click: u32) {
+    let folder: str = p.plane.browse.wins[k].folder.clone()
+    if p.browse_trashed(folder) { return }
+    let paths: Vec<str> = []
+    for f in p.browse_chosen(k) { paths.push(p.browse_path(k, f)) }
+    if paths.is_empty() { return }
+    p.plane.browse.drag = .Some(FilesDrag { from: p.plane.browse.wins[k].id, folder, paths, start: [x, y], file: file.clone(), click })
+}
+
+/// The pointer has the drag at window position `x y` with the keys `mods`: what is there, and what it would do.
+fn Page.browse_drag_over(mut p: Page, move from: FilesDrag, x: f32, y: f32, mods: u32) {
+    let d = from
+    let into: str = ""
+    let on: u32 = 0
+    let kind = DROP_NONE
+    let words = std.text.split(p.name_of(p.hit(x, y)), ":")
+    let win: u32 = 0
+    if words.len() > 2 && words[0] == "fw" { win = (words[1].parse_i64() ?? 0).to_u32() }
+    if win == 0 && p.under(x, y) is .Slab { win: w, .. } && p.plane.is_browse(w) { win = w }
+    if win != 0 && p.browse_index(win) is .Some(k) {
+        on = win
+        into = p.plane.browse.wins[k].folder.clone()
+        kind = DROP_FOLDER
+        let what: str = if words.len() > 3 { words[2].clone() } else { "" }
+        let n: u64 = if words.len() > 3 { std.num.max(words[3].parse_i64() ?? 0, 0i64).to_u64() } else { 0u64 }
+        if what == "item" && n < p.plane.browse.wins[k].shown.len() && p.plane.browse.wins[k].shown[n].dir {
+            into = p.browse_path(k, p.plane.browse.wins[k].shown[n].file)
+            kind = DROP_ITEM
+        } else if what == "side" && n < p.plane.browse.places.len() {
+            into = p.plane.browse.places[n].path.clone()
+            kind = if p.plane.browse.places[n].what == "trash" { DROP_TRASH } else { DROP_SIDE }
+        } else if what == "crumb" {
+            let crumbs = p.browse_crumbs(k)
+            if n < crumbs.len() { into = crumbs[n].1.clone() }
+        }
+        // a window showing the Trash takes them into it
+        if p.browse_trashed(into) { kind = DROP_TRASH }
+    } else if d.from != 0 && p.desktop.on && p.desktop_bare(x, y) {
+        into = p.desktop.listing.folder.clone()
+        kind = DROP_FOLDER
+        if p.desktop_at([x + p.v.camera.to.pan_x, y + p.v.camera.to.pan_y]) is .Some(i) {
+            let file: str = p.desktop.listing.items[i].file.clone()
+            if file == BIN { kind = DROP_TRASH } else if p.desktop.listing.items[i].icon == "folder" && !p.desktop.listing.items[i].entry { into = p.desktop_path(file) }
+        }
+    }
+    let places: Vec<SidePlace> = p.plane.browse.places.clone()
+    d.copy = kind != DROP_TRASH && !into.is_empty() && drag_copies(mods, p.plane.browse.look.drag_copy, drive_of(d.folder, places.view_of()), drive_of(into, places.view_of()))
+    d.kind = drop_kind(d.paths.view_of(), d.folder, into, kind, d.copy, p.plane.browse.trash)
+    d.into = into
+    d.on = on
+    d.moved = true
+    let was: str = if p.plane.browse.drag is .Some(b) { "${b.kind} ${b.on} ${b.into}" } else { "" }
+    let anew = was != "${d.kind} ${d.on} ${d.into}"
+    p.plane.browse.drag = .Some(d.clone())
+    if anew { p.settings_redraw() }
+}
+
+/// The pointer while something is dragged. True: the event is the drag's alone.
+fn Page.browse_drag_event(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.Proc } {
+    let .Some(d) = p.plane.browse.drag.clone() else { return false }
+    let kind = ev.kind
+    if kind == outside.MOTION {
+        p.v.hands.mods = ev.mods
+        // the desktop follows its own (desktop_event)
+        if d.from == 0 { return false }
+        if !d.moved && std.f32.hypot(ev.x - d.start[0], ev.y - d.start[1]) <= DESK_DRAG_PX { return false }
+        p.v.front.at = [ev.x, ev.y]
+        p.v.at = [ev.x, ev.y]
+        p.browse_drag_over(d.clone(), ev.x, ev.y, ev.mods)
+        return true
+    }
+    if kind == outside.UP {
+        if d.from == 0 { return false }
+        p.plane.browse.drag = .None
+        if !d.moved {
+            if p.browse_index(d.from) is .Some(k) {
+                if d.click == CLICK_ONLY { p.plane.browse.wins[k].picked = [d.file.clone()] }
+                if d.click == CLICK_LETS_GO { p.plane.browse.wins[k].picked.retain { f => f != d.file } }
+                p.settings_redraw()
+            }
+            return false
+        }
+        // (a release says no keys: those of the last move, or a change of them since)
+        p.browse_drag_over(d.clone(), ev.x, ev.y, p.v.hands.mods)
+        if std.mem.take(mut p.plane.browse.drag) is .Some(last) { p.browse_drop(last) }
+        p.v.hands.hold = .Nothing
+        p.settings_redraw()
+        return true
+    }
+    if kind == outside.KEY && ev.key == KEY_ESCAPE && d.moved {
+        p.plane.browse.drag = .None
+        if d.from == 0 {
+            p.desktop.held = .None
+            p.desktop_redraw()
+        }
+        p.settings_redraw()
+        return true
+    }
+    // a release that was lost
+    if kind == outside.DOWN || kind == outside.RIGHT_DOWN || kind == outside.LEAVE {
+        p.plane.browse.drag = .None
+        p.settings_redraw()
+    }
+    // no key does anything else while files are in the hand
+    kind == outside.KEY && d.moved
+}
+
+/// What the drag ends in, where it was let go.
+fn Page.browse_drop(mut p: Page, d: FilesDrag) needs { desk.ffi.Proc } {
+    if d.kind == DROP_NONE || d.kind == DROP_HOME { return }
+    if d.kind == DROP_TRASH {
+        p.plane.browse.acts.push(BrowseAct { what: ACT_TRASH, win: d.from, folder: d.folder.clone(), paths: d.paths.clone(), trash: p.plane.browse.trash.clone(), zone: p.plane.browse.zone })
+    } else if d.copy {
+        for path in d.paths { p.desktop.files.queue.push(CopyAsked { from: path.clone(), into: d.into.clone(), name: last_name(path) }) }
+    } else {
+        p.plane.browse.acts.push(BrowseAct { what: ACT_MOVE, win: d.on, folder: d.into.clone(), paths: d.paths.clone() })
+    }
+}
+
+/// The desktop's chosen icons are dragged, at window position `x y`: over a files window it shows what it takes.
+fn Page.browse_drag_desktop(mut p: Page, x: f32, y: f32, mods: u32) {
+    let d = FilesDrag { from: 0, folder: p.desktop.listing.folder.clone(), paths: [] }
+    for file in p.desktop_chosen() { if !a_pseudo(file) && !a_stack(file) { d.paths.push(p.desktop_path(file)) } }
+    if d.paths.is_empty() { return }
+    p.browse_drag_over(d, x, y, mods)
+}
+
+/// They are let go at `x y`: true where a files window has them (else the desktop's own rules do).
+fn Page.browse_drop_desktop(mut p: Page, x: f32, y: f32) -> bool needs { desk.ffi.Proc } {
+    if p.plane.browse.drag.is_none() { return false }
+    p.browse_drag_desktop(x, y, p.v.hands.mods)
+    let .Some(d) = std.mem.take(mut p.plane.browse.drag) else { return false }
+    p.settings_redraw()
+    if d.on == 0 { return false }
+    p.browse_drop(d)
+    true
+}
+
+/// The pointer of a drag under way: closed on them, with a plus where it copies, and barred where nothing takes them.
+fn Page.browse_drag_shape(p: Page) -> Option<u32> {
+    let .Some(d) = p.plane.browse.drag else { return .None }
+    if !d.moved { return .None }
+    let takes = d.kind != DROP_NONE && d.kind != DROP_HOME
+    .Some(if takes && d.copy { COPY_POINTER } else if takes || d.kind == DROP_HOME || d.from == 0 { GRABBING } else { NO_DROP })
+}
