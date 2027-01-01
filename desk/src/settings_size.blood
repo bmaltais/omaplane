@@ -30,14 +30,22 @@ fn window_size_of(text: str) -> Option<(i64, i64)> {
     .Some((std.num.min(w, 16384u64).to_i64(), std.num.min(h, 16384u64).to_i64()))
 }
 
-/// Whether window `id` is the settings window and resized both ways: it is then snapped as apps' windows are.
-fn Page.settings_snaps(p: Page, id: u32) -> bool {
-    p.plane.is_settings(id) && p.plane.settings_win.bounds.wide && p.plane.settings_win.bounds.tall
+/// Whether window `id` is one of the desk's own that is snapped as apps' windows are: a files window, or the
+/// settings window where it is resized both ways.
+fn Page.own_snaps(p: Page, id: u32) -> bool {
+    p.plane.is_browse(id) || p.plane.is_settings(id) && p.plane.settings_win.bounds.wide && p.plane.settings_win.bounds.tall
 }
 
-/// Whether window `id` is the settings window and resized some way: it then has a maximise key.
-fn Page.settings_maxes(p: Page, id: u32) -> bool {
-    p.plane.is_settings(id) && (p.plane.settings_win.bounds.wide || p.plane.settings_win.bounds.tall)
+/// Whether it has a maximise key: a files window, or the settings window where it is resized some way.
+fn Page.own_maxes(p: Page, id: u32) -> bool {
+    p.plane.is_browse(id) || p.plane.is_settings(id) && (p.plane.settings_win.bounds.wide || p.plane.settings_win.bounds.tall)
+}
+
+/// The size it takes of `wide high`.
+fn Page.own_clamp(p: Page, id: u32, wide: i64, high: i64) -> (i64, i64) {
+    if p.plane.is_settings(id) { return p.plane.settings_win.bounds.clamp(wide, high) }
+    let look = p.plane.browse.look.clone()
+    (std.num.max(wide, look.wide_least.to_i64()), std.num.max(high, look.tall_least.to_i64()))
 }
 
 /// Of the sides `edges` of its rim, those that move something.
@@ -85,11 +93,10 @@ fn Page.settings_size(mut p: Page, z: kit.pages.Sizes) -> (i64, i64) {
     b.clamp(std.num.min(w, fits_w), std.num.min(h, fits_h))
 }
 
-/// The open window has the size `wide high`, as near as the look allows; `stays`: its right and its bottom side do.
-fn Page.settings_sized(mut p: Page, wide: i64, high: i64, stays: [bool; 2]) {
-    let id = p.plane.settings_win.id
+/// Window `id` has the size `wide high`, as near as its look allows; `stays`: its right and its bottom side do.
+fn Page.own_sized(mut p: Page, id: u32, wide: i64, high: i64, stays: [bool; 2]) {
     let .Some(i) = p.plane.slab_index(id) else { return }
-    let (w, h) = p.plane.settings_win.bounds.clamp(wide, high)
+    let (w, h) = p.own_clamp(id, wide, high)
     let s = p.plane.slabs[i]
     let at = p.plane.space.corner(id)
     let x: i64 = if stays[0] { (s.right ?? at.0 + s.w) - w } else { at.0 }
@@ -127,29 +134,38 @@ fn Page.settings_size_watch(mut p: Page) needs { std.sys.Fs } {
     p.plane.settings_win.filled = .None
     let (pages, _) = p.settings_shown()
     let (w, h) = p.settings_size(pages.sizes)
-    p.settings_sized(w, h, [false, false])
+    p.own_sized(p.plane.settings_win.id, w, h, [false, false])
 }
 
 /// The bar's keys are drawn by whether it fills the room.
 fn Page.settings_full_said(mut p: Page) {
-    let full = p.settings_filled()
+    let full = p.own_filled(p.plane.settings_win.id)
     if full == p.plane.settings_win.full { return }
     p.plane.settings_win.full = full
     p.v.ink_old = true
 }
 
+/// Where window `id` was before its maximise key filled the room with it.
+fn Page.own_fill_of(p: Page, id: u32) -> Option<SettingsFill> {
+    if p.plane.is_settings(id) { return p.plane.settings_win.filled }
+    if p.browse_index(id) is .Some(k) { return p.plane.browse.wins[k].filled }
+    .None
+}
+
+fn Page.own_fill_set(mut p: Page, id: u32, to: Option<SettingsFill>) {
+    if p.plane.is_settings(id) { p.plane.settings_win.filled = to } else if p.browse_index(id) is .Some(k) { p.plane.browse.wins[k].filled = to }
+}
+
 /// Whether the maximise key has it filling the room, and it still does.
-fn Page.settings_filled(p: Page) -> bool {
-    let id = p.plane.settings_win.id
+fn Page.own_filled(p: Page, id: u32) -> bool {
     let .Some(i) = p.plane.slab_index(id) else { return false }
-    let .Some(f) = p.plane.settings_win.filled else { return false }
+    let .Some(f) = p.own_fill_of(id) else { return false }
     let at = p.plane.space.corner(id)
     at.0 == f.put[0] && at.1 == f.put[1] && p.plane.slabs[i].w == f.put[2] && p.plane.slabs[i].h == f.put[3]
 }
 
-/// The room the settings window fills: its screen's on a flat desktop, else what the view in use shows.
-fn Page.settings_room(p: Page) -> engine.geom.Rect {
-    let id = p.plane.settings_win.id
+/// The room such a window fills: its screen's on a flat desktop, else what the view in use shows.
+fn Page.own_room(p: Page, id: u32) -> engine.geom.Rect {
     let c = p.plane.space.corner(id)
     if p.held() {
         for s in 0..p.plane.space.screens.len() {
@@ -161,12 +177,11 @@ fn Page.settings_room(p: Page) -> engine.geom.Rect {
     engine.geom.rect(p.v.camera.to.pan_x + n.left, p.v.camera.to.pan_y + n.top, p.v.w.to_f32() - n.left - n.right, p.v.h.to_f32() - n.top - n.bottom)
 }
 
-/// `app.maximize` of the settings window: it fills the room the ways it is resized (`on` false, or left out while
-/// it does: back where it was). It has no full screen.
-fn Page.settings_fill(mut p: Page, on: Option<bool>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
-    let id = p.plane.settings_win.id
-    if !p.settings_maxes(id) { return desk.act.no("Settings keeps its size") }
-    let is = p.settings_filled()
+/// `app.maximize` of a window of the desk's own: it fills the room the ways it is resized (`on` false, or left out
+/// while it does: back where it was). It has no full screen.
+fn Page.own_fill(mut p: Page, id: u32, on: Option<bool>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    if !p.own_maxes(id) { return desk.act.no("Settings keeps its size") }
+    let is = p.own_filled(id)
     let to = on ?? !is
     if to == is { return p.answer(id) }
     p.unpark(id)
@@ -174,24 +189,25 @@ fn Page.settings_fill(mut p: Page, on: Option<bool>) -> desk.act.Answer needs { 
     if to {
         let at = p.plane.space.corner(id)
         let size: [i64; 2] = [p.plane.slabs[i].w, p.plane.slabs[i].h]
-        let room = p.settings_room()
-        if !p.plane.settings_win.bounds.wide {
+        let room = p.own_room(id)
+        if p.plane.is_settings(id) && !p.plane.settings_win.bounds.wide {
             let frame = std.f32.round(p.look.chrome.frame)
             room = engine.geom.rect(at.0.to_f32() - frame, room.y, size[0].to_f32() + 2.0 * frame, room.h)
         }
         p.tile_to(id, room)
         let now = p.plane.space.corner(id)
         let put: [i64; 4] = [now.0, now.1, p.plane.slabs[i].w, p.plane.slabs[i].h]
-        p.plane.settings_win.filled = .Some(SettingsFill { at: [at.0, at.1], size, put })
-    } else if p.plane.settings_win.filled is .Some(f) {
+        p.own_fill_set(id, .Some(SettingsFill { at: [at.0, at.1], size, put }))
+    } else if p.own_fill_of(id) is .Some(f) {
         p.morph_from(id)
         p.tiling.done.retain { t => t.id != id }
         p.plane.move_window(id, f.at[0], f.at[1])
-        p.settings_sized(f.size[0], f.size[1], [false, false])
-        p.plane.settings_win.filled = .None
+        p.own_sized(id, f.size[0], f.size[1], [false, false])
+        p.own_fill_set(id, .None)
         p.redraw(id)
     }
     p.settings_full_said()
+    p.v.ink_old = true
     p.give_keys(id)
     p.slabs_moved()
     p.answer(id)

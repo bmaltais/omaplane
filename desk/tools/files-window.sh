@@ -164,6 +164,7 @@ says "typing goes to a name" 'picked 1 '
 
 press side:home
 says "home" "folder <$H>"
+ctrl 1; shot day-home; ctrl 2
 twice file:hung-drive
 says "a folder that does not answer says so" "slow .*folder <$H/hung-drive>"
 shot day-slow
@@ -171,6 +172,32 @@ press back
 says "and can be left, the desk going on" "ready .*folder <$H>"
 press side:trash
 says "the trash" 'folder <.*Trash/files>'
+press side:home
+size() { files | grep -oE 'size [0-9]+x[0-9]+ at -?[0-9]+,-?[0-9]+( filled)?'; }
+was=$(size)
+echo "  window: $was"
+wm() { wtype -M logo -k "$1" -m logo; sleep 0.6; }
+wm f
+says "Super+F fills the room" ' filled'
+echo "  window: $(size)"
+shot day-filled
+wm f
+says "and back" "$was}"
+bar() { files | python3 -I -c 'import re,sys; m=re.search(r"size (\d+)x(\d+) at (-?\d+),(-?\d+)", sys.stdin.read()); print(int(m.group(3)) + 330, int(m.group(4)) - 14)'; }
+read -r bx by <<<"$(bar)"
+sleep 0.6
+point "to $bx $by"; point down; point up; point down; point up; sleep 0.6
+says "a double press on its bar fills" ' filled'
+read -r bx by <<<"$(bar)"
+sleep 0.6
+point "to $bx $by"; point down; point up; point down; point up; sleep 0.6
+says "and another puts it back" "$was}"
+sleep 0.6
+read -r bx by <<<"$(bar)"
+point "to $bx $by"; point down; point "to 600 500"; point "to 1 500"; sleep 0.5; point up; sleep 0.8
+says "dragged to the side it takes that half" 'size 9[0-9][0-9]x[0-9]+ at [0-9],'
+echo "  window: $(size)"
+shot day-snapped
 kill "$desk"; wait "$desk" 2>/dev/null; desk=
 
 folder=$H/Documents

@@ -40,18 +40,18 @@ fn Page.place_app(mut p: Page, i: u64, c: desk.act.Call) -> desk.act.Answer need
         if how == "layouts" { return p.snap_ask(id) }
         return p.arrange_app(id, how)
     }
-    // the settings window has no full screen: every way of asking fills the room with it
-    if p.plane.is_settings(p.plane.slabs[i].id) { return p.settings_fill(c.is_on("on")) }
+    // a window of the desk's own has no full screen: every way of asking fills the room with it
+    if p.own_maxes(p.plane.slabs[i].id) || p.plane.is_settings(p.plane.slabs[i].id) { return p.own_fill(p.plane.slabs[i].id, c.is_on("on")) }
     if c.is_on("screen") == .Some(true) { p.full_screen(i, c.is_on("on")) } else { p.maximize_app(i, c.is_on("on"), c.is_on("border")) }
 }
 
 /// Asks the app for another size; the edges not said to stay are the right and bottom ones.
 fn Page.size_app(mut p: Page, i: u64, w: i64, h: i64, stays: [bool; 2]) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
     let s = p.plane.slabs[i].clone()
-    let ours = p.plane.is_settings(s.id)
+    let ours = p.plane.is_settings(s.id) || p.plane.is_browse(s.id)
     if s.win == 0 && !ours { return desk.act.no("it has no window yet") }
-    if ours && !p.settings_maxes(s.id) { return desk.act.no("Settings keeps its size") }
-    let (wide, high) = if ours { p.plane.settings_win.bounds.clamp(w, h) } else { (w, h) }
+    if ours && !p.own_maxes(s.id) { return desk.act.no("Settings keeps its size") }
+    let (wide, high) = if ours { p.own_clamp(s.id, w, h) } else { (w, h) }
     if p.v.of_plane.is_large(s.id) { return desk.act.no("it fills the view: put it back first (app.maximize)") }
     if p.plane.maxed(s.id) { return desk.act.no("it is maximised: put it back first (app.maximize)") }
     let at = p.plane.space.corner(s.id)
@@ -66,8 +66,8 @@ fn Page.size_app(mut p: Page, i: u64, w: i64, h: i64, stays: [bool; 2]) -> desk.
     p.plane.slabs[i].right = if from_left { .Some(right) } else { .None }
     p.plane.slabs[i].bottom = if from_top { .Some(bottom) } else { .None }
     if ours {
-        p.settings_sized(wide, high, stays)
-        p.plane.settings_win.sized = true
+        p.own_sized(s.id, wide, high, stays)
+        if p.plane.is_settings(s.id) { p.plane.settings_win.sized = true }
         return p.answer(s.id)
     }
     p.plane.slabs[i].asked = .Some(Asked { w: wide, h: high, at: p.now() })
@@ -110,7 +110,7 @@ fn Page.leave_whole(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Serve
 /// A press on the maximise key of window `id`.
 fn Page.press_max_key(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let call = desk.act.call("app.maximize").word("app", space.slab_name(id)).flag("screen", true)
-    if p.plane.is_settings(id) {
+    if p.plane.is_settings(id) || p.plane.is_browse(id) {
         p.do_(p.maximize_by_hand(id))
     } else if p.in_whole(id) {
         p.do_(call.flag("on", false))
@@ -137,7 +137,7 @@ fn Page.double_on_bar(mut p: Page, id: u32, far: bool) needs { host.wire.Wire, h
 /// Window `id` made ready to be tiled: shown, out of a fill; the screen it is on. None: it has no window.
 fn Page.ready_to_tile(mut p: Page, id: u32) -> Option<u64> needs { host.wire.Wire, host.wire.Server } {
     let .Some(i) = p.plane.slab_index(id) else { return .None }
-    if (p.plane.slabs[i].win == 0 && !p.settings_snaps(id)) || over(p.plane.slabs[i].phase) { return .None }
+    if (p.plane.slabs[i].win == 0 && !p.own_snaps(id)) || over(p.plane.slabs[i].phase) { return .None }
     p.unpark(id)
     // out of full screen or a fill first; a filled one keeps the size it is seen at (tiling lets go of it)
     let filled = p.v.of_plane.is_large(id)
@@ -187,7 +187,7 @@ fn Page.arrange_app(mut p: Page, id: u32, how: str) -> desk.act.Answer needs { h
 fn Page.centre_app(mut p: Page, id: u32) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
     if !p.held() { return desk.act.no("windows are centred on a flat desktop") }
     let .Some(i) = p.plane.slab_index(id) else { return desk.act.no("it has no window") }
-    if !p.settings_snaps(id) && (p.plane.slabs[i].win == 0 || p.plane.slabs[i].phase == .Own || over(p.plane.slabs[i].phase)) { return desk.act.no("it has no window to move") }
+    if !p.own_snaps(id) && (p.plane.slabs[i].win == 0 || p.plane.slabs[i].phase == .Own || over(p.plane.slabs[i].phase)) { return desk.act.no("it has no window to move") }
     p.unpark(id)
     if p.v.of_plane.is_large(id) && !p.plane.maxed(id) { let _ = p.restore_large() }
     if p.plane.maxed(id) { p.loosen(id) }
@@ -239,7 +239,7 @@ fn Page.places_rows(p: Page, id: u32) -> Vec<desk.scene.MenuRow> {
         let call = if part.1 == "" { fill.clone() } else { desk.act.call("app.arrange").word("app", name).word("how", part.1) }
         let row = desk.scene.row(part.3, part.0, call)
         row.picture = part.2
-        row.on = part.1 == "" || (tiles && (!p.plane.is_settings(id) || p.settings_snaps(id)))
+        row.on = part.1 == "" || (tiles && (!p.plane.is_settings(id) || p.own_snaps(id)))
         out.push(row)
     }
     // the settings window has no full screen
@@ -265,7 +265,7 @@ fn Page.places_rows(p: Page, id: u32) -> Vec<desk.scene.MenuRow> {
 fn Page.key_rest(mut p: Page, on: Option<u32>) {
     p.v.hands.rest = .None
     if on is .Some(id) && p.look.chrome.places_ms > 0.0 && p.v.hands.hold is .Nothing && !p.menu_open_now() {
-        if p.plane.slab_index(id) is .Some(i) && (p.plane.slabs[i].win != 0 && p.plane.slabs[i].phase != .Own) || p.settings_snaps(id) {
+        if p.plane.slab_index(id) is .Some(i) && (p.plane.slabs[i].win != 0 && p.plane.slabs[i].phase != .Own) || p.own_snaps(id) {
             p.v.hands.rest = .Some((id, p.now() + p.look.chrome.places_ms.to_u64() * 1000000))
         }
     }
