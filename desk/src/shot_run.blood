@@ -1,0 +1,609 @@
+/// Taking a screenshot (`shot`, "Screenshot" in the search): the view that has the keyboard is copied off the card
+/// as a film's pictures are, and held still under a bar of three kinds (shot_draw.blood draws it). An area is drawn
+/// by a drag, a window is the one under the pointer, the screen is all of it. What is taken becomes a PNG in the
+/// folder `Screenshots` of the person's pictures, and the clipboard's; a small picture of it stays at the foot for a
+/// while, and a press opens it in the viewer. Nothing of a picture is ever logged, and none is taken while a
+/// question or a secret field is before the person.
+///
+/// A window's picture is taken afresh: it is brought to the front, and the card draws the plane without the layer
+/// over it (the dock, the bars), so that the window is there alone; then it is cut out with its corners round.
+namespace desk.app
+
+/// The numbers of the two pictures among the apps' on the card: the still screen, and the small one after.
+const SHOT_KEY: u64 = 5497558138880
+const SHOT_THUMB: u64 = 5497558138881
+/// How long after the bar was asked for the picture is taken, so that what was asked from is gone; how long a
+/// window brought to the front is given, and how long at most; and how long the card may take, ns.
+const SHOT_SETTLE_NS: u64 = 150000000
+const SHOT_RAISE_NS: u64 = 250000000
+const SHOT_RAISE_MOST_NS: u64 = 1500000000
+const SHOT_WAIT_NS: u64 = 3000000000
+/// The folder in the person's pictures.
+const SHOTS: str = "Screenshots"
+/// An area this narrow was a click, not a drag, px.
+const SHOT_LEAST: i64 = 3
+
+/// Where a screenshot stands: none; asked for; the card copying the picture; the still picture up under the bar;
+/// a window on its way to the front.
+@derive(Copy, std.Eq)
+enum ShotStage { Off, Asked, Reading, Up, Raising }
+
+/// The card's buffer with the picture on its way: its address, whether the bytes are b g r a, and its size.
+@derive(Copy)
+struct ShotTake { at: u64 = 0, bgra: bool = false, w: u32 = 0, h: u32 = 0 }
+
+/// The small picture after one was taken: its pixels until the card has them, its size, until when it stays (0:
+/// not there), the file it opens, and whether a button went down on it.
+struct ShotThumb { send: Vec<u8> = [], w: u32 = 0, h: u32 = 0, until: u64 = 0, view: u64 = 0, path: str = "", held: bool = false }
+
+/// The one screenshot there can be at a time.
+struct Shooting {
+    stage: ShotStage = .Off
+    /// The view it is of, and the kind last chosen.
+    view: u64 = 0
+    kind: ShotKind = .Area
+    since: u64 = 0
+    /// The look's layout, and which look that was read for.
+    look: ShotLook = ShotLook {}
+    of_look: str = ""
+    read: bool = false
+    taking: ShotTake = ShotTake {}
+    /// The still screen, `b g r a`; whether the card has still to be given it; whether it was.
+    pixels: Vec<u8> = []
+    w: u64 = 0
+    h: u64 = 0
+    send: bool = false
+    /// The area drawn, and what a hand held down has: its grip, the area as it was and where the hand went down.
+    area: Area = Area {}
+    drag: Option<(AreaGrip, Area, (i64, i64))> = .None
+    pointer: [i64; 2] = [0; 2]
+    /// The window under the pointer (0: none), the one a button went down on, and the one being taken.
+    lit: u32 = 0
+    pressed_on: u32 = 0
+    window: u32 = 0
+    /// The key of the bar pointed at, and the one a button went down on.
+    hover: ShotKey = .Off
+    held: ShotKey = .Off
+    /// A button went down on the picture in this mode: the release of the press that opened it is not ours.
+    down: bool = false
+    /// To be done by the loop's turn, which has the card.
+    take: bool = false
+    leave: bool = false
+    /// Something changed that the screen does not show yet.
+    stale: bool = false
+    /// The bar's page of the front layer, once made.
+    bar: Vec<ShotPage> = []
+    thumb: ShotThumb = ShotThumb {}
+}
+
+/// None under way.
+fn no_shot() -> Shooting { Shooting { stage: .Off, kind: .Area, look: ShotLook {}, taking: ShotTake {}, area: Area {}, thumb: ShotThumb {}, hover: .Off, held: .Off } }
+
+/// Whether the mode is on the view at hand, in any stage.
+fn Page.shot_here(p: Page) -> bool { p.shot.stage != .Off && p.shot.view == p.at }
+
+/// Whether the still picture and the bar are before the person on the view at hand.
+fn Page.shot_up(p: Page) -> bool { p.shot.stage == .Up && p.shot.view == p.at && !p.shot.pixels.is_empty() }
+
+/// Whether the small picture is on the view at hand.
+fn Page.shot_thumb_here(p: Page) -> bool { p.shot.thumb.until != 0 && p.shot.thumb.view == p.at }
+
+/// Whether this view's picture has something of ours on its front layer, or had until now.
+fn Page.shot_drawn(p: Page) -> bool { p.shot.stale || p.shot_up() || p.shot_thumb_here() }
+
+/// Whether the front layer stays away: a window is being taken alone.
+fn Page.shot_bare(p: Page) -> bool { p.shot_here() && p.shot.window != 0 }
+
+/// Why no screenshot may be taken now, "" where one may.
+fn Page.shot_refused(mut p: Page) -> str {
+    if p.link_asking() { return "not while a question or a password field is before you" }
+    if p.rec.on || p.rec.asked { return "not while the screen is being recorded" }
+    if p.agent_link.shot is .Some(_) { return "another picture is being taken" }
+    ""
+}
+
+/// The look's layout, read when another look is.
+fn Page.shot_relook(mut p: Page) needs { std.sys.Fs } {
+    if p.shot.read && p.shot.of_look == p.named { return }
+    p.shot.read = true
+    p.shot.of_look = p.named.clone()
+    let named: str = p.settings.kept.head.settings.clone()
+    let dir = "${p.settings.store.shelf.folders.path(.Settings)}/../shot"
+    let text: str = said_in("$dir/${if named.is_empty() { "plain" } else { named }}.toml") ?? (said_in("$dir/plain.toml") ?? "")
+    p.shot.look = shot_look_read(text)
+}
+
+/// The action `shot`: the bar comes up over the screen as it is, on the view with the keyboard, set to `what` (""
+/// for the kind last used). Called while it is up, it chooses the kind.
+fn Page.shot_open(mut p: Page, what: str) -> desk.act.Answer needs { std.sys.Fs } {
+    let kind = shot_kind(what) ?? p.shot.kind
+    if p.shot.stage != .Off {
+        p.shot_kind_set(kind)
+        return desk.act.done()
+    }
+    let why = p.shot_refused()
+    if !why.is_empty() { return desk.act.no(why) }
+    p.shot_relook()
+    // the one before is not in the picture
+    p.shot_thumb_off()
+    p.shot.stage = .Asked
+    p.shot.view = p.keys_at
+    p.shot.kind = kind
+    p.shot.since = std.perf.now_ns()
+    p.shot.area = Area {}
+    p.shot.drag = .None
+    p.shot.lit = 0
+    p.shot.window = 0
+    p.shot.hover = .Off
+    p.shot.held = .Off
+    p.shot.down = false
+    p.shot.take = false
+    p.shot.leave = false
+    desk.act.done()
+}
+
+fn Page.shot_redraw(mut p: Page) {
+    p.shot.stale = true
+    if p.shot.view < p.views.len() { p.views[p.shot.view].dirty = true }
+    for i in 0..p.shot.bar.len() { p.shot.bar[i].old = true }
+}
+
+fn Page.shot_kind_set(mut p: Page, kind: ShotKind) {
+    p.shot.kind = kind
+    p.shot.drag = .None
+    p.shot.lit = 0
+    if kind == .Window && p.shot_up() { p.shot.lit = p.shot_window_under(p.shot.pointer[0], p.shot.pointer[1]) }
+    p.shot_redraw()
+}
+
+/// The window seen at `x y` (0: none).
+fn Page.shot_window_under(p: Page, x: i64, y: i64) -> u32 {
+    let (fx, fy) = (x.to_f32(), y.to_f32())
+    match p.under(fx, fy) {
+        .Slab { win, .. } => win
+        .Frame(id) => if p.plane.slab_index(id) is .Some(_) { id } else { 0u32 }
+        // a part of a window of the desk's own: the window that is seen there
+        .Part(_) => {
+            let found: u32 = 0
+            let used: u32 = 0
+            for s in p.plane.slabs {
+                let o = p.plane.space.object(s.id)
+                if p.shot_window_box(s.id) is .Some(a) && a.has(x, y) && (found == 0 || o.used > used) {
+                    found = s.id
+                    used = o.used
+                }
+            }
+            found
+        }
+        _ => 0u32
+    }
+}
+
+/// `v` as a whole px from 0 to `most`.
+fn shot_within(v: f32, most: i64) -> i64 { std.num.max(std.num.min(std.f32.round(v).to_i64(), most), 0) }
+
+/// Where window `id` is seen, whole px of the view, as far as it is on the screen: its body, without the room
+/// round it that takes the pointer for sizing.
+fn Page.shot_window_box(p: Page, id: u32) -> Option<Area> {
+    for i in 0..p.v.parts.len() {
+        if p.v.parts[i].kind != desk.scene.APP || p.v.parts[i].item != id { continue }
+        let n = (i + 1).to_u32()
+        let .Some(b) = p.v.scene.seen_box(n, p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at) else { return .None }
+        let hot = p.v.scene.hot_rect(n)
+        if hot.w <= 0.0 { return .None }
+        let rim = std.f32.max(desk.scene.RIM - p.look.chrome.frame, 0.0) * (b[2] - b[0]) / hot.w
+        let w = p.v.w.to_i64()
+        let h = p.v.h.to_i64()
+        let a = Area { x0: shot_within(b[0] + rim, w), y0: shot_within(b[1], h), x1: shot_within(b[2] - rim, w), y1: shot_within(b[3] - rim, h) }
+        return if a.none() { .None } else { .Some(a) }
+    }
+    .None
+}
+
+/// The radius of window `id`'s corners as seen, px: none for one that fills the screen.
+fn Page.shot_corner(p: Page, id: u32) -> f32 {
+    if p.plane.maxed(id) || p.v.of_plane.is_large(id) { return 0.0 }
+    desk.scene.window_corner(p.look) * p.v.camera.at.zoom
+}
+
+/// Has the card copy the view's next picture.
+fn Page.shot_read(mut p: Page, g: u64) -> bool needs { engine.ffi.Gpu, engine.ffi.Takes } {
+    if g == 0 || !engine.ffi.Gpu.choose(g, p.views[p.at].target) { return false }
+    let .Some(taken) = engine.ffi.Takes.open(g) else { return false }
+    engine.ffi.Takes.arm(g, 0u32)
+    p.shot.taking = ShotTake { at: taken.0[0], bgra: taken.1, w: taken.2[0], h: taken.2[1] }
+    p.shot.stage = .Reading
+    p.shot.since = std.perf.now_ns()
+    p.views[p.at].dirty = true
+    true
+}
+
+/// The card's picture as `b g r a`, nothing of it see-through.
+fn shot_pixels(t: ShotTake) -> Vec<u8> needs { std.Unsafe } {
+    let from: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(t.at)
+    let n = t.w.to_u64() * t.h.to_u64()
+    let out: Vec<u8> = Vec.filled(n * 4, 255u8)
+    for i in 0..n {
+        let px = from.add(i).read()
+        let low = (px & 255u32).to_u8()
+        let high = ((px >> 16u32) & 255u32).to_u8()
+        out[4 * i] = if t.bgra { low } else { high }
+        out[4 * i + 1] = ((px >> 8u32) & 255u32).to_u8()
+        out[4 * i + 2] = if t.bgra { high } else { low }
+    }
+    out
+}
+
+/// The mode ends: what it held is let go of. `why` is said, if there is one. `g` 0: the card has nothing of ours.
+fn Page.shot_end(mut p: Page, g: u64, why: str) needs { engine.ffi.Takes } {
+    // a film that has begun meanwhile has the card's buffers: they are not ours to close
+    if p.shot.stage == .Reading && !p.rec.on && g != 0 { engine.ffi.Takes.close(g) }
+    p.shot.stage = .Off
+    p.shot.pixels = []
+    p.shot.send = false
+    p.shot.window = 0
+    p.shot.drag = .None
+    p.shot.take = false
+    p.shot.leave = false
+    p.shot_redraw()
+    if !why.is_empty() { p.say_words("No screenshot: $why") }
+}
+
+fn Page.shot_thumb_off(mut p: Page) {
+    if p.shot.thumb.until == 0 { return }
+    p.shot.thumb.until = 0
+    p.shot.thumb.held = false
+    p.shot.thumb.send = []
+    p.shot.stale = true
+    if p.shot.thumb.view < p.views.len() { p.views[p.shot.thumb.view].dirty = true }
+}
+
+/// The loop's turn: what waits for the card or for time, and what the hand asked to be done.
+fn Page.shot_turn(mut p: Page, g: u64, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, desk.ffi.Proc, launch.Posix, engine.ffi.Gpu, engine.ffi.Takes, std.Unsafe } {
+    let now = std.perf.now_ns()
+    if p.shot.thumb.until != 0 && now >= p.shot.thumb.until && !p.shot.thumb.held { p.shot_thumb_off() }
+    if p.shot.stage == .Off { return }
+    if p.shot.view >= p.views.len() {
+        p.shot_end(g, "")
+        return
+    }
+    p.turn_to(p.shot.view)
+    let why = if p.shot.leave { "" } else { p.shot_refused() }
+    if p.shot.leave {
+        p.shot_end(g, "")
+    } else if !why.is_empty() {
+        p.shot_end(g, why)
+    } else if p.shot.stage == .Asked {
+        // what it was asked from (the search, a menu) has gone first
+        if p.v.front.t <= 0.0 && now >= p.shot.since + SHOT_SETTLE_NS && !p.shot_read(g) { p.shot_end(g, "the graphics card does not give the picture") }
+    } else if p.shot.stage == .Raising {
+        let waited = now - p.shot.since
+        if p.shot_window_box(p.shot.window) is .None {
+            p.shot_end(g, "the window is gone")
+        } else if waited >= SHOT_RAISE_NS && (!p.moving() || waited >= SHOT_RAISE_MOST_NS) && !p.shot_read(g) {
+            p.shot_end(g, "the graphics card does not give the picture")
+        } else if p.shot.stage == .Raising {
+            p.views[p.at].dirty = true
+        }
+    } else if p.shot.stage == .Reading {
+        let chosen = engine.ffi.Gpu.choose(g, p.views[p.at].target)
+        if now >= p.shot.since + SHOT_WAIT_NS || !chosen {
+            p.shot_end(g, "no picture came: is omaplane on the screen?")
+        } else if engine.ffi.Takes.arrived(g) >= 0 {
+            p.shot.w = p.shot.taking.w.to_u64()
+            p.shot.h = p.shot.taking.h.to_u64()
+            p.shot.pixels = shot_pixels(p.shot.taking)
+            engine.ffi.Takes.close(g)
+            if p.shot.window == 0 {
+                p.shot.stage = .Up
+                p.shot.send = true
+                p.shot_redraw()
+            } else {
+                // the buffers are closed already
+                p.shot.stage = .Up
+                if p.shot_window_box(p.shot.window) is .Some(a) {
+                    p.shot_keep(g, win, a, p.shot_corner(p.shot.window))
+                } else {
+                    p.shot_end(g, "the window is gone")
+                }
+            }
+        }
+    } else if p.shot.take {
+        p.shot.take = false
+        let all = Area { x1: p.shot.w.to_i64(), y1: p.shot.h.to_i64() }
+        if p.shot.kind == .Screen {
+            p.shot_keep(g, win, all, 0.0)
+        } else if p.shot.kind == .Area && !p.shot.area.none() {
+            p.shot_keep(g, win, p.shot.area, 0.0)
+        } else if p.shot.kind == .Window && p.shot.lit != 0 && p.shot_window_box(p.shot.lit) is .Some(_) {
+            p.shot_raise(p.shot.lit)
+        }
+    }
+    p.turn_to(p.keys_at)
+}
+
+/// The still picture goes, and the window `id` comes to the front to be taken alone.
+fn Page.shot_raise(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
+    p.shot.window = id
+    p.shot.stage = .Raising
+    p.shot.since = std.perf.now_ns()
+    p.shot.pixels = []
+    p.plane.space.front_all([id])
+    p.give_keys(id)
+    p.v.solid_old = true
+    p.v.view_old = true
+    p.shot_redraw()
+}
+
+/// A path in the person's folder of screenshots that takes `png`, never that of a file there is; or why not.
+fn shot_save(png: Vec<u8>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, desk.ffi.Proc } {
+    let pictures = xdg_dir("PICTURES", "Pictures")
+    if pictures.is_empty() { return .Err("there is no home folder") }
+    let dir = "$pictures/$SHOTS"
+    let part = "$dir/.omaplane-shot-${std.perf.now_ns()}.part"
+    let written = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write(part, png)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !written {
+        let _ = desk.ffi.Proc.unlink(c_string(part))
+        return .Err("$dir cannot be written")
+    }
+    let local = std.time.local(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => {
+        let _ = desk.ffi.Proc.unlink(c_string(part))
+        return .Err("the time cannot be read")
+    } }
+    for k in 1..1000u64 {
+        let path = shot_name(dir, local, k)
+        // in one step that fails where anything has the name
+        if move_new(part, path).is_empty() { return .Ok(path) }
+    }
+    let _ = desk.ffi.Proc.unlink(c_string(part))
+    .Err("$dir takes no new file")
+}
+
+/// `rgba`, `w` by `h`, made `tw` by `th` by the mean of the pixels each stands for, `b g r a` with alpha multiplied
+/// in, as the card takes a picture.
+fn shot_small(rgba: [u8], w: u64, h: u64, tw: u64, th: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(tw * th * 4, 0u8)
+    for y in 0..th {
+        let y0 = y * h / th
+        let y1 = std.num.max((y + 1) * h / th, y0 + 1)
+        for x in 0..tw {
+            let x0 = x * w / tw
+            let x1 = std.num.max((x + 1) * w / tw, x0 + 1)
+            let sum: [u64; 4] = [0, 0, 0, 0]
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let at = (sy * w + sx) * 4
+                    let a = rgba[at + 3].to_u64()
+                    sum[0] += rgba[at + 2].to_u64() * a / 255
+                    sum[1] += rgba[at + 1].to_u64() * a / 255
+                    sum[2] += rgba[at].to_u64() * a / 255
+                    sum[3] += a
+                }
+            }
+            let n = (x1 - x0) * (y1 - y0)
+            let i = (y * tw + x) * 4
+            for c in 0..4u64 { out[i + c] = (sum[c] / n).to_u8() }
+        }
+    }
+    out
+}
+
+/// Takes the part `a` of the picture held: to its file, to the clipboard, and shown small for a while. The mode
+/// ends.
+fn Page.shot_keep(mut p: Page, g: u64, win: u64, a: Area, corner: f32) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, desk.ffi.Proc, launch.Posix, engine.ffi.Takes } {
+    let rgba = cut_picture(p.shot.pixels.view_of(), p.shot.w, a, corner)
+    let (aw, ah) = (a.w().to_u64(), a.h().to_u64())
+    let tw = std.num.max(std.num.min(p.shot.look.thumb_w.to_u64(), aw), 1u64)
+    let th = std.num.max(std.num.min(tw * ah / aw, p.v.h.to_u64() / 3), 1u64)
+    // a tall one is narrower, not squeezed
+    let tw = std.num.max(std.num.min(tw, th * aw / ah), 1u64)
+    let small = shot_small(rgba.view_of(), aw, ah, tw, th)
+    let png: Vec<u8> = image.png.encode(image.Image { w: aw.to_u32(), h: ah.to_u32(), pixels: rgba }) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => [] }
+    if png.is_empty() {
+        p.shot_end(g, "the picture could not be made into a PNG")
+        return
+    }
+    let saved = shot_save(png.clone())
+    p.picture_copy(win, move png)
+    p.shot_end(g, "")
+    match saved {
+        .Ok(path) => {
+            p.shot.thumb = ShotThumb { send: small, w: tw.to_u32(), h: th.to_u32(), until: std.perf.now_ns() + (p.shot.look.thumb_stay * 1000000000.0).to_f64().to_u64() + 1, view: p.at, path: path.clone(), held: false }
+            p.shot_redraw()
+        }
+        .Err(why) => { p.say_words("Screenshot copied, not saved: $why") }
+    }
+}
+
+/// The card is given what it has not: the still screen, the small picture.
+fn Page.shot_upload(mut p: Page, g: u64) needs { engine.ffi.Shows } {
+    if p.shot.send && p.shot.view == p.at && !p.shot.pixels.is_empty() {
+        p.shot.send = false
+        let (w, h) = (p.shot.w.to_u32(), p.shot.h.to_u32())
+        if engine.ffi.Shows.picture(g, SHOT_KEY, w, h, p.shot.pixels.view_of(), 0, 0, w, h) != .Yes {
+            p.shot.leave = true
+            p.say_words("No screenshot: there is no room for the picture on the graphics card")
+        }
+    }
+    if !p.shot.thumb.send.is_empty() && p.shot.thumb.view == p.at {
+        let px = std.mem.take(mut p.shot.thumb.send)
+        let (w, h) = (p.shot.thumb.w, p.shot.thumb.h)
+        if engine.ffi.Shows.picture(g, SHOT_THUMB, w, h, px.view_of(), 0, 0, w, h) != .Yes { p.shot.thumb.until = 0 }
+    }
+    let keys: Vec<u64> = []
+    if p.shot.stage != .Off && !p.shot.pixels.is_empty() { keys.push(SHOT_KEY) }
+    if p.shot.thumb.until != 0 { keys.push(SHOT_THUMB) }
+    p.plane.shot_keys = move keys
+}
+
+/// When the loop has to come round for us, given that it would sleep `ms` (-1: until something happens).
+fn Page.shot_wait(p: Page, ms: i32) -> i32 {
+    let most: i32 = -1
+    if p.shot.stage == .Asked || p.shot.stage == .Raising { most = 20 }
+    if p.shot.stage == .Reading { most = 5 }
+    if most < 0 && p.shot.thumb.until != 0 && !p.shot.thumb.held { most = std.num.max(wait_ms(p.shot.thumb.until), 1) }
+    if most < 0 { ms } else if ms < 0 { most } else { std.num.min(ms, most) }
+}
+
+/// Where the small picture lies in the view at hand.
+fn Page.shot_thumb_at(p: Page) -> engine.geom.Rect {
+    let l = p.shot.look
+    let (w, h) = (p.shot.thumb.w.to_f32(), p.shot.thumb.h.to_f32())
+    let x = if l.thumb_left { l.thumb_gap } else { p.v.w.to_f32() - l.thumb_gap - w }
+    // over the bar at the foot, where there is one
+    engine.geom.rect(std.f32.floor(x), std.f32.floor(std.f32.min(p.above_dock(), p.v.h.to_f32()) - l.thumb_gap - h), w, h)
+}
+
+/// Whether the pointer at `x y` is on the small picture.
+fn Page.shot_thumb_under(p: Page, x: f32, y: f32) -> bool { p.shot_thumb_here() && p.shot_thumb_at().grow(3.0).has(x, y) }
+
+/// The pointer at `x y` with the mode up.
+fn Page.shot_point(mut p: Page, x: f32, y: f32) {
+    let at = (std.f32.round(x).to_i64(), std.f32.round(y).to_i64())
+    p.shot.pointer = [at.0, at.1]
+    let key = shot_bar(p.shot.look, p.v.w.to_f32(), p.v.h.to_f32()).at(x, y)
+    if key != p.shot.hover {
+        p.shot.hover = key
+        p.shot_redraw()
+    }
+    if p.shot.drag is .Some(d) {
+        let area = dragged_area(d.1, d.0, d.2, at, p.shot.w.to_i64(), p.shot.h.to_i64())
+        if area != p.shot.area {
+            p.shot.area = area
+            p.shot_redraw()
+        }
+    } else if p.shot.kind == .Window {
+        // over the bar the last window stays lit, for the key that takes it
+        let lit = if key == .Off { p.shot_window_under(at.0, at.1) } else { p.shot.lit }
+        if lit != p.shot.lit {
+            p.shot.lit = lit
+            p.shot_redraw()
+        }
+    }
+}
+
+/// How near an edge or a corner of the area a press takes it, px.
+fn Page.shot_reach(p: Page) -> i64 { std.f32.max(p.shot.look.handle, 8.0).to_i64() }
+
+fn Page.shot_down(mut p: Page, x: f32, y: f32) {
+    p.shot_point(x, y)
+    let on = shot_bar(p.shot.look, p.v.w.to_f32(), p.v.h.to_f32()).at(x, y)
+    p.shot.held = on
+    p.shot.down = true
+    if on != .Off {
+        p.shot_redraw()
+        return
+    }
+    let at = (p.shot.pointer[0], p.shot.pointer[1])
+    if p.shot.kind == .Area {
+        let grip = grip_at(p.shot.area, at.0, at.1, p.shot_reach())
+        if grip.none() { p.shot.area = Area {} }
+        p.shot.drag = .Some((grip, p.shot.area, at))
+        p.shot_redraw()
+    } else if p.shot.kind == .Window {
+        p.shot.pressed_on = p.shot.lit
+    }
+}
+
+fn Page.shot_up_at(mut p: Page, x: f32, y: f32) {
+    p.shot_point(x, y)
+    if !p.shot.down { return }
+    p.shot.down = false
+    let held = p.shot.held
+    p.shot.held = .Off
+    if held != .Off {
+        p.shot_redraw()
+        if shot_bar(p.shot.look, p.v.w.to_f32(), p.v.h.to_f32()).at(x, y) != held { return }
+        match held {
+            .Close => { p.shot.leave = true }
+            .Mode(k) => p.shot_kind_set(k)
+            .Go => { p.shot.take = true }
+            _ => {}
+        }
+    } else if p.shot.drag is .Some(d) {
+        p.shot.drag = .None
+        if d.0.none() && (p.shot.area.w() < SHOT_LEAST || p.shot.area.h() < SHOT_LEAST) { p.shot.area = Area {} }
+        p.shot_redraw()
+    } else if p.shot.kind == .Window {
+        if p.shot.lit != 0 && p.shot.lit == p.shot.pressed_on { p.shot.take = true }
+    } else if p.shot.kind == .Screen {
+        p.shot.take = true
+    }
+}
+
+fn Page.shot_key(mut p: Page, key: u32, mods: u32) {
+    if mods & outside.REPEAT != 0 { return }
+    if key == outside.XK_ESCAPE {
+        p.shot.leave = true
+    } else if !p.shot_up() {
+        return
+    } else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER {
+        p.shot.take = true
+    } else if key == outside.XK_TAB || key == outside.XK_LEFT || key == outside.XK_RIGHT || key == outside.XK_LEFT_TAB {
+        let modes = p.shot.look.modes.clone()
+        let at: u64 = 0
+        for i in 0..modes.len() { if modes[i] == p.shot.kind { at = i } }
+        let back = key == outside.XK_LEFT || key == outside.XK_LEFT_TAB || (key == outside.XK_TAB && mods & outside.SHIFT != 0)
+        p.shot_kind_set(modes[if back { (at + modes.len() - 1) % modes.len() } else { (at + 1) % modes.len() }])
+    }
+}
+
+/// What the hand does while the mode is on the view, or on the small picture after: true when it was ours.
+fn Page.shot_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let kind = ev.kind
+    if !p.shot_here() { return p.shot_thumb_event(ev) }
+    if kind == outside.KEY {
+        // a modifier alone is neither here nor there (Shift_L to Hyper_R, ISO_Level3_Shift, Num_Lock)
+        if (ev.key >= 65505 && ev.key <= 65518) || ev.key == 65027 || ev.key == 65407 { return true }
+        // the logo key's combinations go where they would have gone, and the picture is let go
+        if ev.mods & outside.SUPER != 0 {
+            p.shot.leave = true
+            return false
+        }
+        p.shot_key(ev.key, ev.mods)
+    } else if kind == outside.MOTION {
+        if p.shot_up() { p.shot_point(ev.x, ev.y) }
+    } else if kind == outside.DOWN {
+        if p.shot_up() { p.shot_down(ev.x, ev.y) }
+    } else if kind == outside.UP {
+        if p.shot_up() { p.shot_up_at(ev.x, ev.y) } else { return false }
+    } else if kind != outside.RIGHT_DOWN && kind != outside.RIGHT_UP && kind != outside.BUTTON_DOWN && kind != outside.BUTTON_UP && kind != outside.WHEEL && kind != outside.HWHEEL {
+        return false
+    }
+    true
+}
+
+fn Page.shot_thumb_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.shot_thumb_here() { return false }
+    if ev.kind == outside.DOWN && p.shot_thumb_under(ev.x, ev.y) {
+        p.shot.thumb.held = true
+        return true
+    }
+    if ev.kind == outside.UP && p.shot.thumb.held {
+        p.shot.thumb.held = false
+        if p.shot_thumb_under(ev.x, ev.y) {
+            let path: str = p.shot.thumb.path.clone()
+            p.shot_thumb_off()
+            p.do_(desk.act.call("viewer.open").word("file", path))
+        }
+        return true
+    }
+    false
+}
+
+/// The mode on one line, for the checks.
+fn Page.shot_line(p: Page) -> str {
+    if p.shot.stage == .Off { return if p.shot.thumb.until != 0 { "thumb ${p.shot_thumb_at().cx().to_i32()},${p.shot_thumb_at().cy().to_i32()}" } else { "off" } }
+    if p.shot.stage != .Up { return "wait" }
+    let a = p.shot.area
+    let out = "up ${p.shot.kind.name()} area ${a.x0},${a.y0} ${a.w()}x${a.h()}"
+    let bar = shot_bar(p.shot.look, p.v.w.to_f32(), p.v.h.to_f32())
+    out.push(" close ${bar.close.cx().to_i32()},${bar.close.cy().to_i32()} go ${bar.go.cx().to_i32()},${bar.go.cy().to_i32()}")
+    for m in bar.modes { out.push(" ${m.0.name()} ${m.1.cx().to_i32()},${m.1.cy().to_i32()}") }
+    if p.shot.kind == .Window && p.shot.lit != 0 && p.shot_window_box(p.shot.lit) is .Some(b) { out.push(" lit ${b.x0},${b.y0} ${b.w()}x${b.h()}") }
+    out
+}
