@@ -5,7 +5,10 @@
 # files are left as they were); a press on a card starts nothing; a new notice while open; the clock again, Esc and
 # a press beside close it; nothing is drawn at rest; no word of a notice is in the log. Pictures by day and night.
 # Then Skylight: the same as a pane over the month, its key for do not disturb (made-up commands), and the wheel.
-#   tools/notices.sh [OUT]
+# The part `banners`: a row a full screen kept off comes up as a banner and goes after its time; silenced, old,
+# closed and live ones do not; pointing holds it; the close key; several at once, at most three; typing goes on;
+# switched off, none; Skylight's at the bottom right; by day and night.
+#   tools/notices.sh [OUT [banners|panes]]
 # shellcheck disable=SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -30,13 +33,14 @@ if [ -z "${NOTICES_INSIDE:-}" ]; then
   # the person's own notices are out of reach, whatever HOME says
   timeout 220 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
     env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY NOTICES_INSIDE="$dir" GIO_USE_VFS=local \
-    tools/headless.sh "$here/tools/notices.sh" "$out" || status=$?
+    tools/headless.sh "$here/tools/notices.sh" "$out" "${2:-}" || status=$?
   echo "notices: in $((SECONDS - start)) s, pictures in $out"
   exit "$status"
 fi
 
 dir=$NOTICES_INSIDE
 out=$1
+part=${2:-}
 : "${OMAPLANE_HEADLESS:?only inside tools/headless.sh}"
 export HOME=$dir/home
 files=$HOME/.local/state/omarchy/notifications
@@ -107,6 +111,155 @@ closed() { until_ "${1:-closed}" 0 has 'open true '; }
 shot() { sleep 0.7; grim "$out/$1.png"; }
 lines() { grep -c . "$log" || true; }
 
+# ---- banners: rows a full screen kept off ----
+banner_part() {
+  local line_was
+  line() { grep "^banners: " "$log" | tail -1 || true; }
+  # a row as the shell writes it: key, reason, app, summary, body, seconds ago
+  kept() {
+    local at
+    at=$(awk -v now="$(date +%s.%N)" -v ago="${6:-0}" 'BEGIN { printf "%.3f", now - ago }')
+    printf '{"key":"%s","app":"%s","summary":"%s","body":"%s","ts":%s,"closed_ts":%s,"closed_reason":"%s","execArgv":"[\\"touch\\",\\"%s/ran\\"]"}' \
+      "$1" "$3" "$4" "$5" "$at" "$at" "$2" "$dir"
+  }
+  # written whole and put in place, as the shell does
+  write() { local IFS=,; printf '[%s]\n' "$*" >"$files/next" && mv "$files/next" "$files/history.json"; }
+  start() { # log, look, more
+    log=$out/$1.log
+    build/desk --stats --check-views --do 'app.close console' --do "look $2" "${@:3}" >"$log" 2>&1 &
+    desk=$!
+    until_ "$1: the desk" 1 started
+    sleep 1
+  }
+  started() { if grep -q '^state: ' "$log"; then echo 1; else echo 0; fi; }
+  stop() { kill "$desk" && wait "$desk" 2>/dev/null || true; }
+  now_ms() { date +%s%3N; }
+  spot() { at "$1" "${2:-1}"; }
+  at() { line | grep -o "\[$1 [0-9]*,[0-9]* [0-9x]*\]" | sed -n "${2:-1}p" | sed 's/.* \([0-9]*\),\([0-9]*\) .*/\1 \2/'; }
+
+  echo '[]' >"$files/live.json"
+  write "$(kept old fullscreen Mail 'Old Sender' 'There before the start' 600)"
+  start banners Glass --do 'night on=false'
+  sleep 1
+  [ -z "$(line)" ] || fail "a banner for what was there at the start: $(line)"
+  # what was on a screen or is to be quiet is not shown
+  printf '[%s]\n' "$(kept live1 '' Chat 'On screen' 'A live one')" >"$files/live.json"
+  write "$(kept q1 silenced Mail 'Quiet Sender' 'Silenced')" "$(kept e1 expired Mail 'Seen Sender' 'Expired')" "$(kept old fullscreen Mail 'Old Sender' 'There before the start' 600)"
+  sleep 1.5
+  [ -z "$(line)" ] || fail "a banner for one silenced, closed or live: $(line)"
+  # one a full screen kept off comes, stays about its five seconds and goes
+  local t0 t1 t2
+  t0=$(now_ms)
+  write "$(kept f1 fullscreen Mail 'Made-up Sender' 'A made-up line')"
+  until_ "a banner" 1 has 'shown 1 waiting 0 '
+  t1=$(now_ms)
+  until_ "it is in its place" 1 has ' off 0 '
+  say "banner: $((t1 - t0)) ms from the write, card $(line | grep -o 'card [0-9]*,[0-9]* [0-9x]*')"
+  sleep 0.3
+  grim "$out/banner-day.png"
+  until_ "it goes" 1 has 'shown 0 waiting 0'
+  t2=$(now_ms)
+  say "banner: gone $((t2 - t1)) ms after it was first said"
+  [ $((t2 - t1)) -gt 4300 ] && [ $((t2 - t1)) -lt 6200 ] || fail "it stayed $((t2 - t1)) ms"
+  sleep 1
+  local n
+  n=$(lines)
+  sleep 2
+  say "lines said in 2 s after it went: $(($(lines) - n))"
+  [ "$(($(lines) - n))" -le 1 ] || fail "the desk goes on after a banner"
+  # pointed at, it stays past its time, and goes soon after the pointer leaves
+  write "$(kept f2 fullscreen Mail 'Pointed Sender' 'Held by the pointer')"
+  until_ "in place" 1 has ' off 0 '
+  read -r x y <<<"$(spot card)"
+  point "to $x $y"
+  sleep 0.4
+  grim "$out/banner-day-pointed.png"
+  n=$(lines)
+  sleep 6.5
+  [ "$(has 'shown 1 ')" = 1 ] || fail "it left while pointed at: $(line)"
+  [ "$(($(lines) - n))" -le 2 ] || fail "the desk goes on while one is pointed at: $(($(lines) - n)) lines"
+  t0=$(now_ms)
+  quiet
+  until_ "gone after the pointer" 1 has 'shown 0 '
+  say "banner: gone $(($(now_ms) - t0)) ms after the pointer left"
+  # the close key
+  write "$(kept f3 fullscreen Mail 'Closed Sender' 'Closed by its key')"
+  until_ "in place" 1 has ' off 0 '
+  read -r x y <<<"$(spot card)"
+  point "to $x $y"
+  sleep 0.2
+  t0=$(now_ms)
+  press close
+  until_ "closed by its key" 1 has 'shown 0 '
+  [ $(($(now_ms) - t0)) -lt 2000 ] || fail "the key did not close it at once"
+  quiet
+  # two at once, then four: three seen and one waiting; a press on a card runs nothing
+  write "$(kept g2 fullscreen Chat 'Team room' 'Second made-up line')" "$(kept g1 fullscreen Mail 'Made-up Sender' 'A made-up line about nothing at all, long enough that it runs on to a second line of its card')"
+  until_ "two" 1 has 'shown 2 waiting 0 '
+  until_ "in place" 1 has ' off 0 0 '
+  sleep 0.3
+  grim "$out/banner-two.png"
+  write "$(kept h2 fullscreen Clock 'Alarm' 'Ring')" "$(kept h1 fullscreen Mail 'Third' 'Third made-up line')" "$(kept g2 fullscreen Chat 'Team room' 'Second made-up line')"
+  until_ "three and one waiting" 1 has 'shown 3 waiting 1 '
+  read -r x y <<<"$(spot card)"
+  point "to $x $y"
+  sleep 0.2
+  press card
+  until_ "a pressed card leaves" 1 has 'waiting 0 '
+  quiet
+  [ ! -e "$dir/ran" ] || fail "a notice's command was run"
+  until_ "all gone" 1 has 'shown 0 waiting 0'
+  # typing goes on where it was: the search is open, a banner comes and is pointed at
+  local w
+  read -r x w <<<"$(grep "^top:" "$log" | tail -1 | sed -n 's/.*\[search \([0-9]*\)+\([0-9]*\).*/\1 \2/p')"
+  click $((x + w / 2)) 15
+  found() { grep "^search:" "$log" | tail -1 | grep -c -- "$1" || true; }
+  until_ "the search" 1 found ' rows'
+  write "$(kept t1 fullscreen Mail 'While Typing' 'The keys stay')"
+  until_ "a banner over the search" 1 has ' off 0 '
+  read -r x y <<<"$(spot card)"
+  point "to $x $y"
+  key "notification center"
+  until_ "the words went to the search" 1 found 'chosen 0 \[Notification Center\]'
+  key -k Escape
+  quiet
+  until_ "gone" 1 has 'shown 0 '
+  stop
+  write "$(kept old fullscreen Mail 'Old Sender' 'There before the start' 600)"
+  start banners-night Glass --do 'night on=true'
+  write "$(kept m2 fullscreen Chat 'Team room' 'Lunch at noon')" "$(kept m1 fullscreen Mail 'Made-up Sender' 'A made-up line by night')"
+  until_ "two by night" 1 has ' off 0 0 '
+  sleep 0.3
+  grim "$out/banner-night.png"
+  stop
+  start banners-off Glass --do 'setting.set id=notices.banner value=0'
+  write "$(kept z1 fullscreen Mail 'Switched Off' 'Not shown')"
+  sleep 1.5
+  [ -z "$(line)" ] || fail "switched off, and a banner: $(line)"
+  stop
+  # Windows' way: at the bottom right, over the taskbar
+  start banners-skylight Skylight --do 'night on=false' --do 'setting.set id=notices.banner value=1'
+  write "$(kept k2 fullscreen Chat 'Team room' 'Lunch at noon')" "$(kept k1 fullscreen Mail 'Made-up Sender' 'A made-up line about nothing at all, long enough that it runs on to a second line of its card')"
+  until_ "two at the bottom" 1 has ' off 0 0 '
+  read -r x y <<<"$(spot card 2)"
+  point "to $x $y"
+  sleep 0.4
+  say "skylight: $(line)"
+  grim "$out/banner-skylight.png"
+  press close 2
+  until_ "one closed" 1 has 'shown 1 '
+  stop
+  for w in 'Made-up Sender' 'Team room' 'Lunch' 'made-up line' 'Held by' 'Old Sender'; do
+    ! grep -qF -- "$w" "$out"/banners*.log || fail "a banner's words are in the log"
+  done
+  grep -hE 'panic|error:' "$out"/banners*.log | head -5 || true
+}
+if [ "$part" = banners ]; then
+  kill "$desk" && wait "$desk" 2>/dev/null || true
+  banner_part
+  [ "$failed" = 0 ] && say ok
+  exit "$failed"
+fi
 until_ "the clock in the bar" 1 bar_has_key
 sleep 0.5
 [ -z "$(line)" ] || fail "something of it before it was opened: $(line)"
@@ -327,5 +480,7 @@ for w in 'Made-up Sender' 'Team room' 'Lunch' 'made-up message' 'Made-up title';
   ! grep -qF -- "$w" "$out/skylight.log" "$out/skylight-night.log" || fail "a notice's words are in the log"
 done
 grep -E 'panic|error:' "$log" | head -5 || true
+kill "$desk" && wait "$desk" 2>/dev/null || true
+if [ "$part" != panes ]; then banner_part; fi
 [ "$failed" = 0 ] && say ok
 exit "$failed"
