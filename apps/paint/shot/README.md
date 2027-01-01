@@ -14,5 +14,7 @@ Changed, as little as possible, so that their files still merge:
 - `object.blood`, `render.blood`: one more kind, `Fill` (the bucket), which upstream has none of. Each is a line that
   calls into `fill.blood`.
 - `model_tests.blood`: the tests of what was left out are removed.
+- `render.blood`: `draw_object` is `pub`, so that Paint draws one object over a part of the picture.
+- `doc.blood`, `geom.blood`, `render.blood`: what omaplane's lint finds is mended (failures named, no dropped `try`).
 
-Ours: `fill.blood` (the runs of a fill and the flood that finds them) and `fill_tests.blood`.
+Ours: `fill.blood` (the runs of a fill, the flood that finds them, a font with no letters) and `fill_tests.blood`.

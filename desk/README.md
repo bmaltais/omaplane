@@ -756,7 +756,7 @@ window. It is a first version.
 - **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
-  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas; `apps/calculator` and `apps/text-editor` larger ones.
+  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas; `apps/paint` draws on one; `apps/calculator` and `apps/text-editor` larger ones.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
   `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
@@ -835,6 +835,8 @@ window. It is a first version.
 {"parts":[{"id":"c","kind":"canvas","w":320,"h":200,"zoom":2}],"paint":{"id":"c","w":320,"h":200,"rect":[0,0,320,200]}}
 ```
 
+- **A colour of the app's own.** A `key` may say `"swatch":"#rrggbb"`: a well of paint, drawn in that colour in every
+  look, with the theme's `border` and, when `on` or `chosen`, a ring of the ink (`apps/paint`).
 - **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
   opens that menu, the desk's rows in it; a window with such words has no menu sign.
 - **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
@@ -845,7 +847,7 @@ window. It is a first version.
 - **Not yet:** app windows are not pinned, docked or brought back after a restart, and no compiled copy is kept.
 
 The checks: `tools/omaplane-app.sh OUT [glass|sky|plain]`, and `tools/canvas-window.sh` (the canvas in a window) and
-`tools/canvas-runner.sh` (the runner against apps that paint wrongly), the windows in hidden sessions.
+`tools/canvas-runner.sh` (the runner against apps that paint wrongly), `tools/paint-app.sh` (Paint), the windows in hidden sessions.
 
 ### A terminal
 

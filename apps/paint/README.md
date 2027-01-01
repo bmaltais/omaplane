@@ -1,0 +1,43 @@
+# Paint
+
+Pictures drawn with the pointer, an app of one file on the part `canvas` ([desk/README.md](../../desk/README.md), "Apps
+in one file"). `desk/tools/pack-app.sh apps/paint OUT` makes `OUT/Paint.omaplane`.
+
+| Tool | Key | |
+|---|---|---|
+| Pencil | `P` | hard pixels |
+| Brush | `B` | smooth, two and a half times the width |
+| Eraser | `E` | paints white, four times the width |
+| Fill | `F` | the area of one colour round the pointer |
+| Line, Box, Oval, Arrow | `L` `R` `O` `A` | `Shift`: every eighth of a turn, or square |
+| Text | `T` | click and type; `Enter` puts it down, `Shift+Enter` a new line, `Esc` drops it |
+| Pick | `I` | takes a colour from the picture |
+| Select | `V` | drag to move; arrows move a pixel (`Shift`: ten); `Del` takes away |
+
+The left button draws with the first colour, the right one with the second; the right button on a colour makes it the
+second, `X` swaps them. `[` `]` change the width, `+` `-` the zoom (`Ctrl+0`: 100 %), the arrows move a large picture.
+`Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y`, `Ctrl+N` for a new picture.
+
+## Limits
+
+An app has 64 MB and a fixed budget of work for each event, so:
+
+- A picture is at most 2048 on a side and 2,304,000 pixels (1920 × 1200).
+- The last 200 steps undo. At most 300 objects and 60,000 of their points stay movable; older ones become part of the
+  picture.
+- One fill covers at most 20,000 rows of pixels; a more intricate area is said to be too much.
+- A text is at most 200 letters, in Selawik.
+
+## Not yet
+
+- **Open and Save.** `Pic.png` and `Pic.from_png` (`src/pic.blood`) make and read the file; an app gets no files yet. So
+  **a picture is gone when its window closes**; the tool, the colours, the width and the size are kept.
+- Copy, paste and resizing of what is chosen; turning, cropping and scaling the picture (`shot` can do them).
+- The wheel does not zoom or scroll: the canvas hears strokes only.
+
+## Code
+
+`src/pic.blood` the picture and its steps, `src/app.blood` the tools, `src/view.blood` the keys and menus,
+`src/lib.blood` the events, `shot/` from Bloodshot. The looks (`looks/`) place the same parts: `plain`, `glass`,
+`skylight`. Tests: `blood test paint` and `blood test shot` from the repo's root; in a window
+`desk/tools/paint-app.sh [OUT [glass|sky|plain]]`.
