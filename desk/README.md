@@ -292,6 +292,10 @@ one, and a press on it brings every window of it forward, the pressed one on top
 and it is not carried to another desktop. A maximised window of a group has a card of its own. Checked by
 `tools/windows.sh` (`group`).
 
+The cards over an app's key on the bar have one more card for each group a window of the app is in, after the app's
+own: the group's windows as they lie, with their titles and no close key. A press brings all of them forward and
+gives the keys to the app's window among them. Checked by `tools/taskbar.sh` (`group`).
+
 A window standing where tiling put it keeps its corners and shadow unless the look's `[window]` says
 `zoned_square = 1` (square corners) or `zoned_shadow = 0` (none). Skylight squares it and keeps the shadow, as
 measured. What stands where is not kept over a restart.

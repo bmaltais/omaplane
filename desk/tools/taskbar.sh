@@ -402,6 +402,56 @@ part_tips() {
   alive
 }
 
+# x y of the middle of card $1 in the tips
+card() { last tips | awk -F' \\| ' -v n="$1" '{split($(n + 1), c, /[, x]/); printf "%d %d", c[1] + c[3] / 2, c[2] + c[4] / 2}'; }
+
+# a snap group is a further card of each of its apps, and its press brings all of it forward
+part_group() {
+  local x y
+  run --do 'app.close console' --do 'look Skylight' --do 'app.start test-alpha' --do 'app.start test-bravo' --do 'app.start test-alpha' \
+    --do 'app.move slab.1 100 200' --do 'app.move slab.2 650 300' --do 'app.move slab.3 1200 400'
+  await "two windows of Alpha" dock "[Alpha:2"
+  await "its pieces" dock "{clock "
+  sleep 1.5
+  settle
+  click 250 350
+  await "the first has the keys" plane "keys=slab.1 "
+  # two halves by the keys and the offer
+  press -M logo -k Left -m logo
+  await "a half, and the offer" menu "kind assist"
+  settle
+  read -r x y <<<"$(last menu | grep -oE 'row Bravo [0-9]+,[0-9]+' | grep -oE '[0-9]+,[0-9]+$' | tr , ' ')"
+  click "$x" "$y"
+  await "the other half is taken" menu "open false"
+  settle
+  shot group-tiled
+  # the third over both, by its card
+  # shellcheck disable=SC2046
+  point "to $(app Alpha)"
+  await "Alpha's two windows and the group" tips "windows 3 "
+  settle
+  grim "$dir/group-cards.png"
+  # shellcheck disable=SC2046
+  point "to $(card 3)"
+  sleep 0.5
+  grim "$dir/group-pointed.png"
+  # shellcheck disable=SC2046
+  click $(card 2)
+  await "the third has the keys" plane "keys=slab.3 "
+  shot group-under
+  [ "$(differ "$dir/group-tiled.png" "$dir/group-under.png" "1920x1000+0+0")" -gt 0 ] || fail "the third does not lie over the halves"
+  # shellcheck disable=SC2046
+  point "to $(app Bravo)"
+  await "Bravo's window and the group" tips "windows 2 "
+  settle
+  # shellcheck disable=SC2046
+  click $(card 2)
+  await "the app's window of the group has the keys" plane "keys=slab.2 "
+  shot group-forward
+  [ "$(differ "$dir/group-tiled.png" "$dir/group-forward.png" "1920x1000+0+0")" = 0 ] || fail "not both came forward as they were"
+  alive
+}
+
 # What is near Windows' in details: the jump list, the new window's place, the names of a title bar's keys, its menu,
 # a card that clears the other windows, the bell, and the pointer.
 part_near() {
@@ -493,4 +543,4 @@ part_near() {
   alive
 }
 
-checks taskbar "$@" -- bar tips switch near
+checks taskbar "$@" -- bar tips switch near group
