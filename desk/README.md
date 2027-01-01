@@ -436,6 +436,27 @@ desktop's icons stay; `head`, a card's head this high over each window with its 
 (Skylight: 40); `pill`, `ring`, `ring_out` and `dock` as under "Drawn back". The arranging is a pure function
 (`src/spread.blood`, `spread_tests.blood`), the view `src/spread_view.blood`, the window check `tools/windows.sh`.
 
+### Desktops
+
+A flat desktop can have up to ten. A desktop is another piece of the same plane: the screens' pieces of desktop *n*
+are the first one's moved *n* strides to the right (`space/src/desktops.blood`), so which desktop a window, thing or
+the console is on follows from its place, and nothing more is kept about it. The stride is the screens' width, the
+widest screen again and 200; when a screen comes or goes, everything moves by the difference with its desktop.
+
+- `desktop.new` ("New desktop" in the search, `Super+Ctrl+D` where nothing else has it), `desktop.go N`,
+  `desktop.next`, `.previous`, `desktop.close [N]` (its windows go to the one on its left) and `app.desktop [APP] N`.
+- Keys: `Super+Ctrl+F4` closes the one in use; `Ctrl+Left` and `Ctrl+Right` go across while no app has the keys.
+  `Super+Ctrl+Left`, `Right` and `D` are Omarchy's and stay Omarchy's; omaplane has them only where they are not bound.
+- Going to a window (its icon, the search, a window that asks) goes to its desktop. All screens change together.
+  The slide is the look's `[desktops]` (`ms`, `x1 y1 x2 y2`); none with reduced motion.
+- The plane's file has one more line, `@desktops count N at K stride S left X span W`, which an older omaplane
+  passes over. With one desktop there is no line and nothing is other than without desktops.
+- Not yet: a strip of desktops in "All windows", dragging a window to another, "Move to" in a window's menu, the
+  choice of which apps a bar lists (all are listed). The desktop's icons are not seen on the desktop being left while
+  it slides. An app's own full screen ends as its desktop is left.
+- Checked by `tools/desktops.sh` (with `OMAPLANE_BEFORE=/path/to/an/older/build/desk`, one desktop is compared
+  with it to the pixel).
+
 ## Drawing: Everyday or Movie
 
 A setting (`/`, "Drawing"; or `--change app.drawing=1`), Everyday as shipped. Movie adds light that bounces between
