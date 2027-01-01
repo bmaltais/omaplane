@@ -32,7 +32,9 @@ struct Field { bssid: str, ssid: str, shown: str, row: str, wpa_least: u64 = 8, 
 struct PagesShown { wifi: bool = false, bluetooth: bool = false }
 
 struct Wireless {
-    /// The pages shown now.
+    /// The lists shown now, and of them those the settings page and a pane of the bar's ask for.
+    page: PagesShown = PagesShown {}
+    pane: PagesShown = PagesShown {}
     wifi: bool = false
     bluetooth: bool = false
     networks: Vec<desk.wireless.Network> = []
@@ -55,6 +57,8 @@ struct Wireless {
     question: Option<WifiAct> = .None
     /// The view the question is on.
     question_at: u32 = 0
+    /// It was asked from the list in the pane, which comes back when the question is answered.
+    from_pane: bool = false
     /// A question to be put up at the next turn, and whether saying yes to it takes the computer offline.
     asked: Option<(WifiAct, bool)> = .None
     change: Option<WifiAct> = .None
@@ -93,7 +97,20 @@ fn Page.wireless_bluetooth_on(p: Page) -> bool {
 
 /// The window shows the page of networks, of devices, both or neither. What comes to be shown is asked for anew.
 fn Page.wireless_shows(mut p: Page, shown: PagesShown) {
-    let (wifi, bluetooth): (bool, bool) = (shown.wifi, shown.bluetooth)
+    p.wireless.page = shown
+    p.wireless_wanted()
+}
+
+/// The same for a list opened in a pane of the bar's.
+fn Page.wireless_pane(mut p: Page, shown: PagesShown) {
+    p.wireless.pane = shown
+    p.wireless_wanted()
+}
+
+fn Page.wireless_wanted(mut p: Page) {
+    // a question asked from the pane's list keeps that list while it is up
+    let wifi = p.wireless.page.wifi || p.wireless.pane.wifi || (p.wireless.from_pane && p.wireless.question.is_some())
+    let bluetooth = p.wireless.page.bluetooth || p.wireless.pane.bluetooth
     if wifi != p.wireless.wifi {
         p.wireless.wifi = wifi
         p.wireless.want = wifi
@@ -240,6 +257,7 @@ fn Page.wireless_ask(mut p: Page, move act: WifiAct, offline: bool) needs { host
     } else if p.plane.is_settings(p.plane.settings_win.id) {
         near = p.seen_box(p.plane.settings_win.id)
     }
+    p.wireless.from_pane = p.v.hud.control.up && !p.v.hud.control.list.is_empty()
     let lose: str = "Wi-Fi is its only connection. If you reach it from afar, you will lose it."
     let (question, means, yes): (str, str, str) = match act.deed {
         .Off => ("This computer would be offline", lose, "Turn Off")
@@ -335,8 +353,24 @@ fn mods_type(mods: u32) -> bool { mods & (outside.CTRL | outside.ALT) == 0 }
 /// The window has the keys and shows the field's page, and nothing that takes keys lies over it.
 fn Page.wireless_field_has_keys(p: Page) -> bool { p.wireless.wifi && p.wireless_window_has_keys() }
 
+/// The pane is opened again at the list `which`.
+fn Page.wireless_pane_again(mut p: Page, which: str) needs { host.wire.Wire, host.wire.Server } {
+    p.wireless.from_pane = false
+    if p.v.hud.open == .Some(desk.hud.CONTROL) || !p.bar_has(desk.hud.CONTROL) { return }
+    p.control_gather()
+    let anchor = p.bar_anchor(desk.hud.CONTROL)
+    p.v.hud.trays[desk.hud.CONTROL].place = p.bar_side(desk.hud.CONTROL)
+    p.v.hud.trays[desk.hud.CONTROL].unfold.closed = anchor
+    p.v.hud.trays[desk.hud.CONTROL].panel = anchor
+    p.unfold(desk.hud.CONTROL)
+    p.control_open_list(desk.hud.CONTROL, which)
+    p.wireless_pane(PagesShown { wifi: which == "wifi", bluetooth: which == "bluetooth" })
+}
+
 /// The settings window has the keys, and nothing that takes keys lies over it.
 fn Page.wireless_window_has_keys(p: Page) -> bool {
+    // a list in a pane has them while the pane hangs
+    if (p.wireless.pane.wifi || p.wireless.pane.bluetooth) && (p.v.hud.control.up || p.v.hud.open == .Some(desk.hud.CONTROL)) { return !p.v.front.shown }
     let id = p.plane.settings_win.id
     !p.v.front.shown && !p.v.hud.control.up && p.plane.is_settings(id) && p.keys_app() == id && !p.plane.space.object(id).folded() && !p.plane.space.object(id).parked()
 }
@@ -612,6 +646,7 @@ fn Page.wireless_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, host.wir
     // the question is gone from its view: done if it was agreed to (`Page.closing_answer`), else dropped
     if p.wireless.question.is_some() && p.v.key == p.wireless.question_at && !(p.closing_up() && p.v.front.closing.of == WIRELESS_QUESTION) {
         let asked = std.mem.replace(mut p.wireless.question, Option<WifiAct>.None)
+        if p.wireless.from_pane && asked is .Some(a) { p.wireless_pane_again(if a.deed == .Remove { "bluetooth" } else { "wifi" }) }
         if asked is .Some(a) && p.v.front.closing.of == WIRELESS_QUESTION && p.v.front.closing.agreed {
             p.v.front.closing.agreed = false
             let yes = a.clone()

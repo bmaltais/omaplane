@@ -889,6 +889,61 @@ asks "This computer would be offline"
 agree
 until_ "off by the disc, once agreed" false value_of wifi
 
+# ---- Skylight's quick settings list both in the pane, by the settings' own rows
+for p in $(cat "$state/searches" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+: >"$state/searches"
+: >"$state/secret.input"
+rm -f "$state/saved"
+put wifi true
+put current 1
+for night in 0 1; do
+  start "sky-lists-$night" --do 'look Skylight' --change "app.night=$night"
+  piece() { grep "^dock:" "$log" | tail -1 | grep -o "{$1 [0-9]*,[0-9]*" | grep -o '[0-9]*,[0-9]*' | tr ',' ' '; }
+  keyed() { [ -n "$(piece quick)" ] && echo 1 || echo 0; }
+  tap() { # a spot of the pane
+    local x y
+    for _ in $(seq 40); do [ -n "$(spot "$1")" ] && break; sleep 0.1; done
+    read -r x y <<<"$(spot "$1")"
+    [ -n "${y:-}" ] || { fail "nothing called $1: $(tiles)"; return 0; }
+    click "$x" "$y"
+  }
+  until_ "the bar's key" 1 keyed
+  read -r x y <<<"$(piece quick)"
+  click "$x" "$y"
+  until_ "open over the bar" 1 has 'open true far 1.0 '
+  searches=$(asked 'bluetoothctl --timeout 30 scan on')
+  listed=$(lists)
+  until_ "the Wi-Fi tile" 1 has '[more.wifi '
+  [ "$(lists)" = "$listed" ] || fail "the networks were asked for before their list was open"
+  tap more.wifi
+  until_ "the networks in the pane" 1 has "($(net other 4) <"
+  quiet
+  shot "sky-wifi-$night"
+  if [ "$night" = 0 ]; then
+    n=$(tiles | grep -o '(wifi\.[^)]*)' | grep -n -F "$(net other 4)" | cut -d: -f1)
+    tap "net.$((n - 1)).-1"
+    # it leaves the only connection: asked first, and the list is back after the answer
+    asks "This computer would be offline"
+    agree
+    until_ "the password's field" 1 has "($(net other 4)/secret "
+    key 'Wr0ng-secret'
+    quiet
+    shot sky-wifi-password
+    key -k Return
+    until_ "the password by its input" Wr0ng-secret tail -1 "$state/secret.input"
+    ! grep -q 'Wr0ng-secret' "$state/calls" "$log" || fail "the password is in the arguments or the log"
+    until_ "the wrong one is said" 1 has '<Wrong password>'
+  fi
+  tap back
+  until_ "back to the tiles" 1 has 'list <>'
+  tap more.bluetooth
+  until_ "the devices in the pane" 1 has '(bluetooth.devices='
+  until_ "a search while the list is open" "$((searches + 1))" asked 'bluetoothctl --timeout 30 scan on'
+  quiet
+  shot "sky-bluetooth-$night"
+  tap back
+  until_ "the search stops with the list" 0 alive searches
+done
 ! grep -h 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out"/*.log || fail "messages of the card"
 ! grep -m 3 -h 'views differ' "$out"/*.log || fail "a view shows a stale picture"
 [ "$failed" = 0 ] && say ok

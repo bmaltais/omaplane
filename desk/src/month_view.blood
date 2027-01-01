@@ -24,6 +24,25 @@ struct MonthStyle {
     ways_filled: f32 = 0.0
     /// A key in the head folds the month away, leaving the head (1).
     fold: f32 = 0.0
+    /// The foot of a Focus session: how high (0: none), its minutes to begin with and by how many they change.
+    session: f32 = 0.0
+    minutes: f32 = 30.0
+    step: f32 = 5.0
+}
+
+/// A Focus session: do not disturb for a time. `mins`: as chosen (0: the look's). `until`: when it ends, seconds
+/// after 1970 (0: none); `was_on`: do not disturb was on before it, and stays. Both are kept in the state folder
+/// (`focus`), so a restart goes on with it, or ends one that has run out.
+struct Focus {
+    mins: u32 = 0
+    until: i64 = 0
+    was_on: bool = false
+    looked: bool = false
+    /// Its time is up, and do not disturb is still to be switched off.
+    ending: bool = false
+    now: i64 = 0
+    /// The line of the file as last written.
+    kept: str = ""
 }
 
 /// What can be pressed, in this order: the month before, the next, and the title (today's month).
@@ -31,8 +50,12 @@ const MONTH_BEFORE: u64 = 0
 const MONTH_AFTER: u64 = 1
 const MONTH_TODAY: u64 = 2
 const MONTH_FOLD: u64 = 3
+/// The foot's keys of a Focus session: less, more, and start or end.
+const FOCUS_LESS: u64 = 4
+const FOCUS_MORE: u64 = 5
+const FOCUS_GO: u64 = 6
 /// How many there are: the spots of what stands over the month come after them.
-const MONTH_SPOTS: u64 = 4
+const MONTH_SPOTS: u64 = 7
 
 /// Whether the open clock is this pane.
 fn Page.month_pane(p: Page) -> bool { p.settings.month is .Some && p.bar_has(desk.hud.CLOCK) }
@@ -50,13 +73,15 @@ fn Page.month_style(p: Page) -> MonthStyle {
         padding: pane_number(b, "padding", around, (0.0, 64.0), d.padding), foot: pane_number(b, "foot", around, (0.0, 128.0), d.foot)
         head_weight: pane_number(b, "head_weight", around, (300.0, 700.0), d.head_weight), ways_filled: pane_number(b, "ways_filled", around, (0.0, 1.0), d.ways_filled)
         fold: pane_number(b, "fold", around, (0.0, 1.0), d.fold)
+        session: pane_number(b, "session", around, (0.0, 96.0), d.session), minutes: pane_number(b, "session_mins", around, (5.0, 240.0), d.minutes)
+        step: pane_number(b, "session_step", around, (1.0, 60.0), d.step)
     }
 }
 
 /// Where the pane lies: in from the right edge, over the bar of the whole width or under that of the top edge.
 fn Page.month_rect(p: Page) -> engine.geom.Rect {
     let s = p.month_style()
-    let tall = if p.month_folded() { s.head } else { s.head + s.title + s.names + 6.0 * s.row + s.foot }
+    let tall = if p.month_folded() { s.head } else { s.head + s.title + s.names + 6.0 * s.row + s.foot } + s.session
     let x = std.f32.floor(std.f32.max(p.v.w.to_f32() - s.inset - s.width, 0.0))
     let y = if p.top_has(desk.hud.CLOCK) { p.v.hud.bar.tall + s.drop } else { std.f32.max(p.v.h.to_f32() - p.full_tall() - s.drop - tall, 0.0) }
     engine.geom.rect(x, y, s.width, tall)
@@ -71,13 +96,18 @@ fn Page.month_spots(p: Page) -> Vec<engine.geom.Rect> {
     let y = r.y + s.head + 0.5 * s.title - 16.0
     let none = engine.geom.rect(0.0, 0.0, 0.0, 0.0)
     let fold = if s.fold > 0.5 { engine.geom.rect(r.x + r.w - 41.0, r.y + 0.5 * s.head - 16.0, 32.0, 32.0) } else { none }
+    let foot = r.y + r.h - 0.5 * s.session - 16.0
+    let running = p.focus.until != 0
+    let less = if s.session > 0.0 && !running { engine.geom.rect(r.x + 10.0, foot, 32.0, 32.0) } else { none }
+    let more = if s.session > 0.0 && !running { engine.geom.rect(r.x + 112.0, foot, 32.0, 32.0) } else { none }
+    let go = if s.session > 0.0 { engine.geom.rect(r.x + r.w - 136.0, foot, 124.0, 32.0) } else { none }
     // folded away, the month has no keys
-    if p.month_folded() { return [none, none, none, fold] }
+    if p.month_folded() { return [none, none, none, fold, less, more, go] }
     [
         engine.geom.rect(r.x + r.w - 81.0, y, 32.0, 32.0)
         engine.geom.rect(r.x + r.w - 41.0, y, 32.0, 32.0)
         engine.geom.rect(r.x + 8.0, y, std.f32.max(r.w - 97.0, 1.0), 32.0)
-        fold
+        fold, less, more, go
     ]
 }
 
@@ -87,7 +117,115 @@ fn Page.month_take(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server
         p.v.hud.clock.folded = !p.v.hud.clock.folded
         return
     }
+    if k >= FOCUS_LESS {
+        p.focus_take(k)
+        return
+    }
     p.clock_take(if k == MONTH_BEFORE { desk.scene.PRESS_BEFORE } else if k == MONTH_AFTER { desk.scene.PRESS_AFTER } else { desk.scene.PRESS_TODAY })
+}
+
+// ---- the Focus session ----
+
+/// The minutes chosen.
+fn Page.focus_minutes(p: Page) -> u32 {
+    if p.focus.mins != 0 { p.focus.mins } else { p.month_style().minutes.to_u32() }
+}
+
+/// A word of the foot, as the look's file has it.
+fn Page.focus_word(p: Page, key: str, other: str) -> str {
+    if p.settings.month is .Some(b) { return b.pane.text(key) ?? other.clone() }
+    other.clone()
+}
+
+/// The foot under its line: less, the minutes, more and the key that starts; in a session, what is left and the key
+/// that ends it.
+fn Page.focus_parts(p: Page, s: MonthStyle, r: engine.geom.Rect, spots: [engine.geom.Rect], mut out: Vec<desk.scene.Part>) {
+    let y = r.y + r.h - 0.5 * s.session
+    out.push(month_box(engine.geom.rect(r.x, r.y + r.h - s.session, r.w, 1.0), 0.0, engine.palette.LINE))
+    let go = spots[FOCUS_GO]
+    out.push(month_box(go, 4.0, engine.palette.WELL))
+    if p.focus.until != 0 {
+        let left = (std.num.max(p.focus.until - p.focus.now, 0i64) + 59) / 60
+        out.push(month_words(r.x + 16.0, y, "$left ${p.focus_word("session_left", "mins left")}", s.size, 600, engine.palette.INK, false))
+        out.push(month_words(go.cx(), go.cy(), p.focus_word("session_end", "End session"), s.size, 400, engine.palette.INK, true))
+        return
+    }
+    for k in [FOCUS_LESS, FOCUS_MORE] {
+        let sign: Vec<thing.kind.Stroke> = [thing.kind.Stroke { line: true, at: [8, 16, 24, 16] }]
+        if k == FOCUS_MORE { sign.push(thing.kind.Stroke { line: true, at: [16, 8, 16, 24] }) }
+        out.push(month_box(spots[k], 4.0, engine.palette.WELL))
+        out.push(desk.scene.Part { face: 1, ..control_sign((spots[k].cx(), spots[k].cy()), 14.0, 1.4, move sign, engine.palette.INK) })
+    }
+    out.push(month_words(r.x + 77.0, y, "${p.focus_minutes()} ${p.focus_word("session_unit", "mins")}", s.size, 400, engine.palette.INK, true))
+    let play: Vec<thing.kind.Stroke> = [thing.kind.Stroke { line: true, at: [11, 7, 25, 16] }, thing.kind.Stroke { line: true, at: [25, 16, 11, 25] }, thing.kind.Stroke { line: true, at: [11, 25, 11, 7] }]
+    out.push(desk.scene.Part { face: 1, ..control_sign((go.x + 34.0, go.cy()), 14.0, 1.4, move play, engine.palette.INK) })
+    out.push(month_words(go.x + 50.0, go.cy(), p.focus_word("session_start", "Focus"), s.size, 400, engine.palette.INK, false))
+}
+
+/// A press on one of the foot's keys.
+fn Page.focus_take(mut p: Page, k: u64) {
+    let s = p.month_style()
+    if k == FOCUS_LESS || k == FOCUS_MORE {
+        let now = p.focus_minutes().to_f32()
+        p.focus.mins = std.f32.clamp(if k == FOCUS_LESS { now - s.step } else { now + s.step }, s.step, 240.0).to_u32()
+    } else if p.focus.until != 0 {
+        p.focus.until = 0
+        p.focus.ending = true
+    } else {
+        // only where do not disturb is here and has answered
+        let .Some(row) = p.control_row(desk.omarchy.DND) else { return }
+        let .Some(v) = row.value else { return }
+        let on = v > 0.5
+        p.focus.was_on = on
+        p.focus.until = p.focus.now + p.focus_minutes().to_i64() * 60
+        if !on { let _ = p.system_set(desk.omarchy.DND, 1.0) }
+    }
+}
+
+/// Once a turn of the loop: what was kept is read once; a session whose time is up ends; and what is kept follows
+/// what is. A session ends by do not disturb going off, which is read first.
+fn Page.focus_mind(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    p.focus.now = std.i64.div_floor(std.sys.Clock.wall().ns, 1000000000)
+    let .Some(file) = state_file("focus") else { return }
+    if !p.focus.looked {
+        p.focus.looked = true
+        let said: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+        let words = std.text.split(said.trim(), " ")
+        if words.len() == 2 {
+            let until: u64 = std.num.parse_u64(words[0]) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+            p.focus.until = until.to_i64()
+            p.focus.was_on = words[1] == "1"
+        }
+    }
+    let had = p.focus.kept
+    if p.focus.until != 0 && p.focus.now >= p.focus.until {
+        p.focus.until = 0
+        p.focus.ending = true
+        p.system_redraw()
+    }
+    if p.focus.ending {
+        if p.focus.was_on {
+            p.focus.ending = false
+            p.system_hides("focus")
+        } else if desk.omarchy.find(desk.omarchy.DND) is .Some(k) {
+            p.system_shows("focus", "focus", [k])
+            if p.control_row(desk.omarchy.DND) is .Some(row) && row.value is .Some(v) {
+                if v > 0.5 { let _ = p.system_set(desk.omarchy.DND, 0.0) }
+                p.focus.ending = false
+            }
+        }
+    } else if p.v.hud.open == .Some(desk.hud.CLOCK) && p.month_style().session > 0.0 && desk.omarchy.find(desk.omarchy.DND) is .Some(k) {
+        // read while the pane is open, so that the key knows how it stands
+        p.system_shows("focus", "focus", [k])
+    } else {
+        p.system_hides("focus")
+    }
+    // a session being ended stays in the file until do not disturb has been told
+    let now: str = if p.focus.until != 0 { "${p.focus.until} ${if p.focus.was_on { 1u32 } else { 0u32 }}" } else if p.focus.ending { "1 0" } else { "" }
+    if now != had {
+        p.focus.kept = now.clone()
+        let _ = write_whole(file, now)
+    }
 }
 
 /// It comes and goes as the bar's panes do.
@@ -140,6 +278,7 @@ fn Page.month_parts(p: Page) -> Vec<desk.scene.Part> {
         let chevron: Vec<thing.kind.Stroke> = [thing.kind.Stroke { line: true, at: [9, ends, 16, tip] }, thing.kind.Stroke { line: true, at: [16, tip, 23, ends] }]
         out.push(desk.scene.Part { face: 1, ..control_sign((spots[MONTH_FOLD].cx(), spots[MONTH_FOLD].cy()), 16.0, 1.4, move chevron, engine.palette.INK) })
     }
+    if s.session > 0.0 { p.focus_parts(s, r, spots.view_of(), mut out) }
     if p.month_folded() { return out }
     out.push(month_box(engine.geom.rect(r.x, r.y + s.head - 1.0, r.w, 1.0), 0.0, engine.palette.LINE))
 
@@ -192,9 +331,10 @@ fn Page.month_line(p: Page, i: u64) -> str {
     let r = p.month_rect()
     let shown = p.clock_shown()
     let out = "shown ${t.shown} open ${t.unfold.open} far ${t.unfold.far} pane ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()} month [${shown.month.title}] today ${shown.today.day.to_u32()}"
-    let names: [str; 4] = ["before", "after", "today", "fold"]
+    let names: [str; 7] = ["before", "after", "today", "fold", "less", "more", "focus"]
     let spots = p.month_spots()
     for k in 0..spots.len() { out.push(" [${names[k]} ${spots[k].cx().to_i32()},${spots[k].cy().to_i32()}]") }
+    out.push(" session ${p.focus_minutes()} running ${p.focus.until != 0}")
     out.push(p.beside_line(i))
     out
 }
