@@ -193,12 +193,12 @@ fn Page.grip_under(p: Page, x: f32, y: f32, met: u32) -> Option<Under> {
         let w = s.w.to_f32()
         let h = s.h.to_f32()
         // a slab still without its window has no size to change; the settings window has its own
-        if (s.win != 0 || p.plane.is_settings(s.id)) && desk.scene.grip_spot(ax, ay, w, h, chrome.frame, chrome.bar, chrome.grip[0], chrome.grip[1], chrome.grip_corner) is .Some(spot) { return .Some(.Slab { win: s.id, spot }) }
+        if (s.win != 0 || p.plane.is_settings(s.id) || p.plane.is_browse(s.id)) && desk.scene.grip_spot(ax, ay, w, h, chrome.frame, chrome.bar, chrome.grip[0], chrome.grip[1], chrome.grip_corner) is .Some(spot) { return .Some(.Slab { win: s.id, spot }) }
         if ax >= -chrome.frame && ax < w + chrome.frame && ay >= -chrome.bar && ay < h + chrome.frame {
             return if s.id == met { .None } else { .Some(p.spot_of(e.1, at)) }
         }
     }
-    if met != 0 && p.plane.slab_index(met) is .Some(i) && (p.plane.slabs[i].win != 0 || p.plane.is_settings(met)) { .Some(.Ground) } else { .None }
+    if met != 0 && p.plane.slab_index(met) is .Some(i) && (p.plane.slabs[i].win != 0 || p.plane.is_settings(met) || p.plane.is_browse(met)) { .Some(.Ground) } else { .None }
 }
 
 /// Whether `x y` is in the border round the window that fills the view.
@@ -260,6 +260,7 @@ fn Page.grab_at(p: Page, id: u32, spot: desk.scene.Spot) -> Grab {
         let ways = p.settings_edges(edges)
         return if ways.0 == 0 && ways.1 == 0 { .Move } else { .Size { dx: ways.0, dy: ways.1 } }
     }
+    if p.plane.is_browse(id) { return .Size { dx: edges.0, dy: edges.1 } }
     // a maximised one moves by its rim, unless the look has it resized by it (maxed.blood)
     if p.plane.slabs[i].win == 0 || (p.plane.maxed(id) && !p.loosens(id)) { .Move } else { .Size { dx: edges.0, dy: edges.1 } }
 }
@@ -610,7 +611,7 @@ fn Page.hold_by_keys(mut p: Page, id: u32, size: bool) -> desk.act.Answer {
     let .Some(i) = p.plane.slab_index(id) else { return desk.act.no("only a window is moved or sized by the keys") }
     if p.plane.space.object(id).parked() || p.plane.maxed(id) || p.v.of_plane.is_large(id) { return desk.act.no("it is minimised or fills the screen") }
     if !(p.v.hands.hold is .Nothing) { return desk.act.no("the hand holds something already") }
-    if size && p.plane.slabs[i].win == 0 && !p.plane.is_settings(id) { return desk.act.no("its window has not come") }
+    if size && p.plane.slabs[i].win == 0 && !p.plane.is_settings(id) && !p.plane.is_browse(id) { return desk.act.no("its window has not come") }
     let was: [i64; 2] = [p.plane.slabs[i].w, p.plane.slabs[i].h]
     // taken by its middle: where the pointer is, a menu that was open does not say (keyed_anchor)
     let o = p.plane.space.object(id)
@@ -774,6 +775,15 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
         p.v.hands.hold = .Spent
         return true
     }
+    // a files window's toolbar may stand where other windows have their title bar
+    if under is .Slab { win: on, spot: .Bar } && p.plane.is_browse(on) && p.browse_has(x, y) {
+        p.pick(on)
+        p.point(on, x, y)
+        p.past.last = .Bar(on)
+        if turns { p.browse_press(on, x, y, code == outside.RIGHT_BUTTON) }
+        if left_button { p.v.hands.hold = .Spent }
+        return true
+    }
     match under {
         .Slab { win, spot: .Window } => {
             p.pick(win)
@@ -784,6 +794,10 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
                     p.info_press(x, y)
                     p.v.hands.hold = .Spent
                 }
+            } else if p.plane.is_browse(win) {
+                p.past.last = .Bar(win)
+                if turns { p.browse_press(win, x, y, code == outside.RIGHT_BUTTON) }
+                if left_button { p.v.hands.hold = .Spent }
             } else if p.plane.is_settings(win) {
                 p.past.last = .Bar(win)
                 // no menu of a control's: a desk control's rows are not these
@@ -932,6 +946,10 @@ fn Page.app_wheel(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire
                         return true
                     }
                     if p.is_info(win) { return true }
+                    if p.plane.is_browse(win) {
+                        p.browse_wheel(win, down)
+                        return true
+                    }
                     if p.is_quick(win) {
                         // a finger steps once for each notch's worth it has gone; sideways says nothing
                         let step = down
@@ -950,6 +968,7 @@ fn Page.app_wheel(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire
                 // seen from far it has nothing of its own to scroll: the wheel stays the view's
                 .Slab { win, .. } => {
                     if p.plane.is_settings(win) && !p.is_far(win) && p.name_of(p.hit(x, y)).starts_with("set:") { p.settings_wheel(down) }
+                    if p.plane.is_browse(win) && !p.is_far(win) && p.browse_has(x, y) { p.browse_wheel(win, down) }
                     return !p.is_far(win)
                 }
                 _ => { return false }
@@ -1142,6 +1161,13 @@ priv fn Page.size_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 3], fr
         let top = if to.centred[1] { to.y + (to.h - h) / 2 } else if edge_y < 0 { to.y + to.h - h } else { to.y }
         to = Sized { x: left, y: top, w, h, ..to }
     }
+    // a files window gets no smaller than its look allows
+    if p.plane.is_browse(win) {
+        let (w, h) = (std.num.max(to.w, p.plane.browse.look.wide_least.to_i64()), std.num.max(to.h, p.plane.browse.look.tall_least.to_i64()))
+        let left = if edge_x < 0 { to.x + to.w - w } else { to.x }
+        let top = if edge_y < 0 { to.y + to.h - h } else { to.y }
+        to = Sized { x: left, y: top, w, h, ..to }
+    }
     let asked: [i64; 4] = [to.w, to.h, to.x, to.y]
     if asked == p.v.hands.asked || p.plane.overlaps(win, to.x, to.y, to.w, to.h) { return }
     // the side that stays (`Slab.right`, `bottom`): the far one when the near one is dragged, and about the middle
@@ -1329,7 +1355,7 @@ fn Page.slab_bar(mut p: Page, k: u64, level: engine.lists.On, window: engine.geo
     let keys = if k < p.v.scene.keys.len() { p.v.scene.keys[k] } else { desk.scene.Keys { at: p.bar_at(k) } }
     let bar = desk.scene.Bar {
         name: slab.name.clone(), title: if slab.full { "graphics card full, waiting for room" } else { slab.title.clone() }, pictured: p.icons.get(slab.icon, engine.ffi.ICON_PX.to_f32() * 0.5) != 0, asks: slab.wants
-        keys: slab.id != 0 && (p.v.hands.keys == slab.id || p.pane_over() == slab.id || p.is_quick(slab.id)), large: p.v.of_plane.is_large(slab.id) || p.plane.lies_full(slab.id) || (p.plane.is_settings(slab.id) && p.settings_filled()), fills: p.chrome_of(k).0, view: p.v.w.to_f32() / p.v.h.to_f32(), pointed: keys.pointed, held: keys.held, rim: if p.night && !p.in_whole(slab.id) { p.chrome_of(k).1.rim_night } else { 0.0 }, night: p.night, at: keys.at, inset: p.bar_inset(k), until: p.title_until(slab.id) - p.bar_from(k), chrome: p.chrome_of(k).1, bare: slab.phase == .Own && p.plane.settings_win.bare && p.plane.is_settings(slab.id), plain: p.is_quick(slab.id) && p.quick_plate() > 0.0
+        keys: slab.id != 0 && (p.v.hands.keys == slab.id || p.pane_over() == slab.id || p.is_quick(slab.id)), large: p.v.of_plane.is_large(slab.id) || p.plane.lies_full(slab.id) || (p.plane.is_settings(slab.id) && p.settings_filled()), fills: p.chrome_of(k).0, view: p.v.w.to_f32() / p.v.h.to_f32(), pointed: keys.pointed, held: keys.held, rim: if p.night && !p.in_whole(slab.id) { p.chrome_of(k).1.rim_night } else { 0.0 }, night: p.night, at: keys.at, inset: p.bar_inset(k), until: p.title_until(slab.id) - p.bar_from(k), chrome: p.chrome_of(k).1, bare: slab.phase == .Own && p.bare_keys(slab.id).is_some(), plain: p.is_quick(slab.id) && p.quick_plate() > 0.0
         ground: p.bar_ground(), off: p.key_off(slab.id), unfilled: p.is_info(slab.id) && p.look.chrome.info_maximize == 1, plus: keys.pointed.is_some() && (p.settings_maxes(slab.id) || (p.v.hands.mods & outside.ALT != 0 && slab.phase != .Own && !p.in_whole(slab.id))) && p.settings.full_key(p.look.chrome.full_key)
     }
     p.v.scene.slab_bar(mut p.text, level, window, bar)

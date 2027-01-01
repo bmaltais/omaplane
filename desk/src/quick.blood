@@ -86,6 +86,8 @@ struct QuickRead { serial: u64, kind: u32, lines: Vec<str> = [], cut: bool = fal
 
 /// The window and what it shows. `id` 0: none. `asked`: when the reading was asked for (0: answered).
 struct Quick {
+    /// The files window whose file is shown (0: a desktop icon's).
+    of: u32 = 0
     id: u32 = 0
     open: bool = false
     file: str = ""
@@ -269,7 +271,7 @@ fn Page.quick_seconds(p: Page) -> f32 { if p.v.anim.reduced || p.look.motion.spe
 
 /// The icon of `file` as the view at hand has it, in its px.
 fn Page.quick_from(p: Page, file: str) -> Option<engine.geom.Rect> {
-    if !p.desktop_here() { return .None }
+    if p.desktop.files.quick.of != 0 || !p.desktop_here() { return .None }
     let .Some(i) = p.desktop_item(file) else { return .None }
     let .Some(cell) = p.desktop_cell(i) else { return .None }
     .Some(p.desktop_picture(cell).moved(-p.v.camera.to.pan_x, -p.v.camera.to.pan_y))
@@ -370,11 +372,29 @@ fn Page.quick_room(p: Page) -> (f32, f32) {
 
 /// Shows the desktop's `file`, in the window there is or a new one. Why it cannot, else "".
 fn Page.quick_show(mut p: Page, file: str) -> str needs { desk.ffi.Proc, std.sys.Fs, launch.Posix } {
-    let .Some(i) = p.desktop_item(file) else { return "it is no longer there" }
-    let path = p.desktop_path(file)
+    // a files window's file is as its listing says: nothing of its drive is asked here
+    let of = p.desktop.files.quick.of
+    let path: str = ""
+    let icon: str = ""
+    let opens = false
+    let written: i64 = 0
+    if of != 0 {
+        let .Some(k) = p.browse_index(of) else { return "it is no longer there" }
+        let .Some(at) = p.browse_entry(k, file) else { return "it is no longer there" }
+        let e: FileEntry = p.plane.browse.wins[k].shown[at].clone()
+        path = p.browse_path(k, file)
+        icon = if e.dir { "folder" } else { kind_icon(file) }
+        written = e.modified
+    } else {
+        let .Some(i) = p.desktop_item(file) else { return "it is no longer there" }
+        path = p.desktop_path(file)
+        icon = p.desktop.listing.items[i].icon.clone()
+        opens = !p.desktop.listing.items[i].entry && !is_folder(path)
+        written = which_written(path)
+    }
     let most = p.quick_room()
     let serial = p.desktop.files.quick.serial + 1
-    let openers: Vec<(str, str)> = if p.desktop.listing.items[i].entry || is_folder(path) { [] } else { p.desktop_openers(file) }
+    let openers: Vec<(str, str)> = if opens { p.desktop_openers(file) } else { [] }
     let opener: Option<(str, str)> = if openers.is_empty() { .None } else { .Some((openers[0].0.clone(), openers[0].1.clone())) }
     p.quick_stop()
     p.desktop.files.quick.serial = serial
@@ -382,9 +402,9 @@ fn Page.quick_show(mut p: Page, file: str) -> str needs { desk.ffi.Proc, std.sys
     p.desktop.files.quick.open = true
     p.desktop.files.quick.file = file.clone()
     p.desktop.files.quick.path = path.clone()
-    p.desktop.files.quick.icon = p.desktop.listing.items[i].icon.clone()
+    p.desktop.files.quick.icon = icon
     p.desktop.files.quick.opener = move opener
-    p.desktop.files.quick.written = which_written(path)
+    p.desktop.files.quick.written = written
     p.desktop.files.quick.asked = std.perf.now_ns()
     let back: u32 = if p.night { 40u32 } else { 246 }
     p.desktop.files.quick.jobs.push(QuickJob { serial, path, w: most.0.to_u32(), h: most.1.to_u32(), back })
@@ -412,6 +432,7 @@ fn Page.quick_toggle(mut p: Page) -> str needs { desk.ffi.Proc, std.sys.Fs, host
     }
     let chosen = p.desktop_chosen()
     if chosen.is_empty() { return "no icon is chosen" }
+    p.desktop.files.quick.of = 0
     p.desktop_keys_to(true)
     p.quick_show(chosen[0])
 }
@@ -633,7 +654,18 @@ fn Page.quick_turn(mut p: Page, jobs: std.sync.Channel<QuickJob>, done: std.sync
     }
     let going = p.desktop.files.quick.going
     if going != 0 && !p.stow.flights.any({ f => f.id == going }) { p.quick_drop() }
-    if p.desktop.files.quick.open {
+    if p.desktop.files.quick.open && p.desktop.files.quick.of != 0 {
+        // it follows the window's keys, and goes with the window
+        let file: str = p.desktop.files.quick.file.clone()
+        match p.browse_index(p.desktop.files.quick.of) {
+            .Some(k) => {
+                let now: str = p.plane.browse.wins[k].cursor.clone()
+                if now != file && p.browse_entry(k, now) is .Some(_) { let _ = p.quick_show(now) }
+                else if p.browse_entry(k, file) is .None { p.quick_close() }
+            }
+            .None => { p.quick_close() }
+        }
+    } else if p.desktop.files.quick.open {
         let file: str = p.desktop.files.quick.file.clone()
         let chosen = p.desktop_chosen()
         if !p.desktop.on || p.desktop_item(file) is .None {
@@ -828,6 +860,12 @@ fn Page.quick_wheel(mut p: Page, down: bool) {
 
 /// The keys of Quick Look, while the icons or its window have them: Space, Esc, and the arrows to the next icon.
 fn Page.quick_key(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.Proc, std.sys.Fs, std.os.Libc, host.wire.Wire, host.wire.Server, launch.Posix } {
+    if p.desktop.files.quick.of != 0 {
+        // its own window's Space and Esc: the files window's keys are that window's (browse_hands.blood)
+        if ev.kind != outside.KEY || !p.desktop.files.quick.open || p.keys_app() != p.desktop.files.quick.id || (ev.key != KEY_SPACE && ev.key != KEY_ESCAPE) { return false }
+        p.quick_close()
+        return true
+    }
     if ev.kind != outside.KEY || !p.desktop.on || ev.mods & (outside.SUPER | outside.ALT | outside.CTRL) != 0 { return false }
     let open = p.desktop.files.quick.open
     let its = open && p.keys_app() != 0 && p.keys_app() == p.desktop.files.quick.id

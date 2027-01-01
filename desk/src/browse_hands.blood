@@ -1,0 +1,296 @@
+/// The pointer, the wheel and the keys of the files windows.
+namespace desk.app
+
+const KEY_BACKSPACE: u32 = 65288
+const KEY_DELETE: u32 = 65535
+const KEY_F2: u32 = 65471
+const KEY_F5: u32 = 65474
+const KEY_HOME: u32 = 65360
+const KEY_END: u32 = 65367
+const KEY_PAGE_UP: u32 = 65365
+const KEY_PAGE_DOWN: u32 = 65366
+
+fn code_of(letter: str) -> u32 { letter.byte(0).to_u32() }
+
+fn files_call(what: str) -> desk.act.Call { desk.act.call("files.do").word("what", what) }
+
+fn files_row(group: u32, name: str, what: str, cap: str, on: bool) -> desk.scene.MenuRow {
+    let row = desk.scene.row(group, name, files_call(what))
+    row.cap = cap.clone()
+    row.on = on
+    row
+}
+
+/// Whether the pointer at `x`, `y` is on a part of a files window (which is pressed, where the title bar would drag).
+fn Page.browse_has(p: Page, x: f32, y: f32) -> bool { p.name_of(p.hit(x, y)).starts_with("fw:") }
+
+/// A press in window `id`; `right`: of the right button, which has a menu.
+fn Page.browse_press(mut p: Page, id: u32, x: f32, y: f32, right: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let .Some(k) = p.browse_index(id) else { return }
+    p.plane.browse.front = id
+    let name: str = p.name_of(p.hit(x, y))
+    let words = std.text.split(name, ":")
+    let what: str = if words.len() > 2 && words[0] == "fw" { words[2].clone() } else { "" }
+    let which: str = if words.len() > 3 { words[3].clone() } else { "" }
+    let n: u64 = std.num.parse_u64(which) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+    if what == "entry" { return }
+    p.browse_rename_keep(k)
+    p.settings_redraw()
+    if what == "item" && n < p.plane.browse.wins[k].shown.len() {
+        p.browse_item_press(k, n, right)
+        if right { p.plane.browse.menu = .Some(BrowseMenu { kind: MENU_FILE, x, y }) }
+    } else if what == "ground-hit" {
+        p.plane.browse.wins[k].picked.clear()
+        p.plane.browse.wins[k].pressed = ""
+        if right { p.plane.browse.menu = .Some(BrowseMenu { kind: MENU_GROUND, x, y }) }
+    } else if right {
+        return
+    } else if what == "side" && n < p.plane.browse.places.len() {
+        let path: str = p.plane.browse.places[n].path.clone()
+        p.browse_go(k, path)
+    } else if what == "crumb" {
+        let crumbs = p.browse_crumbs(k)
+        if n < crumbs.len() { p.browse_go(k, crumbs[n].1.clone()) }
+    } else if what == "head" {
+        let _ = p.browse_do(if which == "modified" { "sort-date" } else if which == "size" { "sort-size" } else if which == "kind" { "sort-kind" } else { "sort-name" }, "")
+    } else if what == "sort" {
+        p.plane.browse.menu = .Some(BrowseMenu { kind: MENU_SORT, x, y })
+    } else if what == "forward" {
+        let _ = p.browse_do("forward", "")
+    } else if what == "back" || what == "up" || what == "new-folder" || what == "cut" || what == "copy" || what == "paste" || what == "rename" || what == "trash" || what == "view-icons" || what == "view-list" {
+        if p.browse_key_of(k, what).1 || what == "back" || what.starts_with("view-") { let _ = p.browse_do(what, "") }
+    }
+}
+
+/// A file is chosen by a press, with `Ctrl` added or taken, with `Shift` all from the last; a second press opens it.
+fn Page.browse_item_press(mut p: Page, k: u64, i: u64, right: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let file: str = p.plane.browse.wins[k].shown[i].file.clone()
+    let ctrl = p.v.hands.mods & outside.CTRL != 0
+    let shift = p.v.hands.mods & outside.SHIFT != 0
+    let has = p.plane.browse.wins[k].picked.contains(file)
+    if shift && p.browse_entry(k, p.plane.browse.wins[k].anchor) is .Some(a) {
+        p.browse_range(k, a, i)
+    } else if ctrl {
+        if has { p.plane.browse.wins[k].picked.retain { f => f != file } } else { p.plane.browse.wins[k].picked.push(file.clone()) }
+        p.plane.browse.wins[k].anchor = file.clone()
+    } else {
+        if !(right && has) { p.plane.browse.wins[k].picked = [file.clone()] }
+        p.plane.browse.wins[k].anchor = file.clone()
+    }
+    p.plane.browse.wins[k].cursor = file.clone()
+    p.plane.browse.wins[k].typed = ""
+    if right || ctrl || shift {
+        p.plane.browse.wins[k].pressed = ""
+        return
+    }
+    let now = std.perf.now_ns()
+    let again = p.plane.browse.wins[k].pressed == file && now - p.plane.browse.wins[k].pressed_at < BROWSE_DOUBLE_NS
+    if again || p.plane.browse.look.presses == 1 {
+        p.plane.browse.wins[k].pressed = ""
+        p.browse_enter(k, [file.clone()])
+    } else {
+        p.plane.browse.wins[k].pressed = file.clone()
+        p.plane.browse.wins[k].pressed_at = now
+    }
+}
+
+fn Page.browse_range(mut p: Page, k: u64, a: u64, b: u64) {
+    p.plane.browse.wins[k].picked.clear()
+    for i in std.num.min(a, b)..std.num.max(a, b) + 1 {
+        if i < p.plane.browse.wins[k].shown.len() { p.plane.browse.wins[k].picked.push(p.plane.browse.wins[k].shown[i].file.clone()) }
+    }
+}
+
+/// The menu a press asked for: of the chosen files, of the folder's ground, or of the ways to sort.
+fn Page.browse_menu(mut p: Page, k: u64, kind: u32, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if kind == MENU_SORT {
+        let sorts: Vec<desk.scene.MenuRow> = []
+        let by = p.plane.browse.wins[k].by
+        let all: [(str, str, u32)] = [("Name", "sort-name", BY_NAME), ("Date Modified", "sort-date", BY_DATE), ("Size", "sort-size", BY_SIZE), ("Kind", "sort-kind", BY_KIND)]
+        for a in all {
+            let row = files_row(0u32, a.0, a.1, "", true)
+            row.mark = by == a.2
+            sorts.push(move row)
+        }
+        p.menu_show("files", "Sort by", move sorts, x, y)
+        return
+    }
+    let w: FilesWin = p.plane.browse.wins[k].clone()
+    let writes = w.failed.is_empty() && !p.browse_trashed(w.folder)
+    let rows: Vec<desk.scene.MenuRow> = []
+    let title: str = p.browse_called(w.folder)
+    if kind == MENU_FILE {
+        let one = w.picked.len() == 1
+        if one { title = shown_name(w.picked[0]) }
+        rows.push(files_row(0u32, "Open", "open", "", true))
+        rows.push(files_row(0u32, "Quick Look", "quick-look", "Space", true))
+        rows.push(files_row(1u32, "Cut", "cut", "Ctrl+X", writes))
+        rows.push(files_row(1u32, "Copy", "copy", "Ctrl+C", true))
+        rows.push(files_row(2u32, "Rename", "rename", "F2", writes && one))
+        rows.push(files_row(2u32, "Duplicate", "duplicate", "Ctrl+D", writes))
+        rows.push(files_row(2u32, if p.plane.browse.look.enter_renames { "Move to Trash" } else { "Delete" }, "trash", "Del", writes))
+        rows.push(files_row(3u32, if p.plane.browse.look.enter_renames { "Get Info" } else { "Properties" }, "info", "Ctrl+I", true))
+    } else {
+        rows.push(files_row(0u32, "New Folder", "new-folder", "Ctrl+Shift+N", writes))
+        rows.push(files_row(0u32, "Paste", "paste", "Ctrl+V", writes))
+        rows.push(files_row(1u32, "As Icons", "view-icons", "Ctrl+1", true))
+        rows.push(files_row(1u32, "As List", "view-list", "Ctrl+2", true))
+        rows.push(files_row(1u32, if w.hidden { "Hide Hidden Files" } else { "Show Hidden Files" }, "hidden", "Ctrl+H", true))
+        rows.push(files_row(2u32, "New Window", "new-window", "Ctrl+N", true))
+        rows.push(files_row(2u32, if p.plane.browse.look.enter_renames { "Get Info" } else { "Properties" }, "info", "", true))
+    }
+    p.menu_show("files", title, move rows, x, y)
+}
+
+fn Page.browse_wheel(mut p: Page, id: u32, down: f32) {
+    let .Some(k) = p.browse_index(id) else { return }
+    let look = p.plane.browse.look.clone()
+    let step: f32 = if p.plane.browse.wins[k].view == VIEW_LIST { look.row * 3.0 } else { look.cell_h * 0.6 }
+    let to = std.f32.min(std.f32.max(p.plane.browse.wins[k].scroll + down * step, 0.0), p.plane.browse.wins[k].most)
+    if to != p.plane.browse.wins[k].scroll {
+        p.plane.browse.wins[k].scroll = to
+        p.settings_redraw()
+    }
+}
+
+/// The keys go `by` files on from where they are; with `shift` all from the anchor are chosen.
+fn Page.browse_step(mut p: Page, k: u64, by: i64, shift: bool) {
+    let n = p.plane.browse.wins[k].shown.len()
+    if n == 0 { return }
+    let at: u64 = 0
+    if p.browse_entry(k, p.plane.browse.wins[k].cursor) is .Some(i) && !p.plane.browse.wins[k].picked.is_empty() {
+        let to = i.to_i64() + by
+        at = if to < 0 { 0u64 } else { std.num.min(to.to_u64(), n - 1) }
+    } else if by < 0 {
+        at = n - 1
+    }
+    let file: str = p.plane.browse.wins[k].shown[at].file.clone()
+    if shift && p.browse_entry(k, p.plane.browse.wins[k].anchor) is .Some(a) {
+        p.browse_range(k, a, at)
+        p.plane.browse.wins[k].cursor = file
+        p.plane.browse.wins[k].seek = true
+    } else {
+        p.browse_pick(k, file)
+    }
+    // Quick Look follows the keys (quick.blood)
+}
+
+/// What is typed goes to the first name that starts with it.
+fn Page.browse_jump(mut p: Page, k: u64, ch: u32) {
+    let now = std.perf.now_ns()
+    if now - p.plane.browse.wins[k].typed_at > BROWSE_TYPED_NS { p.plane.browse.wins[k].typed = "" }
+    p.plane.browse.wins[k].typed_at = now
+    p.plane.browse.wins[k].typed.push(desk.scene.character(ch))
+    let typed: str = std.text.ascii_lower_str(p.plane.browse.wins[k].typed)
+    for i in 0..p.plane.browse.wins[k].shown.len() {
+        if std.text.ascii_lower_str(p.plane.browse.wins[k].shown[i].name).starts_with(typed) {
+            p.browse_pick(k, p.plane.browse.wins[k].shown[i].file.clone())
+            return
+        }
+    }
+}
+
+/// A key while a files window has the keys. False: it is not the window's.
+fn Page.browse_key(mut p: Page, key: u32, mods: u32, ch: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let id = p.keys_app()
+    if mods & outside.SUPER != 0 || !p.plane.is_browse(id) { return false }
+    let .Some(k) = p.browse_index(id) else { return false }
+    p.plane.browse.front = id
+    let ctrl = mods & outside.CTRL != 0
+    let shift = mods & outside.SHIFT != 0
+    let alt = mods & outside.ALT != 0
+    let enter = key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER
+    if !p.plane.browse.wins[k].renaming.is_empty() {
+        if enter {
+            p.browse_rename_keep(k)
+        } else if key == KEY_ESCAPE {
+            p.plane.browse.wins[k].renaming = ""
+        } else {
+            let edit: desk.scene.Editor = p.plane.browse.wins[k].edit.clone()
+            if edit.key(key, mods, ch) { p.plane.browse.wins[k].edit = move edit }
+        }
+        p.settings_redraw()
+        return true
+    }
+    let letter: u32 = if key >= 65 && key <= 90 { key + 32 } else { key }
+    let cols = p.plane.browse.wins[k].cols.to_i64()
+    let list = p.plane.browse.wins[k].view == VIEW_LIST
+    let page = (p.plane.browse.wins[k].sight.to_i64()) * cols
+    let renames = p.plane.browse.look.enter_renames
+    let what: str = ""
+    if alt && key == KEY_LEFT { what = "back" }
+    else if alt && key == KEY_RIGHT { what = "forward" }
+    else if alt && key == KEY_UP { what = "up" }
+    else if alt && enter { what = "info" }
+    else if alt { return false }
+    else if key == KEY_BACKSPACE { what = "up" }
+    else if ctrl && key == KEY_UP { what = "up" }
+    else if ctrl && key == KEY_DOWN { what = "open" }
+    else if ctrl && letter == code_of("c") { what = "copy" }
+    else if ctrl && letter == code_of("x") { what = "cut" }
+    else if ctrl && letter == code_of("v") { what = "paste" }
+    else if ctrl && letter == code_of("d") { what = "duplicate" }
+    else if ctrl && letter == code_of("a") { what = "select-all" }
+    else if ctrl && letter == code_of("h") { what = "hidden" }
+    else if ctrl && letter == code_of("i") { what = "info" }
+    else if ctrl && letter == code_of("o") { what = "open" }
+    else if ctrl && shift && letter == code_of("n") { what = "new-folder" }
+    else if ctrl && letter == code_of("n") { what = "new-window" }
+    else if ctrl && letter == code_of("1") { what = "view-icons" }
+    else if ctrl && letter == code_of("2") { what = "view-list" }
+    else if ctrl && (letter == code_of("z") || letter == code_of("y")) {
+        p.do_(desk.act.call(if letter == code_of("y") || shift { "redo" } else { "undo" }))
+        return true
+    } else if ctrl && letter == code_of("w") {
+        p.do_(desk.act.call("app.close").word("app", space.slab_name(id)))
+        return true
+    } else if ctrl { return false }
+    else if key == KEY_F2 { what = "rename" }
+    else if key == KEY_F5 { what = "refresh" }
+    else if key == KEY_DELETE { what = if shift { "" } else { "trash" } }
+    else if enter { what = if renames { "rename" } else { "open" } }
+    else if key == KEY_SPACE && p.plane.browse.wins[k].typed.is_empty() { what = "quick-look" }
+    else if key == KEY_ESCAPE {
+        if p.desktop.files.quick.open { p.quick_close() } else { p.plane.browse.wins[k].picked.clear() }
+        p.plane.browse.wins[k].typed = ""
+    }
+    else if key == KEY_LEFT { if !list { p.browse_step(k, -1, shift) } }
+    else if key == KEY_RIGHT { if !list { p.browse_step(k, 1, shift) } }
+    else if key == KEY_UP { p.browse_step(k, -cols, shift) }
+    else if key == KEY_DOWN { p.browse_step(k, cols, shift) }
+    else if key == KEY_PAGE_UP { p.browse_step(k, -page, shift) }
+    else if key == KEY_PAGE_DOWN { p.browse_step(k, page, shift) }
+    else if key == KEY_HOME { p.browse_step(k, -1000000, shift) }
+    else if key == KEY_END { p.browse_step(k, 1000000, shift) }
+    else if ch >= 32 && ch != 127 { p.browse_jump(k, ch) }
+    else { return false }
+    if !what.is_empty() { let _ = p.browse_do(what, "") }
+    p.settings_redraw()
+    true
+}
+
+/// The windows on lines, for the checks (--stats): each one's folder and state, and where its parts are.
+fn Page.browse_line(p: Page) -> str {
+    let out: str = ""
+    let (w, h): (f32, f32) = (p.v.w.to_f32(), p.v.h.to_f32())
+    for win in p.plane.browse.wins {
+        let state: str = if win.got != win.serial { if win.late { "slow" } else { "loading" } } else if !win.failed.is_empty() { "failed" } else { "ready" }
+        out.push("{${win.id} $state view ${if win.view == VIEW_LIST { "list" } else { "icons" }} items ${win.shown.len()} picked ${win.picked.len()} renaming <${win.renaming}> folder <${win.folder}>}")
+        let head = "fw:${win.id}:"
+        for i in 0..p.v.parts.len() {
+            let name: str = p.v.parts[i].name.clone()
+            if !name.starts_with(head) || p.v.parts[i].item != desk.scene.SET_HIT && p.v.parts[i].rank != 0 { continue }
+            let short: str = name[head.len()..name.len()].clone()
+            if short.starts_with("item:") {
+                let n: u64 = std.num.parse_u64(short[5..short.len()].clone()) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+                if n < win.shown.len() { short = "file:${win.shown[n].file}" }
+            } else if short.starts_with("side:") {
+                let n: u64 = std.num.parse_u64(short[5..short.len()].clone()) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+                if n < p.plane.browse.places.len() { short = "side:${p.plane.browse.places[n].what}" }
+            }
+            if p.v.scene.middle((i + 1).to_u32(), w, h, p.v.camera.at) is .Some(at) { out.push(" [$short ${at.0.to_i32()},${at.1.to_i32()}]") }
+        }
+        out.push(";")
+    }
+    out
+}
