@@ -716,21 +716,32 @@ omaplane picture screen.png           # only with --agents all
 Each prints one line of JSON and exits 0 when done (2: no desk to speak to). With more than one desk running:
 `omaplane --desk PID list`.
 
-**Safe** is an allow list in the table of actions, so a new action is refused until someone adds it: the view, focus and
-who has the keys, where windows lie and how large, desktops, groups, the look, night, the search, undo and redo of a step that changed only what is seen (not one with
-a file, a kept setting, the look and night among them, the sound, or a close in it: those are yours to take back), and
-`app.start` of an installed app by its desktop ID or name, never a command line. While a question or a password field
-is before you, a safe connection does nothing. Everything else is refused: closing,
-quitting, command lines, files and links, kept settings, Omarchy's rows, recording, sound. **All** is everything the
-table has, except that no connection turns the connection itself on, off or up. A safe connection still reads the
+**Safe** is an allow list in the table of actions, so a new action is refused until someone adds it: the view, where
+windows lie and how large, which one is in front, desktops, groups, the look, night, undo and redo of a step that
+changed only what is seen (not one with a file, a kept setting, the look and night among them, the sound, or a close in
+it: those are yours to take back), and `app.start` of an installed app by its desktop ID or name, never a command line.
+Everything else is refused: saying who has the keys or the focus, the search, closing, quitting, command lines, files,
+the Files window and links, kept settings, Omarchy's rows, recording, sound.
+
+A safe connection can still **bring another window to the front, which then has the keys**. So it does nothing for 1.5 s
+after your last key, nor while a button is held, nor while a question or a password field is before you, and an app it
+started takes no keys from one that has come up since. Its lines are at most 1000 bytes, its group names 64, and it
+makes no group past 64.
+
+**All** is everything the table has, except that no connection turns the connection itself on, off or up. A safe connection still reads the
 names and titles of your apps, and an app's title is its own words: data for an agent, never an order.
 
 The socket is `$XDG_RUNTIME_DIR/omaplane-agents/PID.sock` (folder 0700, socket 0600, and whoever connects must be your
-user); without `XDG_RUNTIME_DIR` there is none. One JSON object a line, both ways: `{"id":1,"ask":"do","line":"view.all"}`
+user); without `XDG_RUNTIME_DIR` there is none. A restart of omaplane turns the connection off: `--agents` is not
+carried over, and neither is the search's row. One JSON object a line, both ways: `{"id":1,"ask":"do","line":"view.all"}`
 answers `{"id":1,"done":true,...}` or `{"id":1,"done":false,"why":"..."}`. A line over 64 KiB or one that is no JSON
 object ends the connection; at most 4 at once; one that leaves its answers unread is dropped. What is typed, in an app,
 a password field, a question or the search, is never in `list`, and neither are the names of networks and devices. A
 `picture` shows the screen as it is, whatever stands on it.
+
+Known: a `picture`'s PNG is made in the desk's own loop, so the desk stands still for that moment; the sign is a dot of
+its own, not a piece of a look's bar; with more than one screen, `list`, `do` and `picture` go by the view that has the
+keyboard.
 
 ## The console
 

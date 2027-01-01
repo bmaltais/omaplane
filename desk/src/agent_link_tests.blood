@@ -66,7 +66,7 @@ test "a title with quotes and line ends stays one string in the answer" {
 
 test "a safe connection has what the table marks safe and no other, and none turns the connection" {
     let table = desk.act.actions()
-    let safe: str = "app.start app.go app.maximize app.fit app.lift app.park app.arrange app.move app.resize app.desktop keys.give keys.take view.back view.home view.desktop view.windows view.all view.straight view.set view.pan view.peek lean turn zoom desktop.next desktop.previous desktop.go desktop.new group.new group.go group.add group.remove group.fit group.name group.colour focus.next focus.set page map look night undo redo search"
+    let safe: str = "app.start app.go app.maximize app.fit app.lift app.park app.arrange app.move app.resize app.desktop view.back view.home view.desktop view.windows view.all view.straight view.set view.pan view.peek lean turn zoom desktop.next desktop.previous desktop.go desktop.new group.new group.go group.add group.remove group.fit group.name group.colour page map look night undo redo"
     let allowed = std.text.split(safe, " ")
     for s in table {
         assert (link_refused(table, true, s.name).is_empty()) == allowed.contains(s.name)
@@ -74,8 +74,8 @@ test "a safe connection has what the table marks safe and no other, and none tur
     }
     // and each word of the list is an action
     for name in allowed { assert desk.act.find(table, name).is_some() }
-    for name in ["app.close", "app.ask_close", "quit", "restart", "settings", "setting.set", "omarchy.run", "record", "desktop.file", "wallpaper.set", "sound.volume", "agents.let", "part.press"] {
-        assert !link_refused(table, true, name).is_empty()
+    for name in ["app.close", "app.ask_close", "quit", "restart", "settings", "setting.set", "omarchy.row", "record", "desktop.file", "wallpaper.set", "sound.volume", "agents.let", "part.press", "files.open", "files.do", "keys.give", "keys.take", "focus.set", "focus.next", "search"] {
+        assert desk.act.find(table, name).is_some() && !link_refused(table, true, name).is_empty()
     }
 }
 
@@ -103,6 +103,60 @@ test "a network's or a device's own key is not in a part's name" {
     assert link_part_name("set:do:0:bluetooth.devices=a1b2c3") == "set:do:0:bluetooth.devices"
     assert link_part_name("set:wifi.other=a1b2c3/secret") == "set:wifi.other"
     assert link_part_name("set:quick:glass=1") == "set:quick:glass=1"
+    assert link_part_name("set:mixer.output=bluez_output.00_11_22") == "set:mixer.output"
+    assert link_part_name("set:do:0:mixer.input=bluez_input.00_11_22") == "set:do:0:mixer.input"
+    assert link_part_name("set:mixer.input_volume") == "set:mixer.input_volume"
+    // the focused part is told as the parts are: cut, and not at all while the settings' field holds words
+    assert link_focus("set:net:wifi.known=a1b2c3", false) == "set:net:wifi.known"
+    assert link_focus("set:offer:glass:0", true).is_empty() && link_focus("set:offer:glass:0", false) == "set:offer:glass:0"
+    assert link_focus("desk.dial.speakers", true) == "desk.dial.speakers"
+}
+
+test "a safe connection waits while the person types, is asked or holds a button" {
+    let now: u64 = 10000000000
+    assert link_must_wait(now, 0u64, false, false).is_empty()
+    assert link_must_wait(now, now, false, false) == "the person is typing"
+    assert link_must_wait(now, now - LINK_TYPING_NS + 1, false, false) == "the person is typing"
+    assert link_must_wait(now, now - LINK_TYPING_NS, false, false).is_empty()
+    assert !link_must_wait(now, 0u64, true, false).is_empty() && !link_must_wait(now, 0u64, false, true).is_empty()
+}
+
+test "the AI sign-in's field counts as a secret one only while it is up in an open pane" {
+    let named = Agents { view: .Named }
+    assert link_secret(named, true) && !link_secret(named, false)
+    assert !link_secret(Agents {}, true)
+    let signing = Agents { view: .Signing }
+    // nothing to type yet
+    assert !link_secret(signing, true)
+}
+
+test "a safe connection's group names and groups are bounded" {
+    let long = std.text.join(Vec.filled(LINK_NAME_MOST + 1, "a"), "")
+    assert !link_over(desk.act.call("group.name"), 0u64).is_empty()
+    assert !link_over(desk.act.call("group.name").word("name", long), 0u64).is_empty()
+    assert link_over(desk.act.call("group.name").word("name", "work"), 0u64).is_empty()
+    assert link_over(desk.act.call("group.new"), LINK_TRAYS_MOST - 1).is_empty()
+    assert !link_over(desk.act.call("group.new"), LINK_TRAYS_MOST).is_empty()
+    assert link_over(desk.act.call("view.all"), LINK_TRAYS_MOST).is_empty()
+}
+
+test "a number past what a number holds does nothing, and deep nesting that closes is read or refused" {
+    let table = desk.act.actions()
+    for line in ["zoom 1e999", "zoom -1e999", "zoom nan"] {
+        let refused: bool = match desk.act.parse(table, line) {
+            .Ok(c) => desk.act.check(table, c) is .Err(_)
+            .Err(_) => true
+        }
+        assert refused
+    }
+    // `settled`'s limit is clamped where it is used, whatever is read here
+    let huge = link_ask("{\"id\":1e999,\"ask\":\"settled\",\"ms\":1e999}")
+    assert if huge is .Some(a) { std.num.min(a.ms, LINK_SETTLE_MOST_MS) <= LINK_SETTLE_MOST_MS && a.what == "settled" } else { true }
+    let open = std.text.join(Vec.filled(30000u64, "["), "")
+    let close = std.text.join(Vec.filled(30000u64, "]"), "")
+    assert link_ask("$open$close").is_none()
+    let nested = link_ask("{\"ask\":\"hello\",\"more\":$open$close}")
+    assert if nested is .Some(a) { a.what == "hello" } else { true }
 }
 
 test "the folder and the socket are for their owner alone, and a link in the folder's place is refused" {

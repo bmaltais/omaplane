@@ -169,6 +169,15 @@ refused 'do' 'quit'
 refused 'do' 'restart'
 refused 'do' 'settings'
 refused 'do' 'agents.let off'
+# while the person types it does nothing: the keys are theirs
+wtype -s 50 -k F13
+said=$(ask 'do' 'view.all') && fail "done while the person types: $said"
+[[ $said == *'the person is typing'* ]] || fail "not refused for typing: $said"
+typing_over() { ask 'do' 'view.straight'; }
+until_ typing_over || fail "still refused long after the last key"
+refused 'do' 'keys.give'
+refused 'do' 'search'
+refused 'do' 'files.open'
 # a step of what is seen it may take back; one of a setting is left for the person
 done_ 'do' 'view.all' >/dev/null
 done_ settled >/dev/null
