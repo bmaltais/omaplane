@@ -585,6 +585,24 @@ back_in() { # look
 part_backsky() { back_in Skylight; }
 part_backglass() { back_in Glass; }
 
+# maximised on a 3D desk and left there for another app, it lies whole at its place when the desk is made flat
+part_madeflat() {
+  run --do 'app.close console' --do 'look Recessed' --agents all --do 'app.start test-one'
+  until_ "it runs" "slab.1 running"
+  build/desk 'do' 'app.maximize slab.1' >/dev/null || fail "not maximised"
+  build/desk settled >/dev/null
+  # a second one, so that the first no longer fills the view, and the view well away from there
+  build/desk 'do' 'app.start test-two' >/dev/null
+  until_ "a second one" "slab.2 running"
+  sleep 1
+  build/desk 'do' 'view.pan 0 900' >/dev/null || fail "not moved"
+  sleep 1.5
+  build/desk 'do' 'look Glass' >/dev/null || fail "no Glass"
+  sleep 2
+  settle
+  [ "$(place slab.1)" = "0,62 1920x929" ] || fail "made flat: $(place slab.1)"
+}
+
 # Skylight's show desktop moves its windows off and back: by the sliver at the far corner, a picture on the way each
 # time
 part_showdesk() {
@@ -607,4 +625,4 @@ part_showdesk() {
   [ "$(differ "$out/desk-back-way.png" "$out/desk-back.png" 1920x1000+0+0)" -gt 1000 ] || fail "they came without a movement"
 }
 
-checks windows "$@" -- view group more staysglass stayssky ways plain swapsky swapglass rows edge showdesk backsky backglass
+checks windows "$@" -- view group more staysglass stayssky madeflat ways plain swapsky swapglass rows edge showdesk backsky backglass
