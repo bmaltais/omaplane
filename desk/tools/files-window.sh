@@ -36,6 +36,8 @@ printf 'x' >"$H/Documents/budget.xlsx"
 printf 'x' >"$H/Documents/.secret"
 head -c 2000000 /dev/zero >"$H/Documents/archive.zip"
 echo two >"$H/Documents/Projects/$(printf 'two\nlines').txt"
+# a made-up drive, so that no name of this machine's is in a picture
+printf '%s\n' '/dev/x /run/media/robin/Backup\040Drive vfat rw 0 0' >"$S/mounts"
 
 mkfifo "$S/p.fifo"
 "$out/pointer" <"$S/p.fifo" &
@@ -53,7 +55,7 @@ fail() { echo "files-window: FAILED: $*"; failed=1; }
 start() { # log, more arguments
   local log=$1
   shift
-  OMAPLANE_FILES_SLOW=hung-drive build/desk --demo-sound --stats --app-wait 2 --preset "$look" --do 'app.close console' "$@" --do "files.open ${folder:-}" >"$out/$log" 2>&1 &
+  OMAPLANE_FILES_SLOW=hung-drive OMAPLANE_FILES_MOUNTS=$S/mounts build/desk --demo-sound --stats --app-wait 2 --preset "$look" --do 'app.close console' "$@" --do "files.open ${folder:-}" >"$out/$log" 2>&1 &
   desk=$!
   now=$out/$log
   says "it opens" ' ready view '
@@ -100,6 +102,8 @@ shot day-files
 ctrl 1; says "icons" ' view icons '
 shot day-icons
 ctrl 2; says "list" ' view list '
+shot day-list
+ctrl 2
 press head:size
 press head:name
 twice file:Projects
@@ -174,8 +178,9 @@ start night.log --night
 press "file:Meeting notes.txt"
 says "by night" 'picked 1 '
 shot night-files
-ctrl 1; says "icons by night" ' view icons '
-shot night-icons
+ctrl 2; says "list by night" ' view list '
+shot night-list
+ctrl 1
 
 grep -E 'panic|refused|error:' "$out/desk.log" "$out/night.log" | head -5
 [ "$failed" = 0 ] && echo "files-window: ok ($name), pictures in $out"
