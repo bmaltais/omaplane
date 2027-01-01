@@ -206,6 +206,11 @@ wait_said 'up window'
 key Escape
 until_ is_said 'shot: \(off\|thumb\)' || fail "Escape does not leave: $(said)"
 [ "$(count)" = "$had" ] || fail "Escape took a picture"
+# Omarchy's app for it, started with no picture, is the same
+ask 'do' 'app.start omasnap.desktop' >/dev/null || fail "Omarchy's app refused"
+wait_said 'up window'
+key Escape
+until_ is_said 'shot: \(off\|thumb\)' || fail "Escape does not leave: $(said)"
 [ -z "$(find "$shots" -name '*.part' -print)" ] || fail "a part file stays"
 grep -qi 'screenshot 20' "$XDG_STATE_HOME/omaplane/desk.log" 2>/dev/null && fail "a picture's name is in desk.log"
 kill -0 "$desk" 2>/dev/null || fail "the desk ended: $(tail -5 "$log")"
