@@ -172,7 +172,7 @@ part_group() {
   press -M logo -k Left -m logo
   await "a half, and the offer" menu "kind assist"
   settle
-  local x y other
+  local x y
   read -r x y <<<"$(last menu | grep -oE 'row second words [0-9]+,[0-9]+' | grep -oE '[0-9]+,[0-9]+$' | tr , ' ')"
   click "$x" "$y"
   await "the other half is taken" menu "open false"
