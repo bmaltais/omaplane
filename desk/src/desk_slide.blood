@@ -1,0 +1,92 @@
+/// The slide from one desktop to another, as one view draws it. The desktops lie a stride apart on the plane, more
+/// than a screen of bare wallpaper between them; while it slides, the one left is drawn close beside the new one,
+/// the look's `slide_gap` between the screens' edges. The view begins that much away from the new desktop and what
+/// lies on the old one is drawn aside by the rest (`Object.off`, as All windows draws its cards): nothing of it is
+/// kept or saved, and it is taken back at the end, and at once by a press.
+namespace desk.app
+
+/// Farther than any view sees: where what is of another screen waits out a slide, which each screen makes by its
+/// own width.
+const SLIDE_AWAY: f32 = 100000.0
+
+/// `from`: the desktop left; `aside`: how far what lies on it is drawn from its place, px of the plane; `end`: where
+/// the view is bound; `moved`: what is drawn aside now.
+struct DeskSlide { from: u32, aside: f32, end: f32, moved: Vec<u32> = [] }
+
+/// How far what lies on the desktop left is drawn from its place, while a screen `w` wide slides to one `by` px to
+/// the right of it (to the left: negative) and the two are seen `gap` apart. The view begins this far on as well.
+fn desk_slide_aside(by: f32, w: f32, gap: f32) -> f32 { if by > 0.0 { by - w - gap } else { by + w + gap } }
+
+/// This view slides from desktop `from` to one `by` px on, its camera already bound there. Where it begins: what is
+/// seen now stays where it is seen, also when a slide is turned round midway.
+fn Page.desk_slide_begin(mut p: Page, from: u32, by: f32, at: engine.geom.View) -> engine.geom.View {
+    let aside = desk_slide_aside(by, p.v.w.to_f32(), p.look.chrome.desktops.slide_gap)
+    p.v.slide = .Some(DeskSlide { from, aside, end: p.v.camera.to.pan_x })
+    engine.geom.View { pan_x: at.pan_x + aside, ..at }
+}
+
+/// Draws aside what this view's slide has aside; called with the others on their way (moving.blood).
+fn Page.desk_slide_place(mut p: Page) {
+    let .Some(s) = p.v.slide.take() else { return }
+    let d = p.plane.space.desks
+    let moved: Vec<u32> = []
+    let changed = false
+    for i in 0..p.plane.space.objects.len() {
+        let o = p.plane.space.objects[i]
+        let n = p.plane.space.desk_of(o)
+        if o.gone || (n != s.from && n != d.at) { continue }
+        // (one that the view before pushed away is this screen's, and comes back)
+        let by = if p.desk_slide_elsewhere(o, d.offset(d.at) - d.offset(n)) { SLIDE_AWAY } else if n == s.from { s.aside } else if o.off[0] == SLIDE_AWAY { 0.0 } else { continue }
+        moved.push(o.id)
+        if o.off[0] != by {
+            p.plane.space.objects[i].off = [by, 0.0]
+            changed = true
+        }
+    }
+    p.v.slide = .Some(DeskSlide { from: s.from, aside: s.aside, end: s.end, moved })
+    if changed { p.moved_anew() }
+}
+
+/// Whether `o`, `by` px short of the desktop in use, is on another view's screen and not on this one's.
+fn Page.desk_slide_elsewhere(p: Page, o: space.Object, by: f32) -> bool {
+    let r = o.whole().outline()
+    for i in 0..p.views.len() {
+        if i == p.at { continue }
+        let v = p.views[i].view.camera.to
+        if engine.geom.rect(v.pan_x, v.pan_y, p.views[i].view.w.to_f32(), p.views[i].view.h.to_f32()).has(r.cx() + by, r.cy()) { return true }
+    }
+    false
+}
+
+/// This view's slide is over: what was drawn aside is drawn where it is.
+fn Page.desk_slide_end(mut p: Page) {
+    let .Some(s) = p.v.slide.take() else { return }
+    for id in s.moved {
+        if space.object_index(p.plane.space.objects, id) is .Some(k) { p.plane.space.objects[k].off = [0.0, 0.0] }
+    }
+    p.moved_anew()
+    // (the desktop's icons were drawn beside as well)
+    p.v.view_old = true
+}
+
+/// Ends the slide of a view that has come to rest, or that something else now moves.
+fn Page.desk_slide_due(mut p: Page) {
+    let end: f32 = 0.0
+    if p.v.slide is .Some(s) { end = s.end } else { return }
+    if !p.v.camera.moving() || p.v.camera.to.pan_x != end || p.v.spread.there() { p.desk_slide_end() }
+}
+
+/// Every view is where it was going, at once: what a press is for is where it is seen.
+fn Page.desk_slide_cut(mut p: Page) {
+    let back = p.at
+    for i in 0..std.num.max(p.views.len(), 1) {
+        p.turn_to(i)
+        if p.v.slide.is_none() { continue }
+        let to = p.v.camera.to
+        p.v.camera.go(to, 0.0)
+        p.desk_slide_end()
+        p.v.view_old = true
+        if i < p.views.len() { p.views[i].dirty = true }
+    }
+    p.turn_to(back)
+}

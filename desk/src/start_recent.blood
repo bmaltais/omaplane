@@ -95,28 +95,80 @@ fn recent_when(ago: u64, words: str) -> str {
     if k < said.len() { said[k].replace("{n}", "$n") } else { "" }
 }
 
-/// The files of the list at `list` that are still there, the latest first.
-fn recent_files(list: str) -> Vec<RecentFile> needs { std.sys.Fs } {
+/// How long the look for which of them are still there may take, ns.
+const RECENT_NS: u64 = 1500000000
+
+/// The list as last read. `find` looks which of its files are still there, beside the loop: one may lie on a drive
+/// far away that does not answer, and the desk is not to wait for it. `round`: how many times it has been read.
+struct RecentList { files: Vec<RecentFile> = [], asked: Vec<RecentFile> = [], job: Option<Job> = .None, round: u64 = 0 }
+
+/// The line for `find`: each of `files` itself, its kind and its path said.
+fn recent_argv(files: [RecentFile]) -> Vec<str> {
+    let argv: Vec<str> = ["find"]
+    for f in files { argv.push(f.path.clone()) }
+    for w in ["-maxdepth", "0", "-printf", "%Y %p\\0"] { argv.push(w.clone()) }
+    argv
+}
+
+/// Of `files` those that `find` has said are there, in their order, and which are folders.
+fn recent_there(files: [RecentFile], said: str) -> Vec<RecentFile> {
+    let out: Vec<RecentFile> = []
+    let records = said.split("\0")
+    for f in files {
+        for r in records {
+            if r.len() != f.path.len() + 2 || !r.ends_with(f.path) { continue }
+            // a link to nothing, or round in a ring, opens nothing
+            if !r.starts_with("N") && !r.starts_with("L") && !r.starts_with("?") { out.push(RecentFile { path: f.path.clone(), when: f.when, folder: r.starts_with("d") }) }
+            break
+        }
+    }
+    out
+}
+
+/// Reads the list anew; what was read before is shown until it has come.
+fn Page.recent_ask(mut p: Page) needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+    if p.recent.job.is_some() { return }
+    let .Some(list) = recent_list() else { return }
     let text: str = try {
         if std.sys.Fs.stat(list)?.len > RECENT_BYTES { "" } else { std.sys.Fs.read_text(list)? }
-    } catch { std.sys.IoError { .. } | std.Malformed { .. } => return [] }
-    let files: Vec<RecentFile> = []
-    for f in recent_listed(text) {
-        if files.len() >= RECENT_FILES { break }
-        // a file that is gone is not shown
-        if there(f.path) { files.push(RecentFile { path: f.path.clone(), when: f.when, folder: is_folder(f.path) }) }
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => return }
+    let asked = recent_listed(text)
+    while asked.len() > RECENT_FILES { let _ = try { asked.pop()? } catch { std.NotFound { .. } => { break } } }
+    if asked.is_empty() {
+        p.recent.files = []
+        p.recent.round += 1
+        return
     }
-    files
+    if job_start("/usr/bin/find", recent_argv(asked.view_of()), Page.agents_env(), RECENT_NS, true) is .Ok(job) {
+        p.recent.asked = asked
+        p.recent.job = .Some(move job)
+    }
+}
+
+/// Once a turn: what `find` has said is taken in. Cut short, the files are shown as the list has them.
+fn Page.recent_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    let .Some(j) = std.mem.replace(mut p.recent.job, .None) else { return }
+    match j.mind(std.perf.now_ns(), mut p.plane.uncollected) {
+        .None => { p.recent.job = .Some(move j) }
+        .Some(ended) => {
+            let asked = std.mem.take(mut p.recent.asked)
+            p.recent.files = if ended.end is .Late { asked } else { recent_there(asked.view_of(), ended.said) }
+            p.recent.round += 1
+            p.scope_recent_came()
+        }
+    }
 }
 
 /// The list is read once each time the pane comes, where its file asks for recent things.
-fn Page.launcher_recent_read(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
-    if !p.v.front.start.up || p.v.front.start.files_read || p.launcher_value("recent", (0.0, 60.0), 0.0) < 1.0 { return }
-    p.v.front.start.files_read = true
-    let .Some(list) = recent_list() else { return }
-    let files = recent_files(list)
-    if files.is_empty() { return }
-    p.v.front.start.files = files
+fn Page.launcher_recent_read(mut p: Page) needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+    if !p.v.front.start.up || p.launcher_value("recent", (0.0, 60.0), 0.0) < 1.0 { return }
+    if !p.v.front.start.files_read {
+        p.v.front.start.files_read = true
+        p.recent_ask()
+    }
+    if p.v.front.start.round == p.recent.round { return }
+    p.v.front.start.round = p.recent.round
+    p.v.front.start.files = p.recent.files.clone()
     p.v.front.old = true
 }
 

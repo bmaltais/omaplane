@@ -336,7 +336,7 @@ Nothing is ever written over, and nothing is deleted.
 | Open With | the apps whose desktop entry (or `mimeapps.list`) names the file's kind and takes a file, the default first; started by the entry's own `Exec` line with the path as one argument, never through a shell | |
 | Sort By, Clean Up | only the icons' places change (by name, kind, date or size; or the gaps closed) | |
 | Copy, Paste | `x-special/gnome-copied-files` and `text/uri-list`, as file managers do. A list cut there is pasted as copies | `Ctrl+C`, `Ctrl+V` |
-| Get Info | a window of the desk's own, one per file, with sections that fold: General (kind, size and size on disk by `du`, where, created, modified), Name & Extension, Open with, and Preview (a PNG or JPEG small, or a text file's first 4 KB, read once and never run). It follows a rename and closes when the file is gone. `[desk] info_wide`, `info_x`, `info_y` | `Ctrl+I` |
+| Get Info | a window of the desk's own, one per file, with sections that fold: General (kind, size and size on disk by `du`, where, created, modified), More Info (a picture's size, and where a download came from: `user.xdg.origin.url`), Name & Extension, Comments (`user.xdg.comment`, shown, not written here; only where the file system keeps such attributes), Open with, Preview (a PNG or JPEG small, or a text file's first 4 KB, read once and never run), and Sharing & Permissions (who may read and write, shown; nothing changes a file's rights). The Mac's Stationery pad and Locked boxes and its tags are left out: nothing true stands behind them. `[title_bar] doc_icon`, `doc_gap`: the file's sign before the window's title. It follows a rename and closes when the file is gone. `[desk] info_wide`, `info_x`, `info_y`. With `[desk] properties_wide` (Skylight: 362) it is instead a Properties dialog in the middle: the tabs General and Details, and OK, Cancel, Apply (`Esc` and `Enter` close it; nothing in it can be changed, so Apply stays pale); the menu's row says "Properties" | `Ctrl+I`, `Alt+Enter` where the look has it |
 | Undo, Redo | with everything else (`Ctrl+Z`): back out of the trash or to the old name; a new folder or a copy goes to the trash | `Ctrl+Z`, `Ctrl+Shift+Z` |
 
 A move is one `renameat2` with `RENAME_NOREPLACE`, so it fails where the name is taken. A copy is made by `cp -a`
@@ -372,6 +372,9 @@ empty the field first.
 own. It grows out of the icon and goes back into it (with reduced motion: at once). `Space`, `Esc` or the close key
 close it; the arrows, or a press on another icon, show that one instead. "Open with <app>" at the top right starts
 the app that opens it, as Open With does. While a name is being typed, `Space` is a letter.
+A second round key (`[desk] quick_full`) gives the window what the bar and the dock leave, and back. Left of
+"Open with" is a share key where the look has a `share` sign and the computer has Omarchy's
+`omarchy-menu-share`, which is handed the file (LocalSend).
 
 | The file | What is shown |
 |---|---|
@@ -457,6 +460,49 @@ windows and `margin` to the screen's edges (16, 24); `names = 1`, every window n
 desktop's icons stay; `head`, a card's head this high over each window with its sign and name, in place of the pill
 (Skylight: 40); `pill`, `ring`, `ring_out` and `dock` as under "Drawn back". The arranging is a pure function
 (`src/spread.blood`, `spread_tests.blood`), the view `src/spread_view.blood`, the window check `tools/windows.sh`.
+
+### Desktops
+
+A flat desktop can have up to ten. A desktop is another piece of the same plane: the screens' pieces of desktop *n*
+are the first one's moved *n* strides to the right (`space/src/desktops.blood`), so which desktop a window, thing or
+the console is on follows from its place, and nothing more is kept about it. The stride is the screens' width, the
+widest screen again and 200; when a screen comes or goes, everything moves by the difference with its desktop.
+
+- `desktop.new` ("New desktop" in the search, `Super+Ctrl+D` where nothing else has it), `desktop.go N`,
+  `desktop.next`, `.previous`, `desktop.close [N]` (its windows go to the one on its left) and `app.desktop [APP] N`.
+- Keys: `Super+Ctrl+F4` closes the one in use; `Ctrl+Left` and `Ctrl+Right` go across while no app has the keys.
+  `Super+Ctrl+Left`, `Right` and `D` are Omarchy's and stay Omarchy's; omaplane has them only where they are not bound.
+- Going to a window (its icon, the search, a window that asks) goes to its desktop. All screens change together.
+  The slide is the look's `[desktops]` (`ms`, `x1 y1 x2 y2`); none with reduced motion.
+- **The slide** (`src/desk_slide.blood`) does not cross the stride: the desktop left is drawn close beside the new
+  one, `slide_gap` px between the screens' edges (48, chosen), and the view begins that much away. Its windows are
+  drawn aside (`Object.off`) and nothing of it is kept; each screen slides its own width. A turn midway goes on from
+  what is seen; a press ends it at once. Several desktops away is one step. The wallpaper stands still.
+- The plane's file has one more line, `@desktops count N at K stride S left X span W`, which an older omaplane
+  passes over. With one desktop there is no line and nothing is other than without desktops.
+- **The strip** (`src/strip.blood`, `strip_draw.blood`): All windows shows the desktops, with one too, each a small
+  live picture (the wallpaper and the windows there) and its name. A press goes there and leaves the view; a window's
+  card dragged onto one moves the window there, onto the one more makes a desktop for it; the key for one more makes
+  an empty one and the view stays; the close key of the one pointed at closes it and the view stays. Digits `1` to
+  `9` and `Ctrl+Left`, `Right` go to a desktop from there. A card is now chosen as the press is let go of. A move is
+  a step that undo takes back; closing a desktop is none.
+- The look's `[desktops]` says the strip: `high` (0: none), `rest` (its height with names only until pointed at; 0:
+  always grown), `pad` (the pictures' top below the strip's), `tile` (the pictures' height), `gap`, `inset`,
+  `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
+  at the end), `mark` (a bar under the one in use, else a ring), `shut_left`. `bar_here = 1`: the bar's apps are the
+  windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac). `peek = 1` (Skylight): while
+  the strip points at another desktop, the windows spread below are that one's; off the strip, the one in use again.
+  `lone_plain = 1` (Glass): one desktop is "Desktop". `stay = 1` (Glass): `Ctrl+Left`, `Right` go across and stay in
+  All windows. The strip's pictures have the desktop's icons (no names) on the screen that has them.
+- A new window opens on the desktop in use, also when its start was asked on another. The desktop's icons are on
+  every desktop. A switch lets a window in the hand lie down first.
+- **Move to**: a window's title menu (Skylight) and the Window menu (Glass) list the desktops, the one it is on
+  greyed, and "New desktop" (`app.desktop` with the count makes one for it); the view stays. With one desktop the
+  list has that one and the new one. Checked by `tools/menus.sh`. All windows' cards have no menu yet.
+- Not yet: names of one's own, 3D things in the strip's pictures. The pictures
+  of a desktop not in use are its windows' last frames.
+- Checked by `tools/desktops.sh` (with `OMAPLANE_BEFORE=/path/to/an/older/build/desk`, one desktop is compared
+  with it to the pixel).
 
 ## Drawing: Everyday or Movie
 
@@ -607,6 +653,9 @@ A further window of an app that is on the plane (a message opened in a mail prog
 was opened from (that of its process with the keys, else used last), else resting on it, its title bar left in reach.
 If that one had the keys, the new one gets them and the view goes to it, and back when it is closed; with another app
 in use it is only placed.
+
+By night a look can have the bar take the wallpaper's colour: `[title_bar] night_wall` (the share of it; 0: the
+window's own face) over the grey `night_grey` (Glass: 0.102 over 30).
 
 Every slab has a title bar (what a look may change of it is under "Frames, title keys and the chosen row"): the app's icon, name, window title, the keys zoom to fit, minimise and maximize (once
 it has a window) and a close key. The bar is the slab's own material, and the icon is printed on it: it leans, turns, zooms and is covered with
@@ -1340,7 +1389,7 @@ from the right; the first stays. With a menu open, the pointer on another title 
 | `Head / Name` | `Name` in the submenu `Head` |
 
 A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
-in use), `{windows}` (its app's windows, the one in use ticked), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
+in use), `{windows}` (its app's windows, the one in use ticked), `{desks}` (the window to another desktop: `Move to / {desks}`), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
 `{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
 
@@ -1464,7 +1513,9 @@ order they take the first free place.
 - `piece = round` (one cell), `wide` (two, a disc with a name and its state), `list` (the same, opening its choices in
   the pane), `slider` (a row), `media` (two by two, previous, play and next).
 - `shows` is a word of ours, never a command: `wifi`, `bluetooth`, `dnd`, `nightlight`, `awake`, `night`, `mic`,
-  `volume`, `power`, `output`, `media`.
+  `volume`, `brightness`, `power`, `output`, `media`. `brightness` (a slider) is the light of the screen with the
+  focus, by the screens' commands of the Displays page and `omarchy-brightness-display`; left out where that cannot
+  be set, and the screens are read only while the pane is open.
 - `strokes` (and `strokes_on`, a slider's `strokes_high` and `strokes_more`) are its sign, `name` its words, `sign_on`
   its colour when on, `page` the settings page a right click opens, `press = disc` switches by the disc alone, `chevron = 1` gives a tile of a plate a right half with a chevron that opens that page,
   `more = output` gives a slider the list of outputs.
@@ -1477,6 +1528,11 @@ go through the tiles. `tools/control.sh` tries it against made-up commands.
 Wi-Fi and Bluetooth are switched by a press on their disc alone: `Ctrl+Z` takes back the other tiles, never those two.
 The Wi-Fi disc asks before it takes the computer's only connection away, in every look. The Mac does not ask; a
 computer may be reached from afar.
+
+**Lists in the pane.** With `lists = 1` on a tile with a `chevron`, that half lists the networks (Wi-Fi) or the
+devices (Bluetooth) in the pane, under a head that goes back: the settings pages' own rows and rules ("Wi-Fi and
+Bluetooth"), the password typed there too. Networks are asked for, and devices looked for, only while the list is
+open. The wheel moves it a row at a time. Forgetting a saved network is on the settings page.
 
 A file may give the pane another shape (`looks/bars/skylight-quick.toml`, Skylight's quick settings):
 
@@ -1500,6 +1556,17 @@ months beside it, the days' names and six weeks, today in a round mark (`width`,
 `ways_filled = 1`, the two ways as filled triangles; `fold = 1`, a key in the head that folds the month away under
 it). The keys, the wheel, the week numbers and the
 first day of the week are the clock's. `tools/taskbar.sh` tries both panes.
+
+**A Focus session** (`session`, the foot's height; 0: no foot): less, the minutes (`session_mins`, `session_step`),
+more and "Focus" under the month. "Focus" switches Omarchy's do not disturb on for that time; the foot then says
+what is left and has "End session". At the end do not disturb goes off again, unless it was on before. The end time
+is kept in `$XDG_STATE_HOME/omaplane/focus`, so a restart goes on with the session, and one that ran out meanwhile
+is ended by the next start. It ends within a minute of its time. The words: `session_unit`, `session_start`,
+`session_end`, `session_left`.
+
+**A message of the desk's own** ("not renamed: …", a switch turned) is a line at the foot of the screen.
+With `[desk] message_card = 1` (Skylight) it is a notice at the bottom right, as Windows shows one: the app line, the
+title (up to the first colon) and the text. `message_wide`, `message_inset`.
 
 **The notices over it.** Where the month's file says `notices` (the head's words; Skylight: "Notifications"), a second
 plate stands `notices_gap` over the month, as wide, and comes and goes with it. They are Notification Center's notices
@@ -1541,8 +1608,9 @@ The notices are Omarchy's: its shell stays the notification service, and only it
 codes are already hidden there). They are stacked by app, newest first; a press on a stack unfolds it; the key on a
 card's corner and the header's keys clear them **here only**, until omaplane is started again, since Omarchy has no
 way to clear its history. A press on a card brings forward the windows of the app it is named after, if that app is
-open; nothing else of a notice is run, shown as markup, written to disk or said in the log. A new one shows at the
-next turn of the desk (at the latest when the minute turns).
+open (a pointed card says so on a key at its foot, where `[bar] card_key` has a word); nothing else of a notice is run, shown as markup, written to disk or said in the log. A new one shows at the
+next turn of the desk (at the latest when the minute turns). With `[bar] none_plate = 0` the words
+of an empty pane stand alone over the wallpaper.
 
 `[bar]` holds its sizes, words, colours and the time it takes; `[calendar]`, `[clock]`, `[load]` and `[battery]` are
 the widgets (`piece = round`: small, two beside each other; `wide`: a row, `tall` high), in that order.

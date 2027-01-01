@@ -37,6 +37,8 @@ struct Spreading {
     filled: Option<(engine.geom.Rect, engine.geom.Rect, f32)> = .None
     /// The names and the ring over the windows.
     page: Overview = Overview.new()
+    /// The desktops over the windows or under them (strip.blood).
+    strip: Strip = Strip {}
 }
 
 /// Seconds of the way where the look says none.
@@ -50,7 +52,7 @@ fn part_rect(a: engine.geom.Rect, b: engine.geom.Rect, t: f32) -> engine.geom.Re
 /// Whether this screen shows the view, or is on the way to or from it.
 fn Spreading.there(s: Spreading) -> bool { s.up || s.t < 1.0 }
 
-fn Spreading.moving(s: Spreading) -> bool { s.t < 1.0 || (s.up && s.u < 1.0) }
+fn Spreading.moving(s: Spreading) -> bool { s.t < 1.0 || (s.up && (s.u < 1.0 || s.strip.open != s.strip.goal)) }
 
 fn Spreading.has(s: Spreading, id: u32) -> bool { s.slots.any({ w => w.id == id }) }
 
@@ -70,7 +72,7 @@ fn Page.spread_seconds(p: Page) -> f32 {
 fn Page.spread_up(p: Page) -> bool { p.v.spread.up || p.views.any({ v => v.view.spread.up }) }
 
 /// Whether object `id` is left out of the view at hand meanwhile: another screen's, a tile, a tray.
-fn Page.spread_hides(p: Page, id: u32) -> bool { p.v.spread.there() && (p.spread_rows() || !p.v.spread.has(id)) }
+fn Page.spread_hides(p: Page, id: u32) -> bool { p.v.spread.there() && (p.spread_rows() || !p.v.spread.has(id) || p.strip_carries(id)) }
 
 /// Whether the view is the look's even rows: cards with live pictures over a veil, the windows themselves not drawn.
 fn Page.spread_rows(p: Page) -> bool { p.look.chrome.over.row > 0.0 }
@@ -81,20 +83,25 @@ fn Page.spread_items(p: Page) -> Vec<desk.overview.Placed> {
     let pan = p.v.spread.pan
     let apps: Vec<str> = []
     let out: Vec<desk.overview.Placed> = []
+    // those of another desktop are spread from where they lie there
+    let d = p.plane.space.desks
+    let shown = p.spread_desk()
+    let across = d.offset(d.at) - d.offset(shown)
     for o in p.plane.space.objects {
         if o.gone || o.mat || p.plane.coming_index(o.id).is_some() { continue }
         let carded = o.parked() && p.look.chrome.over.minimised && p.spread_rows() && p.plane.slab_index(o.id) is .Some(_)
         if !carded && (o.parked() || p.stowed_away(o.id)) { continue }
         if o.id == space.CONSOLE_APP && !p.plane.space.console_open() { continue }
-        if (p.screen_view(o.id) ?? p.at) != p.at { continue }
+        if p.plane.space.desk_of(o) != shown { continue }
+        if if shown == d.at { (p.screen_view(o.id) ?? p.at) != p.at } else { p.desk_slide_elsewhere(o, across) } { continue }
         let rest = if carded { o.whole() } else { o }
         rest.off = [0.0, 0.0]
         // (a parked one keeps its tile's fold: the window is not drawn as one here)
         if carded { rest.fold = 0.0 }
-        let r = rest.drawn().moved(-pan[0], -pan[1])
+        let r = rest.drawn().moved(across - pan[0], -pan[1])
         let app: str = "#${o.id}"
         if p.plane.slab_index(o.id) is .Some(i) {
-            r = desk.scene.drawn_body(rest.drawn(), p.look.chrome.frame).moved(-pan[0], -pan[1])
+            r = desk.scene.drawn_body(rest.drawn(), p.look.chrome.frame).moved(across - pan[0], -pan[1])
             if p.v.of_plane.is_large(o.id) { r = p.window_px(p.at, i) }
             let of: str = p.plane.space.card(o.id).app_id.clone()
             if !of.is_empty() { app = of }
@@ -118,7 +125,9 @@ fn Page.spread_area(p: Page) -> engine.geom.Rect {
     let room = p.bar_room(p.v)
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
-    engine.geom.rect(room.left + m, m, std.f32.max(w - room.left - room.right - 2.0 * m, 64.0), std.f32.max(h - room.bottom - 2.0 * m, 64.0))
+    let strip = p.strip_room()
+    let top = std.f32.max(m, strip.0)
+    engine.geom.rect(room.left + m, top, std.f32.max(w - room.left - room.right - 2.0 * m, 64.0), std.f32.max(h - room.bottom - top - std.f32.max(m, strip.1), 64.0))
 }
 
 /// Arranges `items`: from the start when `fresh`, else from where each is bound now, so that none jumps.
@@ -171,8 +180,13 @@ fn Page.spread_seen(p: Page, s: Slot, u: f32, e: f32) -> Option<engine.geom.Rect
 }
 
 /// The veil over the desktop and the live pictures on it, as far as the way has come.
-fn Page.spread_pictures(p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
-    if !p.v.spread.there() || !p.spread_rows() { return }
+fn Page.spread_pictures(mut p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    if !p.v.spread.there() { return }
+    p.strip_pictures(mut out, mut quads)
+    if !p.spread_rows() {
+        p.strip_carried(mut out, mut quads)
+        return
+    }
     let e = p.spread_way()
     let u = engine.anim.bezier(p.v.spread.u, p.look.motion.curve)
     let veil = engine.geom.rect(0.0, 0.0, p.v.w.to_f32(), p.v.h.to_f32() - p.bar_room(p.v).bottom)
@@ -184,9 +198,10 @@ fn Page.spread_pictures(p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads
     for s in slots {
         let .Some(r) = p.spread_seen(s, u, e) else { continue }
         let .Some(k) = p.plane.slab_index(s.id) else { continue }
-        if p.plane.slabs[k].layers.is_empty() { continue }
+        if p.plane.slabs[k].layers.is_empty() || p.strip_carries(s.id) { continue }
         p.picture_drawn(k, r, engine.ffi.OVER, 1.0, mut out, mut quads)
     }
+    p.strip_carried(mut out, mut quads)
 }
 
 /// Opens or leaves it (`view.windows`); `on` unsaid: the other of the two.
@@ -199,6 +214,7 @@ fn Page.spread_toggle(mut p: Page, on: Option<bool>) -> desk.act.Answer needs { 
     if !p.plane.space.flat { return p.perform(.ViewAll, desk.act.call("view.all")) }
     if p.v.board || p.v.inside.is_some() { return desk.act.no("the windows are not in view here") }
     if p.spread_up() { return desk.act.done() }
+    p.desk_slide_cut()
     if p.menu_open_now() { p.menu_close() } else { p.search_hide() }
     // a desktop shown has them back first, at once: they spread from where they lie
     p.windows_back()
@@ -221,6 +237,7 @@ fn Page.spread_toggle(mut p: Page, on: Option<bool>) -> desk.act.Answer needs { 
         p.v.spread.t = 0.0
         p.v.spread.chosen = 0
         p.v.spread.page.used = true
+        p.strip_begin()
         p.v.of_plane.spread = true
         let items = p.spread_items()
         p.spread_arrange(items.view_of(), true)
@@ -239,11 +256,14 @@ fn Page.spread_end(mut p: Page, go: u32) needs { host.wire.Wire, host.wire.Serve
     for i in 0..std.num.max(p.views.len(), 1) {
         p.turn_to(i)
         if !p.v.spread.up { continue }
+        p.strip_show(.None)
         p.v.spread.from = p.spread_way()
         p.v.spread.up = false
         p.v.spread.t = 0.0
         p.v.spread.chosen = 0
         p.v.spread.page.old = true
+        p.v.spread.strip.drag = .None
+        p.v.spread.strip.over = .None
         // (one that has come meanwhile may have them)
         if p.v.hands.keys == 0 { p.keys_back(p.v.spread.keys) }
         p.all_old()
@@ -336,12 +356,15 @@ fn Page.spread_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.W
             p.v.spread.eats_up = false
             return true
         }
-        // the Mac's key, while no app has the keys to want it
-        if kind != outside.KEY || ev.key != outside.XK_UP || held != outside.CTRL || ev.mods & outside.REPEAT != 0 { return false }
+        // the Mac's keys, while no app has the keys to want them; across goes to another desktop where there is one
+        if kind != outside.KEY || held != outside.CTRL || ev.mods & outside.REPEAT != 0 { return false }
+        let across: str = if p.plane.space.desks.count <= 1 { "" } else if ev.key == outside.XK_LEFT { "desktop.previous" } else if ev.key == outside.XK_RIGHT { "desktop.next" } else { "" }
+        if ev.key != outside.XK_UP && across.is_empty() { return false }
         if !p.held() || p.keys_app() != 0 || p.menu_open_now() || p.v.front.shown || p.v.hud.control.up { return false }
-        p.do_(desk.act.call("view.windows"))
+        p.do_(desk.act.call(if across.is_empty() { "view.windows" } else { across }))
         return true
     }
+    if p.strip_event(ev) is .Some(taken) { return taken }
     let key = ev.key
     if kind == outside.KEY {
         // a modifier alone is neither here nor there
@@ -349,6 +372,22 @@ fn Page.spread_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.W
         let again = (held == outside.SUPER && (key == 101 || key == 69)) || (held == outside.CTRL && key == outside.XK_UP)
         if key == outside.XK_ESCAPE || again {
             p.spread_end(0)
+            return true
+        }
+        // to another desktop: the Mac's keys, and its digits
+        let d = p.plane.space.desks
+        let to: Option<u32> = .None
+        if held == outside.CTRL && d.count > 1 && (key == outside.XK_LEFT || key == outside.XK_RIGHT) {
+            to = .Some(if key == outside.XK_RIGHT { std.num.min(d.at + 1, d.count - 1) } else if d.at == 0 { 0u32 } else { d.at - 1 })
+        }
+        if held == 0 && key >= 49 && key <= 57 && key - 49 < d.count && d.count > 1 { to = .Some(key - 49) }
+        if to is .Some(n) {
+            // (the Mac's Ctrl and an arrow stay in the view)
+            if held == outside.CTRL && p.look.chrome.desktops.stay {
+                if n != d.at { p.strip_anew(desk.act.call("desktop.go").num("n", (n + 1).to_f32())) }
+            } else {
+                p.strip_go(n)
+            }
             return true
         }
         // a key with a modifier, and the search's, leaves and does what it does
@@ -425,6 +464,7 @@ fn Page.spread_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.s
 
 fn Page.spread_step(mut p: Page, dt: f32) {
     if !p.v.spread.moving() { return }
+    p.strip_step(dt)
     let seconds = p.spread_seconds()
     let by = if seconds <= 0.0 { 1.0 } else { dt / seconds }
     p.v.spread.t = std.f32.min(p.v.spread.t + by, 1.0)
@@ -460,6 +500,7 @@ fn Page.spread_place(mut p: Page) {
     let pan = p.v.spread.pan
     if p.spread_rows() {
         p.v.spread.filled = .None
+        if p.v.spread.strip.shown.is_some() { p.strip_aside() }
         p.v.view_old = true
         return
     }
@@ -516,7 +557,7 @@ fn Page.spread_filled(p: Page, m: [f32; 16]) -> [f32; 16] {
 }
 
 /// Whether there is a name or a ring to draw.
-fn Page.spread_marked(p: Page) -> bool { p.v.spread.there() && (p.v.spread.chosen != 0 || (p.look.chrome.over.names && !p.v.spread.slots.is_empty())) }
+fn Page.spread_marked(p: Page) -> bool { p.strip_has() || (p.v.spread.there() && (p.v.spread.chosen != 0 || (p.look.chrome.over.names && !p.v.spread.slots.is_empty()))) }
 
 /// The names and the ring, where the windows are now.
 fn Page.spread_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
@@ -534,7 +575,7 @@ fn Page.spread_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.f
     let ringed: Option<engine.geom.Rect> = .None
     for s in p.v.spread.slots {
         let chosen = s.id == p.v.spread.chosen
-        if !chosen && !over.names { continue }
+        if (!chosen && !over.names) || p.strip_carries(s.id) { continue }
         let .Some(r) = p.spread_seen(s, u, e) else { continue }
         if chosen { ringed = .Some(engine.geom.rect(r.x, r.y - over.head, r.w, r.h + over.head).grow(over.ring_out + ring)) }
         let card = p.plane.space.card(s.id)
@@ -562,6 +603,7 @@ fn Page.spread_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.f
     // cards are the windows on their way: never faded (a page fades with all that lies under it, the bar too)
     p.v.spread.page.t = if p.spread_rows() { 1.0 } else { e }
     p.v.spread.page.paint(mut p.text, look, p.plane.model, p.v.scene.card.lettering, lit, move named, ringed, corner)
+    p.strip_ink()
     if p.v.spread.page.again {
         p.v.ink_old = true
         p.v.front.old = true
@@ -592,5 +634,6 @@ fn Page.spread_line(p: Page) -> str {
     for s in p.v.spread.slots {
         out.push(" [${p.plane.space.card(s.id).name} ${s.to.x.to_i32()},${s.to.y.to_i32()},${s.to.w.to_i32()},${s.to.h.to_i32()}]")
     }
+    out.push(p.strip_line())
     out
 }

@@ -62,6 +62,15 @@ glass() { # night
   click "$(bar_word File)" 15; sleep 0.8; grim "$dir/glass-file.png"; say "Glass File: $(rows)"
   has "Glass File greys" menu "dim:Open"
   esc
+  # the Window menu moves the window to another desktop; with one there is that one, greyed, and a new one
+  click "$(of slab.1 1)" "$(($(of slab.1 2) + 60))"; sleep 0.4
+  click "$(bar_word Window)" 15; sleep 0.8
+  # shellcheck disable=SC2046
+  point "to $(spot 'Move to')"; sleep 0.8; grim "$dir/glass-move.png"
+  say "Glass Move to: $(last menu | grep -oE '\[sub [^]]*\]' | paste -sd' ')"
+  has "Glass: Move to, the one it is on greyed" menu "dim:Desktop"
+  has "Glass: Move to, a new one" menu "[sub New desktop "
+  esc; esc
 }
 skylight() { # night
   desk_of Skylight "$1"
@@ -76,9 +85,18 @@ skylight() { # night
   rpress 40 40; grim "$dir/skylight-icon.png"; say "Skylight icon: $(rows)"; esc; esc
   # shellcheck disable=SC2046
   rpress $(title_spot); grim "$dir/skylight-title.png"
-  is "Skylight's window menu" "Restore|Minimize|Maximize|Close"
+  is "Skylight's window menu" "Restore|Minimize|Maximize|Move to|Close"
   has "Restore with nothing to restore" menu "dim:Restore"
-  esc
+  # with one desktop: that one, greyed, and a new one, which takes the window and leaves the view where it is
+  # shellcheck disable=SC2046
+  point "to $(spot 'Move to')"; sleep 0.8; grim "$dir/skylight-move.png"
+  say "Skylight Move to: $(last menu | grep -oE '\[sub [^]]*\]' | paste -sd' ')"
+  has "the one it is on greyed" menu "dim:Desktop 1"
+  # shellcheck disable=SC2046
+  click $(spot 'New desktop')
+  await "a second desktop, the view on the first" desktops "at 1 of 2"
+  settle
+  [ "$(of slab.1 1)" -gt 3000 ] || fail "Move to did not move the window: $(place slab.1)"
 }
 # the rows that make, open and copy, pressed: in a folder whose name needs quoting, on programs made up for it
 part_acts() {
