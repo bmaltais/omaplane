@@ -338,8 +338,11 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   `Thumb::URI` and `Thumb::MTime` are the file's) where one is there; else it is made by the decoder Quick Look
   uses, upright, 256 px at most, and kept the same way in `$XDG_CACHE_HOME/omaplane/thumbnails`, the only folder
   written. A thread of its own does it. Bounded: 32 pictures a folder, files of 32 MiB and 40 million pixels (the
-  time is bounded by those, there is no timer). One that cannot be read keeps its type's icon. Films and PDFs
-  keep theirs.
+  time is bounded by those, there is no timer). One that cannot be read keeps its type's icon. Films keep theirs,
+  and PDFs keep theirs but where the look says `[desk] thumb_pages = 1` (Glass): a PDF is then its first page (32 a
+  folder too). The page is drawn by `/usr/bin/pdftoppm`, boxed and bounded as Quick Look's is (no network, a view of
+  that one file alone, 10 s, 2 GiB), started by the loop one at a time, and kept with the other small pictures.
+  Without the program, `bwrap` or `prlimit`, or for a page that cannot be drawn, the badge stays.
 - **Size** (`app.icon_size`: As the look, Large, Medium, Small; `[desk] icon_large`, `icon_medium`, `icon_small`):
   Skylight 96, 48 (its own), 32; Glass 96, 64, 48. The cells and the chosen one's plate grow with the picture.
 - **Auto arrange** (`app.auto_arrange`): the icons one after another in the order of their places, no gaps. The
