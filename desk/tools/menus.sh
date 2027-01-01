@@ -160,8 +160,10 @@ part_edit() {
   click $(spot Undo); sleep 0.8
   # what arrived: a, z, Ctrl+A, Ctrl+Z
   [ "$(od -An -tx1 "$dir/pad" | tr -d ' \n')" = "617a011a" ] || fail "the app was sent: $(od -An -tx1 "$dir/pad")"
-  # by its left edge: the later window lies a step to the right, over the rest of it
-  click "$(($(of slab.1 1) + 12))" "$(($(of slab.1 2) + 100))"; sleep 0.8
+  # by the edge that is free: the other window lies over it, a step to the right, or to the left if it came first
+  free=12
+  [ "$(of slab.1 1)" -gt "$(of slab.2 1)" ] && free=684
+  click "$(($(of slab.1 1) + free))" "$(($(of slab.1 2) + 100))"; sleep 0.8
   click "$(bar_word Edit)" 15; sleep 0.8; grim "$dir/edit-term.png"
   is "Edit for a terminal" "Copy|Paste"
 }
