@@ -458,6 +458,39 @@ desktop's icons stay; `head`, a card's head this high over each window with its 
 (Skylight: 40); `pill`, `ring`, `ring_out` and `dock` as under "Drawn back". The arranging is a pure function
 (`src/spread.blood`, `spread_tests.blood`), the view `src/spread_view.blood`, the window check `tools/windows.sh`.
 
+### Desktops
+
+A flat desktop can have up to ten. A desktop is another piece of the same plane: the screens' pieces of desktop *n*
+are the first one's moved *n* strides to the right (`space/src/desktops.blood`), so which desktop a window, thing or
+the console is on follows from its place, and nothing more is kept about it. The stride is the screens' width, the
+widest screen again and 200; when a screen comes or goes, everything moves by the difference with its desktop.
+
+- `desktop.new` ("New desktop" in the search, `Super+Ctrl+D` where nothing else has it), `desktop.go N`,
+  `desktop.next`, `.previous`, `desktop.close [N]` (its windows go to the one on its left) and `app.desktop [APP] N`.
+- Keys: `Super+Ctrl+F4` closes the one in use; `Ctrl+Left` and `Ctrl+Right` go across while no app has the keys.
+  `Super+Ctrl+Left`, `Right` and `D` are Omarchy's and stay Omarchy's; omaplane has them only where they are not bound.
+- Going to a window (its icon, the search, a window that asks) goes to its desktop. All screens change together.
+  The slide is the look's `[desktops]` (`ms`, `x1 y1 x2 y2`); none with reduced motion.
+- The plane's file has one more line, `@desktops count N at K stride S left X span W`, which an older omaplane
+  passes over. With one desktop there is no line and nothing is other than without desktops.
+- **The strip** (`src/strip.blood`, `strip_draw.blood`): All windows shows the desktops, with one too, each a small
+  live picture (the wallpaper and the windows there) and its name. A press goes there and leaves the view; a window's
+  card dragged onto one moves the window there, onto the one more makes a desktop for it; the key for one more makes
+  an empty one and the view stays; the close key of the one pointed at closes it and the view stays. Digits `1` to
+  `9` and `Ctrl+Left`, `Right` go to a desktop from there. A card is now chosen as the press is let go of. A move is
+  a step that undo takes back; closing a desktop is none.
+- The look's `[desktops]` says the strip: `high` (0: none), `rest` (its height with names only until pointed at; 0:
+  always grown), `pad` (the pictures' top below the strip's), `tile` (the pictures' height), `gap`, `inset`,
+  `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
+  at the end), `mark` (a bar under the one in use, else a ring), `shut_left`. `bar_here = 1`: the bar's apps are the
+  windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac).
+- A new window opens on the desktop in use, also when its start was asked on another. The desktop's icons are on
+  every desktop. A switch lets a window in the hand lie down first.
+- Not yet: "Move to" in a window's menu, names of one's own, 3D things and icons in the strip's pictures. The pictures
+  of a desktop not in use are its windows' last frames.
+- Checked by `tools/desktops.sh` (with `OMAPLANE_BEFORE=/path/to/an/older/build/desk`, one desktop is compared
+  with it to the pixel).
+
 ## Drawing: Everyday or Movie
 
 A setting (`/`, "Drawing"; or `--change app.drawing=1`), Everyday as shipped. Movie adds light that bounces between

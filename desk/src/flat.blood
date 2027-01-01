@@ -157,9 +157,12 @@ fn Plane.stands_free(pl: Plane, o: space.Object) -> bool { !o.gone && !o.mat && 
 
 /// The corner for `o`, a thing or the console, wholly on the screen of `near` and as near to it as others of its kind
 /// leave room, clear of the bar at the foot. Windows do not count: it stands on them.
-fn Plane.thing_corner(pl: Plane, o: space.Object, near: [f32; 2]) -> [f32; 2] {
+fn Plane.thing_corner(pl: Plane, o: space.Object, near: [f32; 2]) -> [f32; 2] { pl.thing_corner_in(pl.space.screens, o, near) }
+
+/// The same on the nearest of `screens`.
+fn Plane.thing_corner_in(pl: Plane, screens: [engine.geom.Rect], o: space.Object, near: [f32; 2]) -> [f32; 2] {
     let r = o.outline()
-    let s = above_foot(pl.space.screens[screen_at_point(pl.space.screens, near[0], near[1])], pl.space.foot)
+    let s = above_foot(screens[screen_at_point(screens, near[0], near[1])], pl.space.foot)
     let from = onto_screen(s, engine.geom.rect(near[0] - r.w * 0.5, near[1] - r.h * 0.5, r.w, r.h), pl.space.top)
     let taken: Vec<engine.geom.Rect> = []
     for other in pl.space.objects { if other.id != o.id && pl.stands_free(other) { taken.push(other.outline()) } }
@@ -203,6 +206,8 @@ fn Page.hold_views(mut p: Page, win: u64, all: bool) needs { outside.Win } {
         if name.is_empty() { name = p.views[i].screen.clone() }
         let corner: [f32; 2] = [0.0, 0.0]
         for s in screens { if all && s.name == name { corner = [s.x.to_f32(), s.y.to_f32()] } }
+        // on the desktop in use
+        corner[0] += p.plane.space.desks.offset(p.plane.space.desks.at)
         let held = engine.geom.View { pan_x: corner[0], pan_y: corner[1], eye: engine.geom.EYE_FLAT, ..engine.geom.HOME }
         // one leaned over goes back to where it is held now
         if p.v.sideways.is_some() {
@@ -235,14 +240,14 @@ fn Page.flat_on(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.F
     }
     p.turn_to(back)
     p.plane.space.flat = true
-    let screens: [engine.geom.Rect] = p.plane.space.screens
+    let screens = p.plane.space.every_screen()
     let last: Option<[f32; 2]> = .None
     for slab in p.plane.slabs.clone() {
         let o = p.plane.space.object(slab.id)
         let r = o.outline()
         if o.gone || o.parked() || p.v.of_plane.is_large(slab.id) { continue }
-        if on_a_screen(screens, r) { continue }
-        let s = screens[screen_at_point(screens, r.cx(), r.cy())]
+        if on_a_screen(screens.view_of(), r) { continue }
+        let s = screens[screen_at_point(screens.view_of(), r.cx(), r.cy())]
         let to = cascade(s, r.w, r.h, p.plane.space.top, p.plane.bar, last)
         p.plane.shift_to(slab.id, to)
         p.flat.brought.push(Brought { id: slab.id, from: o.at, floats: o.floats, to: p.plane.space.object(slab.id).at })
@@ -251,8 +256,8 @@ fn Page.flat_on(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.F
     }
     for o in p.plane.space.objects.clone() {
         let r = o.outline()
-        if !p.plane.stands_free(o) || stands_clear(screens, r, p.plane.space.foot) { continue }
-        p.plane.shift_to(o.id, p.plane.thing_corner(o, [r.cx(), r.cy()]))
+        if !p.plane.stands_free(o) || stands_clear(screens.view_of(), r, p.plane.space.foot) { continue }
+        p.plane.shift_to(o.id, p.plane.thing_corner_in(screens.view_of(), o, [r.cx(), r.cy()]))
         p.flat.brought.push(Brought { id: o.id, from: o.at, floats: o.floats, to: p.plane.space.object(o.id).at })
         p.redraw(o.id)
     }
@@ -312,6 +317,8 @@ fn Plane.lay_apart(mut pl: Plane) {
         o.floats = false
         let r = o.keeps()
         let off = taken.clone()
+        // on the plane too a window stays on its desktop
+        for wall in pl.space.desks.walls(o.outline().cx()) { off.push(wall) }
         if o.stands { for hidden in space.hidden_ground(pl.space.objects) { off.push(hidden) } }
         if !space.place.clear(off, r, 0.0) {
             let at = space.place.free(off, r.w, r.h, APART, [r.cx(), r.cy()], 1.0)
@@ -328,7 +335,9 @@ fn Page.keep_reachable(mut p: Page) {
     let moved: Vec<u32> = []
     held_by(p.v.hands, mut held, mut moved)
     for i in 0..p.views.len() { if i != p.at { held_by(p.views[i].view.hands, mut held, mut moved) } }
+    // in reach on any desktop; what is in the hand stops on the one in use
     let screens: [engine.geom.Rect] = p.plane.space.screens
+    let every = p.plane.space.every_screen()
     let top = p.plane.space.top
     let bar = p.plane.bar
     for i in 0..p.plane.slabs.len() {
@@ -336,15 +345,15 @@ fn Page.keep_reachable(mut p: Page) {
         let o = p.plane.space.object(id)
         if o.gone || o.parked() || p.plane.maxed(id) || p.v.of_plane.is_large(id) || p.plane.away.filled.contains(id) { continue }
         let r = o.outline()
-        if in_reach(screens, r, bar, top) { continue }
-        let to = if moved.contains(id) { reach(screens, r, bar, top) } else { onto_screen(screens[screen_at_point(screens, r.cx(), r.cy())], r, top) }
+        if in_reach(if moved.contains(id) { screens } else { every.view_of() }, r, bar, top) { continue }
+        let to = if moved.contains(id) { reach(screens, r, bar, top) } else { onto_screen(every[screen_at_point(every.view_of(), r.cx(), r.cy())], r, top) }
         p.plane.shift_to(id, to)
         p.redraw(id)
     }
     for o in p.plane.space.objects.clone() {
         let r = o.outline()
-        if !p.plane.stands_free(o) || on_a_screen(screens, r) { continue }
-        p.plane.shift_to(o.id, onto_screen(screens[screen_at_point(screens, r.cx(), r.cy())], r, top))
+        if !p.plane.stands_free(o) || on_a_screen(every.view_of(), r) { continue }
+        p.plane.shift_to(o.id, onto_screen(every[screen_at_point(every.view_of(), r.cx(), r.cy())], r, top))
         p.redraw(o.id)
     }
 }
@@ -366,6 +375,7 @@ fn Page.screen_view(p: Page, id: u32) -> Option<u64> {
 /// Going to `id` on a flat desktop when it is on another view's screen: it stays there, comes to the front and has
 /// the keys. None: it is for this view.
 fn Page.go_there(mut p: Page, id: u32) -> Option<desk.act.Answer> needs { std.sys.Fs, host.wire.Wire, host.wire.Server } {
+    p.desk_follow(id)
     if !p.level() { return .None }
     let back = p.at
     let .Some(k) = p.screen_view(id) else { return .None }
@@ -421,7 +431,8 @@ fn Page.flat_mind(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, ho
     }
     if !sized { return }
     let all = p.settings.habit.screens_all
-    p.plane.space.screens = p.pieces(win, all)
+    let base = p.pieces(win, all)
+    p.plane.space.screens = p.desk_fit(base.view_of())
     // a leaned desktop has its bars away: what they keep free stays as it was
     if !p.plane.space.flat || !(p.screen_away() || p.peeked()) {
         p.plane.space.top = p.top_bar()
