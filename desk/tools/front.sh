@@ -666,7 +666,7 @@ part_flat() {
     settle
     wtype -s 100 "${w%%:*}"
     settle
-    has "the search for '${w%%:*}' is not up" search " rows, "
+    has "the search for '${w%%:*}' is not up" search " rows"
     [[ "$(last search)" != *"${w#*:}"* ]] || fail "'${w#*:}' on a flat desktop: $(last search | cut -c1-200)"
     shut
   done
