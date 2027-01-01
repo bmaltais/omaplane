@@ -333,6 +333,10 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   PDF Documents, Movies, Other; a look renames them by `[row_words]` `desktop.stack:pictures` and so on); folders
   and programs stay. A press opens or closes a pile; `Enter` too. A pile is not a file: nothing can be done to it.
   Places by hand are not written while stacks are on, and are as they were after.
+- **The bin** (`[desk] bin_icon`: Skylight): an icon of its own, first, full or empty; `[row_words] desktop.bin`
+  names it (else "Trash"). A double click or `Enter` opens the trash as the dock's key does; files dragged onto it go
+  to the Trash, with Undo. It is no file: nothing else is done to it. (One emptied elsewhere shows as full until the
+  desktop folder is next read.)
 - The menu's rows that set these are `setting.set` rows in the look's `desktop_menu`, marked while that is so: Skylight
   has View (Large, Medium, Small icons, Auto arrange icons, Show desktop icons), Glass has Use Stacks. There is no
   "Align to grid": places are kept as cells.

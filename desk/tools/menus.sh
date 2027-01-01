@@ -184,6 +184,21 @@ part_icons() {
   # shellcheck disable=SC2046
   click $(spot Share); sleep 1.2
   grep -qF "file|$dir/$folder/shore.png|" "$dir/shared" || fail "share: $(cat "$dir/shared" 2>&1)"
+  # the arrows move the choice and F2 opens the name
+  # shellcheck disable=SC2046
+  click $(icon beta.txt); sleep 0.8
+  press -k Down; sleep 0.6
+  has "Down moves the choice" desktop "[broken.png* "
+  press -k F2; sleep 0.8; grim "$dir/skylight-rename.png"; press -k Escape; sleep 0.5
+  # the bin: first, and a drag onto it trashes, to be taken back
+  has "the bin is there" desktop "[Recycle Bin "
+  # shellcheck disable=SC2046
+  drag $(icon tower.jpg) $(icon 'Recycle Bin'); sleep 1.5
+  [ ! -e "$dir/$folder/tower.jpg" ] && [ -f "$XDG_DATA_HOME/Trash/files/tower.jpg" ] || fail "the drop on the bin: $(ls "$dir/$folder")"
+  click 900 700; sleep 0.4
+  press -M ctrl -k z -m ctrl; sleep 1.5
+  [ -f "$dir/$folder/tower.jpg" ] || fail "undo did not bring it out of the bin"
+  grim "$dir/skylight-end.png"
   ground View 'Show desktop icons'
   [[ "$(last desktop)" == *"on false"* ]] || fail "icons still shown: $(last desktop)"
 }
