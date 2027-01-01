@@ -485,6 +485,8 @@ widest screen again and 200; when a screen comes or goes, everything moves by th
   every desktop. A switch lets a window in the hand lie down first.
 - Not yet: "Move to" in a window's menu, names of one's own, 3D things and icons in the strip's pictures. The pictures
   of a desktop not in use are its windows' last frames.
+- Checked by `tools/desktops.sh` (with `OMAPLANE_BEFORE=/path/to/an/older/build/desk`, one desktop is compared
+  with it to the pixel).
 
 ## Drawing: Everyday or Movie
 
