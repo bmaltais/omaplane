@@ -315,7 +315,7 @@ desk=
 
 # ---- the lists
 put slow 2
-start wifi --do 'settings wifi'
+start wifi --agents all --do 'settings wifi'
 until_ "the network in use" 1 shows "$(net current 1)" 'says <Home net> under <Connected>'
 put slow 0
 until_ "a known one" 1 shows "$(net known 2)" 'lock says <Cafe>'
@@ -372,6 +372,14 @@ key 'Wr0ng-se'
 key 'cret'
 quiet
 shot wifi-password
+# an agent with full access reads, types and presses nothing there; what the person types goes on
+agent() { build/desk --desk "$desk" "$@" 2>&1 || true; }
+agent see >"$out/agent-see"
+grep -q '^note secret' "$out/agent-see" || fail "see does not say that a secret field is up"
+for line in 'type agent-words' 'key a' 'key Ctrl+V' 'key Enter' 'point screen'; do
+  # shellcheck disable=SC2086
+  case $(agent ${line%% *} "${line#* }") in *'can only press Escape'*) ;; *) fail "an agent's '$line' went into a secret field" ;; esac
+done
 press "set:do:1:$(net other 4)/secret"
 until_ "the wrong one is said by its kind" 1 shows "$(net other 4)" 'under <Wrong password>'
 until_ "what the failed join made is deleted" 1 asked 'nmcli --wait 30 connection delete uuid 00000000-0000-0000-0000-000000000004'

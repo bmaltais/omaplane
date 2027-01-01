@@ -24,7 +24,7 @@ const LINK_SETTLE_MOST_MS: u64 = 30000
 
 /// A picture asked for: by which connection and request, and until when; once `open`, where the card writes it.
 @derive(Copy)
-struct LinkShot { number: u32, id: i64, until: u64, open: bool = false, at: u64 = 0, bgra: bool = false, w: u32 = 0, h: u32 = 0 }
+struct LinkShot { number: u32, id: i64, until: u64, open: bool = false, at: u64 = 0, bgra: bool = false, w: u32 = 0, h: u32 = 0, of: [i64; 4] = [0, 0, 0, 0], scale: f32 = 1.0 }
 
 struct AgentLink {
     /// The mode `--agents` asks for, until it is opened (0: none).
@@ -52,6 +52,9 @@ struct AgentLink {
     lately: u64 = 0
     /// The picture being taken, one at a time.
     shot: Option<LinkShot> = .None
+    /// The last answers of `see`, by their numbers, for `--since`, and how many there have been.
+    seen: Vec<(u32, Vec<str>)> = []
+    sights: u32 = 0
 }
 
 /// `--agents`' word.
@@ -89,6 +92,7 @@ fn Page.link_off(mut p: Page, g: u64) needs { desk.ffi.Proc, engine.ffi.Takes } 
     p.agent_link.listener = -1
     p.agent_link.mode = 0
     p.agent_link.lately = 0
+    p.agent_link.seen = []
     // the card keeps the marks until told otherwise
     if g != 0 {
         let none: Vec<engine.ffi.Mark> = []
@@ -209,6 +213,16 @@ fn Page.link_settle(mut p: Page, now: u64) {
     let still = p.agent_link.still
     for k in 0..p.agent_link.joined.len() {
         let .Some(w) = p.agent_link.joined[k].waits else { continue }
+        let want: str = p.agent_link.joined[k].want.clone()
+        if !want.is_empty() {
+            let away = p.agent_link.joined[k].away
+            let seen = p.link_seen()
+            let there = seen.any({ s => s.state != "absent" && see_match(s, want) })
+            if there == away && now < w.2 { continue }
+            p.agent_link.joined[k].say(link_plain(w.0, if there != away { "" } else if away { "'$want' is still there" } else { "'$want' did not come" }))
+            p.agent_link.joined[k].waits = .None
+            continue
+        }
         // quiet for long enough since it was asked: what was asked before it has shown
         let quiet = link_quiet(now, still, w.1)
         if !quiet && now < w.2 { continue }
@@ -271,24 +285,61 @@ fn Page.link_shooting(mut p: Page, g: u64, now: u64) needs { std.sys.Fs, desk.ff
     if engine.ffi.Takes.arrived(g) < 0 { return }
     let path = "${p.agent_link.folder}/${p.agent_link.pid}.${shot.number}.png"
     let why = link_write_picture(path, shot)
+    let (_, _, cut_w, cut_h) = link_cut(shot)
+    let (wide, high) = link_scaled(cut_w, cut_h, shot.scale)
     if why.is_empty() && p.agent_link.index_of(shot.number) is .Some(k) { p.agent_link.joined[k].picture = path.clone() }
-    p.link_shot_done(g, shot, why, std.json.encode(PictureSaid { id: shot.id, done: true, path, width: shot.w, height: shot.h }))
+    p.link_shot_done(g, shot, why, std.json.encode(PictureSaid { id: shot.id, done: true, path, width: wide.to_u32(), height: high.to_u32() }))
 }
+
+/// The part of the picture to keep: where it starts, its width and its height.
+fn link_cut(shot: LinkShot) -> (u64, u64, u64, u64) {
+    let w = shot.w.to_u64()
+    let h = shot.h.to_u64()
+    if shot.of[2] <= 0 || shot.of[3] <= 0 { return (0u64, 0u64, w, h) }
+    let left = link_within(shot.of[0], w)
+    let top = link_within(shot.of[1], h)
+    (left, top, link_within(shot.of[0] + shot.of[2], w) - left, link_within(shot.of[1] + shot.of[3], h) - top)
+}
+
+fn link_scaled(w: u64, h: u64, scale: f32) -> (u64, u64) {
+    (link_by(w, scale), link_by(h, scale))
+}
+
+fn link_by(n: u64, scale: f32) -> u64 { std.num.max(std.num.min((n.to_f32() * scale).to_u64(), n), 1u64) }
+
+fn link_within(v: i64, most: u64) -> u64 { if v <= 0 { 0u64 } else { std.num.min(v.to_u64(), most) } }
 
 /// The pixels the card wrote at `shot.at` as a PNG at `path`, for its owner alone; "" or why not.
 fn link_write_picture(path: str, shot: LinkShot) -> str needs { std.sys.Fs, desk.ffi.Proc, std.Unsafe } {
     let from: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(shot.at)
-    let count = shot.w.to_u64() * shot.h.to_u64()
-    let rgba: Vec<u8> = Vec.filled(count * 4, 255u8)
-    for i in 0..count {
-        let px = from.add(i).read()
-        let low = (px & 255u32).to_u8()
-        let high = ((px >> 16u32) & 255u32).to_u8()
-        rgba[4 * i] = if shot.bgra { high } else { low }
-        rgba[4 * i + 1] = ((px >> 8u32) & 255u32).to_u8()
-        rgba[4 * i + 2] = if shot.bgra { low } else { high }
+    let (left, top, w, h) = link_cut(shot)
+    if w == 0 || h == 0 { return "it is not on the screen" }
+    let (wide, high) = link_scaled(w, h, shot.scale)
+    let rgba: Vec<u8> = Vec.filled(wide * high * 4, 255u8)
+    for y in 0..high {
+        for x in 0..wide {
+            // the mean of the pixels this one stands for
+            let x0 = left + x * w / wide
+            let x1 = left + (x + 1) * w / wide
+            let y0 = top + y * h / high
+            let y1 = top + (y + 1) * h / high
+            let sum: [u64; 3] = [0, 0, 0]
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let px = from.add(sy * shot.w.to_u64() + sx).read()
+                    let low = (px & 255u32).to_u64()
+                    let red = ((px >> 16u32) & 255u32).to_u64()
+                    sum[0] += if shot.bgra { red } else { low }
+                    sum[1] += ((px >> 8u32) & 255u32).to_u64()
+                    sum[2] += if shot.bgra { low } else { red }
+                }
+            }
+            let n = (x1 - x0) * (y1 - y0)
+            let i = y * wide + x
+            for c in 0..3u64 { rgba[4 * i + c] = (sum[c] / n).to_u8() }
+        }
     }
-    let picture = image.Image { w: shot.w, h: shot.h, pixels: rgba }
+    let picture = image.Image { w: wide.to_u32(), h: high.to_u32(), pixels: rgba }
     try {
         std.sys.Fs.write(path, image.png.encode(picture)?)?
     } catch {
@@ -303,7 +354,7 @@ fn link_write_picture(path: str, shot: LinkShot) -> str needs { std.sys.Fs, desk
 }
 
 /// The loop's turn for the connection: who comes, what is asked, what is answered.
-fn Page.link_turn(mut p: Page, g: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Gpu, engine.ffi.Takes, std.Unsafe } fails { std.sys.IoError } {
+fn Page.link_turn(mut p: Page, g: u64, win: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, outside.Win, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Gpu, engine.ffi.Takes, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } fails { std.sys.IoError } {
     p.link_switch(g)
     if p.agent_link.mode == 0 { return }
     let now = std.perf.now_ns()
@@ -334,7 +385,7 @@ fn Page.link_turn(mut p: Page, g: u64) needs { std.sys.Env, std.sys.Fs, std.sys.
                 p.agent_link.joined[k].gone = true
                 break
             }
-            let answer = p.link_answer(k, ask)?
+            let answer = if link_of_hand(ask.what) { p.link_hand(win, ask)? } else { p.link_answer(k, ask)? }
             if !answer.is_empty() { p.agent_link.joined[k].say(answer) }
         }
     }
@@ -371,11 +422,16 @@ fn Page.link_answer(mut p: Page, k: u64, ask: LinkAsk) -> str needs { std.sys.Fs
         link_actions(ask.id, p.actions)
     } else if what == "do" {
         link_done(ask.id, p.link_do(ask.line)?)
-    } else if what == "settled" {
+    } else if what == "see" {
+        p.link_see(ask)
+    } else if what == "settled" || what == "wait" {
+        if what == "wait" && ask.line.is_empty() { return link_plain(ask.id, "wait NAME|words [gone] [MS]") }
         if p.agent_link.joined[k].waits is .Some(w) { p.agent_link.joined[k].say(link_plain(w.0, "asked again")) }
         let now = std.perf.now_ns()
         let ms = if ask.ms == 0 { LINK_SETTLE_MS } else { std.num.min(ask.ms, LINK_SETTLE_MOST_MS) }
         p.agent_link.joined[k].waits = .Some((ask.id, now, now + ms * 1000000))
+        p.agent_link.joined[k].want = if what == "wait" { ask.line.clone() } else { "" }
+        p.agent_link.joined[k].away = ask.gone
         // answered by `link_settle`
         ""
     } else if what == "picture" {
@@ -384,12 +440,21 @@ fn Page.link_answer(mut p: Page, k: u64, ask: LinkAsk) -> str needs { std.sys.Fs
         } else if p.agent_link.shot is .Some(_) {
             link_plain(ask.id, "another picture is being taken")
         } else {
-            p.agent_link.shot = .Some(LinkShot { number: p.agent_link.joined[k].number, id: ask.id, until: std.perf.now_ns() + LINK_SHOT_NS })
+            let of: [i64; 4] = [0, 0, 0, 0]
+            if !ask.line.is_empty() {
+                let seen = p.link_seen()
+                let at = match hand_find(seen.view_of(), ask.line) {
+                    .Ok(s) => s.clone()
+                    .Err(why) => { return link_plain(ask.id, why) }
+                }
+                of = [at.x, at.y, at.w, at.h]
+            }
+            p.agent_link.shot = .Some(LinkShot { number: p.agent_link.joined[k].number, id: ask.id, until: std.perf.now_ns() + LINK_SHOT_NS, of, scale: ask.scale })
             // answered by `link_shooting`
             ""
         }
     } else {
-        link_plain(ask.id, "there is no request called '$what' (hello, list, actions, do, settled, picture)")
+        link_plain(ask.id, "there is no request called '$what' (hello, list, actions, see, do, settled, wait, picture, press, point, drag, scroll, key, type)")
     }
 }
 
