@@ -59,6 +59,8 @@ get() { cat "$state/$1" 2>/dev/null || echo "$2"; }
 put() { echo "$2" >"$state/$1"; }
 case "$me" in
   omarchy-toggle-enabled) [ -e "$state/flag.$(basename "$1")" ] ;;
+  omarchy-shell) [ "$*" = "notifications isDnd" ] && get dnd off ;;
+  omarchy-toggle-notification-silencing) if [ "$(get dnd off)" = off ]; then put dnd on; else put dnd off; fi ;;
   omarchy-device-touchpad) if [ "$1" = off ]; then touch "$state/flag.touchpad-disabled-name"; else rm -f "$state/flag.touchpad-disabled-name"; fi ;;
   omarchy-toggle-screensaver) if [ -e "$state/flag.screensaver-off" ]; then rm "$state/flag.screensaver-off"; else touch "$state/flag.screensaver-off"; fi ;;
   omarchy-toggle-suspend) : ;;
@@ -98,7 +100,7 @@ case "$me" in
 esac
 STAND
   chmod +x "$dir/bin/stand-in"
-  for name in omarchy-toggle-enabled omarchy-device-touchpad omarchy-toggle-screensaver omarchy-toggle-suspend omarchy-hw-touchpad \
+  for name in omarchy-toggle-enabled omarchy-shell omarchy-toggle-notification-silencing omarchy-device-touchpad omarchy-toggle-screensaver omarchy-toggle-suspend omarchy-hw-touchpad \
     omarchy-hw-fingerprint omarchy-battery-present omarchy-battery-status omarchy-battery-limit omarchy-screensaver-list \
     omarchy-screensaver-current omarchy-screensaver-set omarchy-cursors omarchy-font-list omarchy-font-current omarchy-font-set \
     omarchy-default-terminal omarchy-default-editor omarchy-default-browser omarchy-network-ethernet omarchy-dns nmcli fastfetch df \
@@ -170,6 +172,8 @@ until_() { # what, wanted, command...
   done
   fail "$1: '$got', not '$2': $(system)"
 }
+# whether a row of the desk's own is changed from how it starts: its turning-back key is there
+changed() { system | grep -cF "[set:undo:$1 " || true; }
 asked() { grep -c -- "^$1" "$state/calls" || true; }
 value_of() { cat "$state/$1" 2>/dev/null || echo none; }
 shot() { point "to 1900 1060"; sleep 0.4; grim "$out/$1.png"; }
@@ -274,6 +278,10 @@ case "${PAGES_PART:-}" in
     until_ "the printers' tool" 1 asked system-config-printer
     go access
     shot glass-access
+    go appearance
+    pick app.tinted Tinted
+    until_ "the glass is tinted" 1 changed app.tinted
+    shot glass-tinted
     go energy
     until_ "the charge" 1 shows omarchy.battery 'says <Battery 82%'
     press set:omarchy.charge_limit
@@ -304,6 +312,14 @@ case "${PAGES_PART:-}" in
     shot sky-network
     go personalisation
     shot sky-personalisation
+    link start
+    until_ "recent items as the look has them" 0 changed app.recent
+    press set:app.recent
+    until_ "and switched off" 1 changed app.recent
+    shot sky-start
+    press set:app.recent
+    until_ "on again" 0 changed app.recent
+    go personalisation
     link fonts
     until_ "the font" 1 shows omarchy.font 'says <JetBrainsMono Nerd Font>'
     pick omarchy.font 'CaskaydiaMono Nerd Font'
@@ -315,6 +331,14 @@ case "${PAGES_PART:-}" in
     shot sky-lock
     go system
     shot sky-system
+    link focus
+    until_ "do not disturb is off" 1 shows omarchy.dnd 'switch value 0 '
+    shot sky-focus
+    go wifi
+    until_ "the VPN among the network's rows" 1 shows omarchy.vpn 'says <Not connected>'
+    go update
+    until_ "a newer version waits" 1 shows omarchy.updates 'waits'
+    shot sky-update
     go desktop
     until_ "the editor" 1 shows omarchy.editor 'says <Neovim>'
     shot sky-apps

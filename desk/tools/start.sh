@@ -277,7 +277,7 @@ part_start() {
   settle
   open_it
   wtype -s 100 -d 20 night
-  await "a setting found" launcher "[row Day or night "
+  await "a setting found" launcher "[row Choose your mode "
   settle
   aside
   shot found-setting
@@ -357,6 +357,15 @@ part_start() {
   open_it
   aside
   shot day-left
+  # recently opened items switched off: neither apps nor files, whatever the look says
+  run "${trial[@]}" --change app.recent=0
+  await "the bar" dock "{start "
+  settle
+  open_it
+  has "the pane" launcher "pins("
+  [[ "$(last launcher)" != *"recent("* && "$(last launcher)" != *"[recent "* ]] || fail "recent things though switched off: $(last launcher)"
+  aside
+  shot no-recent
   alive
 }
 
