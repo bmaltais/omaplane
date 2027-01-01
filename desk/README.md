@@ -726,7 +726,7 @@ window. It is a first version.
   `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample; `apps/calculator` a larger one.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
-  `choose`, `paste`, `resize`, `values`, `tick`, `context`), and the whole window as JSON goes out (`parts`, `title`, `copy`, `state`;
+  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
@@ -753,6 +753,18 @@ window. It is a first version.
   Files, the first winning: `~/.config/omaplane/looks/apps/ID/LOOK.toml`, `looks/apps/ID/LOOK.toml` beside the
   shipped looks, the app's own `looks/LOOK.toml`; LOOK is `glass`, `skylight`, …, else `plain`. A wrong value is
   said on the terminal and left out. What a file places outside the window is cut at its edge.
+- **The app's own menus.** An answer may carry `menus`, a list that knows no look: `[{id, title, rows: [{id, words,
+  key, on, tick, group, rows}]}]`, given whole when it changed (left out: as they were; `[]`: none). `file`, `edit`,
+  `view` and `go` join the titles of those names (the desk's Close Window, Copy and Paste stay, the app's rows in groups
+  of their own); a menu of another id needs a `title` and stands before Window (`window` and `help` are not to be had).
+  `on` false: pale; `tick`: marked; a new `group`: a line; `rows`: one level under. `key` is only shown (the app hears
+  its keys itself): `Ctrl+`, `Alt+`, `Shift+` in this order, then `A`..`Z`, `0`..`9`, `+ - = , . / ?`, `F1`..`F12`,
+  `Enter`, `Esc`, `Del`, `Backspace`, `Space`, `Tab`, the arrows (`Left`, …), `Home`, `End`, `PageUp`, `PageDown`. At
+  most 8 menus, 32 rows in one list, 128 in all, 64 letters of words and 24 of a title; ids as part ids, no row's
+  twice. What is wrong is left out and said on the terminal. Choosing a row, or `app.menu_row id=ID`, sends
+  `{"menu_row":{"id":…}}`. Where they show is the look's: titles of its top bar (`window_menu`, "Menus"), and with
+  `[title_bar] menu_sign = 1` in its settings file a sign of three lines in the window's title bar that opens them in
+  one list, unless `app.toml` says `menus_shown = true` (the app shows their rows itself, as the calculator does).
 - **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
   a menu part of role `context` has it opened there. A words part's `hint` is drawn pale after its words. `start`
   says `locale.offset`, the minutes the clock is ahead of UTC.
@@ -1773,16 +1785,16 @@ A window may give menus of its own: a list of rows under a menu's name (`file`, 
 its words, action, key, whether it can be used and whether it is ticked (`src/window_menus.blood`). The list knows no
 look. A look's files say where it shows: in a top bar, a title with `window_menu = NAME` shows the rows of that name
 of the window in use, in place of its `menu`. Rows that cannot be used stay, pale; a title the window has no menu for
-is not there. A look that names none shows what it showed before. Glass names all four; no other look shows them yet.
+is not there. A title with `window_menu = others` stands for the window's other menus: one title each, by the menu's
+own. A look that names none shows what it showed before. Glass names all four and `others`; no other look's bar shows
+them (an app of one file then has a sign in its title bar, "Apps in one file").
 
 | Window | Gives |
 |---|---|
 | Files | File (with Find, and Stop Copying while there is a copy), Edit, View (icons or list, sort, hidden files), Go (back, forward, up, the places): `files.do` on that window |
 | The viewer | File, Edit (turn), View (size), Go (previous, next, first, last): `viewer.do` |
 | Settings | File (close), Edit (Undo, Redo, Find), View (back, forward, the pages): `settings.do what=back\|forward\|find` |
-| An app of one file | File (close), Edit (Copy, Paste, while it runs): its keys `Ctrl+C` and `Ctrl+V` (`app.edit`) |
-
-An app of one file cannot give rows of its own yet.
+| An app of one file | File (close), Edit (Copy, Paste, while it runs): its keys `Ctrl+C` and `Ctrl+V` (`app.edit`), and the menus it says of itself ("Apps in one file", `app.menu_row`) |
 
 Other programs' menus over D-Bus are not read. Tried with Qt 6.12 and LibreOffice (gtk3): both hide their own menu
 bar as soon as anyone on the session bus owns `com.canonical.AppMenu.Registrar`, even under a compositor that takes
