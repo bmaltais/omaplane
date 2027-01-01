@@ -487,7 +487,8 @@ widest screen again and 200; when a screen comes or goes, everything moves by th
   always grown), `pad` (the pictures' top below the strip's), `tile` (the pictures' height), `gap`, `inset`,
   `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
   at the end), `mark` (a bar under the one in use, else a ring), `shut_left`. `bar_here = 1`: the bar's apps are the
-  windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac).
+  windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac). `peek = 1` (Skylight): while
+  the strip points at another desktop, the windows spread below are that one's; off the strip, the one in use again.
 - A new window opens on the desktop in use, also when its start was asked on another. The desktop's icons are on
   every desktop. A switch lets a window in the hand lie down first.
 - **Move to**: a window's title menu (Skylight) and the Window menu (Glass) list the desktops, the one it is on

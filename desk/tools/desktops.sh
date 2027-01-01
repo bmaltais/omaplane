@@ -18,6 +18,7 @@ entries() {
 trial=(--do 'app.close console' --do 'look Glass' --do 'app.start test-alpha' --do 'app.start test-bravo')
 apps_up() { await "both apps" plane "| slab.2 "; settle; }
 shot() { point "to 1200 300"; settle; sleep 0.5; grim "$dir/$1.png"; }
+shot_here() { sleep 0.5; grim "$dir/$1.png"; }
 super() { wtype -s 100 -M logo -M ctrl -k "$1" -m ctrl -m logo; settle; }
 dock_app() { last dock | grep -o "\[$1:[0-9]*\*\? [0-9]*,[0-9]*\]" | grep -o '[0-9]*,[0-9]*\]' | tr ',]' '  '; }
 saved() { cat "$XDG_STATE_HOME/omaplane/plane" 2>/dev/null; }
@@ -215,6 +216,66 @@ part_slide() {
   done
 }
 
+# Task View shows the windows of the desktop the strip points at, Mission Control does not
+part_peek() {
+  entry test-red Red 'foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=cc2222 -a test-red -T Red sleep 600'
+  entry test-green Green 'sh -c "sleep 5; exec foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=22aa22 -a test-green -T Green sleep 600"'
+  local look r g
+  for look in Skylight Glass; do
+    rm -rf "$XDG_STATE_HOME" "$XDG_CONFIG_HOME/omaplane"
+    run --change app.shells=0 --do 'app.close console' --do "look $look" --do 'app.start test-red' --do 'app.start test-green'
+    await "$look: Red's window" apps "1 "
+    across d
+    await "$look: a second desktop" desktops "at 2 of 2"
+    await "$look: Green's window" apps "2 "
+    sleep 1
+    across Left
+    await "$look: back on the first" desktops "at 1 of 2"
+    settle
+    open_all
+    # shellcheck disable=SC2046
+    point "to $(strip_at 1)"
+    settle
+    # shellcheck disable=SC2046
+    point "to $(strip_at 2)"
+    settle
+    shot_here "$look-peek"
+    r=$(painted "$dir/$look-peek.png" '#cc2222') g=$(painted "$dir/$look-peek.png" '#22aa22')
+    say "$look, pointing at the second desktop: $r px of Red, $g of Green"
+    if [ "$look" = Skylight ]; then
+      [ "$g" -gt 100000 ] && [ "$r" -lt 20000 ] || fail "$look: the second desktop's window is not the one shown"
+    else
+      [ "$r" -gt 50000 ] || fail "$look: the windows changed"
+    fi
+    point "to 300 500"
+    settle
+    shot_here "$look-unpeek"
+    r=$(painted "$dir/$look-unpeek.png" '#cc2222') g=$(painted "$dir/$look-unpeek.png" '#22aa22')
+    say "$look, off the strip: $r px of Red, $g of Green"
+    [ "$r" -gt 50000 ] && [ "$g" -lt 20000 ] || fail "$look: the one in use is not shown again"
+    # left by a key while another is shown, the windows are where they were
+    # shellcheck disable=SC2046
+    point "to $(strip_at 2)"
+    settle
+    press -k Escape
+    await "$look: out of All windows" windows "up false"
+    settle
+    shot_here "$look-left"
+    [ "$(painted "$dir/$look-left.png" '#cc2222')" -gt 100000 ] || fail "$look: the window of the one in use did not come back"
+    open_all
+    # shellcheck disable=SC2046
+    point "to $(strip_at 2)"
+    settle
+    # shellcheck disable=SC2046
+    click $(strip_at 2)
+    await "$look: a press goes there" desktops "at 2 of 2"
+    await "$look: out" windows "up false"
+    settle
+    shot_here "$look-there"
+    [ "$(painted "$dir/$look-there.png" '#22aa22')" -gt 100000 ] || fail "$look: the window of the second is not seen"
+  done
+}
+
 # All windows' strip by hand, in each look: one more, a card dragged onto it, a press there, one closed, undone
 super_e() { press -M logo -k e -m logo; }
 # the x and y of `{NAME x,y ...}` of the strip, and of the shut after it
@@ -317,4 +378,4 @@ strip_part() { # look, a y on the strip
 part_glass() { strip_part Glass 12; }
 part_skylight() { strip_part Skylight 940; }
 
-checks desktops "$@" -- one two three late slide glass skylight
+checks desktops "$@" -- one two three late slide peek glass skylight
