@@ -1,0 +1,98 @@
+/// The words on a desktop icon a pointer rests on, where the look says after how long (`[desktop] tip_after`): when
+/// it was made and its size, and of a folder what is first in it. They are read by a program beside the loop, which
+/// looks at no file itself; the bar's tips draw them (tips.blood).
+namespace desk.app
+
+/// What the bin says of itself.
+const BIN_TIP: str = "Contains the files and folders you have deleted"
+/// How soon the answer of the program is looked for again, ns.
+const TIP_AGAIN_NS: u64 = 40000000
+/// The path is an argument, never a part of the script: when it was made and written, its size and kind, and of a
+/// folder the sum of what it holds and its first names.
+const TIP_SCRIPT: str = "stat -c '%W %Y %s %F' -- \"$1\" || exit 1; if [ -d \"$1\" ]; then timeout 2 du -sb -- \"$1\" | cut -f1; ls -1 -- \"$1\" | head -n 4; fi"
+
+struct DeskTip {
+    /// The file asked about ("": none), where the pointer came to rest on it, and when to look again (0: never).
+    file: str = ""
+    at: [f32; 2] = [0.0, 0.0]
+    due: u64 = 0
+    job: Option<Job> = .None
+    /// The program that runs asks about an icon the pointer has left.
+    stale: bool = false
+    /// The words, once they are there.
+    text: str = ""
+}
+
+/// The pointer is on another icon, or on none: the words go, and this one's are due.
+fn Page.desktop_tip_anew(mut p: Page, x: f32, y: f32) {
+    p.desktop_tip_end()
+    let after = p.look.chrome.names.tip_after
+    if after <= 0.0 || p.desktop.hovered.is_empty() { return }
+    p.desktop.tip.file = p.desktop.hovered.clone()
+    p.desktop.tip.at = [x, y]
+    p.desktop.tip.due = std.perf.now_ns() + (after * 1000000.0).to_u64()
+}
+
+/// No words, and none to come. (The program that asks is ended at the next look, which is due at once.)
+fn Page.desktop_tip_end(mut p: Page) {
+    p.desktop.tip.stale = p.desktop.tip.job is .Some(_)
+    p.desktop.tip.file = ""
+    p.desktop.tip.due = if p.desktop.tip.stale || !p.desktop.tip.text.is_empty() { 1u64 } else { 0u64 }
+    p.desktop.tip.text = ""
+}
+
+/// The words of what `TIP_SCRIPT` said, "" for nothing.
+fn tip_said(said: str, zone: i64, twelve: bool) -> str {
+    let lines: Vec<str> = []
+    for line in said.lines() { lines.push(line.clone()) }
+    if lines.is_empty() { return "" }
+    let words = std.text.split(lines[0], " ")
+    if words.len() < 4 { return "" }
+    let n: Vec<u64> = []
+    for k in 0..3u64 { n.push(std.num.parse_u64(words[k]) catch { std.Malformed { .. } | std.Overflow => 0u64 }) }
+    // a file system that keeps no time of making says when it was written
+    let made = if n[0] > 0 { n[0] } else { n[1] }
+    let folder = lines[0].ends_with("directory")
+    let size: u64 = n[2]
+    if folder && lines.len() > 1 { size = std.num.parse_u64(lines[1]) catch { std.Malformed { .. } | std.Overflow => 0u64 } }
+    let out = "Date created: ${when_said(made.to_i64(), zone, 0, twelve)}\nSize: ${size_said(size)}"
+    if folder && lines.len() > 2 {
+        let names: Vec<str> = []
+        for k in 2..lines.len() { names.push(shown_name(lines[k].clone())) }
+        out.push("\nContents: ${std.text.join(names, ", ")}")
+    }
+    out
+}
+
+/// Takes the words to their next state. Never waits.
+fn Page.desktop_tip_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.desktop.tip.due == 0 || std.perf.now_ns() < p.desktop.tip.due { return }
+    p.desktop.tip.due = 0
+    if p.desktop.tip.stale {
+        p.desktop.tip.stale = false
+        if std.mem.take(mut p.desktop.tip.job) is .Some(job) { job.kill(mut p.plane.uncollected) }
+    }
+    if std.mem.take(mut p.desktop.tip.job) is .Some(job) {
+        if job.mind(std.perf.now_ns(), mut p.plane.uncollected) is .Some(ended) {
+            if ended.code == 0 { p.desktop.tip.text = tip_said(ended.said, p.desktop.zone, p.settings.habit.clock_twelve) }
+        } else {
+            p.desktop.tip.job = .Some(move job)
+            p.desktop.tip.due = std.perf.now_ns() + TIP_AGAIN_NS
+        }
+    } else if !p.desktop.tip.file.is_empty() && p.desktop_item(p.desktop.tip.file) is .Some(i) {
+        if p.desktop.listing.items[i].entry || p.desktop.listing.items[i].icon.starts_with("user-trash") {
+            if p.desktop.listing.items[i].icon.starts_with("user-trash") { p.desktop.tip.text = BIN_TIP }
+        } else {
+            p.desktop.tip.job = info_job(["/usr/bin/sh", "-c", TIP_SCRIPT, "sh", p.desktop_path(p.desktop.tip.file)])
+            if p.desktop.tip.job is .Some(_) { p.desktop.tip.due = std.perf.now_ns() + TIP_AGAIN_NS }
+        }
+        p.desktop.tip.file = ""
+    }
+    p.tips_mind()
+}
+
+test "the words on an icon: when it was made and its size, of a folder its sum and first names" {
+    assert tip_said("0 86400 2 regular file\n", 0, false) == "Date created: 2 January 1970 at 00:00\nSize: 2 bytes"
+    assert tip_said("86400 90000 40 directory\n4000\na\nb\n", 0, false) == "Date created: 2 January 1970 at 00:00\nSize: 4 KB\nContents: a, b"
+    assert tip_said("", 0, false).is_empty()
+}
