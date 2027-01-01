@@ -29,6 +29,8 @@ desk_of() {
 rpress() { point "to $1 $2"; point rdown; point rup; sleep 0.9; }
 esc() { press -k Escape; sleep 0.3; }
 # the rows of the menu open now, in their order, as |a|b|
+# where the dock's key of the app lies
+dock_key() { last dock | sed -n 's/.*\[notes:1 \([0-9]*\),\([0-9]*\)\].*/\1 \2/p'; }
 rows() { last menu | grep -oE '\[row [^]]*\]' | sed -E 's/^\[row (.*) -?[0-9]+,-?[0-9]+\]$/\1/' | paste -sd'|'; }
 # where the row or sub-row of the menu open now lies
 spot() { last menu | sed -n "s/.*\[\(row\|sub\) $1 \(-*[0-9]*\),\(-*[0-9]*\)\].*/\2 \3/p"; }
@@ -49,6 +51,8 @@ glass() { # night
   both Glass "$1"
   is "Glass's desktop menu" "New Folder|Get Info|Change Wallpaper…|Sort By|Clean Up|Clean Up By|Show View Options"
   esc
+  # shellcheck disable=SC2046
+  rpress $(dock_key); grim "$dir/glass-dock.png"; say "Glass dock: $(rows)"; esc
   rpress 1854 70; grim "$dir/glass-icon.png"; say "Glass icon: $(rows)"; esc
   # shellcheck disable=SC2046
   rpress $(title_spot); grim "$dir/glass-title.png"
@@ -66,6 +70,8 @@ skylight() { # night
   # shellcheck disable=SC2046
   point "to $(spot 'Show more options')"; sleep 0.8; grim "$dir/skylight-more.png"; say "Skylight more: $(last menu | grep -oE '\[sub [^]]*\]' | paste -sd' ')"
   esc; esc
+  # shellcheck disable=SC2046
+  rpress $(dock_key); grim "$dir/skylight-dock.png"; say "Skylight taskbar: $(rows)"; esc
   rpress 40 40; grim "$dir/skylight-icon.png"; say "Skylight icon: $(rows)"; esc; esc
   # shellcheck disable=SC2046
   rpress $(title_spot); grim "$dir/skylight-title.png"
