@@ -1,0 +1,484 @@
+/// Widgets on a flat desktop: on the ground, under every window, in a look that has them (`[desk] widgets`). What
+/// they are and what they show is Notification Center's (notices_view.blood); where each is, the person's
+/// (widgets.blood). "Edit Widgets" takes the windows out of the way and puts up a pane of them at the screen's
+/// foot; there they are added, dragged and taken off.
+namespace desk.app
+
+const WIDGET_ESCAPE: u32 = 65307
+/// The round minus of a widget being edited: how far in from its corner, and its radius.
+const MINUS_IN: f32 = 5.0
+const MINUS_ROUND: f32 = 11.0
+
+/// A widget where it is: which of the kept ones, its kind, its place on the plane and the screen it is on.
+struct WidgetBox { i: u64, kind: str, r: engine.geom.Rect, screen: u64 }
+
+/// A screen: its name, and the grid on the room its bars leave.
+struct WidgetScreen { name: str, area: engine.geom.Rect, field: WidgetField }
+
+/// A widget in the hand: which, where it was taken from its corner, and where the pointer is.
+@derive(Copy)
+struct WidgetHeld { i: u64, off: [f32; 2], to: [f32; 2] }
+
+struct Widgets {
+    /// The kinds the look draws, each with its width and height, and the room between two.
+    sizes: Vec<(str, f32, f32)> = []
+    gap: f32 = 16.0
+    /// As last built: its parts, what they said, and what can be pressed.
+    parts: Vec<desk.scene.Part> = []
+    said: str = ""
+    screens: Vec<WidgetScreen> = []
+    boxes: Vec<WidgetBox> = []
+    pane: Option<engine.geom.Rect> = .None
+    done: Option<engine.geom.Rect> = .None
+    cards: Vec<(str, engine.geom.Rect)> = []
+    /// One of them is seen, so that the clock is to wake the desk.
+    timed: bool = false
+    editing: bool = false
+    /// Editing took the windows out of the way: its end brings them back.
+    cleared: bool = false
+    held: Option<WidgetHeld> = .None
+    /// The minute the computer's load and battery were last read (std.sys.Clock).
+    read: i64 = 0
+}
+
+/// Whether this desk has widgets on its ground: a flat one, in a look that says so and draws them.
+fn Page.widgets_here(p: Page) -> bool {
+    p.plane.space.flat && !p.v.board && p.settings.notices.is_some() && p.settings.desk_value(kit.hold.WIDGETS, 0.0) > 0.0
+}
+
+fn Page.widgets_seen(p: Page) -> bool { p.widgets_here() && p.v.inside.is_none() && !(p.v.spread.up && !p.look.chrome.over.icons) }
+
+/// `widgets.edit`; `on` unsaid: the other of the two.
+fn Page.widgets_edit(mut p: Page, on: Option<bool>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !(on ?? !p.widgets.editing) {
+        p.widgets_end()
+        return desk.act.done()
+    }
+    if !p.widgets_seen() { return desk.act.no("there are no widgets on the desktop here") }
+    if p.widgets.editing { return desk.act.done() }
+    if p.v.hud.trays[desk.hud.NOTICES].unfold.open { p.do_(desk.act.call("notices")) }
+    if !p.desktop_shown() {
+        let _ = p.show_desktop(.Some(true))
+        p.widgets.cleared = p.desktop_shown()
+    }
+    p.widgets.editing = true
+    desk.act.done()
+}
+
+fn Page.widgets_end(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    p.widgets.editing = false
+    p.widgets.held = .None
+    if p.widgets.cleared { p.windows_back() }
+    p.widgets.cleared = false
+}
+
+/// A widget's size, by Notification Center's; none for a kind the look does not draw or this computer has not.
+fn Page.widget_size(p: Page, kind: str) -> Option<(f32, f32)> {
+    for s in p.widgets.sizes { if s.0 == kind { return .Some((s.1, s.2)) } }
+    .None
+}
+
+/// Those sizes, from the view at hand.
+fn Page.widgets_sizes(mut p: Page) {
+    let s = p.v.hud.notices.style
+    let out: Vec<(str, f32, f32)> = []
+    for w in p.v.hud.notices.widgets {
+        if w.shows == "battery" && p.v.hud.notices.battery < 0 || out.any({ o => o.0 == w.shows }) { continue }
+        out.push((w.shows.clone(), if w.wide { s.width } else { s.cell }, if w.wide { w.tall } else { s.cell }))
+    }
+    p.widgets.sizes = move out
+    p.widgets.gap = s.cell_gap
+}
+
+fn Page.widget_span(p: Page, kind: str) -> Option<(u64, u64)> {
+    let .Some(size) = p.widget_size(kind) else { return .None }
+    .Some(span(p.settings.desk_value(kit.hold.WIDGET_STEP, 90.0), p.widgets.gap, size.0, size.1))
+}
+
+/// The cells taken on screen `k`, but by widget `but`.
+fn Page.widgets_taken(p: Page, k: u64, but: Option<u64>) -> Vec<(u64, u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64, u64)> = []
+    for b in p.widgets.boxes {
+        if b.screen != k || but == .Some(b.i) { continue }
+        let f = p.widgets.screens[k].field
+        let size = p.widget_span(b.kind) ?? (1u64, 1u64)
+        out.push((std.f32.round((b.r.x - f.x) / f.step).to_u64(), std.f32.round((b.r.y - f.y) / f.step).to_u64(), size.0, size.1))
+    }
+    out
+}
+
+/// Puts the kept widgets on the screens' grids: each on its own screen, then those whose screen is gone on the
+/// first; where its place is taken or off the screen, the nearest free one.
+fn Page.widgets_place(mut p: Page) {
+    p.widgets.boxes.clear()
+    if p.widgets.screens.is_empty() { return }
+    let kept = widgets_read(p.settings.habit.widgets)
+    for lost in [false, true] {
+        for i in 0..kept.len() {
+            let screen: Option<u64> = .None
+            for k in 0..p.widgets.screens.len() { if p.widgets.screens[k].name == kept[i].screen { screen = .Some(k) } }
+            if screen.is_none() != lost { continue }
+            let k = screen ?? 0u64
+            let .Some(size) = p.widget_size(kept[i].kind) else { continue }
+            let .Some(cells) = p.widget_span(kept[i].kind) else { continue }
+            let f = p.widgets.screens[k].field
+            let taken = p.widgets_taken(k, .None)
+            let at = (kept[i].col, kept[i].row)
+            let corner = f.corner(at)
+            let found: Option<(u64, u64)> = if f.fits(taken.view_of(), at, cells) { .Some(at) } else { f.nearest_free(taken.view_of(), cells, corner.0, corner.1) }
+            let .Some(to) = found else { continue }
+            let xy = f.corner(to)
+            p.widgets.boxes.push(WidgetBox { i, kind: kept[i].kind.clone(), r: engine.geom.rect(xy.0, xy.1, size.0, size.1), screen: k })
+        }
+    }
+}
+
+/// The screens' grids: under the bar of the top edge, over the dock, the look's gap off their edges.
+fn Page.widgets_screens(mut p: Page, win: u64) needs { outside.Win } {
+    let out: Vec<WidgetScreen> = []
+    let gap = p.widgets.gap
+    let step = p.settings.desk_value(kit.hold.WIDGET_STEP, 90.0)
+    let back = p.at
+    for k in 0..p.plane.space.screens.len() {
+        let s = p.plane.space.screens[k]
+        let name: str = ""
+        let bars = p.bar_room(p.v)
+        let low = s.h - bars.bottom
+        for i in 0..p.views.len() {
+            p.turn_to(i)
+            if p.v.camera.to.pan_x != s.x || p.v.camera.to.pan_y != s.y { continue }
+            name = outside.Win.screen_of(win, p.views[i].n)
+            if name.is_empty() { name = p.views[i].screen.clone() }
+            let above = std.f32.min(p.above_dock(), s.h)
+            if above > 0.6 * s.h { low = std.f32.min(low, above) }
+        }
+        p.turn_to(back)
+        if name.is_empty() { name = if k < p.widgets.screens.len() { p.widgets.screens[k].name.clone() } else { "-" } }
+        let top = p.plane.space.top + gap
+        let area = engine.geom.rect(s.x + bars.left + gap, s.y + top, s.w - bars.left - bars.right - 2.0 * gap, low - gap - top)
+        out.push(WidgetScreen { name, area, field: field_of(area, step, gap) })
+    }
+    p.widgets.screens = move out
+}
+
+/// Whether one window lies over all of `r`.
+fn Page.widget_covered(p: Page, r: engine.geom.Rect) -> bool {
+    for id in p.plane.slab_ids() {
+        let o = p.plane.space.object(id)
+        if p.out_of_sight(id) || o.parked() || o.gone || o.folded() { continue }
+        let over = o.outline()
+        if over.has(r.x + 4.0, r.y + 4.0) && over.has(r.x + r.w - 4.0, r.y + r.h - 4.0) { return true }
+    }
+    false
+}
+
+/// What a widget of `kind` says now: it is drawn anew when this is another.
+fn Page.widget_says(p: Page, kind: str) -> str {
+    let n = p.v.hud.notices
+    if kind == "calendar" { return "${p.v.hud.clock.today} ${p.settings.habit.clock_sunday}" }
+    if kind == "clock" { return "${p.v.hud.clock.time} ${p.v.hud.clock.day} ${p.v.hud.clock.zone}" }
+    if kind == "battery" { return "${n.battery}" }
+    "${std.f32.round(100.0 * n.load / std.f32.max(n.cpus, 1.0))} ${std.f32.round(n.memory)}"
+}
+
+/// Once a turn of the loop: the widgets are built anew when what they say, or where they are, is another.
+fn Page.widgets_mind(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.sys.Clock, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    // a window that came, or a desk no longer flat, ends the editing
+    if p.widgets.editing && (!p.widgets_seen() || p.widgets.cleared && !p.desktop_shown()) { p.widgets_end() }
+    if !p.widgets_seen() || p.settings.habit.widgets.is_empty() && !p.widgets.editing {
+        p.widgets.timed = false
+        if p.widgets.parts.is_empty() { return }
+        p.widgets.parts.clear()
+        p.widgets.boxes.clear()
+        p.widgets.cards.clear()
+        p.widgets.pane = .None
+        p.widgets.done = .None
+        p.widgets.said = ""
+        p.widgets_anew()
+        return
+    }
+    // one view's clock, sizes and readings for all of them: the first's
+    let back = p.at
+    p.turn_to(0)
+    p.widgets_build_if_new(win)
+    p.turn_to(back)
+}
+
+fn Page.widgets_build_if_new(mut p: Page, win: u64) needs { outside.Win, std.sys.Fs, std.sys.Clock, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    p.notice_gather()
+    let minute = std.sys.Clock.wall().ns / 60000000000
+    if minute != p.widgets.read || p.v.hud.notices.cpus == 0.0 {
+        p.widgets.read = minute
+        p.notice_machine()
+    }
+    p.widgets_sizes()
+    p.widgets_screens(win)
+    p.widgets_place()
+    let said: str = "${p.widgets.editing} ${p.night} ${p.look.paint.theme(p.night).canvas[0]} ${p.plane.space.desks.at} ${p.plane.space.desks.count} ${p.v.slide.is_some()}"
+    if p.widgets.held is .Some(h) { said = "$said ${h.i} ${h.to[0]} ${h.to[1]}" }
+    for s in p.widgets.screens { said = "$said ${s.area.x} ${s.area.y} ${s.area.w} ${s.area.h}" }
+    let seen = false
+    for b in p.widgets.boxes {
+        said = "$said ${b.kind} ${b.r.x} ${b.r.y} ${b.r.w} ${b.r.h}"
+        if p.widget_covered(b.r) { continue }
+        seen = true
+        said = "$said ${p.widget_says(b.kind)}"
+    }
+    p.widgets.timed = seen
+    if said == p.widgets.said { return }
+    p.widgets.said = move said
+    p.widgets_build()
+    p.widgets_anew()
+}
+
+/// Every view is laid out anew, and the icons give way.
+fn Page.widgets_anew(mut p: Page) {
+    p.desktop.stale = true
+    let back = p.at
+    for i in 0..std.num.max(p.views.len(), 1) {
+        p.turn_to(i)
+        p.layout()
+        if i < p.views.len() { p.views[i].dirty = true }
+    }
+    p.turn_to(back)
+}
+
+/// The cells of the icons' grid that a widget lies on.
+fn Page.widgets_over(p: Page, g: Grid) -> Vec<bool> {
+    let taken: Vec<bool> = Vec.filled(g.cols * g.rows, false)
+    for col in 0..g.cols {
+        for row in 0..g.rows {
+            let c = g.cell(col, row)
+            for b in p.widgets.boxes {
+                if c.x < b.r.x + b.r.w && c.x + c.w > b.r.x && c.y < b.r.y + b.r.h && c.y + c.h > b.r.y { taken[col * g.rows + row] = true }
+            }
+        }
+    }
+    taken
+}
+
+/// The colours of their words and marks, in the ground's palette: Notification Center's, by day and at night.
+fn Page.widgets_colours(mut p: Page) {
+    if !p.widgets_here() { return }
+    let .Some(b) = p.settings.notices else { return }
+    let colours = notice_colours(b, kit.bars.Around.of(p.look, p.v.w.to_f32(), p.v.h.to_f32()), p.night)
+    for k in [(N_INK, engine.palette.WIDGET_INK), (N_SECOND, engine.palette.WIDGET_SECOND), (N_ACCENT, engine.palette.WIDGET_ACCENT), (N_WHITE, engine.palette.WIDGET_WHITE), (N_TRACK, engine.palette.WIDGET_TRACK)] {
+        let c = colours[k.0.to_u64()]
+        engine.palette.set4(mut p.v.globals, engine.palette.PALETTE + k.1.to_u64(), [c[0], c[1], c[2]], c[3])
+    }
+}
+
+/// Notification Center's place of a colour as the ground's.
+fn widget_colour(c: u32) -> u32 {
+    if c == N_SECOND { engine.palette.WIDGET_SECOND }
+    else if c == N_ACCENT { engine.palette.WIDGET_ACCENT }
+    else if c == N_WHITE { engine.palette.WIDGET_WHITE }
+    else if c == N_TRACK { engine.palette.WIDGET_TRACK }
+    else { engine.palette.WIDGET_INK }
+}
+
+fn widget_plate_part(r: engine.geom.Rect, radius: f32, face: u32, item: u32) -> desk.scene.Part {
+    desk.scene.Part { extra: radius, other: "widget", item, ..desk.scene.part(desk.scene.SLAB, "", r, face) }
+}
+
+/// One widget's plate, on `under`, and what Notification Center draws on it; `plate` is its number.
+fn widget_parts(n: Notices, at: NoticeIn, mut ty: engine.text.Type, mut out: Vec<desk.scene.Part>, kind: str, r: engine.geom.Rect, plate: u32, under: u32, item: u32) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let d = NoticeDraw {}
+    notice_widget(n, at, mut ty, mut d, kind, r)
+    out.push(widget_plate_part(r, std.f32.min(n.style.widget_radius, 0.5 * r.h), under, item))
+    for part in d.parts {
+        out.push(desk.scene.Part { face: desk.scene.ON_PLATE + plate, colour: widget_colour(part.colour), ..part.clone() })
+    }
+}
+
+fn widget_name(kind: str) -> str {
+    if kind == "calendar" { "Calendar" } else if kind == "clock" { "Clock" } else if kind == "battery" { "Battery" } else { "System" }
+}
+
+/// All their parts, and the pane while they are edited.
+fn Page.widgets_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let at = NoticeIn {
+        pane: engine.geom.rect(0.0, 0.0, 0.0, 0.0), off: 0.0, bottom: 0.0
+        today: p.v.hud.clock.today, sunday: p.settings.habit.clock_sunday, time: p.v.hud.clock.time.clone(), day: p.v.hud.clock.day.clone(), zone: p.v.hud.clock.zone.clone()
+    }
+    let out: Vec<desk.scene.Part> = []
+    let plate: u32 = 0
+    // every desktop has the same: another is seen while one slides to it
+    let asides: Vec<f32> = [0.0f32]
+    let d = p.plane.space.desks
+    if p.v.slide is .Some(s) { asides.push(d.offset(s.from) - d.offset(d.at) + s.aside) }
+    else { for n in 0..d.count { if n != d.at { asides.push(d.offset(n) - d.offset(d.at)) } } }
+    for aside in asides {
+        for b in p.widgets.boxes {
+            let r = b.r.moved(aside, 0.0)
+            let item: u32 = 0
+            if p.widgets.held is .Some(h) && h.i == b.i {
+                r = engine.geom.rect(h.to[0] - h.off[0], h.to[1] - h.off[1], r.w, r.h)
+                item = 2
+            }
+            widget_parts(p.v.hud.notices, at, mut p.text, mut out, b.kind, r, plate, 0, item)
+            if p.widgets.editing && aside == 0.0 {
+                let cx = r.x + MINUS_IN
+                let cy = r.y + MINUS_IN
+                let face = desk.scene.ON_PLATE + plate
+                for part in [control_box(engine.geom.round(cx, cy, MINUS_ROUND), MINUS_ROUND, engine.palette.WIDGET_SECOND), control_box(engine.geom.round(cx, cy, MINUS_ROUND - 1.0), MINUS_ROUND - 1.0, engine.palette.RAISED), control_box(engine.geom.rect(cx - 5.0, cy - 1.0, 10.0, 2.0), 1.0, engine.palette.WIDGET_INK)] {
+                    out.push(desk.scene.Part { face, ..part.clone() })
+                }
+            }
+            plate += 1
+        }
+    }
+    p.widgets.pane = .None
+    p.widgets.done = .None
+    p.widgets.cards.clear()
+    if p.widgets.editing && !p.widgets.screens.is_empty() { p.widgets_pane(at, mut out, plate) }
+    p.widgets.parts = move out
+}
+
+/// The pane at the first screen's foot: one widget of each kind, as it will look, with its name, and "Done".
+fn Page.widgets_pane(mut p: Page, at: NoticeIn, mut out: Vec<desk.scene.Part>, plate: u32) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let area = p.widgets.screens[0].area
+    let pad: f32 = 20.0
+    let gap = p.v.hud.notices.style.cell_gap
+    // the kinds in rows no wider than the screen
+    let placed: Vec<(str, f32, f32, f32, f32)> = []
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let high: f32 = 0.0
+    let widest: f32 = 260.0
+    for w in p.v.hud.notices.widgets {
+        let .Some(size) = p.widget_size(w.shows) else { continue }
+        if placed.any({ c => c.0 == w.shows }) { continue }
+        if x > 0.0 && x + size.0 > area.w - 2.0 * pad {
+            x = 0.0
+            y += high + 24.0 + gap
+            high = 0.0
+        }
+        placed.push((w.shows.clone(), x, y, size.0, size.1))
+        widest = std.f32.max(widest, x + size.0)
+        high = std.f32.max(high, size.1)
+        x += size.0 + gap
+    }
+    let wide = widest + 2.0 * pad
+    let tall = 56.0 + y + high + 24.0 + 10.0
+    let pane = engine.geom.rect(std.f32.round(area.cx() - 0.5 * wide), area.y + area.h - tall, wide, tall)
+    let face = desk.scene.ON_PLATE + plate
+    out.push(widget_plate_part(pane, p.v.hud.notices.style.widget_radius, 0, 1))
+    out.push(desk.scene.Part { face, ..control_words(pane.x + pad, pane.y + 28.0, wide - 140.0, p.v.hud.notices.edit, 17.0, 700, engine.palette.WIDGET_INK, false) })
+    let done = engine.geom.rect(pane.x + pane.w - pad - 74.0, pane.y + 14.0, 74.0, 28.0)
+    out.push(desk.scene.Part { face, ..control_box(done, 14.0, engine.palette.FILL) })
+    out.push(desk.scene.Part { face, ..notice_middle(mut p.text, done.cx(), done.cy(), "Done", 13.0, 600, engine.palette.ON_FILL) })
+    let next = plate + 1
+    for c in placed {
+        let r = engine.geom.rect(pane.x + pad + c.1, pane.y + 56.0 + c.2, c.3, c.4)
+        widget_parts(p.v.hud.notices, at, mut p.text, mut out, c.0, r, next, face, 0)
+        out.push(desk.scene.Part { face, ..notice_middle(mut p.text, r.cx(), r.y + r.h + 14.0, widget_name(c.0), 12.0, 500, engine.palette.WIDGET_INK) })
+        p.widgets.cards.push((c.0.clone(), r))
+        next += 1
+    }
+    p.widgets.pane = .Some(pane)
+    p.widgets.done = .Some(done)
+}
+
+fn Page.widgets_keep(mut p: Page, all: [Kept]) needs { std.sys.Fs } {
+    let _ = p.settings.keep_widgets(widgets_written(all))
+}
+
+/// One more of `kind` at the first screen's first free place.
+fn Page.widgets_add(mut p: Page, kind: str) needs { std.sys.Fs } {
+    let all = widgets_read(p.settings.habit.widgets)
+    if all.len() >= WIDGETS_MOST || p.widgets.screens.is_empty() { return }
+    let .Some(size) = p.widget_span(kind) else { return }
+    let taken = p.widgets_taken(0, .None)
+    let .Some(at) = p.widgets.screens[0].field.first_free(taken.view_of(), size) else {
+        p.looks_show(["no room for another widget"])
+        return
+    }
+    all.push(Kept { kind: kind.clone(), col: at.0, row: at.1, screen: p.widgets.screens[0].name.clone() })
+    p.widgets_keep(all.view_of())
+}
+
+/// The one in the hand comes to rest on the grid of the screen it is over, never over another.
+fn Page.widgets_drop(mut p: Page, h: WidgetHeld) needs { std.sys.Fs } {
+    let all = widgets_read(p.settings.habit.widgets)
+    if h.i >= all.len() || p.widgets.screens.is_empty() { return }
+    let k: u64 = 0
+    for n in 0..p.widgets.screens.len() { if p.plane.space.screens[n].has(h.to[0], h.to[1]) { k = n } }
+    let .Some(size) = p.widget_span(all[h.i].kind) else { return }
+    let taken = p.widgets_taken(k, .Some(h.i))
+    let .Some(to) = p.widgets.screens[k].field.nearest_free(taken.view_of(), size, h.to[0] - h.off[0], h.to[1] - h.off[1]) else { return }
+    all[h.i] = Kept { kind: all[h.i].kind.clone(), col: to.0, row: to.1, screen: p.widgets.screens[k].name.clone() }
+    p.widgets_keep(all.view_of())
+}
+
+/// Presses on the ground where widgets are, and everything of the editing; true: nothing else is to see it.
+fn Page.widgets_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
+    if !p.widgets_seen() { return false }
+    let kind = ev.kind
+    let at: [f32; 2] = [ev.x + p.v.camera.to.pan_x, ev.y + p.v.camera.to.pan_y]
+    let down = kind == outside.DOWN || kind == outside.RIGHT_DOWN
+    // what is over the ground is asked first
+    let ground = down && p.hit(ev.x, ev.y) == 0 && p.under(ev.x, ev.y) is .Ground
+    // outside the editing a widget takes a press and nothing more: none of it frames the icons
+    if !p.widgets.editing { return ground && kind == outside.DOWN && p.widgets.boxes.any({ b => b.r.has(at[0], at[1]) }) }
+    if kind == outside.KEY && ev.key == WIDGET_ESCAPE {
+        p.widgets_end()
+        return true
+    }
+    if p.widgets.held is .Some(h) {
+        if kind == outside.MOTION {
+            p.widgets.held = .Some(WidgetHeld { i: h.i, off: h.off, to: at })
+            return true
+        }
+        if kind == outside.UP {
+            p.widgets.held = .None
+            p.widgets_drop(WidgetHeld { i: h.i, off: h.off, to: at })
+            return true
+        }
+        if kind == outside.LEAVE { p.widgets.held = .None }
+    }
+    if !ground { return false }
+    if kind == outside.RIGHT_DOWN { return true }
+    if p.widgets.done is .Some(r) && r.has(at[0], at[1]) {
+        p.widgets_end()
+        return true
+    }
+    for c in p.widgets.cards {
+        if c.1.has(at[0], at[1]) {
+            let k: str = c.0.clone()
+            p.widgets_add(k)
+            return true
+        }
+    }
+    if p.widgets.pane is .Some(r) && r.has(at[0], at[1]) { return true }
+    for b in p.widgets.boxes {
+        if std.f32.hypot(at[0] - b.r.x - MINUS_IN, at[1] - b.r.y - MINUS_IN) <= MINUS_ROUND + 2.0 {
+            let all = widgets_read(p.settings.habit.widgets)
+            if b.i < all.len() {
+                let i = b.i
+                let _ = all.remove(i) catch { std.NotFound { .. } => { return true } }
+                p.widgets_keep(all.view_of())
+            }
+            return true
+        }
+    }
+    for b in p.widgets.boxes {
+        if b.r.has(at[0], at[1]) {
+            p.widgets.held = .Some(WidgetHeld { i: b.i, off: [at[0] - b.r.x, at[1] - b.r.y], to: at })
+            return true
+        }
+    }
+    p.widgets_end()
+    true
+}
+
+/// The widgets on one line, for the checks: each with its kind and middle in the view, then the pane's keys.
+fn Page.widgets_said(p: Page) -> str {
+    let px = p.v.camera.to.pan_x
+    let py = p.v.camera.to.pan_y
+    let out = "editing ${p.widgets.editing}"
+    for b in p.widgets.boxes { out = "$out [${b.kind} ${std.f32.round(b.r.cx() - px).to_i32()},${std.f32.round(b.r.cy() - py).to_i32()} ${b.r.w.to_i32()}x${b.r.h.to_i32()}]" }
+    for c in p.widgets.cards { out = "$out [add-${c.0} ${std.f32.round(c.1.cx() - px).to_i32()},${std.f32.round(c.1.cy() - py).to_i32()}]" }
+    if p.widgets.done is .Some(r) { out = "$out [done ${std.f32.round(r.cx() - px).to_i32()},${std.f32.round(r.cy() - py).to_i32()}]" }
+    out
+}
