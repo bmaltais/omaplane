@@ -2954,6 +2954,10 @@ pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by
 **Glass for panes** (`[see-through]` of a look) is a material file of its own kind, `materials/glass-pane.toml` or
 `materials/glass-NAME.toml`, six at the most: blur, tint by day and night (its share over a calm ground and over
 one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), `bend_end` (with `bend_reach`: over the rim's width, the bend ends this deep instead, where a tight corner makes the rim narrower than its tail; without `bend_reach`: the bend is a dome's, this deep), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
+a rim that takes the colour of what lies behind in place of the bright line (`line_gain`, `line_lift` and
+`line_sat`, each also `_night`: the pane's own colour there, stronger and lighter; `line_notch`: gone where the edge
+faces up to the right or down to the left; Glass's dock, menus, search, notices and Control Centre, fitted to a
+Mac's), the word
 inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
 plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), `colour_past` (1: the colour behind, made stronger, is cut only after the tint
 is over it), `night_add` (0 to 1: how far the rim's light adds at night instead of mixing toward white), `outline_day` and `outline_night` (a 1 px dark line just
