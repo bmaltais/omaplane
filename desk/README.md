@@ -1384,6 +1384,12 @@ in use), `{windows}` (its app's windows, the one in use ticked), `{desks}` (the 
 `{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
 
+`{edit:undo}`, `{edit:redo}`, `{edit:cut}`, `{edit:copy}`, `{edit:paste}` and `{edit:select-all}` are the rows of an
+app's Edit menu (Glass's bar has them): the action `app.edit` sends the app in use the keys it knows. Copy and Paste
+are Ctrl+Insert and Shift+Insert, which terminals take too; Cut is Shift+Delete; Undo, Redo and Select All are Ctrl
+with the layout's own Z and A. A terminal, and an app whose installed entry is not known, has Copy and Paste alone;
+on a layout with no Z or A those rows are left out. A theme's file places the rows and cannot name `app.edit`.
+
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
 `clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
 (`clock.place`, `audio.order` ...) does not count while the bar has the key, and the lines are kept.

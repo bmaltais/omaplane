@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The menus a look says as a whole (`desktop_menu`, `icon_menu`, `title_menu` and the top bar's File), by a right
 # click on a flat desktop, day and night in the pictures.
-#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night] [acts]]     (no part: all of them)
+#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night] [acts] [edit]]     (no part: all of them)
 # WALL: a picture to stand behind, in place of a made one.
 # shellcheck disable=SC2329,SC2154
 set -euo pipefail
@@ -10,7 +10,13 @@ source "$(dirname "$0")/window.sh"
 export LOOK_OUTPUT=1920x1080
 keeper=("${no_keeper[@]}")
 
-entries() { :; }
+# two apps that keep what is typed at them: one the desk takes for no terminal, and one that says it is
+entries() {
+  printf '#!/bin/sh\nstty raw -echo\nexec cat >"$TYPED/$1"\n' >"$out/typed.sh"; chmod +x "$out/typed.sh"
+  entry pad Pad "foot -a pad $out/typed.sh pad"
+  entry term Term "foot -a term $out/typed.sh term"
+  echo 'Categories=System;TerminalEmulator;' >>"$out/data/applications/term.desktop"
+}
 folder=desktop
 
 # desk_of LOOK NIGHT
@@ -130,9 +136,35 @@ part_acts() {
   click $(spot 'Copy as path'); sleep 0.6
   [[ "$(timeout 5 wl-paste -n)" = *"$dir/$folder/beta.txt"* ]] || fail "the path copied: $(timeout 5 wl-paste -n)"
 }
+# Glass's Edit beside File, sent to the app as keys: an app that is no terminal takes every row, one that says it is
+# a terminal Copy and Paste alone
+part_edit() {
+  export TYPED=$dir
+  mkdir -p "$HOME/.config/omaplane" "$dir/state/omaplane" "$XDG_CONFIG_HOME/omaplane" "$dir/$folder"
+  printf 'XDG_DESKTOP_DIR="%s"\n' "$dir/$folder" >"$HOME/.config/user-dirs.dirs"
+  printf 'look = Glass\n' >"$XDG_CONFIG_HOME/omaplane/settings.conf"
+  run --values ../looks --demo-sound --app-wait 2 --do 'app.close console' --do 'app.start term' --do 'app.start pad'
+  await "both apps are there" plane "slab.2 running"
+  sleep 2
+  # the apps' window in use is the last one; typing gives the desk a layout that has a and z
+  click "$(($(of slab.2 1) + 12))" "$(($(of slab.2 2) + 100))"; sleep 0.5
+  wtype -s 100 -d 30 az; settle
+  click "$(bar_word Edit)" 15; sleep 0.8; grim "$dir/edit.png"
+  is "Edit for an app" "Undo|Redo|Cut|Copy|Paste|Select All"
+  # shellcheck disable=SC2046
+  click $(spot 'Select All'); sleep 0.8
+  click "$(bar_word Edit)" 15; sleep 0.8
+  # shellcheck disable=SC2046
+  click $(spot Undo); sleep 0.8
+  # what arrived: a, z, Ctrl+A, Ctrl+Z
+  [ "$(od -An -tx1 "$dir/pad" | tr -d ' \n')" = "617a011a" ] || fail "the app was sent: $(od -An -tx1 "$dir/pad")"
+  click "$(($(of slab.1 1) + $(of slab.1 3) - 12))" "$(($(of slab.1 2) + 100))"; sleep 0.8
+  click "$(bar_word Edit)" 15; sleep 0.8; grim "$dir/edit-term.png"
+  is "Edit for a terminal" "Copy|Paste"
+}
 part_glass() { glass Day; }
 part_glass-night() { glass Night; }
 part_skylight() { skylight Day; }
 part_skylight-night() { skylight Night; }
 
-checks menus "$@" -- glass skylight glass-night skylight-night acts
+checks menus "$@" -- glass skylight glass-night skylight-night acts edit
