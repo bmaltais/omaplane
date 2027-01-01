@@ -193,9 +193,10 @@ def items(icons):
         # nothing but its menu
         "vpn": {"Status": ("s", "Active"), "Title": ("s", "VPN"), **named("stand-vpn"), "Menu": ("o", "/menu/vpn"),
                 "ItemIsMenu": ("b", True)},
-        "quiet": {"Status": ("s", "Passive"), "Title": ("s", "Quiet"), **named("stand-quiet")},
+        # passive, and its picture is a pipe nobody writes
+        "quiet": {"Status": ("s", "Passive"), "Title": ("s", "Quiet"), "IconName": ("s", icons + "/pipe.png")},
         # answers for its properties and nothing else
-        "mute": {"Status": ("s", "Active"), "Title": ("s", "Mute"), **named("stand-mute"), "Menu": ("o", "/menu/mute")},
+        "mute": {"Status": ("s", "Active"), "Title": ("s", "Mute"), "IconName": ("s", icons + "/stand-mute.svg"), "Menu": ("o", "/menu/mute")},
         # never answers at all
         "stuck": {},
         # nonsense: a picture too large, a name that climbs out, a title without end

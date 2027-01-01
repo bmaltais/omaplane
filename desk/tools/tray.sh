@@ -19,8 +19,9 @@ entries() {
   icon() { printf '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">%s</svg>\n' "$2" >"$out/icons/$1.svg"; }
   icon stand-chat '<path fill="#2f7de1" d="M4 6h24v17H14l-7 6v-6H4z"/><path stroke="#fff" stroke-width="2.4" d="M9 12h14M9 17h9"/>'
   icon stand-vpn '<path fill="#8a5bd6" d="M16 3l11 4v8c0 7-5 12-11 14C10 27 5 22 5 15V7z"/><path fill="none" stroke="#fff" stroke-width="2.6" d="M11 16l4 4 7-8"/>'
-  icon stand-quiet '<circle cx="16" cy="16" r="12" fill="#8c8c8c"/>'
   icon stand-mute '<rect x="5" y="5" width="22" height="22" rx="5" fill="#d9822b"/>'
+  # a "picture" that is a pipe nobody writes: reading it would never end
+  mkfifo "$out/icons/pipe.png"
 }
 
 # a command for the stand-in, and until it has been done
@@ -111,6 +112,9 @@ part_skylight() {
   await "six signs: the one that never answers has none" signs "signs 6 "
   has "the passive one is in the overflow" signs "passive]"
   shot pane
+  # the quiet one's icon is a pipe, and the mute one's, asked for after it, is a file said whole: it is there
+  read -r x y <<<"$(cell 5)"
+  [ "$(magick "$dir/pane.png" -format "%[hex:p{$x,$y}]" info: | cut -c1-6)" = D9822B ] || fail "a pipe for a picture holds the others up"
   read -r x y <<<"$(cell 2)"
   press "$x" "$y"
   heard "a click reaches Activate" '^Activate sync [0-9]* [0-9]*$'
