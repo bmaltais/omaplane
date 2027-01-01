@@ -1,0 +1,163 @@
+namespace markdown
+
+fn said(mut s: State, line: str) -> Answer {
+    let .Some(e) = heard(std.bytes.of_str(line)) else { return Answer {} }
+    turn(mut s, e)
+}
+
+fn words(runs: Vec<Run>) -> str {
+    let out: str = ""
+    for r in runs { out.push(r.t) }
+    out
+}
+
+test "headings, lists, tasks, quotes, code, a table and a rule become blocks" {
+    let b = read("# Top *one*\n\n- a\n- b\n  1. c\n\n- [x] done\n\n> q\n\n```\nx\n  y\n```\n\n| a | b |\n|:-:|--:|\n| 1 | `2\\|3` |\n\n---\n")
+    assert (b.blocks[0].h ?? 0u32) == 1 && words(b.blocks[0].runs) == "Top one" && b.blocks[0].id == "h0"
+    assert b.blocks[0].runs[1].i.is_some() && b.heads.len() == 1 && b.heads[0].words == "Top one"
+    assert b.blocks[1].mark == "•" && (b.blocks[1].list ?? 0u32) == 1 && b.blocks[2].mark == "•"
+    assert b.blocks[3].mark == "1." && (b.blocks[3].list ?? 0u32) == 2 && b.blocks[4].mark == "☑" && (b.blocks[4].list ?? 0u32) == 1
+    assert (b.blocks[5].quote ?? 0u32) == 1 && b.blocks[5].list.is_none()
+    assert b.blocks[6].k == "code" && b.blocks[6].text == "x\n  y"
+    let t = b.blocks[7].clone()
+    assert t.k == "table" && t.align == "cr" && t.rows.len() == 2 && words(t.rows[1][1]) == "2|3" && t.rows[1][1][0].c.is_some()
+    assert b.blocks[8].k == "rule" && b.blocks.len() == 9
+}
+
+test "raw HTML is text, a picture its words, a link is kept by its number" {
+    let b = read("<div onclick=x>hi</div>\n\na ![alt](http://x/p.png) [go](#two-words) <b>r</b> www.example.org\n\n## Two Words!\n")
+    assert b.blocks[0].k == "code" && b.blocks[0].text == "<div onclick=x>hi</div>"
+    assert words(b.blocks[1].runs) == "a alt go <b>r</b> www.example.org"
+    assert b.links == ["#two-words", "http://www.example.org"] && slug(b.heads[0].words) == "two-words"
+}
+
+const NOTE: str = "# Notes\n\n## Tables\n\nSee [them](#tables) or [the web](https://example.org/a).\n\n## More\n\nEnd.\n"
+
+priv fn given(mut s: State, text: str, handle: u64) -> Answer {
+    take(mut s, std.bytes.of_str(text))
+    said(mut s, "{\"file\":{\"opened\":{\"id\":\"\",\"handle\":$handle,\"name\":\"notes.md\",\"bytes\":1}}}")
+}
+
+test "with no file a short page and a key that opens one; Open and Reload are asked of the desk" {
+    let s = State {}
+    let a = whole(mut s)
+    assert a.parts.any({ p => p.id == "open" && p.kind == "key" }) && !a.parts.any({ p => p.id == "side" })
+    assert !a.menus[0].rows[1].on
+    let b = said(mut s, r#"{"press":{"id":"open"}}"#)
+    let text: str = std.json.encode(b)
+    assert text.contains(r#""file":{"do":"open","types":["md","markdown"]}"#)
+    assert said(mut s, r#"{"key":{"name":"r","mods":["ctrl"]}}"#).asks.is_empty()
+    assert said(mut s, r#"{"key":{"name":"o","mods":["ctrl"]}}"#).asks.len() == 1
+}
+
+test "a file is shown from its top under its name; read again it stays, another starts at its top" {
+    let s = State {}
+    let a = given(mut s, NOTE, 1)
+    assert (a.title ?? "") == "notes.md" && a.parts.any({ p => p.id == "t2" }) && a.gone.contains("open")
+    assert a.asks.len() == 1 && a.asks[0].show.is_some() && a.menus[0].rows[1].on
+    let r = said(mut s, r#"{"menu_row":{"id":"reload"}}"#)
+    let asks: str = std.json.encode(r)
+    assert asks.contains(r#""file":{"do":"reload","handle":1}"#)
+    assert given(mut s, NOTE, 1).asks.is_empty()
+    let b = given(mut s, "just words\n", 2)
+    assert b.gone.contains("side") && b.gone.contains("t2") && b.asks.len() == 1
+    assert b.parts.any({ p => p.id == "page" && p.blocks[0].id == "top" })
+}
+
+priv fn words_of(a: Answer) -> str {
+    let out: str = std.json.encode(a)
+    out
+}
+
+test "an empty file, one that is not text and one too large say so" {
+    let s = State {}
+    assert words_of(given(mut s, "", 1)).contains("This file is empty.")
+    assert words_of(given(mut s, " \n\n", 2)).contains("This file is empty.")
+    assert words_of(given(mut s, "a\u{0}b", 3)).contains("not text")
+    let bad: Vec<u8> = [255u8, 254, 1]
+    take(mut s, bad.view_of())
+    assert s.why == NOT_TEXT && s.text == 0
+    take(mut s, Vec.filled(FILE_MOST + 1, 65u8).view_of())
+    assert s.why == TOO_LARGE
+    take(mut s, std.bytes.of_str("\u{feff}# T\n"))
+    assert s.why == 0 && document(s) == "# T\n"
+}
+
+test "a heading pressed is shown; a web address is only shown at the foot, and copied when asked" {
+    let s = State {}
+    let _ = given(mut s, NOTE, 1)
+    let a = said(mut s, r#"{"choose":{"id":"contents","item":"t2"}}"#)
+    assert a.asks.len() == 1 && a.asks[0].show.is_some() && s.heading == 3
+    let book = read(NOTE)
+    let web: u64 = 0
+    let inner: u64 = 0
+    for i in 0..book.links.len() {
+        if book.links[i].starts_with("http") { web = i }
+        if book.links[i] == "#tables" { inner = i }
+    }
+    let b = said(mut s, "{\"link\":{\"id\":\"page\",\"link\":\"l$inner\"}}")
+    assert b.asks.len() == 1 && b.asks[0].show.is_some()
+    let c = said(mut s, "{\"link\":{\"id\":\"page\",\"link\":\"l$web\"}}")
+    assert c.asks.is_empty() && c.parts.any({ p => p.id == "address" && p.words.starts_with("https://") })
+    let d = said(mut s, r#"{"press":{"id":"copy"}}"#)
+    assert d.asks.len() == 1 && d.asks[0].copy.is_some()
+    let e = said(mut s, r#"{"key":{"name":"Escape"}}"#)
+    assert e.gone.len() == 4 && s.link == 0
+}
+
+test "a long code block is cut into pieces, and a text past the limits says so" {
+    let line: str = "0123456789012345678901234567890123456789012345678901234567890123456789\n"
+    let code: str = "```\n"
+    for _ in 0..2000 { code.push(line) }
+    let b = read(code)
+    assert b.blocks.len() == 3 && b.blocks.all({ x => x.text.len() <= BLOCK_MOST })
+    let many: str = ""
+    for _ in 0..20000 { many.push("x\n\n") }
+    let c = read(many)
+    assert c.full && c.blocks.len() == BLOCKS_MOST + 1
+}
+
+test "a text of very many runs is cut before its answer is too long" {
+    let line: str = ""
+    for _ in 0..40u64 { line.push("**a** b ") }
+    let dense: str = ""
+    for _ in 0..3000u64 {
+        dense.push(line)
+        dense.push("\n\n")
+    }
+    let b = read(dense)
+    let text: str = std.json.encode(b.blocks)
+    assert b.full && text.len() < 3145728
+}
+
+test "a text of backslashes, quotes and control letters near the cut still goes through" {
+    for unit in ["\\\\\"\\\\\" ", "`\\\\\"\\` ", "\u{1}\u{1}x "] {
+        let line: str = ""
+        for _ in 0..500u64 { line.push(unit) }
+        let text: str = ""
+        while text.len() < FILE_MOST - line.len() - 8 {
+            text.push(line)
+            text.push("\n\n")
+        }
+        let s = State {}
+        let a: str = std.json.encode(given(mut s, text, 1))
+        assert a.len() < 3145728
+    }
+    // many headings of many letters, and many tables of empty cells
+    let heads: str = ""
+    for _ in 0..200u64 {
+        heads.push("## ")
+        for _ in 0..2000u64 { heads.push("\\\\") }
+        heads.push("\n\n")
+    }
+    let table: str = "|a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|\n|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|\n"
+    for _ in 0..82u64 { table.push("x\n") }
+    table.push("\n")
+    let tables: str = ""
+    while tables.len() < FILE_MOST - table.len() { tables.push(table) }
+    for text in [heads, tables] {
+        let s = State {}
+        let a: str = std.json.encode(given(mut s, text, 1))
+        assert a.len() < 3145728
+    }
+}

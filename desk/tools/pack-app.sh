@@ -18,8 +18,10 @@ mkdir -p "$new/in" "$new/ws/apps"
 cp -R "$app" "$new/ws/apps/$base"
 members=$(cd "$new/ws" && find apps -name package.blood -printf '"%h", ' | sed 's/, $//')
 printf 'Workspace {\n    members: [%s]\n    toolchain: "0.0.28"\n}\n' "$members" >"$new/ws/workspace.blood"
-# the pinned versions of the packages an app takes from Blood's own
-[ ! -f "$app/package.lock" ] || cp "$app/package.lock" "$new/ws/"
+# the pinned versions of the packages an app takes from Blood's own; without a list of them they are locked now, at the
+# toolchain's tag
+if [ -f "$app/package.lock" ]; then cp "$app/package.lock" "$new/ws/"
+elif grep -q 'source: .Blood' "$app/package.blood"; then (cd "$new/ws" && timeout 300 "$blood" pkg lock >&2); fi
 # the folder may be called as the file of an app is, the package as Blood names one
 pkg=$(sed -n 's/^ *name: *"\(.*\)"/\1/p' "$app/package.blood" | head -1)
 (cd "$new/ws" && nice timeout 600 "$blood" build "$pkg" --emit cdylib --target wasm32-unknown-unknown -o "$new/in/app.wasm" >&2)
