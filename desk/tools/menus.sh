@@ -268,9 +268,36 @@ part_icons() {
   click 900 700; sleep 0.4
   press -M ctrl -k z -m ctrl; sleep 1.5
   [ -f "$dir/$folder/tower.jpg" ] || fail "undo did not bring it out of the bin"
+  emptied
   grim "$dir/skylight-end.png"
   ground View 'Show desktop icons'
   [[ "$(last desktop)" == *"on false"* ]] || fail "icons still shown: $(last desktop)"
+}
+
+# The bin's Empty: asked first, Cancel chosen, and then what is in the trash goes and nothing a link in it names.
+# Only ever the trash of the run's own output folder, which is checked before anything is pressed.
+emptied() {
+  local bin=$XDG_DATA_HOME/Trash
+  [ -n "$out" ] && [ "$bin" = "$out/data/Trash" ] && [ "$HOME" = "$dir/home" ] && [ ! -L "$bin" ] || fail "the trash is not the run's own: $bin"
+  mkdir -p "$bin/files/old folder" "$bin/info" "$dir/canary"
+  echo kept >"$dir/canary/file"; echo gone >"$bin/files/old folder/a"
+  ln -s "$dir/canary" "$bin/files/old folder/link"; ln -s "$dir/canary/file" "$bin/files/alone"
+  click 900 700; sleep 0.4
+  # shellcheck disable=SC2046
+  rpress $(icon 'Recycle Bin'); grim "$dir/skylight-bin-menu.png"; say "bin: $(rows)"
+  is "the bin's menu" "Open|Empty Recycle Bin"
+  # shellcheck disable=SC2046
+  click $(spot 'Empty Recycle Bin'); sleep 1; grim "$dir/skylight-bin-asks.png"
+  press -k Return; sleep 1
+  [ -f "$bin/files/old folder/a" ] || fail "Enter on the question emptied the bin"
+  # shellcheck disable=SC2046
+  rpress $(icon 'Recycle Bin')
+  # shellcheck disable=SC2046
+  click $(spot 'Empty Recycle Bin'); sleep 1
+  press -k Right; press -k Return; sleep 1.5
+  [ -z "$(ls -A "$bin/files")" ] && [ -z "$(ls -A "$bin/info")" ] || fail "not emptied: $(ls -AR "$bin")"
+  [ "$(cat "$dir/canary/file")" = kept ] || fail "emptying followed a link"
+  grim "$dir/skylight-bin-emptied.png"
 }
 
 part_icons-glass() {
