@@ -1,0 +1,309 @@
+/// Programmer mode: whole numbers in HEX, DEC, OCT or BIN. The expression is the same list of tokens; a value ("v")
+/// holds the word's bits as a number in ten.
+namespace calculator
+
+fn App.programming(app: App) -> bool { app.kept.mode == "programmer" }
+
+/// `toggles`: 64 bits with no sign, one radix shown; `rows`: signed words of a chosen size, all four radices.
+fn App.toggles(app: App) -> bool { app.set.programmer == "toggles" }
+
+fn App.word_of(app: App) -> reckon.Word { reckon.Word { bits: if app.toggles() { 64u32 } else { app.bits.to_u32() }, signed: !app.toggles() } }
+
+fn radix_of(app: App) -> u64 { app.radix.to_u64() }
+
+fn bits_of(text: str) -> u64 { std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow => 0u64 } }
+
+fn whole_tok(v: u64) -> Tok { Tok { k: "v", s: "", v: "$v" } }
+
+/// `digits` in groups of `size` from the right.
+fn spaced_by(digits: str, size: u64) -> str {
+    let out = ""
+    let n = digits.len()
+    for i in 0..n {
+        if i > 0 && (n - i) % size == 0 && digits[0..i] != "-" { out.push(" ") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+fn App.in_radix(app: App, v: u64, radix: u64) -> str {
+    let text = app.word_of().written(v, radix)
+    if radix == 10 { text } else { spaced_by(text, if radix == 8 { 3u64 } else { 4u64 }) }
+}
+
+fn radix_mark(radix: u64) -> str { if radix == 16 { "₁₆" } else if radix == 8 { "₈" } else if radix == 2 { "₂" } else { "₁₀" } }
+
+fn bit_op_of(code: str) -> reckon.BitOp {
+    if code == "add" { .Add } else if code == "sub" { .Sub } else if code == "mul" { .Mul } else if code == "div" { .Div }
+    else if code == "mod" { .Mod } else if code == "and" { .And } else if code == "or" { .Or } else if code == "xor" { .Xor }
+    else if code == "nor" { .Nor } else if code == "nand" { .Nand } else if code == "xshl" || code == "lsh" { .Shl }
+    else { .Shr }
+}
+
+fn is_bit_op(id: str) -> bool {
+    for op in ["add", "sub", "mul", "div", "mod", "and", "or", "xor", "nor", "nand", "xshl", "xshr", "lsh", "rsh"] { if op == id { return true } }
+    false
+}
+
+fn bit_op_words(code: str) -> str {
+    if code == "add" { "+" } else if code == "sub" { "−" } else if code == "mul" { "×" } else if code == "div" { "÷" }
+    else if code == "mod" { "mod" } else if code == "and" { "AND" } else if code == "or" { "OR" } else if code == "xor" { "XOR" }
+    else if code == "nor" { "NOR" } else if code == "nand" { "NAND" } else if code == "xshl" || code == "lsh" { "<<" }
+    else { ">>" }
+}
+
+fn App.bit_written(app: App, typed: [Tok]) -> str {
+    let out = ""
+    for t in typed {
+        if t.k == "v" { out.push(app.word_of().written(bits_of(t.v), radix_of(app))) }
+        else if t.k == "o" { out.push(" "); out.push(bit_op_words(t.s)); out.push(" ") }
+        else { out.push(t.k) }
+    }
+    out
+}
+
+fn App.bit_value(app: App, typed: [Tok]) -> u64 fails { reckon.Wrong } {
+    let tokens: Vec<reckon.BitToken> = []
+    for t in typed {
+        if t.k == "v" { tokens.push(.Value(bits_of(t.v))) }
+        else if t.k == "o" { tokens.push(.Binary(bit_op_of(t.s))) }
+        else if t.k == "(" { tokens.push(.Open) }
+        else { tokens.push(.Close) }
+    }
+    if tokens.is_empty() { return 0 }
+    app.word_of().evaluate(tokens.view_of())?
+}
+
+/// The number the display shows: the result, else the last number typed.
+fn App.bit_shown(app: App) -> u64 {
+    if app.done { return bits_of(app.result) }
+    let i = app.typed.len()
+    while i > 0 {
+        i -= 1
+        if app.typed[i].k == "v" { return bits_of(app.typed[i].v) }
+    }
+    0
+}
+
+fn App.bit_digit(mut app: App, d: u64) {
+    if d >= radix_of(app) { return }
+    app.fresh_for_operand()
+    if last(app) == ")" { return }
+    if last(app) != "v" {
+        app.add_tok(whole_tok(d))
+        return
+    }
+    let i = app.typed.len() - 1
+    match app.word_of().typed(bits_of(app.typed[i].v), radix_of(app), d) {
+        .Some(v) => { app.typed[i] = whole_tok(v) },
+        .None => {},
+    }
+}
+
+fn App.bit_operator(mut app: App, code: str) {
+    if !app.wrong.is_empty() { return }
+    app.go_on_bits()
+    if last(app) == "o" { app.typed.truncate(app.typed.len() - 1) }
+    if last(app) == "(" { return }
+    if app.typed.is_empty() { app.add_tok(whole_tok(0)) }
+    app.add_tok(Tok.of("o", code))
+}
+
+fn App.go_on_bits(mut app: App) {
+    if !app.done { return }
+    let v = bits_of(app.result)
+    app.wipe()
+    app.add_tok(whole_tok(v))
+}
+
+/// What is done to the number at once (NOT, a shift by one, a flip).
+fn App.bit_change(mut app: App, code: str) {
+    if !app.wrong.is_empty() { return }
+    app.go_on_bits()
+    let w = app.word_of()
+    let x = app.bit_shown()
+    let v = if code == "not" { w.not(x) } else if code == "neg" || code == "sign" { w.neg(x) }
+        else if code == "flip8" { w.flip(x, 8) } else if code == "flip16" { w.flip(x, 16) }
+        else {
+            let op: reckon.BitOp = if code == "shl1" { .Shl } else if code == "shr1" { .Shr } else if code == "rol1" { .Rol } else { .Ror }
+            match try w.apply(op, x, 1) { .Ok(y) => y, .Err(_) => x }
+        }
+    if last(app) == "v" { app.typed.truncate(app.typed.len() - 1) }
+    if last(app) != ")" { app.add_tok(whole_tok(v)) }
+}
+
+fn App.bit_equals(mut app: App) {
+    if !app.wrong.is_empty() { app.wipe(); return }
+    if app.done || app.typed.is_empty() { return }
+    // an operator left waiting takes the number before it again
+    if last(app) == "o" { app.add_tok(whole_tok(app.bit_shown())) }
+    match try app.bit_value(app.typed.view_of()) {
+        .Ok(v) => {
+            let line = app.bit_written(app.typed.view_of())
+            if !app.toggles() { line.push(" =") }
+            app.wipe()
+            app.line = line
+            app.result = "$v"
+            app.done = true
+        },
+        .Err(e) => {
+            let words = app.words_for(e)
+            let line = app.bit_written(app.typed.view_of())
+            app.wipe()
+            app.line = line
+            app.wrong = words
+        },
+    }
+}
+
+/// A press in programmer mode; false: the key is no different there.
+fn App.bit_press(mut app: App, id: str) -> bool {
+    let w = app.word_of()
+    if id.len() == 2 && id.starts_with("d") && id.byte(1) >= 48u8 && id.byte(1) <= 57u8 { app.bit_digit((id.byte(1) - 48u8).to_u64()) }
+    else if id.len() == 2 && id.starts_with("h") && id.byte(1) >= 97u8 && id.byte(1) <= 102u8 { app.bit_digit((id.byte(1) - 87u8).to_u64()) }
+    else if id == "d00" { app.bit_digit(0); app.bit_digit(0) }
+    else if id == "dff" { app.bit_digit(15); app.bit_digit(15) }
+    else if is_bit_op(id) { app.bit_operator(id) }
+    else if id == "not" || id == "neg" || id == "sign" || id == "shl1" || id == "shr1" || id == "rol1" || id == "ror1" || id == "flip8" || id == "flip16" { app.bit_change(id) }
+    else if id == "eq" { app.bit_equals() }
+    else if id == "open" {
+        app.fresh_for_operand()
+        if !operand_last_bits(app) { app.add_tok(Tok.of("(", "")) }
+    }
+    else if id == "close" { if operand_last_bits(app) && open_brackets(app.typed.view_of()) > 0 { app.add_tok(Tok.of(")", "")) } }
+    else if id == "back" {
+        if !app.wrong.is_empty() { app.wipe() }
+        else if app.done { app.line = "" }
+        else if last(app) == "v" {
+            let i = app.typed.len() - 1
+            let x = bits_of(app.typed[i].v)
+            let below = radix_of(app) == 10 && w.below(x)
+            let n = (if below { w.neg(x) } else { x }) / radix_of(app)
+            app.typed[i] = whole_tok(if below { w.neg(n) } else { n })
+        } else if !app.typed.is_empty() { app.typed.truncate(app.typed.len() - 1) }
+    }
+    else if id == "clear-entry" || id == "clear" && app.set.clear == "one" {
+        if !app.wrong.is_empty() || app.done || last(app) != "v" { app.wipe() } else { app.typed.truncate(app.typed.len() - 1) }
+    }
+    else if id == "clear" || id == "clear-all" { app.wipe() }
+    else if id == "radix-16" { app.radix = 16 }
+    else if id == "radix-10" { app.radix = 10 }
+    else if id == "radix-8" { app.radix = 8 }
+    else if id == "radix-2" { app.radix = 2 }
+    else if id == "word" {
+        app.bits = if app.bits == 64 { 32 } else if app.bits == 32 { 16 } else if app.bits == 16 { 8 } else { 64 }
+        let mask = app.word_of().mask()
+        for t in mut app.typed { if t.k == "v" { t.v = "${bits_of(t.v) & mask}" } }
+        if app.done { app.result = "${bits_of(app.result) & mask}" }
+    }
+    else { return false }
+    true
+}
+
+fn operand_last_bits(app: App) -> bool { last(app) == "v" || last(app) == ")" }
+
+/// The id of the key a keyboard key presses here.
+fn App.bit_key(app: App, name: str) -> str {
+    if name.len() == 1 && name.byte(0) >= 97u8 && name.byte(0) <= 102u8 { return "h$name" }
+    if name.len() == 1 && name.byte(0) >= 65u8 && name.byte(0) <= 70u8 { return "h${std.text.ascii_lower_str(name)}" }
+    if name == "%" { "mod" } else if name == "&" { "and" } else if name == "|" { "or" } else if name == "^" { "xor" }
+    else if name == "~" { "not" } else if name == "<" { if app.toggles() { "shl1" } else { "lsh" } }
+    else if name == ">" { if app.toggles() { "shr1" } else { "rsh" } }
+    else if name == "." || name == "," { "" }
+    else { app.key_id(name) }
+}
+
+fn bit_words(app: App, id: str) -> str {
+    if id.len() == 2 && id.starts_with("h") { return ["A", "B", "C", "D", "E", "F"][(id.byte(1) - 97u8).to_u64()].clone() }
+    if id == "d00" { "00" } else if id == "dff" { "FF" } else if id == "not" { "NOT" } else if id == "neg" { "NEG" }
+    else if id == "shl1" { "<<" } else if id == "shr1" { ">>" } else if id == "rol1" { "RoL" } else if id == "ror1" { "RoR" }
+    else if id == "flip8" { "flip₈" } else if id == "flip16" { "flip₁₆" }
+    else if id == "xshl" { "X<<Y" } else if id == "xshr" { "X>>Y" }
+    else if id == "mod" && !app.toggles() { "%" }
+    else if is_bit_op(id) && id != "add" && id != "sub" && id != "mul" && id != "div" { bit_op_words(id) }
+    else { app.words(id) }
+}
+
+fn bit_role(id: str) -> str {
+    if id.len() == 2 && (id.starts_with("h") || id.starts_with("d")) || id == "d00" || id == "dff" || id == "sign" || id == "point" { "digit" }
+    else if id == "add" || id == "sub" || id == "mul" || id == "div" { "operator" }
+    else if id == "eq" { "equals" }
+    else if id == "clear" || id == "clear-entry" || id == "back" { "edit" }
+    else { "function" }
+}
+
+/// Whether a key of a figure can be typed in the radix in use.
+fn App.figure_fits(app: App, id: str) -> bool {
+    let d: u64 = if id == "dff" { 15 } else if id == "d00" { 0 }
+        else if id.len() == 2 && id.starts_with("h") { (id.byte(1) - 87u8).to_u64() }
+        else if id.len() == 2 && id.starts_with("d") { (id.byte(1) - 48u8).to_u64() }
+        else { 0 }
+    d < radix_of(app)
+}
+
+fn App.bit_keys(app: App, mut out: Vec<Part>) {
+    out.push(box(.{ id: "programmer", role: "pad", into: "main" }, "grid"))
+    let rows: Vec<str> = if app.toggles() {
+        ["back open close hd he hf clear", "and or xor ha hb hc div", "nor shl1 shr1 d7 d8 d9 mul",
+            "not xshl xshr d4 d5 d6 sub", "neg rol1 ror1 d1 d2 d3 add", "mod flip8 flip16 dff d0 d00 eq"]
+    } else {
+        ["ha lsh rsh clear back", "hb open close mod div", "hc d7 d8 d9 mul", "hd d4 d5 d6 sub", "he d1 d2 d3 add", "hf sign d0 point eq"]
+    }
+    for r in 0..rows.len() {
+        let cells = rows[r].split(" ")
+        for c in 0..cells.len() {
+            let id: str = cells[c].clone()
+            let p = at(part(.{ id: id.clone(), words: bit_words(app, id), role: bit_role(id), into: "programmer" }), c.to_u32(), r.to_u32(), 1u32)
+            if !app.figure_fits(id) || id == "point" || !app.wrong.is_empty() && bit_role(id) != "edit" && bit_role(id) != "digit" && id != "eq" {
+                p.enabled = .Some(false)
+            }
+            out.push(move p)
+        }
+    }
+}
+
+/// What stands between the display and the keys.
+fn App.bit_tools(app: App, mut out: Vec<Part>) {
+    let v = app.bit_shown()
+    if app.toggles() {
+        let all = reckon.Word { bits: 64, signed: false }.written(v, 2)
+        let full = "${zeros(64 - all.len().to_i64())}$all"
+        out.push(box(.{ id: "bits", role: "bits", into: "main" }, "column"))
+        out.push(part(.{ id: "bits-high", kind: "words", words: "63   ${spaced_by(full[0..32], 4)}   32", role: "bits", into: "bits" }))
+        out.push(part(.{ id: "bits-low", kind: "words", words: "31   ${spaced_by(full[32..64], 4)}    0", role: "bits", into: "bits" }))
+        out.push(box(.{ id: "radix-row", role: "memory", into: "main" }, "row"))
+        let ways: [(str, str, i64); 3] = [("radix-8", "8", 8), ("radix-10", "10", 10), ("radix-16", "16", 16)]
+        for (id, words, radix) in ways {
+            let p = part(.{ id: id.clone(), words: words.clone(), role: "memory", into: "radix-row" })
+            p.on = .Some(app.radix == radix)
+            out.push(move p)
+        }
+        return
+    }
+    out.push(box(.{ id: "radix-rows", role: "radix", into: "main" }, "column"))
+    let ways: [(str, str, i64); 4] = [("radix-16", "HEX", 16), ("radix-10", "DEC", 10), ("radix-8", "OCT", 8), ("radix-2", "BIN", 2)]
+    for (id, name, radix) in ways {
+        let p = part(.{ id: id.clone(), words: "$name   ${app.in_radix(v, radix.to_u64())}", role: "radix", into: "radix-rows" })
+        p.on = .Some(app.radix == radix)
+        out.push(move p)
+    }
+    out.push(box(.{ id: "word-row", role: "memory", into: "main" }, "row"))
+    let size: str = if app.bits == 64 { "QWORD" } else if app.bits == 32 { "DWORD" } else if app.bits == 16 { "WORD" } else { "BYTE" }
+    out.push(part(.{ id: "word", words: size, role: "memory", into: "word-row" }))
+    for (menu, name, ids) in [("bitwise", "Bitwise", "and or not nand nor xor"), ("shift", "Bit shift", "lsh rsh rol1 ror1")] {
+        out.push(part(.{ id: menu.clone(), kind: "menu", words: name.clone(), role: "memory", into: "word-row" }))
+        for id in ids.split(" ") { out.push(part(.{ id: id.clone(), kind: "row", words: bit_words(app, id), role: "item", into: menu.clone() })) }
+    }
+}
+
+/// The two lines of the display in programmer mode.
+fn App.bit_screen(app: App) -> (str, str) {
+    if !app.wrong.is_empty() { return (app.line.clone(), app.wrong.clone()) }
+    let shown = app.bit_shown()
+    let value = app.in_radix(shown, radix_of(app))
+    if app.toggles() { value.push(radix_mark(radix_of(app))) }
+    if app.done { return (app.line.clone(), value) }
+    let end = app.typed.len()
+    let above: str = if end > 0 && app.typed[end - 1].k == "v" { app.bit_written(app.typed[0..end - 1]) } else { app.bit_written(app.typed.view_of()) }
+    (above, value)
+}
