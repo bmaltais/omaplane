@@ -119,6 +119,9 @@ icons_desk() { # look
   mkdir -p "$dir/$folder/Delta" "$dir/system"
   printf '#!/bin/sh\nprintf "%%s|" "$@" >>"%s/shared"\n' "$dir" >"$dir/system/omarchy-menu-share"; chmod +x "$dir/system/omarchy-menu-share"
   export OMAPLANE_SYSTEM="$dir/system"
+  mkdir -p "$dir/bin"
+  printf '#!/bin/sh\nprintf "xdg-open|%%s|" "$@" >>"%s/opened"\n' "$dir" >"$dir/bin/xdg-open"; chmod +x "$dir/bin/xdg-open"
+  export PATH="$dir/bin:$PATH"
   magick -size 640x420 gradient:'#f0b060-#304880' "$dir/$folder/shore.png"
   magick -size 300x520 gradient:'#80c080-#203020' "$dir/$folder/tower.jpg"
   echo 'not a picture' >"$dir/$folder/broken.png"
@@ -221,6 +224,28 @@ part_icons-glass() {
   [ -z "$(icon shore.png)" ] || fail "the pile did not close"
   ground 'Use Stacks'
   [ "$(icon shore.png)" = "$before" ] || fail "after stacks: $(icon shore.png) for $before"
+  # by hand: a drag puts one elsewhere, Clean Up closes the gap, Ctrl adds to the choice, a click on the chosen
+  # one's name opens it for typing, a double click opens
+  # shellcheck disable=SC2046
+  drag $(icon shore.png) 900 500; sleep 0.8
+  [ "$(icon shore.png)" != "$before" ] || fail "a drag left it"
+  ground 'Clean Up'
+  [[ "$(icon shore.png)" == "${before% *} "* ]] || fail "clean up: $(icon shore.png)"
+  # shellcheck disable=SC2046
+  click $(icon beta.txt); sleep 0.6
+  wtype -M ctrl -s 900 -m ctrl & sleep 0.3
+  # shellcheck disable=SC2046
+  click $(icon Delta); wait $!; sleep 0.5
+  has "Ctrl adds" desktop "[beta.txt* "
+  has "Ctrl adds the second" desktop "[Delta* "
+  click 900 700; sleep 0.4
+  local x y
+  read -r x y <<<"$(icon beta.txt)"
+  click "$x" "$y"; sleep 0.8; click "$x" $((y + 46)); sleep 1.4; grim "$dir/glass-rename.png"
+  press -k Escape; click 900 700; sleep 0.8
+  # shellcheck disable=SC2046
+  double $(icon beta.txt); sleep 1.5
+  grep -qF "xdg-open|$dir/$folder/beta.txt|" "$dir/opened" || fail "a double click: $(cat "$dir/opened" 2>&1)"
 }
 part_glass() { glass Day; }
 part_glass-night() { glass Night; }
