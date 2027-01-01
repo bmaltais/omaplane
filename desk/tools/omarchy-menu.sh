@@ -460,8 +460,7 @@ sleep 0.5
 key 'font'
 until_ "found in the pane" 1 grep -c -m1 '^launcher:.*\[row Big Font ✓ ' "$log"
 shot pane
-exec 3>&-
-wait "$pointer" 2>/dev/null || true
+unhand
 [ "$(ran)" = 0 ] || fail "run by looking: $(cat "$state/calls")"
 
 # ---- rows
@@ -470,7 +469,9 @@ desk=
 : >"$state/calls"
 start menu
 until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
-[ ! -s "$state/calls" ] || fail "a command ran before the search: $(cat "$state/calls")"
+# (the conditions are asked once at the start, and some ask pacman; nothing else may run)
+early=$(grep -vE '^pacman(-conf)? ' "$state/calls" || true)
+[ -z "$early" ] || fail "a command ran before the search: $early"
 find_ 'font'
 until_ "a ticked one, with its path" 1 rows 'Big Font ✓ (Run) <Tools › Font › Big Font>'
 until_ "one already there is ticked and dim" 1 rows 'There Font ✓ () <Tools › Font › There Font> dim'
@@ -547,6 +548,7 @@ sleep 0.8
 [ "$(rows 'Brand')" = 0 ] || fail "removed, yet listed: $(search)"
 find_ 'own tool'
 until_ "the person's" 1 rows 'My Own Tool (Run)'
+cp "$bin/omarchy-menu.jsonc" "$dir/menu.kept"
 echo '{ "mine.tool": broken' >"$bin/omarchy-menu.jsonc"
 find_ 'own tool'
 sleep 0.8
@@ -555,6 +557,7 @@ find_ 'greet'
 until_ "a broken file of the person's keeps the rest" 1 rows 'Say Hello (Run)'
 
 # ---- a function missing: the one row, which opens Omarchy's menu
+cp "$bin/omarchy/shell/plugins/menu/MenuModel.js" "$dir/model.kept"
 sed -i 's/guardScript: guardScript,//' "$bin/omarchy/shell/plugins/menu/MenuModel.js"
 find_ 'greet'
 until_ "one row, and why" 1 rows "Open Omarchy's menu (Open) <Omarchy's MenuModel.js has no guardScript>"
@@ -567,6 +570,9 @@ until_ "Omarchy's own menu is opened" 1 grep -c "^omarchy-menu \[\] on $session\
 
 # nothing but what was pressed ran
 [ "$(ran)" = 2 ] || fail "run: $(grep '^standin-run' "$state/calls")"
+# whole again for the parts after this one
+cp "$dir/menu.kept" "$bin/omarchy-menu.jsonc"
+cp "$dir/model.kept" "$bin/omarchy/shell/plugins/menu/MenuModel.js"
 }
 
 for part in search glass ground skylight; do
