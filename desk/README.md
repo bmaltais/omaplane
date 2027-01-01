@@ -1548,6 +1548,12 @@ next turn of the desk (at the latest when the minute turns).
 the widgets (`piece = round`: small, two beside each other; `wide`: a row, `tall` high), in that order.
 `tools/notices.sh` tries it, and the pane over Skylight's month, with a made-up home and made-up notices.
 
+**Day and night by the hour** (`app.night = Auto`, the third choice beside light and dark): light from `app.day_from`
+(7:00) and dark from `app.night_from` (19:00), both the person's to set; Omarchy gives no sunrise or sunset to go by.
+A timer on the machine's own clock wakes the desk at the hour, also after sleep and when the time is set; nothing is
+asked over and over. Light or Dark, there or by `night on` and `night off`, ends Auto. An omaplane without it passes
+over the line `app.night = Auto`.
+
 ## Settings pages
 
 **The window.** Open it from the search ("Settings"), from the right button's menu on empty ground, or with the

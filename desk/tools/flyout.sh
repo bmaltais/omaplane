@@ -158,7 +158,31 @@ part_flyout() {
   settle
   shot glass-files
   glass_scopes "${trial[@]}"
+  by_the_hour
   alive
+}
+# Appearance Auto: dark or light by the hours, whatever the hour of the run is; a press of Light or Dark ends it
+by_the_hour() {
+  local h next after look page
+  h=$(date +%-H)
+  next=$(((h + 1) % 24))
+  after=$(((h + 2) % 24))
+  for look in Glass Skylight; do
+    page=appearance
+    [ "$look" = Glass ] || page=themes
+    local auto=(--do 'app.close console' --do "look $look" --do 'setting.set app.night 2')
+    run "${auto[@]}" --do "setting.set app.day_from $next" --do "setting.set app.night_from $after" --do "settings $page"
+    await "$look dark by the hour" state "night true"
+    await "the page" system "size "
+    settle
+    shot "auto-$look-dark"
+    run "${auto[@]}" --do "setting.set app.day_from $h" --do "setting.set app.night_from $next" --do "settings $page"
+    await "$look light by the hour" state "night false"
+    settle
+    shot "auto-$look-light"
+  done
+  run --do 'app.close console' --do 'look Glass' --do 'setting.set app.night 2' --do "setting.set app.day_from $next" --do "setting.set app.night_from $after" --do 'night off'
+  await "Light ends Auto, in a dark hour" state "night false"
 }
 # Glass's round keys beside the bare field: they come as the pointer moves, and a press or Ctrl+1 to 3 narrows
 glass_scopes() {

@@ -1,0 +1,81 @@
+/// Day and night by the hour (`app.night = Auto`): light from `app.day_from`, dark from `app.night_from`, 7:00 and
+/// 19:00 unless the person says else. Omarchy gives no sunrise or sunset to go by. The desk does not ask the time
+/// over and over: a timer on the machine's own clock wakes it at the hour, also after sleep, and when the time is
+/// set (TFD_TIMER_CANCEL_ON_SET).
+namespace desk.app
+
+const DAY_S: i64 = 86400
+
+struct AutoNight {
+    /// The timer (-1: none yet), and whether it is set.
+    timer: i32 = -1
+    armed: bool = false
+    /// When the next turn is (seconds after 1970), when the time was last read, and the hours it was worked for.
+    next: i64 = 0
+    read: i64 = 0
+    hours: [f32; 2] = [-1.0, -1.0]
+}
+
+/// Whether it is dark at `at` seconds after midnight, with day from the hour `day` and night from `night`.
+fn dark_at(at: i64, day: i64, night: i64) -> bool {
+    let (d, n) = (day * 3600, night * 3600)
+    if d <= n { at < d || at >= n } else { at >= n && at < d }
+}
+
+/// The seconds from `at` to the next of the two hours.
+fn until_turn(at: i64, day: i64, night: i64) -> i64 {
+    let best = DAY_S
+    for hour in [day * 3600, night * 3600] {
+        let left = (hour - at + DAY_S) % DAY_S
+        if left > 0 && left < best { best = left }
+    }
+    best
+}
+
+/// The seconds since midnight of a local time.
+fn since_midnight(t: std.time.DateTime) -> i64 { t.time.hour.to_i64() * 3600 + t.time.minute.to_i64() * 60 + t.time.second.to_i64() }
+
+/// Before the desk waits: dark or light by the hour, and the timer for the next turn. Without Auto the timer is
+/// stopped.
+fn Page.auto_mind(mut p: Page) needs { std.sys.Clock, Zone } {
+    if !p.settings.habit.night_auto {
+        if p.sun.armed {
+            let off: [i64; 4] = [0, 0, 0, 0]
+            let _ = Zone.timer_set(p.sun.timer, AT_THAT_TIME, off, 0)
+            p.sun = AutoNight { timer: p.sun.timer }
+        }
+        return
+    }
+    let now = std.sys.Clock.wall()
+    let secs = std.i64.div_floor(now.ns, 1000000000)
+    let hours: [f32; 2] = [p.settings.habit.day_from, p.settings.habit.night_from]
+    // the turn has come, the hours are other ones, or the clock was set back
+    if secs >= p.sun.next || secs < p.sun.read || hours[0] != p.sun.hours[0] || hours[1] != p.sun.hours[1] || p.settings.habit.night != p.night {
+        Zone.tzset()
+        let local = std.time.local(now) catch { std.sys.IoError { .. } => return }
+        let (day, night) = (hours[0].to_i32().to_i64(), hours[1].to_i32().to_i64())
+        let at = since_midnight(local)
+        let dark = dark_at(at, day, night)
+        let next = secs + until_turn(at, day, night)
+        // an hour that the clocks skip or repeat lies in between: to the hour as the clock says it then
+        let later = std.sys.Clock.wall()
+        later.ns = next * 1000000000
+        let then = std.time.local(later) catch { std.sys.IoError { .. } => local }
+        let off = (since_midnight(then) + 1800) % 3600 - 1800
+        p.sun.next = if next - off > secs { next - off } else { next }
+        p.sun.hours = hours
+        if dark != p.night || dark != p.settings.habit.night {
+            p.settings.habit.night = dark
+            p.follow()
+        }
+    }
+    p.sun.read = secs
+    if p.sun.timer < 0 { p.sun.timer = Zone.timer_create(CLOCK_REALTIME, TIMER_FLAGS) }
+    if p.sun.timer < 0 { return }
+    // set anew each time, so that one that has gone off is quiet again
+    let when: [i64; 4] = [0, 0, p.sun.next, 0]
+    p.sun.armed = Zone.timer_set(p.sun.timer, AT_THAT_TIME, when, 0) == 0
+}
+
+/// The file the main loop waits on for that (-1: none).
+fn Page.auto_file(p: Page) -> i32 { if p.sun.armed { p.sun.timer } else { -1 } }
