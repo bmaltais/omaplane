@@ -892,7 +892,12 @@ window. It is a first version.
 ```
 
 - **A colour of the app's own.** A `key` may say `"swatch":"#rrggbb"`: a well of paint, drawn in that colour in every
-  look, with the theme's `border` and, when `on` or `chosen`, a ring of the ink (`apps/paint`).
+  look, with the theme's `border` and, when `on` or `chosen`, a ring of the ink (`apps/paint`). With the theme's
+  `shape = "round"` it is a circle in the middle of its room.
+- **A key's sign.** A `key` may say `"sign":[{"line":[x1,y1,x2,y2]},{"fill":[x,y,w,h]}]`: a small drawing in place of
+  its words, in a box of 32 by 32 with whole numbers, drawn in the ink of the key; a `fill` is a solid piece with
+  rounded corners. At most 48 strokes; a sign with anything wrong in it is none, and the words stand. The words stay
+  the key's name: on a tag under the pointer, and for agents.
 - **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
   opens that menu, the desk's rows in it; a window with such words has no menu sign.
 - **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with

@@ -3,6 +3,8 @@
 Pictures drawn with the pointer, an app of one file on the part `canvas` ([desk/README.md](../../desk/README.md), "Apps
 in one file"). `desk/tools/pack-app.sh apps/paint OUT` makes `OUT/Paint.omaplane`.
 
+The keys show drawings (`src/signs.blood`, our own); the name comes under the pointer.
+
 | Tool | Key | |
 |---|---|---|
 | Pencil | `P` | hard pixels |
