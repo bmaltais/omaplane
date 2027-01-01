@@ -788,6 +788,7 @@ connection). While it is on, a violet dot sits left of the clock, larger while a
 ```sh
 omaplane hello                        # which of the two
 omaplane see                          # all that is on the screen, a short line a thing; `see bar`, `see set:`
+omaplane see window Files             # that window and what is in it, and no bars
 omaplane see --since 3                # only what came (+), changed (~) or went (-) after answer `see 3`
 omaplane do 'look Glass'              # a line as --do takes
 omaplane wait bar top 3000            # until a thing or words are there; `... gone` until they are not
@@ -800,6 +801,7 @@ With `--agents all` also a hand, by the same road as your pointer and keys, and 
 
 ```sh
 omaplane press notes.txt              # a thing by its name or its words; `press NAME right|double`, `point NAME`
+omaplane press New Folder             # words with spaces, quoted or not; `press slab.2/Home`, `press Files/Home`
 omaplane drag set:wall:1 dock         # one thing to another; `scroll NAME -3`
 omaplane key Ctrl+Z                   # `Enter`, `Escape`, `F2`, `a`; `type some words`
 omaplane picture bar.png --of top --scale 0.5
@@ -815,8 +817,14 @@ a password, a pairing or a question of Omarchy's is up it can only press Escape.
 bar top 0,0 1440x30
 key bar:window "Window" 213,0 51x30
 bar top [absent]                      # the look shows no top bar
+window slab.1 "Files: Home" 270,111 900x612
 part fw:1:item:0 "notes.txt" 466,223 104x100
 ```
+
+A window's line has the place of what is seen of it, and what is in it follows. Words that are the name are not said
+twice; a name that stands twice ends in `#2`. Where one name or word is in two windows, `WINDOW/THING` says which:
+`WINDOW` is the window's name, its app or its title. `see` with no NAME leaves out what is off the screen (the window
+says `off screen`: `see window NAME` still tells what is in it, and `do app.go slab.1` brings it) and the map's blocks.
 
 `see`, `wait`, the hand and `steps` print words and `--json` gives `see` as data; `hello`, `do`, `list`, `actions`,
 `settled` and `picture` print one line of JSON. All exit 0 when done (2: no desk to speak to). With more than one desk
