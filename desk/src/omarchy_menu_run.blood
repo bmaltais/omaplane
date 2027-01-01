@@ -1,0 +1,383 @@
+/// Omarchy's Super+Space menu at work: its rows (omarchy_menu.blood) read through the helper that runs Omarchy's
+/// own code, the conditions run as the search opens, and what a taken row does. The search reads what is here and
+/// asks by `take` (searching.blood). Both commands run beside the loop (jobs.blood) and nothing is waited for.
+///
+/// `OMAPLANE_SYSTEM` is the guard, as for Omarchy's settings (omarchy_run.blood): a check's folder of stand-ins holds
+/// the whole of a made-up Omarchy (`node`, `omarchy-menu`, `omarchy/`, the person's `omarchy-menu.jsonc`), so that
+/// no check reads the person's menu or runs one of its conditions.
+namespace desk.app
+
+/// When a read of the menu and a run of its conditions are given up, ns, and how often the conditions are run at most.
+const OMENU_READ_NS: u64 = 10000000000
+const OMENU_GUARDS_NS: u64 = 30000000000
+const OMENU_EVERY_NS: u64 = 10000000000
+/// The helper, beside the program (tools/build.sh), and Omarchy's command that opens its own menu.
+const OMENU_HELPER: str = "omarchy-menu.js"
+const OMENU_OPEN: str = "omarchy-menu"
+/// Where Omarchy is when `OMARCHY_PATH` does not say, as its own commands have it.
+const OMARCHY_AT: str = "/usr/share/omarchy"
+
+/// What the menu is read with and from where.
+struct OmenuAt {
+    /// Omarchy's own `omarchy-menu`.
+    open: str
+    node: str
+    bash: str
+    /// bash's flag: a login shell as Omarchy runs the menu's lines, but not for stand-ins, whose `PATH` it would
+    /// change.
+    flag: str
+    omarchy: str
+    extension: str
+    language: str
+    /// The stand-ins' folder ("": none).
+    stand_ins: str
+}
+
+struct Omenu {
+    looked: bool = false
+    /// None: there is no Omarchy here, and no row of its.
+    at: Option<OmenuAt> = .None
+    rows: Vec<desk.omarchy.MenuRow> = []
+    /// Each row's key for the search, by its place.
+    keys: Vec<launch.Key> = []
+    /// Why there are no rows ("": there are, or none have been read yet).
+    why: str = ""
+    /// The files as they were when last read, and the read under way with them as they are.
+    stamp: str = ""
+    read: Option<Job> = .None
+    reading: str = ""
+    /// The conditions: the run under way, when the last began, and what the last whole one answered.
+    guards: Option<Job> = .None
+    guarded: u64 = 0
+    answers: desk.omarchy.MenuAnswers = desk.omarchy.MenuAnswers {}
+    answered: bool = false
+    /// The search is up, and has had what this opening gives it.
+    up: bool = false
+    /// Our own settings' rows that stand for Omarchy's, those there are in this look: id, name, page.
+    ours: Vec<(str, str, str)> = []
+    /// Every entry, submenus too, as the helper gave them: what is browsed.
+    all: Vec<desk.omarchy.MenuRow> = []
+    /// An entry asked for by an action, by its id, and whether as a menu of its own (omarchy_browse.blood).
+    wanted: Option<(str, bool)> = .None
+    /// The rows a right click on a piece of the whole-width bar opens, and its name.
+    right: Option<(str, str)> = .None
+    /// A row the search took, by its place (the one after the last: Omarchy's own menu).
+    take: Option<u64> = .None
+    /// The command line asked about, the question's words and its view.
+    question: Option<(str, str, u32)> = .None
+}
+
+/// Finds once whether there is a menu here and what reads it.
+fn Page.omenu_look(mut p: Page) needs { desk.ffi.Proc, std.sys.Env } {
+    if p.omenu.looked { return }
+    p.omenu.looked = true
+    let .Some(dir) = desk.omarchy.looked_in(std.sys.Env.var("OMAPLANE_SYSTEM"), std.sys.Env.var("OMAPLANE_HEADLESS").is_some()) else { return }
+    let open = program_in(dir, OMENU_OPEN)
+    if open.is_empty() { return }
+    let real = dir.is_empty()
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let config: str = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
+    p.omenu.at = .Some(OmenuAt {
+        open, node: program_in(dir, "node"), bash: path_of("bash"), flag: if real { "-lc" } else { "-c" }
+        omarchy: if real { std.sys.Env.var_non_empty("OMARCHY_PATH") ?? OMARCHY_AT } else { "$dir/omarchy" }
+        extension: if real { "$home/.config/omarchy/extensions/omarchy-menu.jsonc" } else { "$dir/omarchy-menu.jsonc" }
+        language: if real { std.sys.Env.var_non_empty("OMARCHY_LANGUAGE_FILE") ?? "$config/omarchy/language" } else { "$dir/language" }
+        stand_ins: dir.clone()
+    })
+}
+
+/// The environment omaplane was started with, as Omarchy's commands expect it: that of the desktop it runs on.
+fn Page.omenu_env(p: Page, at: OmenuAt) -> Vec<str> {
+    let env: Vec<str> = []
+    let omarchy = false
+    for v in p.restarting.env {
+        if v.starts_with("OMARCHY_PATH=") {
+            omarchy = true
+            if at.stand_ins.is_empty() { env.push(v.clone()) }
+        } else if !at.stand_ins.is_empty() && v.starts_with("PATH=") {
+            env.push("PATH=${at.stand_ins}:${v[5..v.len()]}")
+        } else if !at.stand_ins.is_empty() && v.starts_with("HOME=") {
+            env.push("HOME=${at.stand_ins}")
+        } else {
+            env.push(v.clone())
+        }
+    }
+    if !omarchy || !at.stand_ins.is_empty() { env.push("OMARCHY_PATH=${at.omarchy}") }
+    env
+}
+
+/// The environment of a line of the menu: that of the apps started from omaplane, so that its windows open here.
+/// Omarchy's shell, which draws its panels and pickers, is still the desktop's: it is found by the display it is on,
+/// so its two commands are given that one back (a bash function, which the scripts the line runs inherit).
+fn Page.omenu_app_env(p: Page, at: OmenuAt) -> Vec<str> {
+    let outer = p.omenu_env(at)
+    if p.plane.launchers.is_empty() { return outer }
+    let env: Vec<str> = []
+    let display: str = ""
+    for v in outer {
+        if v.starts_with("WAYLAND_DISPLAY=") { display = v[16..v.len()].clone() }
+    }
+    for v in p.plane.launchers[0].environment() {
+        if v.starts_with("OMARCHY_PATH=") { continue }
+        if !at.stand_ins.is_empty() && v.starts_with("PATH=") {
+            env.push("PATH=${at.stand_ins}:${v[5..v.len()]}")
+        } else if !at.stand_ins.is_empty() && v.starts_with("HOME=") {
+            env.push("HOME=${at.stand_ins}")
+        } else {
+            env.push(v.clone())
+        }
+    }
+    env.push("OMARCHY_PATH=${at.omarchy}")
+    if !display.is_empty() {
+        let quoted = shell_quoted(display)
+        for command in ["omarchy-shell", "omarchy-menu"] {
+            env.push("BASH_FUNC_$command%%=() {  WAYLAND_DISPLAY=$quoted command $command \"$$@\"; }")
+        }
+    }
+    env
+}
+
+/// Starts the helper for `what`, or says why not.
+fn Page.omenu_helper(p: Page, at: OmenuAt, what: str, longest: u64) -> Result<Job, str> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    if at.node.is_empty() { return .Err("Node.js is not installed") }
+    let exe: str = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => { return .Err("omaplane cannot tell where it is") } }
+    let parts = std.text.split(exe, "/")
+    // (the program is a file: there is a folder before its name)
+    let helper = "${exe[0..exe.len() - parts[parts.len() - 1].len()]}$OMENU_HELPER"
+    if stamp(helper).is_empty() { return .Err("omaplane's helper $helper is missing") }
+    let argv: Vec<str> = [at.node.clone(), helper, what.clone(), at.omarchy.clone(), at.extension.clone(), at.language.clone()]
+    if what == "guards" {
+        argv.push(at.bash.clone())
+        argv.push(at.flag.clone())
+    }
+    let env = p.omenu_env(at)
+    job_start(at.node, move argv, move env, longest, true)
+}
+
+/// What tells the menu's files from the ones last read.
+fn omenu_stamp(at: OmenuAt) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    for file in ["${at.omarchy}/shell/plugins/menu/MenuModel.js", "${at.omarchy}/default/omarchy/omarchy-menu.jsonc", at.extension.clone(), at.language.clone()] {
+        out.push("${stamp(file)}|")
+    }
+    out
+}
+
+/// The search has just come: the menu is read if its files have changed, else its conditions are run.
+fn Page.omenu_opened(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs } {
+    p.omenu_look()
+    let .Some(at) = p.omenu.at.clone() else { return }
+    p.omenu.ours = p.omenu_stood_for()
+    let now = omenu_stamp(at)
+    if now == p.omenu.stamp {
+        p.omenu_guard(at)
+    } else if p.omenu.read.is_none() {
+        p.omenu.reading = now
+        match p.omenu_helper(at, "rows", OMENU_READ_NS) {
+            .Ok(job) => { p.omenu.read = .Some(move job) }
+            .Err(why) => { p.omenu_failed(why) }
+        }
+    }
+}
+
+fn Page.omenu_failed(mut p: Page, why: str) {
+    p.omenu.rows = []
+    p.omenu.all = []
+    p.omenu.keys = []
+    p.omenu.why = why.clone()
+    p.omenu.stamp = p.omenu.reading.clone()
+}
+
+/// The rows of our settings that stand for Omarchy's, those this look shows.
+fn Page.omenu_stood_for(p: Page) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    let (_, shown) = p.settings_shown()
+    for id in desk.omarchy.menu_ours_all() {
+        let row = desk.omarchy.find(id)
+        if row is .Some(k) && !p.system_row_there(k) { continue }
+        for page in shown {
+            if !page.boxes.any({ b => b.rows.any({ r => r.id == id }) }) { continue }
+            out.push((id.clone(), if row is .Some(k) { desk.omarchy.ROWS[k].name.clone() } else { page.title.clone() }, page.title.clone()))
+            break
+        }
+    }
+    out
+}
+
+/// Runs the conditions in the background, at most once in a while; the last answers stand meanwhile.
+fn Page.omenu_guard(mut p: Page, at: OmenuAt) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    let now = std.perf.now_ns()
+    if p.omenu.rows.is_empty() || p.omenu.guards.is_some() || (p.omenu.guarded != 0 && now < p.omenu.guarded + OMENU_EVERY_NS) { return }
+    p.omenu.guarded = now
+    match p.omenu_helper(at, "guards", OMENU_GUARDS_NS) {
+        .Ok(job) => { p.omenu.guards = .Some(move job) }
+        // the read before it said what is wrong
+        .Err(_) => {}
+    }
+}
+
+/// The read has ended: the rows, or why there are none.
+fn Page.omenu_read_done(mut p: Page, ended: Ended) {
+    if ended.end == .Late {
+        p.omenu_failed("reading it took too long")
+        return
+    }
+    let said = desk.omarchy.menu_said(ended.said)
+    if !said.error.is_empty() || said.rows.is_empty() {
+        p.omenu_failed(if said.error.is_empty() { "it has no entry" } else { said.error.clone() })
+        return
+    }
+    p.omenu.why = ""
+    p.omenu.stamp = p.omenu.reading.clone()
+    let keys: Vec<launch.Key> = []
+    let rows: Vec<desk.omarchy.MenuRow> = []
+    p.omenu.all = said.rows.clone()
+    for r in said.rows {
+        if r.kind != "action" { continue }
+        let row = r.clone()
+        // folded as what is typed is
+        row.own = launch.query_text(r.own)
+        row.title = launch.query_text(r.title)
+        row.desc = launch.query_text(r.desc)
+        row.above = launch.query_text(r.above)
+        row.parents = launch.query_text(r.parents)
+        row.remove = launch.query_text(r.remove)
+        keys.push(launch.plain_key([row.label.clone()], "", "${row.own} ${row.above}"))
+        rows.push(move row)
+    }
+    p.omenu.rows = move rows
+    p.omenu.keys = move keys
+    // what is new has conditions not yet run
+    p.omenu.guarded = 0
+}
+
+/// Takes in what the commands have said and does what was taken and agreed to. Never waits.
+fn Page.omenu_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    // before anything read now moves the rows: what was taken is what was shown
+    if std.mem.replace(mut p.omenu.take, .None) is .Some(i) { p.omenu_take(i) }
+    // read at the start, so that the first menu opened has it all
+    if !p.omenu.looked { p.omenu_opened() }
+    if std.mem.replace(mut p.omenu.wanted, .None) is .Some(w) { p.omenu_want(w.0, w.1) }
+    if std.mem.replace(mut p.omenu.right, .None) is .Some(r) { p.omenu_right(r.0, r.1) }
+    let up = p.omenu_up()
+    if up && !p.omenu.up { p.omenu_opened() }
+    p.omenu.up = up
+    let now = std.perf.now_ns()
+    let changed = false
+    let read = std.mem.replace(mut p.omenu.read, Option<Job>.None)
+    if read is .Some(j) {
+        let one = j
+        if one.mind(now, mut p.plane.uncollected) is .Some(ended) {
+            p.omenu_read_done(ended)
+            changed = true
+            // the first read's conditions too, and they count for no opening
+            let first = !p.omenu.answered
+            if (up || first) && p.omenu.at is .Some(at) { p.omenu_guard(at.clone()) }
+            if first && !up { p.omenu.guarded = 0 }
+        } else {
+            p.omenu.read = .Some(move one)
+        }
+    }
+    let guards = std.mem.replace(mut p.omenu.guards, Option<Job>.None)
+    if guards is .Some(j) {
+        let one = j
+        if one.mind(now, mut p.plane.uncollected) is .Some(ended) {
+            let told: Option<desk.omarchy.MenuAnswers> = if ended.end == .Late { Option.None } else { desk.omarchy.menu_answers(ended.said) }
+            match told {
+                .Some(answers) => {
+                    p.omenu.answers = move answers
+                    p.omenu.answered = true
+                    changed = true
+                }
+                .None => std.sys.Stdio.eprintln("desk: Omarchy's menu: its conditions did not answer")
+            }
+        } else {
+            p.omenu.guards = .Some(move one)
+        }
+    }
+    p.omenu_answered()
+    if changed { p.omenu_shown_again() }
+    if changed && p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 && !p.v.front.query.text.is_empty() {
+        let keep: Option<desk.find.What> = if p.v.front.chosen < p.v.front.rows.len() { .Some(p.v.front.rows[p.v.front.chosen]) } else { .None }
+        p.search_rows(keep)
+    }
+}
+
+/// Something that shows the menu's rows is up: the search, a menu or the pane of apps.
+fn Page.omenu_up(p: Page) -> bool { p.omenu_search_up() || p.omenu_listed() }
+
+fn Page.omenu_search_up(p: Page) -> bool {
+    p.v.front.shown && !p.search.demo && !p.v.front.menu.up && !p.v.front.choose.up && p.v.front.naming == 0 && p.v.front.closing.of == 0
+}
+
+/// A row was taken: run, or asked about first.
+fn Page.omenu_take(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix, std.sys.Stdio } {
+    let .Some(at) = p.omenu.at.clone() else { return }
+    if i >= p.omenu.rows.len() {
+        p.omenu_run(at, at.open, p.omenu_env(at))
+        return
+    }
+    let r = p.omenu.rows[i].clone()
+    p.omenu_do(at, r)
+}
+
+/// Does what an entry does: one filled by a provider opens Omarchy's menu there.
+fn Page.omenu_do(mut p: Page, at: OmenuAt, r: desk.omarchy.MenuRow) needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix, std.sys.Stdio } {
+    if !r.provider.is_empty() {
+        p.omenu_run(at, "${shell_quoted(at.open)} summon ${shell_quoted(r.id)}", p.omenu_env(at))
+    } else if desk.omarchy.menu_asks(r.id, r.action) {
+        p.omenu_ask(r.action, r.path)
+    } else {
+        p.omenu_run(at, r.action, p.omenu_app_env(at))
+    }
+}
+
+/// Runs `line` as Omarchy runs a line of its menu. It is collected when it ends and outlives omaplane.
+fn Page.omenu_run(mut p: Page, at: OmenuAt, line: str, move env: Vec<str>) needs { launch.Posix, std.sys.Stdio } {
+    let home: str = ""
+    for v in env { if v.starts_with("HOME=") { home = v[5..v.len()].clone() } }
+    try {
+        let pid = launch.spawn(launch.Run { program: at.bash.clone(), argv: [at.bash.clone(), at.flag.clone(), line.clone()], env, dir: home, output: "" })?
+        p.plane.uncollected.push(pid)
+    } catch {
+        launch.NotStarted { why } => { std.sys.Stdio.eprintln("desk: Omarchy's menu: $why") }
+    }
+}
+
+/// Asks before `line` runs, by the row's whole path. Cancel is the chosen key.
+fn Page.omenu_ask(mut p: Page, line: str, path: str) needs { host.wire.Wire, host.wire.Server } {
+    if p.v.board { return }
+    p.leave()
+    p.point_nowhere()
+    p.v.seat.hover = 0
+    p.v.front.menu = Menu {}
+    p.omenu.question = .Some((line.clone(), path.clone(), p.v.key))
+    let near = engine.geom.rect(p.v.w.to_f32() * 0.5 - 1.0, p.v.h.to_f32() * 0.4, 2.0, 2.0)
+    p.put_question(Closing { of: WIRELESS_QUESTION, near, question: "$path?", means: "It runs as from Omarchy's menu.", keep: true, no: "Cancel", yes: "Run", omenu: true })
+}
+
+/// The question is gone from its view: its line is run if that was agreed to, else dropped.
+fn Page.omenu_answered(mut p: Page) needs { launch.Posix, std.sys.Stdio } {
+    let .Some((line, path, view)) = p.omenu.question.clone() else { return }
+    if p.v.key != view || (p.closing_up() && p.v.front.closing.omenu && p.v.front.closing.question == "$path?") { return }
+    p.omenu.question = .None
+    if p.v.front.closing.omenu && p.v.front.closing.question == "$path?" && p.v.front.closing.agreed {
+        p.v.front.closing.agreed = false
+        if p.omenu.at is .Some(at) { p.omenu_run(at.clone(), line, p.omenu_app_env(at)) }
+    }
+}
+
+/// What the loop wakes for.
+fn Page.omenu_files(p: Page, mut files: Vec<i32>) {
+    if p.omenu.read is .Some(j) { j.files(mut files) }
+    if p.omenu.guards is .Some(j) { j.files(mut files) }
+}
+
+/// When the loop has to come round though nothing is heard (0: never).
+fn Page.omenu_due(p: Page) -> u64 {
+    if p.omenu.take.is_some() || p.omenu.wanted.is_some() || p.omenu.right.is_some() || !p.omenu.looked || p.omenu_up() != p.omenu.up { return 1 }
+    let next: u64 = 0
+    if p.omenu.read is .Some(j) { next = j.due() }
+    if p.omenu.guards is .Some(j) { next = if next == 0 { j.due() } else { std.num.min(next, j.due()) } }
+    next
+}

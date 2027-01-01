@@ -50,6 +50,7 @@ tools/hyprkeys.sh                                                  # hypr/omapla
 tools/shells.sh                                                    # shells that stay, and what is started inside opens inside (Omarchy, ghostty, Chrome)
 tools/front.sh                                                     # the search, the right-click menu and the dock (needs foot)
 tools/clip.sh                                                      # copy and paste, inside and with the desktop (needs foot, wl-clipboard)
+tools/scroll.sh                                                    # a wheel's and a finger's scrolling as an app hears them (needs bwrap, ImageMagick)
 tools/card.sh                                                      # pictures on the card against test clients, and a full card
 tools/objects.sh                                                   # the glowing cube on a window, a floating window
 tools/sample.sh                                                    # what a thing's app brings: a made-up land, its feed, and the weather
@@ -64,6 +65,7 @@ tools/reach.sh                                     # a shadow and a lamp that re
 tools/looks.sh                                     # looks and materials edited, broken and mended while the desk runs
 tools/first-look.sh                                # the card that asks a new install how the desktop should look
 tools/wallpaper.sh                                 # the ground's wallpaper: a look's, a broken one, your own over it
+tools/omarchy-menu.sh                              # Omarchy's menu, searched and browsed, with a made-up Omarchy (needs Node.js and an Omarchy to copy one file from)
 ```
 
 `desk --check-views` (the window checks run with it) builds every resting view anew and names what differs from
@@ -569,6 +571,14 @@ and `Enter` goes into it. A key goes to one place: the app that has the keys, el
 the page's keys. A slab is a part like the others, named `slab.N` (its window's number), pointed at and focused
 as they are. The board's page does not show the slabs; their apps run on and are there again on the desk.
 
+**Scrolling.** A mouse wheel reaches an app in notches. A finger on a touchpad, or a continuous source (a trackpoint's
+button), reaches it at once, by the length the compositor sent and named as what it is, and when the fingers lift the
+app gets `axis_stop` for each axis scrolled, so that it coasts by itself. The app that was scrolled gets it, wherever
+the pointer is by then. Scrolling that goes on to something else (`Ctrl` and the view's zoom, a panel, another app,
+bare ground) ends the app's part of the gesture there. The length is the same however large the window is seen, as a
+notch is. The desk's own panels and Settings scroll as they do by a wheel. An app with a `wl_seat` under 5 gets the
+lengths alone.
+
 A further window of an app that is on the plane (a message opened in a mail program) comes right beside the window it
 was opened from (that of its process with the keys, else used last), else resting on it, its title bar left in reach.
 If that one had the keys, the new one gets them and the view goes to it, and back when it is closed; with another app
@@ -771,7 +781,8 @@ sent as it is. While the desk shows an app, it is told to draw its next picture 
 
 Not yet: joining an app that already runs, finding other computers' apps in the search, the pointer's shape,
 the clipboard, drag and drop, sound, coding on a graphics card, and picking a link up again. The app draws without
-the card there.
+the card there. An omaplane there from before finger scrolling had an end passes a finger's lengths on as it did,
+and no end.
 
 From a small old computer, 3 to 7 ms away (2026-12-30): foot 1180x836 with lines scrolling and chromium
 1080x780 with a page scrolling, before and after pictures were made small and two were let be on the way:
@@ -825,6 +836,48 @@ typed, a click takes a row, the wheel scrolls. `Ctrl+W` or `Ctrl+Backspace` empt
 
 The field copies and pastes with the same clipboard as the apps and the desktop ("Copy and paste"), and a copied
 file pastes as its path.
+
+**Omarchy's menu** (on Omarchy, in every look). Every action of `Super+Space`'s menu there is found here too, your
+own entries with it (`~/.config/omarchy/extensions/omarchy-menu.jsonc`). There is no list of ours:
+`omarchy-menu.js`, beside the program, reads the menu with Omarchy's own `MenuModel.js` (it needs Node.js), again
+when a file of the menu has changed, so what Omarchy adds or changes is here the next time the search opens.
+
+- A row is found by its label, its path and its search words, as Omarchy's `docs/menu.md` says (no slip forgiven),
+  and shows its path (`Setup › Defaults › Browser › Zen`). Nothing of the menu is listed while nothing is typed. It
+  ranks under apps, settings and actions of an equal match.
+- The menu's conditions run in the background as the search opens, at most once in 10 seconds: a row may be hidden
+  (before the first answer, every row with a condition is), ticked (`✓`), or dimmed and not taken. What a submenu of
+  Remove holds is listed only when the words name `remove`, `uninstall` or `delete`.
+- `Enter` runs the row's own line in bash, as Omarchy does, with the environment of apps started from omaplane: its
+  windows and terminals open here. Omarchy's shell, which draws its pickers and panels, is still the desktop's.
+- A question comes first, `Cancel` chosen, for what removes, resets or reinstalls, and for restarting, shutting down,
+  logging out and hibernating.
+- Where omaplane has a row of its own (Wi-Fi, Bluetooth, sound, night light, do not disturb, stay awake, power
+  profile, update, channel, default browser), that row stands for Omarchy's, if this look has it. Rows that act on
+  Omarchy's own bar, dock, workspace layout or windows say "Omarchy's desktop".
+- If the menu cannot be read (no Node.js, a file of Omarchy's changed its shape), one row, "Open Omarchy's menu",
+  says why and opens it. `OMAPLANE_SYSTEM=0` leaves all of this out (`tools/omarchy-menu.sh` brings a made-up
+  Omarchy).
+
+**Browsed** as well as searched, as deep as Omarchy's menu goes, in Omarchy's order:
+
+- **Glass:** "Omarchy" in the menu under the paper plane, submenus to the side; there too, in the Mac's order, Sleep,
+  Restart…, Shut Down…, Lock Screen and Log Out, which are Omarchy's own rows.
+- **Skylight:** "Omarchy" above the apps of Start, each submenu a page in place with Back (`Right` or `Enter` goes in,
+  `Left` or `Esc` comes back); the same in the menu of a right click on the Start button; the power key's rows.
+- **The neumorphic looks:** "Omarchy" in the ground's menu, after Settings. A sun has one ring, so there the row
+  opens Omarchy's menu as a list.
+- Rows are hidden, ticked (`✓`) or dimmed by the menu's conditions, which run as the menu opens (and once at the
+  start, so the first opening has answers). The last answers show meanwhile; when new ones come, ticks and dimming
+  change but no row comes or goes where you see it.
+- A submenu Omarchy fills while it runs (fonts, screensavers, kernels, languages, snapshots, apps) is one row here,
+  which opens Omarchy's own menu at that place. The questions and "Omarchy's desktop" are as in the search; where
+  omaplane has a row of its own, one row of that name opens its page of Settings.
+
+A look's files say where it stands (`../looks/bars/glass-top.toml`, `skylight-start.toml`, `skylight-dock.toml`):
+the action `omarchy.menu` is the whole menu as a submenu under the file's words, `omarchy.row id=system.suspend` one
+entry by Omarchy's id, not listed when it is gone or hidden. A file names an entry, never a command line. A ground
+menu of listed rows asks for it with `ground_omarchy = N`.
 
 **A video:** start the player with the desk: `./start.sh --app 'mpv FILE'`. The search has no row for mpv on
 Omarchy, whose launcher hides it.
@@ -1278,6 +1331,8 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
   let go on it, by `click` and `right`; `menu` is not opened there. A `key` with `only_pointed = 1` draws its sign
   only while the pointer is on it (the show-desktop line).
 - A right click beside all of them opens the bar's menu (`menu` of `apps`) over it.
+- `right_menu` of a `key` of that bar: a menu its right click opens over it, written as `menu` is (`head / words`
+  puts a row in a submenu).
 
 **What shows over a key the pointer rests on** (`src/tips.blood`; its rules on plain data, `src/tips_lay.blood`), each
 off where `[bar]` says no wait:
@@ -1309,7 +1364,8 @@ bar: the action `open launcher`, which that bar's Start key does. A look without
   costs nothing.
 - The file is a bar's: `[bar]` is the pane (`wide`, `tall`, `margin`, the heights of `head`, `foot`, `field`,
   `heading`, the sizes, the colours by day and night). `piece = grid` (`list = pinned`) and `piece = index`
-  (`list = all`) are its sections, `piece = key` a key of the foot (`at = start` or `end`) with `click` or
+  (`list = all`) are its sections (`menu` of that one: rows before the apps, a page where one has a submenu),
+  `piece = key` a key of the foot (`at = start` or `end`) with `click` or
   a `menu`. `{restart}` and `{quit}` in a menu are the desk's own two ways out; a look's file can name no other
   command.
 - All apps are shown as the View key beside "All" says, one of three, the person's choice kept by look
@@ -2067,7 +2123,8 @@ the menu is there as the button goes down) on:
   leaves out what moves the view or lifts, and New group.
 
 A right click inside an app's window is the app's. The `Menu` key or `Shift+F10` opens one while no app has the
-keys. A menu is a **list**, its submenus beside their rows: `↑` `↓`, the wheel or the pointer choose, `Enter`
+keys. A menu is a **list**, its submenus beside their rows, to any depth (each on the other side at the screen's
+edge, and a list longer than the window scrolls with the lit row): `↑` `↓`, the wheel or the pointer choose, `Enter`
 or a click takes, `Right` goes into a submenu, `Left` or `Esc` out. Letters typed go to the row whose name starts so
 (a space within a second of them is part of the name, else it takes the lit row). The setting `menu.form` makes it a **sun**
 instead (`Sun`; `Auto`: while it stays readable): rows as rays, the chosen one level at the right, turned by

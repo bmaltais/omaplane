@@ -13,7 +13,7 @@ Provide `outside.Window` (which needs `std.Unsafe`), then use `outside.Win` and 
 |---|---|
 | windows | `Win.open` (the first, `FIRST`, full screen; 0: no compositor), `add`, `close`, `title`, `fullscreen`, `fullscreen_of` |
 | drawing to one | `display`, `surface`, `surface_of`: two numbers for `VK_KHR_wayland_surface`; `frame`, `frame_of` ask when to draw; `paint` for checks without a card |
-| events | `Win.next` fills an `Event`, one at a time, asleep while none waits: pointer, buttons, wheel, keys as keysym, evdev code and character, modifiers, size, frame, close, leave, screens, scale, `TIMER`; `watch` also wakes it for the caller's files (`WATCHED`) |
+| events | `Win.next` fills an `Event`, one at a time, asleep while none waits: pointer, buttons, scrolling (a wheel in notches; a finger also by its length, and its end), keys as keysym, evdev code and character, modifiers, size, frame, close, leave, screens, scale, `TIMER`; `watch` also wakes it for the caller's files (`WATCHED`) |
 | screens | `screens` (`OuterScreen`: name, place, size, mode, scale), `screen_of` a window, `screens_line` |
 | keys | `keymap`: the layout as xkb's text, after `KEYMAP`; `MODS`, `REPEATS`, `KEYS_GONE` |
 | clipboard | `CLIP` says to take `clips`; `clip` says back. `Clip` is an offer of types, or a wish for one of them into a pipe's end |
