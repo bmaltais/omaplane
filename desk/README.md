@@ -1161,7 +1161,7 @@ Mac's "New Window" and "Show All Windows"; `count = no`: no number of open windo
 
 **What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
 it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.front apps.new apps.keep apps.move
-apps.menu apps.files apps.place dock dock.option view.back view.home view.desktop view.windows view.all view.straight view.set view.pan
+apps.menu apps.files apps.place apps.hide dock dock.option view.back view.home view.desktop view.windows view.all view.straight view.set view.pan
 search night sound.volume sound.mute sound.output sound.input open settings`. Any other (`quit`, `app.start` ...)
 breaks the file: it is said with its line. The keys of the dock and the rest of an app's menu are the program's.
 
@@ -2170,7 +2170,7 @@ desktop entry, app id or name. It is one component of the HUD (below).
   yours in any look: padding, gap, seam and corners follow it in proportion. `--back dock.size` returns to the
   file's. A row with more apps than fit shrinks them together.
 - The actions are `dock`, `apps.press`, `apps.front`, `apps.quit`, `apps.new`, `apps.keep`, `apps.move`,
-  `apps.menu`, `apps.files`, `apps.place`, `dock.option`; keeping and moving can be undone. The kept apps and their order are one line each in
+  `apps.menu`, `apps.files`, `apps.place`, `apps.hide`, `dock.option`; keeping and moving can be undone. The kept apps and their order are one line each in
   `$XDG_STATE_HOME/omaplane/dock`.
 
 An app asks with
