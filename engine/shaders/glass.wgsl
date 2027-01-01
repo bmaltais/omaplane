@@ -140,7 +140,7 @@ struct V { @builtin(position) clip: vec4f, @location(0) depth: f32, @location(1)
     let shine = saturate(select(white_line, 0.0, own) + glow) * select(1.0, m.night_shine, night);
     c = mix(mix(c, vec3f(1.0), shine), saturate(c + vec3f(shine)), select(0.0, m.night_add, night));
     // a line that takes the colour of what lies behind, as the pane shows it here
-    if own {
+    if own && line > 0.0 {
         let mid = dot(c, vec3f(0.2126, 0.7152, 0.0722));
         let edge = saturate((vec3f(mid) + (c - vec3f(mid)) * m.line_sat) * m.line_gain + m.line_lift);
         // 0 on the straight sides, 1 where the edge faces up to the right or down to the left
