@@ -73,7 +73,10 @@ struct System {
     /// The terminal the update was started in, until its launcher has ended, and when it was asked for.
     launched: Option<Job> = .None
     pressed: u64 = 0
-    /// The channel asked about and the view the question is on, and the switch that was agreed to.
+    /// What keys started, each by its row, until it has ended.
+    spawned: Vec<(u64, Job)> = []
+    /// The channel (or the row to be turned off) asked about and the view the question is on, and the switch that was
+    /// agreed to.
     question: Option<(str, u32)> = .None
     switching: Option<Switch> = .None
 }
@@ -99,7 +102,7 @@ fn Page.system_look(mut p: Page) needs { desk.ffi.Proc, std.sys.Env } {
     if p.system.looked { return }
     p.system.looked = true
     let .Some(dir) = desk.omarchy.looked_in(std.sys.Env.var("OMAPLANE_SYSTEM"), std.sys.Env.var("OMAPLANE_HEADLESS").is_some()) else { return }
-    for b in desk.omarchy.BROWSERS { if !program_in(dir, b.2).is_empty() { p.system.browsers.push(b.0.clone()) } }
+    for a in desk.omarchy.APPS { if !program_in(dir, a.2).is_empty() { p.system.browsers.push(a.0.clone()) } }
     let any = false
     for r in desk.omarchy.ROWS {
         let programs = desk.omarchy.programs(r)
@@ -118,6 +121,28 @@ fn Page.system_look(mut p: Page) needs { desk.ffi.Proc, std.sys.Env } {
         let at = program_in(dir, name)
         if !at.is_empty() { p.system.programs.push((name.clone(), at)) }
     }
+    // what the computer has is asked once, whatever page is shown
+    let has: Vec<u64> = []
+    for k in 0..desk.omarchy.ROWS.len() { if desk.omarchy.ROWS[k].how == .Has && p.system.cells[k].there { has.push(k) } }
+    if !has.is_empty() { p.system.panes.push(Pane { who: "computer", page: "", rows: move has }) }
+}
+
+/// The row of that id, if it is here.
+fn Page.system_row_of(p: Page, id: str) -> Option<u64> {
+    for k in 0..desk.omarchy.ROWS.len() { if desk.omarchy.ROWS[k].id == id && p.system_row_there(k) { return .Some(k) } }
+    .None
+}
+
+/// A choice whose values another row names: they and the place of the one in use, once both have answered.
+fn Page.system_choices(mut p: Page, k: u64) {
+    let .Some(l) = p.system_row_of(desk.omarchy.ROWS[k].lists) else { return }
+    let .Some(names) = p.system.cells[l].known.clone() else { return }
+    let .Some(a) = p.system.cells[k].known.clone() else { return }
+    let now = a
+    now.offered = names.offered.clone()
+    now.value = -1.0
+    for i in 0..now.offered.len() { if now.offered[i] == now.says { now.value = i.to_f32() } }
+    p.system.cells[k].known = .Some(move now)
 }
 
 fn Page.system_row_there(p: Page, k: u64) -> bool { k < p.system.cells.len() && p.system.cells[k].there }
@@ -176,6 +201,11 @@ fn Page.system_set(mut p: Page, id: str, v: f32) -> desk.act.Answer {
     let .Some(now) = p.system.cells[k].value() else { return desk.act.no("'$id' has not answered") }
     let Option.Some(to) = p.system_value(k, v) else { return desk.act.no("'$id' cannot be $v") }
     if to == now { return desk.act.done() }
+    // what could lock a person out is asked about first, at the settings window, once the press is over
+    if to == 0.0 && !desk.omarchy.ROWS[k].ask.is_empty() {
+        p.plane.settings_win.channel = id.clone()
+        return desk.act.done()
+    }
     // Wi-Fi is not switched off before the computer's other connections are looked at (wireless_run.blood)
     if id == desk.omarchy.WIFI && to == 0.0 && p.wireless_off() { return desk.act.done() }
     p.system.cells[k].by_hand += 1
@@ -221,8 +251,64 @@ fn Page.system_press(mut p: Page, id: str) needs { desk.ffi.Proc, launch.Posix, 
         }
     } else if id == desk.omarchy.UPDATE {
         p.system_update(k)
+    } else if !desk.omarchy.ROWS[k].set.is_empty() {
+        p.system_key(k)
     }
     p.system_redraw()
+}
+
+/// A key of the page that opens a tool: its command is started and left to itself, in a terminal where it asks
+/// things there. A `~/` is the person's home.
+fn Page.system_key(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc } {
+    let r = desk.omarchy.ROWS[k]
+    let argv = desk.omarchy.argv(r.set)
+    if argv.is_empty() { return }
+    let program = p.system_program(argv[0])
+    if program.is_empty() { return }
+    argv[0] = program.clone()
+    let env: Vec<str> = []
+    let home: str = ""
+    for v in p.restarting.env {
+        if v.starts_with("HOME=") { home = v[5..v.len()].clone() }
+        env.push(v.clone())
+    }
+    for i in 1..argv.len() { if argv[i].starts_with("~/") { argv[i] = "$home${argv[i][1..argv[i].len()]}" } }
+    p.system.cells[k].trouble = ""
+    // one at a time a row: a second press while the tool is open does nothing
+    if p.system.spawned.any({ o => o.0 == k }) { return }
+    if r.term {
+        match p.system_terminal(argv) {
+            .Ok(opened) => {
+                let t = opened
+                if std.mem.replace(mut t.job, Option<Job>.None) is .Some(j) { p.system.spawned.push((k, j)) }
+            }
+            .Err(why) => { p.system.cells[k].trouble = why }
+        }
+        return
+    }
+    match job_start(program, move argv, move env, 0, false) {
+        .Ok(job) => { p.system.spawned.push((k, move job)) }
+        .Err(why) => { p.system.cells[k].trouble = why }
+    }
+}
+
+/// Reaps what keys started; one that ends badly says so under its row.
+fn Page.system_spawned(mut p: Page, now: u64) -> bool needs { desk.ffi.Proc, launch.Posix } {
+    let changed = false
+    let all = std.mem.take(mut p.system.spawned)
+    while !all.is_empty() {
+        let (k, job) = try { all.pop()? } catch { std.NotFound { .. } => { break } }
+        let j = job
+        if j.mind(now, mut p.plane.uncollected) is .Some(ended) {
+            if ended.end != .Fine && k < p.system.cells.len() {
+                p.system.cells[k].trouble = "It ended with code ${ended.code}"
+                changed = true
+            }
+        } else {
+            p.system.spawned.push((k, move j))
+        }
+    }
+    changed
 }
 
 /// Runs `command`, a program and its arguments, in Omarchy's floating terminal, which outlives omaplane. Inside, as
@@ -284,13 +370,24 @@ fn switching_to(s: Switch) -> str {
 /// Cancel is the chosen key. `system_answered` does what was agreed to.
 fn Page.system_ask_switch(mut p: Page, id: u32, to: str) needs { host.wire.Wire, host.wire.Server } {
     if p.v.board || p.system_channel() == to { return }
-    let (question, means) = desk.omarchy.channel_question(to, p.system_channel())
+    let question: str = ""
+    let means: str = ""
+    let yes: str = "Switch"
+    if p.system_row_of(to) is .Some(k) {
+        question = desk.omarchy.ROWS[k].ask.clone()
+        means = desk.omarchy.ROWS[k].means.clone()
+        yes = "Turn off"
+    } else {
+        let (q, m) = desk.omarchy.channel_question(to, p.system_channel())
+        question = q.clone()
+        means = m.clone()
+    }
     p.leave()
     p.point_nowhere()
     p.v.seat.hover = 0
     p.v.front.menu = Menu {}
     p.system.question = .Some((to.clone(), p.v.key))
-    p.put_question(Closing { of: id, near: p.seen_box(id), question, means, keep: true, no: "Cancel", yes: "Switch", channel: to.clone() })
+    p.put_question(Closing { of: id, near: p.seen_box(id), question, means, keep: true, no: "Cancel", yes, channel: to.clone() })
 }
 
 /// The channel Omarchy last said it is on, as `desk.omarchy.CHANNELS` calls it, or "unknown".
@@ -309,7 +406,12 @@ fn Page.system_answered(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Posix
     p.system.question = .None
     if p.v.front.closing.channel == to && p.v.front.closing.agreed {
         p.v.front.closing.agreed = false
-        p.system_switch(to)
+        if p.system_row_of(to) is .Some(k) {
+            p.system.cells[k].by_hand += 1
+            p.system_wish(k, 0.0)
+        } else {
+            p.system_switch(to)
+        }
     }
     true
 }
@@ -440,10 +542,15 @@ fn Page.system_done(mut p: Page, k: u64, ended: Ended) needs { desk.ffi.Proc, la
     let failed: str = std.mem.take(mut p.system.cells[k].failed)
     match answer {
         .Ok(a) => {
-            let found = a.value
             let sent = std.mem.replace(mut p.system.cells[k].sent, Option<f32>.None)
             p.system.cells[k].known = .Some(a.clone())
-            p.system.cells[k].trouble = if !failed.is_empty() { failed } else if sent is .Some(v) && v != found { "It has not changed" } else { "" }
+            if r.how == .Word { p.system_choices(k) }
+            // the values of the choices that wait for this list
+            if r.how == .Lines { for c in 0..desk.omarchy.ROWS.len() { if desk.omarchy.ROWS[c].lists == r.id { p.system_choices(c) } } }
+            let found = if r.how == .Word && p.system.cells[k].known is .Some(now) { now.value } else { a.value }
+            // without its list a choice cannot yet say whether it changed
+            let unchanged = if sent is .Some(v) { v != found && (r.how != .Word || found >= 0.0) } else { false }
+            p.system.cells[k].trouble = if !failed.is_empty() { failed } else if unchanged { "It has not changed" } else { "" }
             if r.how == .Channel { p.system_switch_said(k) }
             // turned only if it is not so already, so that "on" twice stays on
             if r.turns && p.system.cells[k].wish is .Some(v) {
@@ -480,8 +587,10 @@ fn Page.system_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.En
             let r = desk.omarchy.ROWS[k]
             // the update check goes to the network: only for its own page, never for what is typed in the search
             if r.rare && p.system.panes[i].page.is_empty() { continue }
+            // what the computer has does not change while omaplane runs
+            if r.how == .Has && p.system.cells[k].known.is_some() { continue }
             if r.how == .Own {
-                p.system.cells[k].known = .Some(p.system_own())
+                p.system.cells[k].known = .Some(if r.id == "omaplane.version" { p.system_own() } else { desk.omarchy.Answer { value: 0.0, says: person_name() } })
                 changed = true
             } else if !r.read.is_empty() && p.system.cells[k].there && p.system.cells[k].job.is_none() {
                 // a command of it that runs already answers this too: a read, or a set that is read back
@@ -520,6 +629,7 @@ fn Page.system_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.En
             changed = true
         }
     }
+    if p.system_spawned(now) { changed = true }
     let launched = std.mem.replace(mut p.system.launched, Option<Job>.None)
     if launched is .Some(j) {
         let one = j
@@ -546,6 +656,7 @@ fn Page.system_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.En
 fn Page.system_files(p: Page, mut files: Vec<i32>) {
     for c in p.system.cells { if c.job is .Some(j) { j.files(mut files) } }
     if p.system.launched is .Some(j) { j.files(mut files) }
+    for one in p.system.spawned { one.1.files(mut files) }
     if p.system.switching is .Some(s) && s.terminal.job is .Some(j) { j.files(mut files) }
 }
 
@@ -566,6 +677,7 @@ fn Page.system_due(p: Page) -> u64 {
         }
     }
     if p.system.launched is .Some(j) { next = sooner(next, j.due()) }
+    for one in p.system.spawned { next = sooner(next, one.1.due()) }
     if p.system.switching is .Some(s) && s.terminal.job is .Some(j) { next = sooner(next, j.due()) }
     next
 }
