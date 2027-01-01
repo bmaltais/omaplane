@@ -1395,6 +1395,10 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
   box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the
   strokes in a bar over the whole width; the strokes stand until it is loaded.
+  `sign = {wifi.sign}` and `{battery.sign}` have a key only where the computer has Wi-Fi or a battery: the kernel's
+  files are read every 30 s and nothing is run. Wi-Fi's strokes go by its strength (`strokes`, `strokes_mid` under
+  two thirds, `strokes_low` under one third, `strokes_off` with no network); the battery's charge is a thick line
+  over its strokes, `fill = from height to`. `OMAPLANE_MACHINE` is a folder read in place of `/` (the checks).
 - `click` and `right`: an action's line. `open month`, `open sound` and `open models` hang that pane under the key;
   the clock's or the sound's tab is not there then. The wheel over the sound's key is the output's volume.
 - `menu = Words > action | - | Words > action`: a menu the key opens (`-` starts a group). `menu = {app.menu}` is
@@ -1419,6 +1423,12 @@ A row that is only one of these is the desk's own, words and all: `{history}` (U
 in use), `{windows}` (its app's windows, the one in use ticked), `{desks}` (the window to another desktop: `Move to / {desks}`), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
 `{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
+
+`{edit:undo}`, `{edit:redo}`, `{edit:cut}`, `{edit:copy}`, `{edit:paste}` and `{edit:select-all}` are the rows of an
+app's Edit menu (Glass's bar has them): the action `app.edit` sends the app in use the keys it knows. Copy and Paste
+are Ctrl+Insert and Shift+Insert, which terminals take too; Cut is Shift+Delete; Undo, Redo and Select All are Ctrl
+with the layout's own Z and A. A terminal, and an app whose installed entry is not known, has Copy and Paste alone;
+on a layout with no Z or A those rows are left out. A theme's file places the rows and cannot name `app.edit`.
 
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
 `clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
@@ -1997,6 +2007,8 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `text`, `cap_text` | 13, 0 | the size of a row's words and of a shortcut's (0: as the words) |
 | `plate_in` | 0 | how far the chosen row's plate stands in from the row above and below |
 | `sub_ms` | 150 | how long the pointer rests on a row before its submenu comes |
+| `blink_ms` | 0 | over 0: a chosen row of a list goes dark, then lights once more, this long each, before the list goes and the row's work is done (Glass: 60, not measured) |
+| `cast_ink`, `cast_soft`, `cast_down`, `cast_out` | 0 | `cast_ink` over 0: lists have a shade of their own in place of their material's, as a glass's values of these names say it (Skylight's, measured) |
 
 A list asked for by the pointer may be placed and told so (also under `[menu_row]`):
 
