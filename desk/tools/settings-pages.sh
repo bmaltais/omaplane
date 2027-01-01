@@ -185,6 +185,17 @@ preview_light() {
   shot "$1"
   if [ "$(magick "$out/$1.png" -format "%[fx:round(255*p{$((x - 80)),$((y - 45))}.intensity)]" info:)" -lt 60 ]; then echo dark; else echo light; fi
 }
+# whether anything of the pictures of the row $1 is bright, in a picture taken now as $2
+brightest() {
+  local x y
+  shot "$2"
+  while read -r x y; do
+    if [ "$(magick "$out/$2.png" -crop "80x50+$((x - 40))+$((y - 25))" +repage -colorspace gray -format '%[fx:round(255*maxima)]' info:)" -gt 200 ]; then echo bright; return; fi
+  done <<<"$(system | grep -o "\[$1:[0-9]* [0-9]*,[0-9]*\]" | sed 's/.* \([0-9]*\),\([0-9]*\)\]/\1 \2/')"
+  echo dim
+}
+under_it() { grep '^plane:' "$log" | tail -1 | grep -c 'title=Made-up under' || true; }
+in_use_settings() { grep '^plane:' "$log" | tail -1 | grep -c "focus=$(grep '^plane:' "$log" | tail -1 | tr '|' '\n' | grep 'title=Settings' | grep -o 'slab\.[0-9]*') " || true; }
 asks() { grep "^front:" "$log" | tail -1 | grep -o "asks \[[^]]*\]" || true; }
 page_of() { system | awk '{ print $2 }' || true; }
 # a page of the column, scrolled to where need be
@@ -416,6 +427,18 @@ case "${PAGES_PART:-}" in
     start gnight Glass lock --do 'night on'
     until_ "by night, the lock screen" 1 shows omarchy.screensaver_kind 'says <terminal-effects>'
     shot glass-night-lock
+    # over another window its pictures are as bright as on the ground: its own shadow is not on them
+    printf '[Desktop Entry]\nType=Application\nName=Made-up under\nExec=foot -o csd.preferred=none sleep 60\n' >"$XDG_DATA_HOME/applications/made-up-under.desktop"
+    start under Skylight personalisation --do 'night on' --do 'app.start made-up-under'
+    until_ "the window under it" 1 under_it
+    sleep 1
+    # the app fills the screen, then Settings' key on the taskbar brings Settings over it
+    key -M logo -k Up -m logo
+    sleep 1
+    read -r x y <<<"$(grep '^dock:' "$log" | tail -1 | sed -n 's/.*\[Settings:[0-9]* \([0-9]*\),\([0-9]*\)\].*/\1 \2/p')"
+    click "$x" "$y"
+    until_ "Settings over it" 1 in_use_settings
+    until_ "its pictures over a window" bright brightest set:theme sky-night-over
     ;;
 esac
 
