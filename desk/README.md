@@ -1253,7 +1253,7 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
   say it (`[set.align]` with `choices = Left | Middle`, and `at = align`; the person's `dock.align` wins). The
   middle is the middle of the screen. The apps' row stands among the pieces in the order written.
 - `[bar]`: `room = yes` has filled and tiled windows end at its top edge; `line = yes` draws a line of 1 px along
-  that edge; `drop` is how far over the bar the pane a key opens (`open month`, `open sound`) hangs. It has no
+  that edge (`line_colour`, `line_colour_night`: its own colour); `drop` is how far over the bar the pane a key opens (`open month`, `open sound`) hangs. It has no
   `margin` and throws no shadow. It stands at the bottom wherever `dock.place` has put a dock, is not carried, and
   `dock.show` hides it as a dock.
 - Of `apps`: `button` (a key's side; `gap` is what is between two), `icon`, and the running mark, a short line at
@@ -1264,7 +1264,8 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
   `mark_wide_asks` is the mark under an app that asks. `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
   (each also `_night`) are colours of the bar's own; `keep` and `unkeep` are the words of the app menu's row.
 - `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
-  let go on it, by `click` and `right`; `menu` is not opened there.
+  let go on it, by `click` and `right`; `menu` is not opened there. A `key` with `only_pointed = 1` draws its sign
+  only while the pointer is on it (the show-desktop line).
 - A right click beside all of them opens the bar's menu (`menu` of `apps`) over it.
 
 **What shows over a key the pointer rests on** (`src/tips.blood`; its rules on plain data, `src/tips_lay.blood`), each
