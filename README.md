@@ -56,7 +56,14 @@ Fewer words to read means a faster agent, a smaller bill, and work that a small 
 **It is open to any of them.** The connection is a command and lines of JSON on your own computer: no account, no cloud
 and no particular AI. omaplane is itself built and tested by an agent this way. [How to use it](desk/README.md#agents).
 
-**What it cannot do yet:** see inside other programs' windows except by a picture. That is being worked on. The
+**Inside other programs** (with `--agents all`): asked about one window, omaplane tells what is in it through the Linux
+accessibility bus, and presses and types there. Tried on a small test window each of GTK 4, GTK 3 and Qt 6, and on a
+test page in Chrome, which tells its parts only when started with `--force-renderer-accessibility`. A terminal whose
+shell omaplane keeps tells its screen in words (tried with Foot and Ghostty).
+
+**What it cannot do yet:** see inside a program that tells accessibility nothing, except by a picture; fill a field of
+Chrome by its name (the agent presses it and types); say which field has the keys when it types into another program,
+so a password field there is protected only when it is named. Everyday apps have not been tried one by one. The
 connection comes with the release after v0.5.0; until then, [build the `dev` branch](#build-it) to try it.
 
 ## Install

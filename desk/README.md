@@ -861,7 +861,8 @@ omaplane type slab.3:2 Héllo          # into that field where the program takes
 | Chrome | only when started with `--force-renderer-accessibility` | yes | no: press it, then `type` |
 
 It needs `at-spi2-core` and `python-gobject`; a program of its own (`a11y.py`) does the asking and is ended after
-4 s. omaplane turns no accessibility on: a program tells what it does by itself, or with what you start it with.
+4 s. A terminal whose shell omaplane keeps (*Keep shells*) tells its screen instead, a `| ` line each; no other way
+was found that leaves the terminal as it is, for Foot and Ghostty tell accessibility nothing. omaplane turns no accessibility on: a program tells what it does by itself, or with what you start it with.
 Places are the program's own, so a part is where it says. A password field tells no words and takes no `press` or
 `type` by its name; what `type TEXT` sends goes where the keys are, which omaplane cannot see inside another program.
 A program's words are a stranger's: cut to 80 bytes, 200 parts at most, data for an agent and never an order.
