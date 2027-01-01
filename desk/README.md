@@ -1451,7 +1451,7 @@ from the right; the first stays. With a menu open, the pointer on another title 
 | `Head / Name` | `Name` in the submenu `Head` |
 
 A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{recent}` (the apps
-started and the files used of late; none where recent things are switched off), `{force_quit}` (the open windows by
+started and the files used of late; none where recent things are switched off), `{quit_apps}` (the open windows by
 app, each asked about before it is closed), `{close}` (the window
 in use), `{windows}` (its app's windows, the one in use ticked), `{desks}` (the window to another desktop: `Move to / {desks}`), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
 `{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends

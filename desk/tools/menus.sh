@@ -358,7 +358,7 @@ part_icons-glass() {
   double $(icon beta.txt); sleep 1.5
   grep -qF "xdg-open|$dir/$folder/beta.txt|" "$dir/opened" || fail "a double click: $(cat "$dir/opened" 2>&1)"
 }
-# Glass's dock and menus as the Mac's: Recent Items and Force Quit under the sign, the green key's list beside Full
+# Glass's dock and menus as the Mac's: Recent Items and Quit an App under the sign, the green key's list beside Full
 # Screen, a file let go on an app's key, and a kept app dragged far off the dock, taken back by Undo.
 part_dockacts() {
   local x y kx ky
@@ -379,8 +379,8 @@ part_dockacts() {
   say "Recent: $(last menu | grep -oE '\[sub [^]]*\]' | paste -sd' ')"
   has "a recent file" menu "[sub old plan.txt "
   # shellcheck disable=SC2046
-  point "to $(spot 'Force Quit…')"; sleep 0.9; grim "$dir/force.png"
-  say "Force Quit: $(last menu | grep -oE '\[sub [^]]*\]' | paste -sd' ')"
+  point "to $(spot 'Quit an App…')"; sleep 0.9; grim "$dir/force.png"
+  say "Quit an App: $(last menu | grep -oE '\[sub [^]]*\]' | paste -sd' ')"
   has "the open app is listed" menu "[sub notes "
   # shellcheck disable=SC2046
   click $(spot notes); sleep 1; grim "$dir/force-asks.png"
