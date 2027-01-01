@@ -36,6 +36,7 @@ struct FieldClip {
     whole: bool = false
     ticket: u64 = 0
     until: u64 = 0
+    giving: Vec<Giving> = []
 }
 
 /// What the desktop outside has said, to the apps.
@@ -44,7 +45,7 @@ fn Page.clip_in(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host
     let news = outside.Win.clips(win)
     for c in move news {
         if c is .Take { board, kind, fd } && board == 0 && p.clip.by == .Desk {
-            give(fd, p.clip.holds(kind))
+            p.clip_give(fd, p.clip.holds(kind))
             continue
         }
         if c is .Offer { board, types } {
@@ -65,7 +66,7 @@ fn Page.clip_out(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, hos
     let news = apps.clips()
     for c in move news {
         if c is .Take { board, kind, fd } && board == 0 && p.clip.by == .Desk {
-            give(fd, p.clip.holds(kind))
+            p.clip_give(fd, p.clip.holds(kind))
             continue
         }
         if c is .Offer { board, types } {
@@ -90,14 +91,37 @@ fn Page.clip_held(mut p: Page, by: ClipBy, move types: Vec<str>, move text: str)
 /// What the desk writes to one who takes `kind`.
 fn FieldClip.holds(c: FieldClip, kind: str) -> str { if c.files.is_empty() { c.text.clone() } else { cut_offered(c.files.view_of(), kind, c.cut) } }
 
-/// The bytes of a field's copy, into a reader's pipe: never waited on (F_SETFL, O_NONBLOCK; a field's most fits
-/// in an empty pipe), and a reader that is gone is none (SIGPIPE ignored).
-fn give(fd: i32, text: str) needs { desk.ffi.Proc, launch.Posix } {
+/// A copy not all written yet: a reader's pipe holds 64 KB, and a box of text 2 MB.
+struct Giving { fd: i32, bytes: Vec<u8>, done: u64, until: u64 }
+
+/// The bytes of a copy, into a reader's pipe: never waited on (F_SETFL, O_NONBLOCK), and a reader that is gone is
+/// none (SIGPIPE ignored).
+fn Page.clip_give(mut p: Page, fd: i32, text: str) needs { desk.ffi.Proc, launch.Posix } {
     let _ = desk.ffi.Proc.signal(13, 1u64)
     let _ = desk.ffi.Proc.fcntl(fd, 4, 2048u64)
-    let bytes: [u8] = text
-    let _ = desk.ffi.Proc.write(fd, bytes, bytes.len())
-    let _ = launch.Posix.close(fd)
+    p.clip.giving.push(Giving { fd, bytes: std.bytes.of_str(text), done: 0, until: std.perf.now_ns() + PASTE_NS })
+    p.clip_giving()
+}
+
+/// Writes what the pipes take now. One done, closed or too slow is let go of.
+fn Page.clip_giving(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    let i: u64 = 0
+    while i < p.clip.giving.len() {
+        let total = p.clip.giving[i].bytes.len()
+        let stuck = false
+        while p.clip.giving[i].done < total && !stuck {
+            let from = p.clip.giving[i].done
+            let n = std.num.min(total - from, 65536u64)
+            let put = desk.ffi.Proc.write(p.clip.giving[i].fd, p.clip.giving[i].bytes.view_of()[from..from + n], n)
+            if put <= 0 { stuck = true } else { p.clip.giving[i].done = from + put.to_u64() }
+        }
+        if p.clip.giving[i].done >= total || std.perf.now_ns() >= p.clip.giving[i].until {
+            let _ = launch.Posix.close(p.clip.giving[i].fd)
+            let _ = try { p.clip.giving.remove(i)? } catch { std.NotFound { .. } => { return } }
+        } else {
+            i += 1
+        }
+    }
 }
 
 /// Which of the desk's fields has the keys: true the search's, false the board's.
@@ -210,12 +234,23 @@ fn Page.paste_read(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
     if p.clip.fd < 0 { return }
     let chunk: Vec<u8> = Vec.filled(4096, 0u8)
     let over = false
-    let most = if p.clip.whole { PASTE_MOST } else { PASTE_BYTES }
+    // an app's box of text takes all of what is pasted, and one byte more says that it is too much
+    let boxed = p.bundle_paste_box()
+    let most = if boxed.is_some() { EDIT_MOST + 1 } else if p.clip.whole { PASTE_MOST } else { PASTE_BYTES }
     while !over && p.clip.heard.len() < most {
         let got = desk.ffi.Proc.read(p.clip.fd, mut chunk, 4096u64)
         // nothing more for now
         if got < 0 { break }
         if got == 0 { over = true } else { p.clip.heard.push_bytes(chunk[0..got.to_u64()]) }
+    }
+    if boxed is .Some(k) {
+        // only all of it: a part would be cut
+        if over || p.clip.heard.len() >= most {
+            let all = std.text.from_utf8_lossy(p.clip.heard.view_of())
+            p.paste_drop()
+            p.bundle_edit_pasted(k, all)
+        }
+        return
     }
     if p.clip.whole {
         // a list of files is taken only once all of it has come: a part of a line would name another

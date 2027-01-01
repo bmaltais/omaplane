@@ -38,6 +38,8 @@ install -m644 ../LICENSE "$notices/"
 # Selawik (SIL OFL, unchanged, from github.com/microsoft/Selawik 1.01), which a look is written in
 install -Dm644 ../looks/fonts/selawik/LICENSE.txt "$notices/selawik/LICENSE.txt"
 install -m644 "$root"/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/blood/"
+# the text of the editor, taken from Scarlet
+install -Dm644 ../text/LICENSE "$notices/scarlet/LICENSE"
 # the text shaders' notice, which their licence asks to go along
 sed -n '1,/^$/p' ../engine/shaders/slug.wgsl | sed 's|^// \{0,1\}||' >"$notices/slug.txt"
 grep -q 'Copyright (c) 2017 Eric Lengyel' "$notices/slug.txt" || { echo "package: the notice of slug.wgsl is not found" >&2; exit 1; }

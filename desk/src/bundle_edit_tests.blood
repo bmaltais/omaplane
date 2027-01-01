@@ -1,0 +1,184 @@
+namespace desk.app
+
+fn edit_box(text: str, cols: u64, rows: u64) -> EditBox {
+    let e = EditBox.new("t", .Some((text.clone(), 1u64)), .None)
+    e.cols = cols
+    e.rows = rows
+    e
+}
+
+priv fn sought(text: str, back: bool, with: Option<str>, all: bool) -> BFind { BFind { id: "t", text: text.clone(), back, with: with.clone(), all } }
+
+fn pressed(mut e: EditBox, key: u32, mods: u32) { let _ = e.key(key, mods, 0u32) }
+
+fn written(mut e: EditBox, text: str) {
+    for c in text.chars() {
+        let code: u32 = c
+        let _ = e.key(code, 0u32, code)
+    }
+}
+
+test "typing, Return and Tab write; Backspace takes one letter; undo takes back a word" {
+    let e = edit_box("", 40, 10)
+    written(mut e, "one two")
+    pressed(mut e, EDIT_RETURN, 0)
+    pressed(mut e, KEY_TAB, 0)
+    written(mut e, "x(")
+    pressed(mut e, outside.XK_BACKSPACE, 0)
+    assert e.doc.text() == "one two\n\tx" && e.doc.is_changed()
+    pressed(mut e, code_of("z"), outside.CTRL)
+    pressed(mut e, code_of("z"), outside.CTRL)
+    assert e.doc.text() == "one two\n\t"
+    for _ in 0..12 { pressed(mut e, code_of("z"), outside.CTRL) }
+    assert e.doc.text().is_empty() && !e.doc.is_changed()
+    pressed(mut e, code_of("z"), outside.CTRL | outside.SHIFT)
+    assert !e.doc.text().is_empty()
+}
+
+test "up, down, Home and End go by the rows that are seen" {
+    let e = edit_box("abcd efgh ijkl\nxy", 5, 10)
+    assert e.rows_of(0) == [(0u64, 5u64), (5u64, 10u64), (10u64, 14u64)]
+    pressed(mut e, outside.XK_RIGHT, 0)
+    pressed(mut e, outside.XK_DOWN, 0)
+    assert e.doc.sel.caret == 6 && e.caret_row() == (0u64, 1u64, 1.0f32)
+    pressed(mut e, outside.XK_END, 0)
+    assert e.doc.sel.caret == 9 && e.caret_row().1 == 1
+    pressed(mut e, outside.XK_HOME, 0)
+    assert e.doc.sel.caret == 5
+    pressed(mut e, outside.XK_DOWN, 0)
+    pressed(mut e, outside.XK_DOWN, 0)
+    assert e.doc.sel.caret == 15
+    pressed(mut e, outside.XK_UP, outside.SHIFT)
+    assert e.doc.sel.anchor == 15 && e.doc.sel.caret == 10
+}
+
+test "what is seen follows the caret, by a page too, and the wheel leaves no room under the text" {
+    let text: str = ""
+    for i in 0..100 { text.push("line $i\n") }
+    let e = edit_box(text, 40, 10)
+    pressed(mut e, outside.XK_END, outside.CTRL)
+    e.follow_caret()
+    assert e.top == 91
+    pressed(mut e, KEY_PAGE_UP, 0)
+    e.follow_caret()
+    assert e.top == 91 && e.doc.buf.line_of(e.doc.sel.caret) == 91
+    e.scroll(-200)
+    assert e.top == 0
+    e.scroll(500)
+    assert e.top == 91
+    e.wrap = false
+    e.cols = 5
+    pressed(mut e, outside.XK_END, 0)
+    e.follow_caret()
+    assert e.left > 0
+}
+
+test "a press places the caret, twice takes the word and three times the line" {
+    let e = edit_box("one two\nthree", 40, 10)
+    assert e.at_seen(0, 5.2) == 5 && e.at_seen(1, 100.0) == 13 && e.at_seen(9, 0.0) == 8
+    e.press(5, false, 1000000000)
+    assert e.doc.sel == scarlet.text.Sel.at(5)
+    e.press(5, false, 1100000000)
+    assert e.doc.sel == scarlet.text.Sel { anchor: 4, caret: 7 }
+    e.press(5, false, 1200000000)
+    assert e.doc.sel == scarlet.text.Sel { anchor: 0, caret: 8 }
+    e.press(13, true, 9000000000)
+    assert e.doc.sel == scarlet.text.Sel { anchor: 0, caret: 13 }
+}
+
+test "nothing is ever cut: what does not fit is not added, and that is said" {
+    let big: str = ""
+    for _ in 0..(EDIT_MOST / 4) { big.push("abc\n") }
+    let e = edit_box(big, 40, 10)
+    assert e.doc.buf.len() == EDIT_MOST
+    written(mut e, "x")
+    assert e.full && e.doc.buf.len() == EDIT_MOST
+    pressed(mut e, outside.XK_RIGHT, 0)
+    assert !e.full
+    e.find(sought("abc", false, .Some("abcd"), true))
+    assert e.full && e.doc.buf.len() == EDIT_MOST
+}
+
+test "find goes round, replace takes the found one, all of them are one step of undo" {
+    let e = edit_box("cat Cat dog cat", 40, 10)
+    e.find(sought("cat", false, .None, false))
+    assert e.doc.sel == scarlet.text.Sel { anchor: 0, caret: 3 } && (e.found ?? false)
+    e.find(sought("cat", true, .None, false))
+    assert e.doc.sel.from() == 12
+    e.find(sought("cat", false, .Some("ox"), false))
+    assert e.doc.text() == "cat Cat dog ox" && e.doc.sel == scarlet.text.Sel { anchor: 0, caret: 3 }
+    e.find(sought("cat", false, .Some("ox"), true))
+    assert e.doc.text() == "ox ox dog ox"
+    e.order("undo")
+    assert e.doc.text() == "cat Cat dog ox"
+    e.find(sought("zebra", false, .None, false))
+    assert !(e.found ?? true)
+}
+
+test "what is told, and what is kept: the kept text of the same serial wins over the set one" {
+    let e = edit_box("two words", 40, 10)
+    assert e.untold()
+    assert e.edited(1) == "{\"edited\":{\"id\":\"t\",\"bytes\":9,\"line\":1,\"column\":1,\"selected\":0,\"chars\":9,\"words\":2,\"differs\":false}}"
+    assert !e.untold()
+    pressed(mut e, outside.XK_END, 0)
+    written(mut e, " é")
+    let line = e.edited(2)
+    assert line.contains("\"bytes\":12") && line.contains("\"column\":12") && line.contains("\"words\":3") && line.contains("\"differs\":true")
+    let kept = edit_kept_read(edit_kept_text(e))
+    let again = EditBox.new("t", .Some(("two words", 1u64)), kept)
+    assert again.doc.text() == "two words é" && again.doc.is_changed()
+    let other = EditBox.new("t", .Some(("new", 2u64)), edit_kept_read("1\nold"))
+    assert other.doc.text() == "new" && other.serial == 2
+    assert EditBox.new("t", .None, edit_kept_read("1\nold")).doc.text() == "old"
+    assert edit_kept_read("no serial").is_none()
+}
+
+test "the text is kept soon after a pause, and not later than two seconds while it is typed" {
+    let e = edit_box("", 40, 10)
+    assert !e.keep_due(100)
+    written(mut e, "a")
+    assert !e.keep_due(1000000000) && e.keep_due(1600000000)
+    let at: u64 = 2000000000
+    for _ in 0..20 {
+        written(mut e, "b")
+        at += 100000000
+        if e.keep_due(at) { break }
+    }
+    assert at >= 3000000000
+}
+
+test "a row's pieces stand at their columns: wide letters and tabs by themselves, what is left of the view cut" {
+    let w = scarlet.text.Doc.new("").widths
+    assert edit_pieces(w, "ab\tc漢d", 0, 20) == [(0.0f32, "ab"), (4.0f32, "c"), (5.0f32, "漢"), (7.0f32, "d")]
+    assert edit_pieces(w, "abcdef", 2, 3) == [(0.0f32, "cde")]
+}
+
+/// The time of 200 keys, us for one, with what is seen following the caret, in a text of about `bytes`.
+fn edit_key_us(bytes: u64) -> u64 {
+    let text: str = ""
+    while text.len() < bytes { text.push("the quick brown fox jumps over the lazy dog, and again\n") }
+    let e = edit_box(text, 80, 40)
+    e.doc.place(bytes / 2, false)
+    e.follow_caret()
+    let t0 = std.perf.now_ns()
+    for _ in 0..200 {
+        written(mut e, "x")
+        e.follow_caret()
+    }
+    (std.perf.now_ns() - t0) / 200000
+}
+
+test "a key takes the same time in a small text and in 200 KB (ran with --show-output)" {
+    let small = edit_key_us(4096)
+    let large = edit_key_us(204800)
+    let big: str = ""
+    while big.len() < 204800 { big.push("the quick brown fox jumps over the lazy dog, and again\n") }
+    let e = edit_box(big, 80, 40)
+    let t0 = std.perf.now_ns()
+    let told: str = e.edited(1)
+    let t1 = std.perf.now_ns()
+    let kept: str = edit_kept_text(e)
+    let t2 = std.perf.now_ns()
+    assert !told.is_empty() && kept.len() > 204800
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("a key: $small us in 4 KB, $large us in 200 KB; at 200 KB `edited` ${(t1 - t0) / 1000} us, the kept copy ${(t2 - t1) / 1000} us") }
+}

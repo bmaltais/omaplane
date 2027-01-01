@@ -18,7 +18,9 @@ mkdir -p "$new/in" "$new/ws/apps"
 cp -r "$app" "$new/ws/apps/$base"
 members=$(cd "$new/ws" && find apps -name package.blood -printf '"%h", ' | sed 's/, $//')
 printf 'Workspace {\n    members: [%s]\n    toolchain: "0.0.28"\n}\n' "$members" >"$new/ws/workspace.blood"
-(cd "$new/ws" && nice timeout 600 "$blood" build "$base" --emit cdylib --target wasm32-unknown-unknown -o "$new/in/app.wasm" >&2)
+# the folder may be called as the file of an app is, the package as Blood names one
+pkg=$(sed -n 's/^ *name: *"\(.*\)"/\1/p' "$app/package.blood" | head -1)
+(cd "$new/ws" && nice timeout 600 "$blood" build "$pkg" --emit cdylib --target wasm32-unknown-unknown -o "$new/in/app.wasm" >&2)
 rm -f "${new:?}"/in/*.h
 cp "$app/app.toml" "$new/in/"
 [ ! -f "$app/icon.svg" ] || cp "$app/icon.svg" "$new/in/"

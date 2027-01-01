@@ -741,10 +741,10 @@ window. It is a first version.
 - **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
-  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample; `apps/calculator` a larger one.
+  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample; `apps/calculator` and `apps/text-editor` larger ones.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
-  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
+  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
@@ -783,6 +783,24 @@ window. It is a first version.
   `{"menu_row":{"id":…}}`. Where they show is the look's: titles of its top bar (`window_menu`, "Menus"), and with
   `[title_bar] menu_sign = 1` in its settings file a sign of three lines in the window's title bar that opens them in
   one list, unless `app.toml` says `menus_shown = true` (the app shows their rows itself, as the calculator does).
+- **A box of text** (`"kind":"edit"`, one in a window; `apps/text-editor`). The desk holds the text and does what
+  one does to it: writing, caret and choice by keys (with `shift` and `ctrl`) and pointer (twice a word, three times
+  the line), wheel, undo and redo, cut, copy, paste of any length, `Tab`, and the Edit menu's Undo, Redo, Cut, Copy,
+  Paste and Select All (also by the right button). The app never gets the clipboard. The box takes the keys when no
+  field of the app's does; what it has no use for (`Ctrl+F`, `Escape`) the app hears as ever. Text is drawn in the
+  fixed-width family; at most 2 MB, and what would not fit is not added, which the box says.
+  - The part: `id`, `role`, `wrap` (true), `size` (14), and `set: {text, serial}`. A new `serial` replaces the text;
+    the same one, also after the app or the desk starts again, leaves what was written since.
+  - What the app hears, at most four times a second: `{"edited":{"id","bytes","line","column","selected","chars",
+    "words","differs"}}`, `differs` from the text that was set, and `found` (true or false) after a search.
+  - What it asks, in `asks`: `{"find":{"id","text","back","with","all"}}` (choose the next or the former place,
+    capital or small letters alike; with `with` replace the chosen one, or `all`), `{"text":{"id"}}` (answered by
+    `{"text":{"id","value"}}`, or `{"text":{"id","long":true}}` for one over 500 KB as JSON: never a part of it), and
+    `{"focus":{"id"}}` (a field's id: it has the keys; the box's: the box).
+  - The text lies in `~/.local/state/omaplane/apps/ID.text`, written half a second after the last change, at the
+    latest after two, and when the window or the desk closes. Agents are not told it by `see`.
+- **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
+  opens that menu, the desk's rows in it; a window with such words has no menu sign.
 - **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
   a menu part of role `context` has it opened there. A words part's `hint` is drawn pale after its words. `start`
   says `locale.offset`, the minutes the clock is ahead of UTC.
@@ -1842,7 +1860,7 @@ them (an app of one file then has a sign in its title bar, "Apps in one file").
 | Files | File (with Find, and Stop Copying while there is a copy), Edit, View (icons or list, sort, hidden files), Go (back, forward, up, the places): `files.do` on that window |
 | The viewer | File, Edit (turn), View (size), Go (previous, next, first, last): `viewer.do` |
 | Settings | File (close), Edit (Undo, Redo, Find), View (back, forward, the pages): `settings.do what=back\|forward\|find` |
-| An app of one file | File (close), Edit (Copy, Paste, while it runs): its keys `Ctrl+C` and `Ctrl+V` (`app.edit`), and the menus it says of itself ("Apps in one file", `app.menu_row`) |
+| An app of one file | File (close), Edit (Copy, Paste, while it runs; with a box of text also Undo, Redo, Cut and Select All, which the desk does itself): `app.edit`, and the menus it says of itself ("Apps in one file", `app.menu_row`) |
 
 Other programs' menus over D-Bus are not read. Tried with Qt 6.12 and LibreOffice (gtk3): both hide their own menu
 bar as soon as anyone on the session bus owns `com.canonical.AppMenu.Registrar`, even under a compositor that takes

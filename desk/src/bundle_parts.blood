@@ -15,7 +15,8 @@ const B_ROW: u32 = 5
 const B_TABS: u32 = 6
 const B_SWITCH: u32 = 7
 const B_MENU: u32 = 8
-const BUNDLE_KINDS: [str; 9] = ["box", "key", "words", "field", "list", "row", "tabs", "switch", "menu"]
+const B_EDIT: u32 = 9
+const BUNDLE_KINDS: [str; 10] = ["box", "key", "words", "field", "list", "row", "tabs", "switch", "menu", "edit"]
 
 struct BPart {
     id: str
@@ -30,7 +31,18 @@ struct BPart {
     on: bool = false
     chosen: bool = false
     enabled: bool = true
+    /// Of a box of text: whether its lines are wrapped, and its letters' height.
+    wrap: bool = true
+    size: f32 = 14.0
+    /// A menu with no rows of its own: it opens the menu of its id.
+    opens: bool = false
 }
+
+/// The text a box is set to.
+struct BSet { text: str, serial: u64 }
+
+/// A search asked of a box (bundle_edit.blood, `EditBox.find`).
+struct BFind { id: str, text: str, back: bool, with: Option<str>, all: bool }
 
 /// One answer, as far as it holds good.
 struct BundleSaid {
@@ -46,6 +58,11 @@ struct BundleSaid {
     /// The app's menus, whole, when it gives them anew (bundle_menus.blood), and what of them was left out.
     menus: Option<Vec<BMenu>> = .None
     wrong: Vec<str> = []
+    /// What is said of the box of text: its text, searches in it, the text asked for; and who is to have the keys.
+    set: Option<BSet> = .None
+    finds: Vec<BFind> = []
+    text_of: Option<str> = .None
+    focus: Option<str> = .None
 }
 
 /// An id or a role: short, of plain letters, so that it can stand in a part's name and in a line.
@@ -114,6 +131,7 @@ fn bundle_part(v: std.json.Value) -> Option<BPart> {
         id, kind, words, role: if bundle_id(role) { role } else { "" }, of: if bundle_id(of) { of } else { "" }
         lay: json_text(v, "lay"), hint, at
         on: json_flag(v, "on", false), chosen: json_flag(v, "chosen", false), enabled: json_flag(v, "enabled", true)
+        wrap: json_flag(v, "wrap", true), size: std.f32.clamp((json_member(v, "size").as_i64() ?? 14i64).to_f32(), 8.0, 72.0)
     })
 }
 
@@ -128,6 +146,10 @@ fn bundle_said(line: str) -> BundleSaid {
     if parts.len() > BUNDLE_PARTS { return BundleSaid { why: "it shows more than $BUNDLE_PARTS parts" } }
     for item in parts {
         let .Some(part) = bundle_part(item) else { return BundleSaid { why: "a part of it has no id or no known kind" } }
+        let set = json_member(item, "set")
+        if part.kind == B_EDIT && json_member(set, "text").as_str() is .Some(text) {
+            out.set = .Some(BSet { text: text.clone(), serial: std.num.max(json_member(set, "serial").as_i64() ?? 0i64, 0i64).to_u64() })
+        }
         out.parts.push(move part)
     }
     for item in json_list(v, "gone") { if out.gone.len() < BUNDLE_PARTS { out.gone.push(item.as_str() ?? "") } }
@@ -145,6 +167,16 @@ fn bundle_said(line: str) -> BundleSaid {
         let ms = json_member(json_member(ask, "timer"), "ms").as_i64() ?? 0i64
         if ms > 0 { out.timer = std.num.max(ms.to_u64(), 100u64) }
         if json_member(ask, "close") is .Object { .. } { out.close = true }
+        let find = json_member(ask, "find")
+        if find is .Object { .. } {
+            let text: str = json_text(find, "text")
+            let with: Option<str> = match json_member(find, "with").as_str() { .Some(w) => .Some(w.clone()), .None => .None }
+            if !text.is_empty() && text.len() <= 1600 && (with ?? "").len() <= 1600 {
+                out.finds.push(BFind { id: json_text(find, "id"), text, back: json_flag(find, "back", false), with, all: json_flag(find, "all", false) })
+            }
+        }
+        if json_member(json_member(ask, "text"), "id").as_str() is .Some(id) { out.text_of = .Some(id.clone()) }
+        if json_member(json_member(ask, "focus"), "id").as_str() is .Some(id) && bundle_id(id) { out.focus = .Some(id.clone()) }
     }
     out
 }
@@ -167,9 +199,12 @@ fn bundle_merge(mut parts: Vec<BPart>, move said: Vec<BPart>, gone: [str], order
         for part in parts { if !order.any({ id => id == part.id }) { sorted.push(bundle_copy(part)) } }
         parts = move sorted
     }
+    let holders: Vec<str> = []
+    for part in parts { if !part.of.is_empty() { holders.push(part.of.clone()) } }
+    for i in 0..parts.len() { parts[i].opens = parts[i].kind == B_MENU && parts[i].role != "context" && !holders.any({ id => id == parts[i].id }) }
     parts.len() <= BUNDLE_PARTS
 }
 
 fn bundle_copy(p: BPart) -> BPart {
-    BPart { id: p.id.clone(), kind: p.kind, words: p.words.clone(), role: p.role.clone(), of: p.of.clone(), lay: p.lay.clone(), hint: p.hint.clone(), at: p.at, on: p.on, chosen: p.chosen, enabled: p.enabled }
+    BPart { id: p.id.clone(), kind: p.kind, words: p.words.clone(), role: p.role.clone(), of: p.of.clone(), lay: p.lay.clone(), hint: p.hint.clone(), at: p.at, on: p.on, chosen: p.chosen, enabled: p.enabled, wrap: p.wrap, size: p.size, opens: p.opens }
 }
