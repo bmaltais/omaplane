@@ -19,6 +19,8 @@ struct BundleWin {
     parts: Vec<BPart> = []
     /// Its box of text, once it has shown one: none or one (bundle_edit.blood). It stays when the app stops.
     edit: Vec<EditBox> = []
+    /// Its canvas (bundle_canvas_view.blood).
+    canvas: CanvasWin = CanvasWin {}
     /// Where it was before its maximise key had it fill the room.
     filled: Option<SettingsFill> = .None
     title: str = ""
@@ -60,6 +62,8 @@ struct Bundles {
     /// The watch on the folder of apps (-1: none), and whether it is to be read again.
     watch: i32 = -1
     stale: bool = true
+    /// Runners of closed windows that still hear the end of a stroke.
+    leaving: Vec<CanvasLeaving> = []
     /// The window a paste was asked for.
     pasting: u32 = 0
     /// Paste was chosen in a menu: the loop, which has the window, reads the clipboard.
@@ -364,6 +368,7 @@ fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, s
     p.plane.bundles.wins[k].menu = ""
     p.plane.bundles.wins[k].menus = []
     p.plane.bundles.wins[k].timer = 0
+    p.bundle_canvas_start(k)
     let folder = own_folder()
     let runner = "$folder/$RUNNER"
     if !p.plane.bundles.wins[k].info.why.is_empty() {
@@ -394,6 +399,8 @@ fn Page.bundle_stop(mut p: Page, k: u64, why: str) needs { desk.ffi.Proc, launch
     p.plane.bundles.wins[k].waits = []
     p.plane.bundles.wins[k].timer = 0
     p.plane.bundles.wins[k].why = why.clone()
+    p.plane.bundles.wins[k].canvas.held = 0
+    p.bundle_canvas_lay(k, .None, .None)
     std.sys.Stdio.eprintln("desk: app ${p.plane.bundles.wins[k].info.id} stopped: $why")
     p.settings_redraw()
 }
@@ -417,6 +424,7 @@ fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, laun
         p.plane.bundles.wins[k].asking = false
         for part in said.parts { if part.kind == B_MENU && part.role == "context" { p.plane.bundles.wins[k].menu = part.id.clone() } }
     }
+    let only_painted = canvas_only(said)
     if !bundle_merge(mut p.plane.bundles.wins[k].parts, std.mem.take(mut said.parts), said.gone.view_of(), said.order.view_of()) {
         p.bundle_stop(k, "it shows more than $BUNDLE_PARTS parts")
         return
@@ -427,6 +435,7 @@ fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, laun
         p.bundle_stop(k, "it shows more than one box of text")
         return
     }
+    if !p.bundle_canvas_heard(k, said.paint) { return }
     p.bundle_edit_heard(k, said)
     if said.focus is .Some(id) {
         p.plane.bundles.wins[k].focus = if p.plane.bundles.wins[k].parts.any({ part => part.id == id && part.kind == B_FIELD }) { id.clone() } else { "" }
@@ -453,7 +462,7 @@ fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, laun
         let id = p.plane.bundles.wins[k].id
         p.plane.bundles.calls.push(desk.act.call("app.close").word("app", space.slab_name(id)))
     }
-    p.settings_redraw()
+    if !only_painted { p.settings_redraw() }
 }
 
 /// A listing's answer.
@@ -491,6 +500,7 @@ fn Page.bundle_turn(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.s
     for k in 0..p.plane.bundles.wins.len() {
         if p.plane.bundles.wins[k].id == 0 || p.plane.slab_index(p.plane.bundles.wins[k].id) is .Some(_) { continue }
         gone.push(p.plane.bundles.wins[k].id)
+        p.bundle_canvas_gone(k)
         p.plane.bundles.wins[k].run.end(mut p.plane.uncollected)
         p.bundle_edit_keep(k)
     }
@@ -514,6 +524,7 @@ fn Page.bundle_turn(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.s
         p.bundle_watch()
         p.bundle_scan("")
     }
+    p.bundle_canvas_turn()
     // listings
     let heard: Vec<(str, str)> = []
     for i in 0..p.plane.bundles.scans.len() {
@@ -572,7 +583,7 @@ fn Page.bundle_busy(p: Page) -> bool {
 }
 
 fn Page.bundle_wait(p: Page, ms: i32) -> i32 {
-    let most: i64 = if p.plane.bundles.wins.any({ w => !w.run.out.is_empty() }) { 5 } else if p.bundle_busy() { 100 } else { -1 }
+    let most: i64 = if p.plane.bundles.wins.any({ w => !w.run.out.is_empty() }) { 5 } else if p.bundle_busy() || !p.plane.bundles.leaving.is_empty() { 100 } else { -1 }
     let now = std.perf.now_ns()
     for k in 0..p.plane.bundles.wins.len() {
         let w = p.plane.bundles.wins[k]
@@ -592,6 +603,7 @@ fn Page.bundle_files(p: Page, mut files: Vec<i32>) {
     if p.plane.bundles.watch >= 0 { files.push(p.plane.bundles.watch) }
     for s in p.plane.bundles.scans { files.push(s.run.from) }
     for w in p.plane.bundles.wins { if w.run.from >= 0 { files.push(w.run.from) } }
+    for l in p.plane.bundles.leaving { files.push(l.run.from) }
 }
 
 /// The windows on one line each, for the checks (--stats): state, what is shown, and where its parts are.
@@ -606,6 +618,8 @@ fn Page.bundle_line(p: Page) -> str {
         out.push(" {${w.id} $state id <${w.info.id}> view ${w.view[0]}x${w.view[1]} why <${w.why}> values ${w.values} words")
         for part in w.parts { if !part.words.is_empty() { out.push(" <${part.id}=${part.words}${if part.on { " on" } else { "" }}>") } }
         // where the caret is and how much there is, never the text
+        // the canvas, and the stroke on it
+        if !w.canvas.id.is_empty() { out.push(" canvas ${w.canvas.w}x${w.canvas.h} zoom ${w.canvas.zoom} held ${w.canvas.held} at ${w.canvas.last[0]},${w.canvas.last[1]}") }
         for e in w.edit { out.push(" text ${e.doc.buf.len()} bytes caret ${e.doc.sel.caret} from ${e.doc.sel.anchor}") }
         out.push("}")
         out.push(p.parts_said("ab:${w.id}:"))

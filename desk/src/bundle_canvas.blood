@@ -1,0 +1,185 @@
+/// The part `canvas` of an app of one file, the parts with no window in them: its size and how it is shown, the
+/// rectangle an app says it painted, and the strokes of the pointer on their way to the app. The app's pixels come
+/// through a file in memory that the desk makes (bundle_canvas_view.blood); the runner fills it (../../runner).
+namespace desk.app
+
+/// The longest side of a canvas.
+const CANVAS_SIDE: u32 = 4096
+/// The file in memory: room for the largest canvas. Only what is painted takes memory.
+const CANVAS_BYTES: i64 = 67108864
+/// Points in one message at the most.
+const STROKE_MOST: u64 = 2000
+
+/// A canvas part: its size, and how it is shown (screen pixels to one of its own, and the place of the canvas at
+/// the part's upper left corner).
+@derive(Copy)
+struct CanvasSpec { w: u32 = 0, h: u32 = 0, zoom: f32 = 1.0, x: f32 = 0.0, y: f32 = 0.0 }
+
+/// What an answer says was painted: on the canvas `id`, `w` by `h`, the rectangle `x y w h`.
+struct CanvasPaint { id: str, w: u32, h: u32, rect: [u32; 4] }
+
+/// A whole number from 0 up; anything else is 0xffffffff, which fits nowhere.
+fn canvas_number(v: std.json.Value) -> u32 {
+    let n: i64 = v.as_i64() ?? -1i64
+    if n < 0 || n > 1000000 { 4294967295u32 } else { n.to_u32() }
+}
+
+/// A side; 0 for one no canvas may have.
+fn canvas_side(v: std.json.Value) -> u32 {
+    let n = canvas_number(v)
+    if n > CANVAS_SIDE { 0u32 } else { n }
+}
+
+fn canvas_float(v: std.json.Value, key: str, other: f32, lo: f32, hi: f32) -> f32 {
+    let said = json_member(v, key)
+    let n: f32 = match said.as_f64() { .Some(f) => f.to_f32(), .None => other }
+    std.f32.clamp(n, lo, hi)
+}
+
+fn canvas_spec(v: std.json.Value) -> CanvasSpec {
+    CanvasSpec {
+        w: canvas_side(json_member(v, "w")), h: canvas_side(json_member(v, "h"))
+        zoom: canvas_float(v, "zoom", 1.0, 0.05, 64.0), x: canvas_float(v, "x", 0.0, 0.0, 4096.0), y: canvas_float(v, "y", 0.0, 0.0, 4096.0)
+    }
+}
+
+/// The `paint` of an answer.
+fn canvas_paint(v: std.json.Value) -> Option<CanvasPaint> {
+    let paint = json_member(v, "paint")
+    if !(paint is .Object { .. }) { return .None }
+    let at: Vec<std.json.Value> = json_list(paint, "rect")
+    let rect: [u32; 4] = [4294967295u32; 4]
+    if at.len() == 4 { for i in 0..4u64 { rect[i] = canvas_number(at[i].clone()) } }
+    .Some(CanvasPaint { id: json_text(paint, "id"), w: canvas_side(json_member(paint, "w")), h: canvas_side(json_member(paint, "h")), rect })
+}
+
+/// Whether the rectangle is at least a pixel and lies in a canvas of `w` by `h`.
+fn canvas_inside(r: [u32; 4], w: u32, h: u32) -> bool {
+    r[2] >= 1 && r[3] >= 1 && r[0] < w && r[2] <= w - r[0] && r[1] < h && r[3] <= h - r[1]
+}
+
+/// The rectangle that holds both.
+fn canvas_joined(a: Option<[u32; 4]>, b: [u32; 4]) -> [u32; 4] {
+    let .Some(old) = a else { return b }
+    let x = std.num.min(old[0], b[0])
+    let y = std.num.min(old[1], b[1])
+    [x, y, std.num.max(old[0] + old[2], b[0] + b[2]) - x, std.num.max(old[1] + old[3], b[1] + b[3]) - y]
+}
+
+/// Why the app cannot go on, by its canvas parts and what it says it painted; "" when all holds.
+fn canvas_wrong(parts: [BPart], paint: Option<CanvasPaint>) -> str {
+    let n: u64 = 0
+    for part in parts {
+        if part.kind != B_CANVAS { continue }
+        n += 1
+        if part.canvas.w == 0 || part.canvas.h == 0 { return "its canvas must be 1 to $CANVAS_SIDE pixels a side" }
+    }
+    if n > 1 { return "it shows more than one canvas" }
+    let .Some(said) = paint else { return "" }
+    for part in parts {
+        if part.kind != B_CANVAS || part.id != said.id { continue }
+        if part.canvas.w != said.w || part.canvas.h != said.h { return "it painted a canvas of another size than it shows" }
+        if !canvas_inside(said.rect, said.w, said.h) { return "it painted outside its canvas" }
+        return ""
+    }
+    "it painted a canvas it does not show"
+}
+
+/// Where a canvas of `w` by `h` lies in a box `bw` by `bh`: the picture's corner from the box's, its size, and the
+/// part of the canvas it shows (`src`: x, y, wide, high). Smaller than the box it lies in the middle.
+@derive(Copy)
+struct CanvasSeen { off: [f32; 2], size: [f32; 2], src: [f32; 4] }
+
+fn canvas_axis(side: f32, zoom: f32, from: f32, room: f32) -> (f32, f32, f32, f32) {
+    let shown = side * zoom
+    if shown <= room { return (std.f32.floor((room - shown) * 0.5), std.f32.round(shown), 0.0, side) }
+    let moved = std.f32.clamp(std.f32.round(from * zoom), 0.0, std.f32.floor(shown - room))
+    let size = std.f32.floor(room)
+    (0.0, size, moved / zoom, size / zoom)
+}
+
+fn canvas_seen(c: CanvasSpec, bw: f32, bh: f32) -> CanvasSeen {
+    let x = canvas_axis(c.w.to_f32(), c.zoom, c.x, bw)
+    let y = canvas_axis(c.h.to_f32(), c.zoom, c.y, bh)
+    CanvasSeen { off: [x.0, y.0], size: [x.1, y.1], src: [x.2, y.2, x.3, y.3] }
+}
+
+/// A whole-number enlargement is shown sharp.
+fn canvas_sharp(zoom: f32) -> bool { zoom >= 2.0 && std.f32.abs(zoom - std.f32.round(zoom)) < 0.001 }
+
+/// What of the rectangle `a` (x, y, wide, high) lies outside `cut`: four pieces at the most.
+fn canvas_around(a: [f32; 4], cut: [f32; 4]) -> Vec<[f32; 4]> {
+    let (x0, y0, x1, y1): (f32, f32, f32, f32) = (a[0], a[1], a[0] + a[2], a[1] + a[3])
+    let (cx0, cy0) = (std.f32.max(cut[0], x0), std.f32.max(cut[1], y0))
+    let (cx1, cy1) = (std.f32.min(cut[0] + cut[2], x1), std.f32.min(cut[1] + cut[3], y1))
+    if cx1 <= cx0 || cy1 <= cy0 { return [a] }
+    let out: Vec<[f32; 4]> = []
+    if cy0 > y0 { out.push([x0, y0, x1 - x0, cy0 - y0]) }
+    if y1 > cy1 { out.push([x0, cy1, x1 - x0, y1 - cy1]) }
+    if cx0 > x0 { out.push([x0, cy0, cx0 - x0, cy1 - cy0]) }
+    if x1 > cx1 { out.push([cx1, cy0, x1 - cx1, cy1 - cy0]) }
+    out
+}
+
+/// RGBA with straight alpha, as an app paints, into BGRA with alpha multiplied in, as the card takes it.
+fn canvas_convert(from: [u8], mut to: [u8]) {
+    for i in 0..from.len() / 4 {
+        let at = i * 4
+        let a = from[at + 3].to_u32()
+        let (r, g, b) = (from[at].to_u32(), from[at + 1].to_u32(), from[at + 2].to_u32())
+        if a == 255 {
+            to[at] = from[at + 2]
+            to[at + 1] = from[at + 1]
+            to[at + 2] = from[at]
+        } else {
+            to[at] = ((b * a + 127) / 255).to_u8()
+            to[at + 1] = ((g * a + 127) / 255).to_u8()
+            to[at + 2] = ((r * a + 127) / 255).to_u8()
+        }
+        to[at + 3] = from[at + 3]
+    }
+}
+
+const STROKE_DOWN: u32 = 0
+const STROKE_MOVE: u32 = 1
+const STROKE_UP: u32 = 2
+const STROKE_CANCEL: u32 = 3
+const STROKE_PHASES: [str; 4] = ["down", "move", "up", "cancel"]
+
+/// One message of a stroke, still to be sent. A point is `[x, y, pressure]` in the canvas's places.
+struct StrokePiece { id: str, phase: u32, points: Vec<[f32; 3]>, button: str, mods: str }
+
+/// A point joins the messages that wait: none is lost, and the first and the last keep their phase.
+fn stroke_add(mut waiting: Vec<StrokePiece>, id: str, phase: u32, point: [f32; 3], button: str, mods: str) {
+    let n = waiting.len()
+    if n > 0 && phase != STROKE_DOWN {
+        let last = n - 1
+        let open = waiting[last].id == id && waiting[last].points.len() < STROKE_MOST
+        if open && phase == STROKE_MOVE && waiting[last].phase <= STROKE_MOVE {
+            waiting[last].points.push(point)
+            return
+        }
+        // an end takes the moves before it along
+        if open && phase >= STROKE_UP && waiting[last].phase == STROKE_MOVE {
+            waiting[last].phase = phase
+            waiting[last].points.push(point)
+            return
+        }
+    }
+    waiting.push(StrokePiece { id: id.clone(), phase, points: [point], button: button.clone(), mods: mods.clone() })
+}
+
+/// Two places after the point are enough.
+fn stroke_num(v: f32) -> str {
+    let n = std.f32.round(v * 100.0).to_i64()
+    let sign: str = if n < 0 { "-" } else { "" }
+    let n = if n < 0 { -n } else { n }
+    let (whole, part) = (n / 100, n % 100)
+    if part == 0 { "$sign$whole" } else if part % 10 == 0 { "$sign$whole.${part / 10}" } else if part < 10 { "$sign$whole.0$part" } else { "$sign$whole.$part" }
+}
+
+fn stroke_line(piece: StrokePiece) -> str {
+    let points: Vec<str> = []
+    for q in piece.points { points.push("[${stroke_num(q[0])},${stroke_num(q[1])},${stroke_num(q[2])}]") }
+    "{\"stroke\":{\"id\":\"${piece.id}\",\"phase\":\"${STROKE_PHASES[piece.phase.to_u64()]}\",\"points\":[${std.text.join(points, ",")}],\"button\":\"${piece.button}\",\"mods\":[${piece.mods}]}}"
+}
