@@ -349,8 +349,11 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   `Thumb::URI` and `Thumb::MTime` are the file's) where one is there; else it is made by the decoder Quick Look
   uses, upright, 256 px at most, and kept the same way in `$XDG_CACHE_HOME/omaplane/thumbnails`, the only folder
   written. A thread of its own does it. Bounded: 32 pictures a folder, files of 32 MiB and 40 million pixels (the
-  time is bounded by those, there is no timer). One that cannot be read keeps its type's icon. Films and PDFs
-  keep theirs.
+  time is bounded by those, there is no timer). One that cannot be read keeps its type's icon. Films keep theirs,
+  and PDFs keep theirs but where the look says `[desk] thumb_pages = 1` (Glass): a PDF is then its first page (32 a
+  folder too). The page is drawn by `/usr/bin/pdftoppm`, boxed and bounded as Quick Look's is (no network, a view of
+  that one file alone, 10 s, 2 GiB), started by the loop one at a time, and kept with the other small pictures.
+  Without the program, `bwrap` or `prlimit`, or for a page that cannot be drawn, the badge stays.
 - **Size** (`app.icon_size`: As the look, Large, Medium, Small; `[desk] icon_large`, `icon_medium`, `icon_small`):
   Skylight 96, 48 (its own), 32; Glass 96, 64, 48. The cells and the chosen one's plate grow with the picture.
 - **Auto arrange** (`app.auto_arrange`): the icons one after another in the order of their places, no gaps. The
@@ -1864,7 +1867,9 @@ keeps `page_least`; under a head, narrower still, it has its signs alone (`side_
 the search, brings the page back); wide, the boxes go to `page_most` and stay in the middle.
 
 **Where the pages stand** is each look's: Glass has the Mac's column (Network, General with About, Software Update,
-Storage and Fonts, Accessibility, Lock Screen, Users & Groups, Keyboard, Mouse, Trackpad); Skylight has Windows'
+Storage and Fonts, Accessibility, Menu Bar, Search, Lock Screen, Users & Groups, Keyboard, Mouse, Trackpad). The
+Control Centre's tiles that can be left out (`quick.*`) are chosen in a box of Menu Bar, as macOS 26 has it, and
+Search holds "Show recently opened items". Skylight has Windows'
 (Home, System, Bluetooth & devices with Printers, Mouse, Touchpad and Keyboard, Network & internet, Personalisation
 with Background, Colours, Themes, Lock screen, Taskbar and Fonts, Apps, Accounts, Time & language, Accessibility,
 System update), with the desk's own settings on the page "omaplane".
@@ -2127,9 +2132,13 @@ The ground can show a wash of colour or a picture of your own in place of its on
   picture of yours, PNG or JPEG, type its path in the search (`~/Pictures/hills.jpg`) and press Enter. By
   hand: `look.Glass.wallpaper.show = Picture` and `look.Glass.wallpaper.file = PATH` in `settings.conf` while the desk is
   not running, or
-  `build/desk --do 'wallpaper.set PATH'`. It fills the screen, centred, never stretched, and always covers what is in view: where a turned or low view
-  sees no ground (past the horizon, or farther than is drawn), it is behind all. One that is missing or
-  broken is said once and the plain ground is shown.
+  `build/desk --do 'wallpaper.set PATH'`. As it starts it fills the screen, centred, never stretched, and covers what
+  is in view: where a turned or low view sees no ground (past the horizon, or farther than is drawn), it is behind
+  all. One that is missing or broken is said once and the plain ground is shown.
+- **Fit:** your setting "Wallpaper's fit" (`wallpaper.fit`, every look), on the Wallpaper page under the small
+  pictures. **Fill** covers the screen and leaves off what sticks out; **Fit** shows all of the picture, **Centre**
+  shows it point for point in the middle, and both leave the plain ground beside it; **Stretch** puts all of it over
+  all of the screen, out of its shape. A wash has no fit, and the small pictures in Settings are drawn filled.
 - **A look brings one:** under `[day]` and `[night]` apart, `wallpaper = none`, `wash`, a picture, or a wash of its
   own (`NAME.toml`), a path being taken from the look's own folder. A wash's file must not lie in `looks/` itself,
   where every `.toml` is a look. Your setting wins over the look. Of the shipped looks Glass brings one, `../looks/wash-glass.toml`.

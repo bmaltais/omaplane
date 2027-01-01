@@ -18,15 +18,29 @@ fn wallpaper_at(plain: vec3f, p: vec3f, s: u32) -> vec3f {
     return wallpaper_of(plain, q);
 }
 
+// How far the picture reaches across and down the window, px, as `g.wall.w` lays it: 0 covering it, 1 all of it
+// inside it, 2 over all of it, 3 point for point. In its middle.
+fn wall_span() -> vec2f {
+    let size = vec2f(textureDimensions(wall_picture));
+    let way = u32(g.wall.w);
+    if way == 2u { return g.viewport.xy; }
+    if way == 3u { return size; }
+    let across = g.viewport.x / size.x;
+    let down = g.viewport.y / size.y;
+    return size * select(max(across, down), min(across, down), way == 1u);
+}
+
+// The picture's colour over `plain` at uv; past its edges (all of it inside the window, or point for point) the
+// plain ground.
+fn wall_tap(plain: vec3f, uv: vec2f) -> vec3f {
+    let c = textureSampleLevel(wall_picture, shade_lin, uv, 0.0);
+    let within = all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0));
+    return mix(plain, c.rgb, c.a * select(0.0, 1.0, within));
+}
+
 // The wallpaper's colour at q px of the window, as it lies on the window.
 fn wallpaper_of(plain: vec3f, q: vec2f) -> vec3f {
-    if g.wall.x > 1.5 {
-        // covering the window, in the middle of it, never stretched
-        let size = vec2f(textureDimensions(wall_picture));
-        let fit = max(g.viewport.x / size.x, g.viewport.y / size.y);
-        let c = textureSampleLevel(wall_picture, shade_lin, (q - 0.5 * g.viewport.xy) / (size * fit) + 0.5, 0.0);
-        return mix(plain, c.rgb, c.a);
-    }
+    if g.wall.x > 1.5 { return wall_tap(plain, (q - 0.5 * g.viewport.xy) / wall_span() + 0.5); }
     var c = plain;
     let long = max(g.viewport.x, g.viewport.y);
     for (var i = 0u; i < u32(g.wall.y); i++) {
@@ -41,8 +55,7 @@ fn wallpaper_of(plain: vec3f, q: vec2f) -> vec3f {
 // farther (by at most `g.lies.w` px, the look's `[peek] soft`), so that no edge is smeared out and none is seen.
 fn lying_at(plain: vec3f, q: vec2f) -> vec3f {
     if g.wall.x < 1.5 { return wallpaper_of(plain, q); }
-    let size = vec2f(textureDimensions(wall_picture));
-    let span = size * max(g.viewport.x / size.x, g.viewport.y / size.y);
+    let span = wall_span();
     let uv = (q - 0.5 * g.viewport.xy) / span + 0.5;
     let far = length(max(abs(uv - 0.5) - 0.5, vec2f(0.0)) * span);
     let soft = min(0.5 * far, g.lies.w);
@@ -51,8 +64,8 @@ fn lying_at(plain: vec3f, q: vec2f) -> vec3f {
     for (var i = 0u; i < taps; i++) {
         let turn = f32(i) * 2.39996;
         let t = uv + soft * sqrt((f32(i) + 0.5) / f32(taps)) * vec2f(cos(turn), sin(turn)) / span;
-        let tap = textureSampleLevel(wall_picture, shade_lin, 1.0 - abs(fract(t * 0.5) * 2.0 - 1.0), 0.0);
-        c += mix(plain, tap.rgb, tap.a);
+        // (only a picture that covers the window is mirrored past it)
+        c += wall_tap(plain, select(t, 1.0 - abs(fract(t * 0.5) * 2.0 - 1.0), g.wall.w < 0.5));
     }
     return c / f32(taps);
 }
@@ -94,14 +107,12 @@ fn frosted_at(plain: vec3f, p: vec3f, s: u32) -> vec3f {
     if g.wall.x < 1.5 { return wallpaper_at(plain, p, s); }
     let at = surfs[s].m * vec4f(p, 1.0);
     let q = (vec2f(0.5, -0.5) * (at.xy / at.w) + 0.5) * g.viewport.xy;
-    let size = vec2f(textureDimensions(wall_picture));
-    let fit = max(g.viewport.x / size.x, g.viewport.y / size.y);
+    let span = wall_span();
     var c = vec3f(0.0);
     for (var i = 0u; i < 48u; i++) {
         let far = 120.0 * sqrt((f32(i) + 0.5) / 48.0);
         let turn = f32(i) * 2.39996;
-        let tap = textureSampleLevel(wall_picture, shade_lin, (q + far * vec2f(cos(turn), sin(turn)) - 0.5 * g.viewport.xy) / (size * fit) + 0.5, 0.0);
-        c += mix(plain, tap.rgb, tap.a);
+        c += wall_tap(plain, (q + far * vec2f(cos(turn), sin(turn)) - 0.5 * g.viewport.xy) / span + 0.5);
     }
     return c / 48.0;
 }

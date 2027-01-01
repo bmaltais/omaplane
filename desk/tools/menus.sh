@@ -571,9 +571,49 @@ part_shortcut() {
   [ "$(cat "$dir/$folder/beta.txt")" = "beans, then basil" ] && [ ! -L "$dir/$folder/beta.txt" ] || fail "a file is written over"
   [ "$(find "$dir/$folder" -type l | wc -l)" = 1 ] || fail "links: $(ls -l "$dir/$folder")"
 }
+# a PDF of one made-up page: a red sheet with a white band, upright
+made_pdf() {
+  python3 -I - "$1" <<'PDF'
+import sys
+page = b"1 0 0 rg 0 0 300 420 re f 1 1 1 rg 30 330 240 40 re f"
+parts = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 420] /Contents 4 0 R >>",
+         b"<< /Length %d >>\nstream\n%s\nendstream" % (len(page), page)]
+out, at = bytearray(b"%PDF-1.4\n"), []
+for n, body in enumerate(parts, 1):
+    at.append(len(out))
+    out += b"%d 0 obj\n%s\nendobj\n" % (n, body)
+xref = len(out)
+out += b"xref\n0 5\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % a for a in at)
+out += b"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref
+open(sys.argv[1], "wb").write(out)
+PDF
+}
+# the colour in the middle of the icon named $1, of the picture $2
+middle() { local x y; read -r x y <<<"$(icon "$1")"; magick "$2[1x1+$x+$y]" -format '%[fx:int(255*r)] %[fx:int(255*g)] %[fx:int(255*b)]' info:; }
+kept_pages() { find "$XDG_CACHE_HOME/omaplane/thumbnails" -name '*.png' 2>/dev/null | wc -l; }
+# In Glass a PDF on the desktop is its first page; one that cannot be drawn keeps its badge, and nothing is left behind
+part_pages() {
+  local r g b
+  mkdir -p "$dir/$folder"
+  made_pdf "$dir/$folder/made.pdf"
+  printf '%%PDF-1.4\n' >"$dir/$folder/broken.pdf"
+  desk_of Glass Day
+  # shellcheck disable=SC2016
+  holds "the page is kept" eval '[ "$(kept_pages)" = 1 ]'
+  sleep 2
+  grim "$dir/pages-glass.png"
+  read -r r g b <<<"$(middle made.pdf "$dir/pages-glass.png")"
+  { [ "$r" -gt 200 ] && [ "$g" -lt 80 ] && [ "$b" -lt 80 ]; } || fail "the page is not its picture: $r $g $b"
+  read -r r g b <<<"$(middle broken.pdf "$dir/pages-glass.png")"
+  { [ "$g" -ge 80 ] || [ "$r" -le 200 ]; } || fail "a broken one shows a page: $r $g $b"
+  [ "$(kept_pages)" = 1 ] || fail "kept: $(kept_pages)"
+  [ -d "$XDG_CACHE_HOME/thumbnails" ] && fail "the shared cache was written to"
+  [ -z "$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'omaplane-page-*')" ] || fail "a page's folder is left"
+}
 part_glass() { glass Day; }
 part_glass-night() { glass Night; }
 part_skylight() { skylight Day; }
 part_skylight-night() { skylight Night; }
 
-checks menus "$@" -- glass skylight glass-night skylight-night acts icons icons-glass edit dockacts grab send shortcut
+checks menus "$@" -- glass skylight glass-night skylight-night acts icons icons-glass pages edit dockacts grab send shortcut

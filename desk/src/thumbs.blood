@@ -21,6 +21,12 @@ fn thumb_kind(file: str) -> bool {
     low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".svg")
 }
 
+/// A document whose first page is its picture, where the look says so (`desk.thumb_pages`).
+fn thumb_pdf(file: str) -> bool { std.text.ascii_lower_str(file).ends_with(".pdf") }
+
+/// Our own folder of small pictures in the cache folder `cache` ("": none).
+fn thumb_own(cache: str) -> str { if cache.is_empty() { "" } else { "$cache/omaplane/thumbnails" } }
+
 /// A path as the cache names it: `file://` and what GLib leaves unescaped in a file's URI.
 fn thumb_uri(path: str) -> str {
     let hex = "0123456789ABCDEF"
@@ -197,7 +203,8 @@ fn thumb_source(path: str, cache: str, own: str) -> Option<image.Image> needs { 
         }
     }
     if !own.is_empty() && quick_bytes("$own/$name", THUMB_CACHED) is .Some(bytes) && thumb_cached(bytes.view_of(), uri, when) is .Some(made) { return .Some(made) }
-    if st.len > THUMB_FILE { return .None }
+    // a page is drawn by a program, which the loop starts
+    if thumb_pdf(path) || st.len > THUMB_FILE { return .None }
     let .Some(bytes) = quick_bytes(path, THUMB_FILE) else { return .None }
     let caps = image.Caps { max_pixels: QUICK_PIXELS }
     let decoded = image.decode(bytes.view_of(), caps) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
@@ -281,15 +288,73 @@ fn thumb_loaded(want: IconJob, cache: str, own: str) -> Loaded needs { QuickFile
         if is_file_at(asked.1) { out.pixels = engine.ffi.icon_picture(asked.1, want.side) }
     } else if thumb_source(asked.1, cache, own) is .Some(source) {
         out.pixels = thumb_framed(move source, want.side, asked.0)
+    } else if thumb_pdf(asked.1) && !own.is_empty() && is_file_at(asked.1) {
+        out.page = true
     }
     out
 }
 
 /// The thumbnails' thread, until the jobs' channel is closed. `cache`: the person's cache folder ("": none).
 fn load_thumbs(jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, cache: str) needs { QuickFile, std.sys.Fs, std.os.Libc, engine.ffi.Svg } {
-    let own = if cache.is_empty() { "" } else { "$cache/omaplane/thumbnails" }
+    let own = thumb_own(cache)
     while true {
         let want: IconJob = jobs.recv() catch { std.sync.ChannelClosed => { break } }
         let _ = done.try_send(thumb_loaded(want, cache, own))
     }
+}
+
+// A PDF's first page, which the loop has made, for the thumbnails' thread starts no program: Quick Look's box draws
+// it (quick.blood: `page_argv`), one at a time and no longer than Quick Look waits, and it is kept with our own small
+// pictures, where the thread then finds it. Without the program, or for a page that cannot be drawn, the badge stays.
+
+/// The page being made: the program, who asked, the folder it writes into, and the file as it then was.
+struct Paging { job: Job, want: IconJob, at: str, uri: str, when: i64 }
+
+/// Once a turn of the loop (which comes round soon while an icon is awaited).
+fn Page.pages_mind(mut p: Page) needs { QuickFile, desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.os.Libc } {
+    if std.mem.take(mut p.desktop.files.paging) is .Some(paging) {
+        match paging.job.mind(std.perf.now_ns(), mut p.plane.uncollected) {
+            .Some(ended) => { p.page_made(move paging, ended.end == .Fine) }
+            .None => { p.desktop.files.paging = .Some(move paging) }
+        }
+    }
+    // one that cannot be started gives up at once, and the next has its turn
+    while p.desktop.files.paging.is_none() && !p.icons.pages.is_empty() {
+        let want = try { p.icons.pages.pop()? } catch { std.NotFound { .. } => { break } }
+        p.page_start(move want)
+    }
+}
+
+fn Page.page_start(mut p: Page, move want: IconJob) needs { QuickFile, desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs } {
+    let .Some(asked) = thumb_asked(want.name) else { return p.icons.gave_up(want) }
+    let path: str = asked.1
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => { return p.icons.gave_up(want) } }
+    let when = std.i64.div_floor(st.modified.ns, 1000000000)
+    let uri = thumb_uri(path)
+    // another size of the same file may have had it made meanwhile
+    if quick_bytes("${p.icons.pages_in}/${thumb_md5(uri)}.png", THUMB_CACHED) is .Some(bytes) && thumb_cached(bytes.view_of(), uri, when) is .Some(_) { return p.icons.again(move want) }
+    let runtime: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    // (a whole path: never read as an option)
+    if !path.starts_with("/") || !runtime.starts_with("/") || !there(PAGE_MAKER) || !there(PAGE_BOX) || !there(PAGE_BOUNDS) { return p.icons.gave_up(want) }
+    let at = "$runtime/omaplane-page-${std.perf.now_ns()}"
+    if !make_new(at, 448u32) { return p.icons.gave_up(want) }
+    match job_start(PAGE_BOUNDS.clone(), page_argv(path, at, THUMB_KEPT), [], PAGE_NS, false) {
+        .Ok(job) => { p.desktop.files.paging = .Some(Paging { job: move job, want: move want, at, uri, when }) }
+        .Err(_) => {
+            let _ = desk.ffi.Proc.rmdir(c_path(at))
+            p.icons.gave_up(want)
+        }
+    }
+}
+
+/// The program has ended: what it drew is kept, and the icon asked for again.
+fn Page.page_made(mut p: Page, move paging: Paging, fine: bool) needs { QuickFile, desk.ffi.Proc, std.sys.Fs, std.os.Libc } {
+    let kept = false
+    if fine && quick_bytes("${paging.at}/page.png", THUMB_CACHED) is .Some(png) {
+        let noted = thumb_noted(thumb_noted(png.view_of(), "Thumb::URI", paging.uri).view_of(), "Thumb::MTime", "${paging.when}")
+        kept = !noted.is_empty() && thumb_keep("${p.icons.pages_in}/${thumb_md5(paging.uri)}.png", noted.view_of())
+    }
+    let _ = tidied("${paging.at}/page.png")
+    let _ = desk.ffi.Proc.rmdir(c_path(paging.at))
+    if kept { p.icons.again(paging.want.clone()) } else { p.icons.gave_up(paging.want.clone()) }
 }

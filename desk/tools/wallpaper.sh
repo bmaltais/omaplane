@@ -22,9 +22,9 @@ saved() { printf '%b' "$2" >"$1.tmp"; mv "$1.tmp" "$1"; }
 
 # a PNG of bright bands, without a library
 picture() {
-  python3 -I - "$1" <<'PNG'
+  python3 -I - "$1" "${2:-960}" "${3:-540}" <<'PNG'
 import struct, sys, zlib
-w, h = 960, 540
+w, h = int(sys.argv[2]), int(sys.argv[3])
 rows = b"".join(b"\0" + bytes(c for x in range(w) for c in ((x * 255) // w, (y * 255) // h, 200 if (x // 60 + y // 60) % 2 else 40)) for y in range(h))
 def chunk(t, d):
     return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
@@ -109,4 +109,34 @@ part_live() {
   [ $(($(frames) - frames_at)) -le 1 ] || fail "drawn at rest"
 }
 
-checks wallpaper "$@" -- live
+# how many pixels of a strip at the left differ from the plain ground's
+beside() { magick compare -metric AE "$dir/plain.png[200x500+40+100]" "$dir/$1.png[200x500+40+100]" null: 2>&1 | cut -d' ' -f1 || true; }
+
+# each way of laying a picture of another shape than the screen, taken up while the desk runs
+part_fit() {
+  local own=$XDG_CONFIG_HOME/omaplane way
+  export XDG_STATE_HOME=$dir/state
+  mkdir -p "$own/looks"
+  picture "$own/looks/square.png" 540 540
+  printf 'base = moulded\n' >"$own/looks/mine.toml"
+  printf 'look = Mine\n' >"$own/settings.conf"
+  start_desk
+  shot plain
+  printf 'look = Mine\nwallpaper.show = Picture\nwallpaper.file = %s\n' "$own/looks/square.png" >"$own/settings.conf"
+  stop
+  start_desk
+  until_other plain "the picture fills the screen, as it starts" Fill
+  local last=Fill
+  for way in Fit Stretch Centre; do
+    press / -s 300 "wallpaper fit" -s 300 -k Right -s 300 -k Escape
+    until_other "$last" "the picture laid as $way" "$way"
+    last=$way
+  done
+  # beside a fitted picture is the plain ground, beside a filling one the picture
+  [ "$(beside Fit)" = 0 ] || fail "not the plain ground beside a fitted picture: $(beside Fit) pixels"
+  [ "$(beside Fill)" != 0 ] || fail "the plain ground beside a filling picture"
+  press / -s 300 "wallpaper fit" -s 300 -k Left -s 300 -k Left -s 300 -k Left -s 300 -k Escape
+  until_same Fill "filled again" refilled
+}
+
+checks wallpaper "$@" -- live fit
