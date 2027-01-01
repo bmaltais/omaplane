@@ -154,4 +154,99 @@ part_late() {
   [ "$(of slab.1 1)" -gt 3000 ] || fail "the late window is not on the desktop in use: $(place slab.1)"
 }
 
-checks desktops "$@" -- one two three late
+# All windows' strip by hand, in each look: one more, a card dragged onto it, a press there, one closed, undone
+super_e() { press -M logo -k e -m logo; }
+# the x and y of `{NAME x,y ...}` of the strip, and of the shut after it
+strip_at() { last windows | grep -o "{$1 [0-9]*,[0-9]*" | grep -o '[0-9]*,[0-9]*$' | tr , ' '; }
+shut_at() { last windows | grep -o "{$1 [0-9]*,[0-9]* shut [0-9]*,[0-9]*" | grep -o '[0-9]*,[0-9]*$' | tr , ' '; }
+card_at() { last windows | grep -o "\[$1 [-0-9,]*\]" | tr -d ']' | awk '{ split($2, r, ","); print int(r[1] + r[3] / 2), int(r[2] + r[4] / 2) }'; }
+open_all() {
+  super_e
+  await "All windows" windows "up true rest true"
+}
+# a card to desktop $2 of the strip, or to the one more
+carry() {
+  # shellcheck disable=SC2046
+  point "to $(card_at "$1")"
+  point down
+  point "to 960 $edge"
+  settle
+  # shellcheck disable=SC2046
+  point "to $(strip_at "$2")"
+  settle
+  [ -z "${3:-}" ] || grim "$dir/$3.png"
+  point up
+  settle
+}
+strip_part() { # look, a y on the strip
+  edge=$2
+  run --do 'app.close console' --do "look $1" --do 'app.start test-alpha' --do 'app.start test-bravo'
+  apps_up
+  local a b
+  a=$(of slab.1 1) b=$(of slab.2 1)
+  open_all
+  grim "$dir/strip-one.png"
+  has "a strip with one desktop" windows "{new "
+  # shellcheck disable=SC2046
+  point "to $(strip_at new)"
+  settle
+  # shellcheck disable=SC2046
+  click $(strip_at new)
+  await "one more, from the strip" desktops "at 1 of 2"
+  settle
+  has "and the view stays" windows "up true"
+  carry slab.2 2 carried
+  holds "the file has Bravo on the second" test "$(of slab.2 1)" -gt 3000
+  # shellcheck disable=SC2046
+  point "to $(strip_at 1)"
+  settle
+  grim "$dir/strip-two.png"
+  # shellcheck disable=SC2046
+  click $(strip_at 2)
+  await "a press goes there" desktops "at 2 of 2"
+  await "out of All windows" windows "up false"
+  settle
+  grim "$dir/bar-two.png"
+  # Skylight's bar has the windows of the desktop in use, Glass's all
+  if [ "$1" = Skylight ]; then
+    ! last dock | grep -q '\[Alpha:' || fail "the bar has an app of another desktop: $(last dock)"
+  else
+    has "the bar has every app" dock "[Alpha:"
+  fi
+  press -M logo -M ctrl -k Left -m ctrl -m logo
+  await "back by keys" desktops "at 1 of 2"
+  open_all
+  # three, with a window on the second and on the third, and the middle one closed
+  # shellcheck disable=SC2046
+  click $(strip_at new)
+  await "three" desktops "at 1 of 3"
+  settle
+  carry slab.1 3
+  [ "$(of slab.1 1)" -gt 7000 ] || fail "Alpha is not on the third: $(place slab.1)"
+  point "to 960 $edge"
+  settle
+  # shellcheck disable=SC2046
+  point "to $(strip_at 2)"
+  settle
+  grim "$dir/strip-three.png"
+  # shellcheck disable=SC2046
+  click $(shut_at 2)
+  await "the middle one closed" desktops "at 1 of 2"
+  await "the view stays" windows "up true rest true"
+  settle
+  [ "$(of slab.2 1)" = "$b" ] || fail "Bravo did not go to the left: $(place slab.2)"
+  [ "$(of slab.1 1)" = $((a + 4040)) ] || fail "Alpha did not move one back: $(place slab.1)"
+  grim "$dir/strip-closed.png"
+  press -k 2
+  await "a digit goes there" desktops "at 2 of 2"
+  press -M logo -M ctrl -k Left -m ctrl -m logo
+  await "and back" desktops "at 1 of 2"
+  open_all
+  press -M ctrl -k Right -m ctrl
+  await "Ctrl and an arrow go across from All windows" desktops "at 2 of 2"
+}
+
+part_glass() { strip_part Glass 12; }
+part_skylight() { strip_part Skylight 940; }
+
+checks desktops "$@" -- one two three late glass skylight

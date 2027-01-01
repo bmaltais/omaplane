@@ -1,0 +1,403 @@
+/// The strip of desktops in All windows (`[desktops]`): a row at the top or the foot of the screen with a small live
+/// picture of each desktop and its name, the one in use marked, a way to make one more and to close the one pointed
+/// at. A press goes to a desktop; a window's card dragged onto one moves the window there. Where it all lies is
+/// `strip_at`, on plain numbers; strip_draw.blood inks the names, the marks and the keys; the pictures are quads of
+/// the front layer under that ink.
+namespace desk.app
+
+/// A name's height, and its room in a strip at rest.
+const STRIP_NAME: f32 = 20.0
+const STRIP_REST_WIDE: f32 = 90.0
+/// The side of the close key, and of the round key for one more at the strip's end.
+const STRIP_SHUT: f32 = 22.0
+const STRIP_ROUND: f32 = 32.0
+/// How far a press has to move to be a drag, px.
+const STRIP_DRAG: f32 = 6.0
+/// How much of what is behind the strip its ground hides.
+const STRIP_GROUND: f32 = 0.72
+
+/// A window's card in the hand: where it was pressed and where the pointer is.
+@derive(Copy)
+struct Carried { id: u32, from: [f32; 2], to: [f32; 2], moved: bool = false }
+
+/// What one screen has of the strip. `open`: how far it has grown (0: at rest, names only), on its way to `goal`.
+/// `over`: the desktop pointed at (the count: the one more).
+@derive(Copy)
+struct Strip { open: f32 = 0.0, goal: f32 = 0.0, over: Option<u32> = .None, on_shut: bool = false, drag: Option<Carried> = .None }
+
+/// Where the strip's parts lie, window px: its ground, each desktop's picture and name, and the one more (with
+/// `new_tile` a picture with a name after the others, else a round key).
+struct StripAt { band: engine.geom.Rect, pictures: Vec<engine.geom.Rect> = [], names: Vec<engine.geom.Rect> = [], new: Option<engine.geom.Rect> = .None }
+
+/// Desktop `i`'s place to press: the strip's whole height over its picture and name, so that a press lands where
+/// it was aimed while the strip is still growing. The count: the one more.
+fn StripAt.slot(at: StripAt, i: u64) -> Option<engine.geom.Rect> {
+    let (a, b): (engine.geom.Rect, engine.geom.Rect) = if i < at.pictures.len() {
+        (at.pictures[i], at.names[i])
+    } else {
+        let .Some(new) = at.new else { return .None }
+        if i > at.pictures.len() { return .None }
+        (new, if at.names.len() > i { at.names[i] } else { new })
+    }
+    let x = std.f32.min(a.x, b.x)
+    .Some(engine.geom.rect(x - 4.0, at.band.y, std.f32.max(a.x + a.w, b.x + b.w) - x + 8.0, at.band.h))
+}
+
+fn StripAt.hit(at: StripAt, x: f32, y: f32) -> Option<u32> {
+    for i in 0..at.pictures.len() + 1 { if at.slot(i) is .Some(r) && r.has(x, y) { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// Where the close key of desktop `i` is.
+fn StripAt.shut(at: StripAt, i: u64, left: bool) -> engine.geom.Rect {
+    let half = 0.5 * STRIP_SHUT
+    if left { return engine.geom.rect(at.pictures[i].x - half, at.pictures[i].y - half, STRIP_SHUT, STRIP_SHUT) }
+    let n = at.names[i]
+    engine.geom.rect(n.x + n.w - STRIP_SHUT, std.f32.round(n.cy() - half), STRIP_SHUT, STRIP_SHUT)
+}
+
+/// The strip of `count` desktops on a screen `w` by `h` that keeps `foot` px at its foot for its bar, grown by
+/// `open`.
+fn strip_at(v: kit.look.Desktops, w: f32, h: f32, foot: f32, count: u32, open: f32) -> StripAt {
+    let high = std.f32.round(v.rest + (v.high - v.rest) * (if v.rest > 0.0 { open } else { 1.0 }))
+    let y = if v.foot { h - foot - v.inset - high } else { v.inset }
+    let out = StripAt { band: engine.geom.rect(v.inset, y, w - 2.0 * v.inset, high) }
+    let slots = count + (if v.new_tile && count < space.DESKS_MOST { 1u32 } else { 0u32 })
+    let n = slots.to_f32()
+    let tile = v.tile * w / std.f32.max(h, 1.0)
+    // room is left at both ends for the round key
+    let room = out.band.w - 2.0 * (v.gap + 2.0 * STRIP_ROUND)
+    let wide = std.f32.round(std.f32.min(tile, (room - (n - 1.0) * v.gap) / n))
+    let tall = std.f32.round(wide * v.tile / std.f32.max(tile, 1.0))
+    let first = std.f32.round(0.5 * (w - n * wide - (n - 1.0) * v.gap))
+    let rest_first = std.f32.round(0.5 * (w - n * STRIP_REST_WIDE - (n - 1.0) * 8.0))
+    for i in 0..slots {
+        let picture = engine.geom.rect(first + i.to_f32() * (wide + v.gap), y + v.pad, wide, tall)
+        let name = engine.geom.rect(picture.x, if v.above { picture.y - STRIP_NAME - 5.0 } else { picture.y + picture.h + 5.0 }, wide, STRIP_NAME)
+        if v.rest > 0.0 {
+            let small = engine.geom.rect(rest_first + i.to_f32() * (STRIP_REST_WIDE + 8.0), y + std.f32.round(0.5 * (v.rest - STRIP_NAME)), STRIP_REST_WIDE, STRIP_NAME)
+            picture = part_way(engine.geom.rect(small.x, small.y, small.w, 0.0), picture, open)
+            name = part_way(small, name, open)
+        }
+        if i < count {
+            out.pictures.push(picture)
+            out.names.push(name)
+        } else {
+            out.new = .Some(picture)
+            out.names.push(name)
+        }
+    }
+    if !v.new_tile && count < space.DESKS_MOST {
+        let side = if v.rest > 0.0 && open < 0.5 { 0.75 * STRIP_ROUND } else { STRIP_ROUND }
+        out.new = .Some(engine.geom.rect(out.band.x + out.band.w - 35.0 - 0.5 * side, std.f32.round(out.band.cy() - 0.5 * side), side, side))
+    }
+    out
+}
+
+/// Whether the view at hand has the strip: All windows of a look that says one.
+fn Page.strip_has(p: Page) -> bool { p.v.spread.there() && p.look.chrome.desktops.high > 0.0 && p.plane.space.flat }
+
+fn Page.strip_place(p: Page, open: f32) -> StripAt {
+    strip_at(p.look.chrome.desktops, p.v.w.to_f32(), p.v.h.to_f32(), p.bar_room(p.v).bottom, p.plane.space.desks.count, open)
+}
+
+/// What the strip keeps the windows off: from the screen's top, and above its foot's bar.
+fn Page.strip_room(p: Page) -> (f32, f32) {
+    let v = p.look.chrome.desktops
+    if !p.strip_has() { return (0.0, 0.0) }
+    let high = if v.rest > 0.0 && p.v.spread.strip.goal < 0.5 { v.rest } else { v.high }
+    let room = high + v.inset + 8.0
+    if v.foot { (0.0, room) } else { (room, 0.0) }
+}
+
+/// The strip as All windows opens: grown where the look has no rest for it.
+fn Page.strip_begin(mut p: Page) {
+    let open: f32 = if p.look.chrome.desktops.rest > 0.0 { 0.0 } else { 1.0 }
+    p.v.spread.strip = Strip { open, goal: open }
+}
+
+/// The pointer is on the strip, or no longer: one with a rest grows or goes back, and the windows make way.
+fn Page.strip_point(mut p: Page, on: bool) {
+    if p.look.chrome.desktops.rest <= 0.0 { return }
+    let goal: f32 = if on { 1.0 } else { 0.0 }
+    if goal == p.v.spread.strip.goal { return }
+    p.v.spread.strip.goal = goal
+    let items = p.spread_items()
+    p.spread_arrange(items.view_of(), false)
+}
+
+fn Page.strip_step(mut p: Page, dt: f32) {
+    let s = p.v.spread.strip.open
+    let goal = p.v.spread.strip.goal
+    if s == goal { return }
+    let seconds = if p.v.anim.reduced || p.look.motion.speed <= 0.0 { 0.0 } else { p.look.chrome.desktops.grow_ms / 1000.0 / p.look.motion.speed }
+    let by = if seconds <= 0.0 { 1.0 } else { dt / seconds }
+    p.v.spread.strip.open = if goal > s { std.f32.min(s + by, goal) } else { std.f32.max(s - by, goal) }
+    p.v.spread.page.old = true
+    p.v.view_old = true
+}
+
+fn Page.strip_marked(mut p: Page, over: Option<u32>, on_shut: bool) {
+    if over == p.v.spread.strip.over && on_shut == p.v.spread.strip.on_shut { return }
+    p.v.spread.strip.over = over
+    p.v.spread.strip.on_shut = on_shut
+    p.v.spread.page.old = true
+    p.v.spread.page.moved = true
+}
+
+/// Ends All windows at once, with no way back to animate: a desktop is to be left, or closed.
+fn Page.strip_cut(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    p.spread_end(0)
+    let back = p.at
+    for i in 0..std.num.max(p.views.len(), 1) {
+        p.turn_to(i)
+        if !p.v.spread.there() { continue }
+        p.v.spread.t = 1.0
+        p.spread_put_back()
+    }
+    p.turn_to(back)
+}
+
+/// A press on the strip: to a desktop, one more, or one closed. The view stays for the last two.
+fn Page.strip_press(mut p: Page, at: StripAt, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let d = p.plane.space.desks
+    let hit = at.hit(x, y)
+    for i in 0..at.pictures.len() {
+        if d.count <= 1 || p.v.spread.strip.over != .Some(i.to_u32()) || !at.shut(i, p.look.chrome.desktops.shut_left).has(x, y) { continue }
+        let open = p.v.spread.strip.open
+        p.strip_cut()
+        p.do_(desk.act.call("desktop.close").num("n", (i + 1).to_f32()))
+        let _ = p.spread_toggle(.Some(true))
+        p.v.spread.strip.open = open
+        p.v.spread.strip.goal = open
+        let items = p.spread_items()
+        p.spread_arrange(items.view_of(), false)
+        return
+    }
+    let .Some(n) = hit else { return }
+    if n == d.count {
+        p.do_(desk.act.call("desktop.new").flag("go", false))
+        p.strip_marked(.None, false)
+        p.v.spread.page.old = true
+        return
+    }
+    p.strip_go(n)
+}
+
+/// Out of All windows and to desktop `n`.
+fn Page.strip_go(mut p: Page, n: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if n == p.plane.space.desks.at {
+        p.spread_end(0)
+        return
+    }
+    p.strip_cut()
+    p.do_(desk.act.call("desktop.go").num("n", (n + 1).to_f32()))
+}
+
+/// Window `id` was let go of on desktop `n` of the strip (the count: on the one more).
+fn Page.strip_drop(mut p: Page, id: u32, n: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let d = p.plane.space.desks
+    if n == d.at { return }
+    if n == d.count { p.do_(desk.act.call("desktop.new").flag("go", false)) }
+    if n >= p.plane.space.desks.count { return }
+    if p.v.spread.keys == id { p.v.spread.keys = 0 }
+    p.do_(desk.act.call("app.desktop").word("app", space.slab_name(id)).num("n", (n + 1).to_f32()))
+    if space.object_index(p.plane.space.objects, id) is .Some(k) { p.plane.space.objects[k].off = [0.0, 0.0] }
+    p.moved_anew()
+}
+
+/// An event of All windows while it is up: what is the strip's, and a card carried. None: it is the view's.
+fn Page.strip_event(mut p: Page, ev: outside.Event) -> Option<bool> needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.strip_has() { return .None }
+    let kind = ev.kind
+    if kind != outside.MOTION && kind != outside.DOWN && kind != outside.RIGHT_DOWN && kind != outside.UP { return .None }
+    let at = p.strip_place(p.v.spread.strip.open)
+    let on = at.band.has(ev.x, ev.y)
+    if kind == outside.MOTION {
+        p.v.at = [ev.x, ev.y]
+        if p.v.spread.strip.drag is .Some(c) {
+            let moved = c.moved || std.f32.hypot(ev.x - c.from[0], ev.y - c.from[1]) > STRIP_DRAG
+            p.v.spread.strip.drag = .Some(Carried { to: [ev.x, ev.y], moved, ..c })
+            if moved {
+                if !c.moved { p.all_old() }
+                p.strip_point(on)
+                p.strip_marked(at.hit(ev.x, ev.y), false)
+                p.v.spread.page.old = true
+                p.v.view_old = true
+            }
+            return .Some(true)
+        }
+        p.strip_point(on)
+        let over: Option<u32> = .None
+        if on { over = at.hit(ev.x, ev.y) }
+        let shut = over is .Some(i) && i < p.plane.space.desks.count && at.shut(i.to_u64(), p.look.chrome.desktops.shut_left).has(ev.x, ev.y)
+        // (a close key half outside its picture keeps its desktop pointed at)
+        if !shut && p.v.spread.strip.over is .Some(i) && i < p.plane.space.desks.count && at.shut(i.to_u64(), p.look.chrome.desktops.shut_left).has(ev.x, ev.y) {
+            p.strip_marked(.Some(i), true)
+            return .Some(true)
+        }
+        p.strip_marked(over, shut)
+        if !on { return .None }
+        p.spread_choose(0)
+        return .Some(true)
+    }
+    if kind == outside.UP {
+        let .Some(c) = p.v.spread.strip.drag else { return .None }
+        p.v.spread.strip.drag = .None
+        p.v.spread.eats_up = false
+        p.all_old()
+        p.v.spread.page.old = true
+        if !c.moved {
+            p.spread_end(c.id)
+        } else if at.hit(ev.x, ev.y) is .Some(n) {
+            p.strip_marked(.None, false)
+            p.strip_drop(c.id, n)
+        }
+        return .Some(true)
+    }
+    if on {
+        p.v.at = [ev.x, ev.y]
+        if kind == outside.DOWN {
+            p.v.spread.eats_up = true
+            p.strip_press(at, ev.x, ev.y)
+        }
+        return .Some(true)
+    }
+    if kind != outside.DOWN || p.on_dock() { return .None }
+    let under = p.spread_at(ev.x, ev.y)
+    if under == 0 || p.spread_on_shut(under, ev.x, ev.y) { return .None }
+    // a card is chosen as the press is let go of: until then it may be carried
+    p.v.at = [ev.x, ev.y]
+    p.v.spread.strip.drag = .Some(Carried { id: under, from: [ev.x, ev.y], to: [ev.x, ev.y] })
+    .Some(true)
+}
+
+/// Whether window `id` is being carried, and so not drawn where it was.
+fn Page.strip_carries(p: Page, id: u32) -> bool { p.v.spread.strip.drag is .Some(c) && c.moved && c.id == id }
+
+/// The names, the marks and the keys of the strip, into the view's page.
+fn Page.strip_ink(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if !p.strip_has() { return }
+    let v = p.look.chrome.desktops
+    let s = p.v.spread.strip.open
+    let at = p.strip_place(s)
+    let d = p.plane.space.desks
+    let over = p.v.spread.strip.over
+    let carried = p.v.spread.strip.drag is .Some(c) && c.moved
+    let names: Vec<str> = []
+    for i in 0..at.pictures.len() { names.push("Desktop ${i + 1}") }
+    if v.new_tile && at.new.is_some() { names.push("New desktop") }
+    let shut: Option<engine.geom.Rect> = .None
+    if over is .Some(i) && i < d.count && d.count > 1 && !carried { shut = .Some(at.shut(i.to_u64(), v.shut_left)) }
+    let shown = desk.scene.StripShown { pictures: at.pictures.clone(), name_at: at.names.clone(), names: move names, new: at.new, new_tile: v.new_tile, here: d.at.to_u64(), over, shut, on_shut: p.v.spread.strip.on_shut, carried, open: s, mark: v.mark, above: v.above }
+    p.v.spread.page.scene.strip_ink(mut p.text, shown)
+}
+
+/// The part of `bits`, of a window `size`, that shows when the window is drawn at `at` and only `within` is seen.
+fn cropped(move bits: Vec<Bit>, size: (f32, f32), at: engine.geom.Rect, within: engine.geom.Rect) -> Vec<Bit> {
+    let x0 = (within.x - at.x) / at.w * size.0
+    let y0 = (within.y - at.y) / at.h * size.1
+    let x1 = (within.x + within.w - at.x) / at.w * size.0
+    let y1 = (within.y + within.h - at.y) / at.h * size.1
+    let out: Vec<Bit> = []
+    for b in bits {
+        let l = std.f32.max(b.r.x, x0)
+        let t = std.f32.max(b.r.y, y0)
+        let r = std.f32.min(b.r.x + b.r.w, x1)
+        let u = std.f32.min(b.r.y + b.r.h, y1)
+        if r > l && u > t { out.push(Bit { r: engine.geom.rect(l, t, r - l, u - t), ..b }) }
+    }
+    out
+}
+
+/// A flat rect of one colour on the front layer.
+fn Page.strip_plain(p: Page, r: engine.geom.Rect, colour: f32, square: bool, under: u32, seen: f32, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    let bits: Vec<Bit> = [Bit { r: engine.geom.rect(0.0, 0.0, r.w, r.h), colour, square }]
+    p.bits_drawn(bits, (r.w, r.h), r, r, 0.0, false, under, seen, mut out, mut quads)
+}
+
+/// The windows of desktop `n` that this screen shows, small, in the picture at `tile`: the one used last on top.
+fn Page.strip_windows(p: Page, n: u32, tile: engine.geom.Rect, seen: f32, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    let d = p.plane.space.desks
+    let pan = p.v.spread.pan
+    let left = pan[0] + d.offset(n) - d.offset(d.at)
+    let k = tile.w / std.f32.max(p.v.w.to_f32(), 1.0)
+    let found: Vec<(u32, u32)> = []
+    for o in p.plane.space.objects {
+        if o.gone || o.mat || o.parked() || p.stowed_away(o.id) || p.plane.slab_index(o.id).is_none() || p.plane.space.desk_of(o) != n { continue }
+        if o.id == space.CONSOLE_APP && !p.plane.space.console_open() { continue }
+        found.push((o.used, o.id))
+    }
+    found.sort_by_key { e => e.0 }
+    for e in found {
+        let .Some(i) = p.plane.slab_index(e.1) else { continue }
+        let rest = p.plane.space.object(e.1)
+        rest.off = [0.0, 0.0]
+        let body = desk.scene.drawn_body(rest.drawn(), p.look.chrome.frame)
+        let r = if p.v.of_plane.is_large(e.1) { p.window_px(p.at, i) } else { body.moved(-left, -pan[1]) }
+        let at = engine.geom.rect(tile.x + r.x * k, tile.y + r.y * k, r.w * k, r.h * k)
+        if at.w < 1.0 || at.h < 1.0 { continue }
+        let size: (f32, f32) = (p.plane.slabs[i].w.to_f32(), p.plane.slabs[i].h.to_f32() + p.plane.bar)
+        p.bits_drawn(cropped(p.window_bits(i, size), size, at, tile), size, at, at, 0.0, false, engine.ffi.OVER_PAGES, seen, mut out, mut quads)
+    }
+}
+
+/// The strip's ground, and each desktop's picture on it: the wallpaper and the windows there, live.
+fn Page.strip_pictures(mut p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    if !p.strip_has() { return }
+    let v = p.look.chrome.desktops
+    let e = p.spread_way()
+    let open = p.v.spread.strip.open
+    let at = p.strip_place(open)
+    let theme = p.look.paint.theme(p.night)
+    p.strip_plain(at.band, packed(theme.raised), v.inset <= 0.0, engine.ffi.OVER_PAGES, STRIP_GROUND * e, mut out, mut quads)
+    if v.rest > 0.0 && open <= 0.02 { return }
+    let wall: str = if p.wall.kind == 0 { "" } else { wall_picture_name(p.wall.file, p.night) }
+    for n in 0..at.pictures.len() {
+        let tile = at.pictures[n]
+        if tile.w < 1.0 || tile.h < 1.0 { continue }
+        let slot = p.icons.get(wall, tile.w)
+        if slot == 0 {
+            p.strip_plain(tile, packed(theme.canvas), false, engine.ffi.OVER_PAGES, e, mut out, mut quads)
+        } else {
+            // the middle of the square the sheet holds, in the tile's shape
+            let (x, y, side) = engine.ffi.icon_place(slot - 1)
+            let s = side.to_f32()
+            let high = s * std.f32.min(at.pictures[n].h / tile.w, 0.625)
+            // (a strip still growing shows the top of the picture)
+            let full = s * std.f32.min(v.tile / std.f32.max(v.tile * p.v.w.to_f32() / std.f32.max(p.v.h.to_f32(), 1.0), 1.0), 0.625)
+            let top = y.to_f32() + 0.5 * (s - full)
+            let first = quads.len().to_u32()
+            quad(mut quads, p.v.w.to_f32(), p.v.h.to_f32(), tile, [x.to_f32(), top, x.to_f32() + s, top + high], [0.0, 0.0, 0.0, 0.0])
+            out.push(engine.ffi.FrontWindow { key: engine.ffi.SHEET_KEY, first, count: 6, under: engine.ffi.OVER_PAGES })
+        }
+        p.strip_windows(n.to_u32(), tile, e, mut out, mut quads)
+    }
+}
+
+/// The card in the hand, under the pointer: smaller over the strip, so that its place there is seen.
+fn Page.strip_carried(p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    let .Some(c) = p.v.spread.strip.drag else { return }
+    if !c.moved || !p.strip_has() { return }
+    let .Some(i) = p.plane.slab_index(c.id) else { return }
+    let on = p.strip_place(p.v.spread.strip.open).band.has(c.to[0], c.to[1])
+    let size: (f32, f32) = (p.plane.slabs[i].w.to_f32(), p.plane.slabs[i].h.to_f32() + p.plane.bar)
+    let most: f32 = if on { p.look.chrome.desktops.tile } else { 0.25 * p.v.h.to_f32() }
+    let k = std.f32.min(most / std.f32.max(size.1, 1.0), 1.0)
+    let r = engine.geom.rect(std.f32.round(c.to[0] - 0.5 * size.0 * k), std.f32.round(c.to[1] - 0.5 * size.1 * k), std.f32.round(size.0 * k), std.f32.round(size.1 * k))
+    p.bits_drawn(p.window_bits(i, size), size, r, r, 0.0, false, engine.ffi.OVER, 1.0, mut out, mut quads)
+}
+
+/// The strip on one line, for the checks: where each desktop and the one more are to be pressed.
+fn Page.strip_line(p: Page) -> str {
+    if !p.strip_has() || !p.v.spread.up { return "" }
+    let at = p.strip_place(p.v.spread.strip.open)
+    let out = " strip ${at.band.h.to_i32()} at ${p.plane.space.desks.at + 1}"
+    for i in 0..at.pictures.len() {
+        let r = if at.pictures[i].h >= 1.0 { at.pictures[i] } else { at.names[i] }
+        let s = at.shut(i, p.look.chrome.desktops.shut_left)
+        out.push(" {${i + 1} ${r.cx().to_i32()},${r.cy().to_i32()} shut ${s.cx().to_i32()},${s.cy().to_i32()}}")
+    }
+    if at.new is .Some(r) { out.push(" {new ${r.cx().to_i32()},${r.cy().to_i32()}}") }
+    out
+}

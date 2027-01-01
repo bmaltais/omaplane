@@ -470,11 +470,21 @@ widest screen again and 200; when a screen comes or goes, everything moves by th
   The slide is the look's `[desktops]` (`ms`, `x1 y1 x2 y2`); none with reduced motion.
 - The plane's file has one more line, `@desktops count N at K stride S left X span W`, which an older omaplane
   passes over. With one desktop there is no line and nothing is other than without desktops.
-- Not yet: a strip of desktops in "All windows", dragging a window to another, "Move to" in a window's menu, the
-  choice of which apps a bar lists (all are listed). The desktop's icons are not seen on the desktop being left while
-  it slides. An app's own full screen ends as its desktop is left.
-- Checked by `tools/desktops.sh` (with `OMAPLANE_BEFORE=/path/to/an/older/build/desk`, one desktop is compared
-  with it to the pixel).
+- **The strip** (`src/strip.blood`, `strip_draw.blood`): All windows shows the desktops, with one too, each a small
+  live picture (the wallpaper and the windows there) and its name. A press goes there and leaves the view; a window's
+  card dragged onto one moves the window there, onto the one more makes a desktop for it; the key for one more makes
+  an empty one and the view stays; the close key of the one pointed at closes it and the view stays. Digits `1` to
+  `9` and `Ctrl+Left`, `Right` go to a desktop from there. A card is now chosen as the press is let go of. A move is
+  a step that undo takes back; closing a desktop is none.
+- The look's `[desktops]` says the strip: `high` (0: none), `rest` (its height with names only until pointed at; 0:
+  always grown), `pad` (the pictures' top below the strip's), `tile` (the pictures' height), `gap`, `inset`,
+  `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
+  at the end), `mark` (a bar under the one in use, else a ring), `shut_left`. `bar_here = 1`: the bar's apps are the
+  windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac).
+- A new window opens on the desktop in use, also when its start was asked on another. The desktop's icons are on
+  every desktop. A switch lets a window in the hand lie down first.
+- Not yet: "Move to" in a window's menu, names of one's own, 3D things and icons in the strip's pictures. The pictures
+  of a desktop not in use are its windows' last frames.
 
 ## Drawing: Everyday or Movie
 
