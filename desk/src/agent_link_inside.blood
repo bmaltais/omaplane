@@ -1,0 +1,381 @@
+/// Inside another program's window: `see window NAME` asks it, by the accessibility bus, what is in it, and `press`
+/// and `type` act on those parts (`slab.3:4`). A terminal whose shell omaplane keeps tells its screen instead, asked
+/// of the keeper. A process of its own does the asking (helpers/a11y.py, tmux): nothing here waits, and what does not
+/// answer in time is ended. Only with full access, and only when such a window is named. What comes back is a
+/// stranger's words: bounded, plain, and never read as anything but words.
+namespace desk.app
+
+const INSIDE_HELPER: str = "a11y.py"
+/// How long the program is waited for, ns; most bytes and parts of an answer; windows whose parts are kept.
+const INSIDE_NS: u64 = 4000000000
+const INSIDE_BYTES: u64 = 262144
+const INSIDE_PARTS: u64 = 200
+const INSIDE_MET: u64 = 8
+/// Most lines of a terminal's screen, and bytes of one.
+const INSIDE_ROWS: u64 = 100
+const INSIDE_ROW: u64 = 200
+
+/// A part of another program's window: where it is in the program's tree, what it is, and its place in the window.
+struct InPart { path: str, kind: str, name: str, value: str, state: str, at: [i64; 4] }
+
+/// The parts of a window as they were last told, which their numbers name.
+struct ToldWindow { win: u32, parts: Vec<InPart> }
+
+/// What is being asked of a program: for which connection and request, about which window and until when. `how`:
+/// the request's word, or `right` or `double` for such a press.
+struct AskedInside { run: Piped, number: u32, id: i64, win: u32, how: str, since: u32, json: bool, until: u64 }
+
+/// A window of another program: its client, what it calls itself and its size.
+struct Foreign { pid: i32, title: str, w: i64, h: i64 }
+
+fn Page.link_foreign(p: Page, id: u32) -> Option<Foreign> {
+    let .Some(i) = p.plane.slab_index(id) else { return .None }
+    let slab_win = p.plane.slabs[i].win
+    if slab_win == 0 { return .None }
+    let out: Option<Foreign> = .None
+    if p.plane.apps is .Some(apps) {
+        if apps.take() is .Some(h) {
+            for w in h.windows {
+                if w.win == slab_win && w.pid > 0 { out = .Some(Foreign { pid: w.pid, title: w.title.clone(), w: p.plane.slabs[i].w, h: p.plane.slabs[i].h }) }
+            }
+            apps.put(move h)
+        }
+    }
+    out
+}
+
+fn inside_number(word: str) -> Option<i64> {
+    let n = std.num.parse_i64(word) catch { std.Malformed { .. } | std.Overflow { .. } => { return .None } }
+    if n > 100000 || n < -100000 { return .None }
+    .Some(n)
+}
+
+/// A part's place in the program's tree: numbers with dots between, which alone go back to the helper.
+fn inside_path(word: str) -> bool {
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        if !((c >= 48u8 && c <= 57u8) || c == 46u8) { return false }
+    }
+    !word.is_empty() && word.len() <= 100
+}
+
+/// Whether a word is short and of small letters, digits and `also` alone.
+fn inside_plain(word: str, also: u8) -> bool {
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        if !((c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == also) { return false }
+    }
+    !word.is_empty() && word.len() <= 100
+}
+
+/// A line of the helper's: PATH KIND FLAGS X Y W H NAME VALUE; none where it is not that.
+fn inside_part(line: str) -> Option<InPart> {
+    let f = std.text.split(line, "\t")
+    if f.len() != 9 || !inside_path(f[0]) || !inside_plain(f[1], 45u8) { return .None }
+    let .Some(x) = inside_number(f[3]) else { return .None }
+    let .Some(y) = inside_number(f[4]) else { return .None }
+    let .Some(w) = inside_number(f[5]) else { return .None }
+    let .Some(h) = inside_number(f[6]) else { return .None }
+    // a password field's words are never taken, whatever the program says
+    let value: str = if f[1] == "password" { "" } else { see_words(f[8]) }
+    let flags: Vec<str> = []
+    for flag in std.text.split(f[2], ",") { if ["on", "focused", "disabled"].any({ known => known == flag }) { flags.push(flag.clone()) } }
+    .Some(InPart { path: f[0].clone(), kind: f[1].clone(), name: see_words(f[7]), value, state: std.text.join(flags, " "), at: [x, y, w, h] })
+}
+
+/// A part's words: what it is called, and what stands in it.
+fn InPart.words(p: InPart) -> str {
+    if p.value.is_empty() { p.name.clone() } else if p.name.is_empty() { p.value.clone() } else { "${p.name} = ${p.value}" }
+}
+
+/// `slab.3:4`, as a window and a part's number from 1.
+fn inside_name(name: str) -> Option<(u32, u64)> {
+    let f = std.text.split(name, ":")
+    if f.len() != 2 || !f[0].starts_with("slab.") { return .None }
+    let .Some(win) = inside_number(f[0][5..f[0].len()]) else { return .None }
+    let .Some(k) = inside_number(f[1]) else { return .None }
+    if win <= 0 || k <= 0 { return .None }
+    .Some((win.to_u64().to_u32(), k.to_u64()))
+}
+
+/// The part `name` names among those told: by `slab.3:4`, or `WINDOW/words` where one part has these words. An error
+/// says why not; none where it is no name of another program's.
+fn Page.link_inside_named(p: Page, name: str) -> Result<Option<(u32, u64)>, str> {
+    if inside_name(name) is .Some(at) {
+        for m in p.agent_link.met { if m.win == at.0 && at.1 <= m.parts.len() { return .Ok(.Some(at)) } }
+        return .Err("no '$name' was told: see window slab.${at.0} first")
+    }
+    let halves = std.text.split(name, "/")
+    if halves.len() < 2 || p.agent_link.met.is_empty() { return .Ok(.None) }
+    let ids = p.link_windows(halves[0])
+    let words: str = name[halves[0].len() + 1..name.len()].lower()
+    let found: Vec<(u32, u64)> = []
+    for m in p.agent_link.met {
+        if !ids.contains(m.win) { continue }
+        for k in 0..m.parts.len() { if m.parts[k].name.lower() == words { found.push((m.win, k + 1)) } }
+    }
+    if found.len() > 1 {
+        let names: Vec<str> = []
+        for at in found { if names.len() < 8 { names.push("slab.${at.0}:${at.1}") } }
+        return .Err("more than one is '$name': say ${std.text.join(names, ", ")}")
+    }
+    if found.is_empty() { .Ok(.None) } else { .Ok(.Some(found[0])) }
+}
+
+/// A line of a terminal's screen: plain, and no longer than its limit.
+fn inside_row(text: str) -> str {
+    let n = std.num.min(text.len(), INSIDE_ROW)
+    while n > 0 && n < text.len() && (text.byte(n) & 192u8) == 128u8 { n -= 1 }
+    let out = ""
+    let from: u64 = 0
+    for i in 0..n {
+        if text.byte(i) < 32u8 || text.byte(i) == 127u8 {
+            out.push(text[from..i])
+            out.push(" ")
+            from = i + 1
+        }
+    }
+    out.push(text[from..n])
+    if n < text.len() { out.push("…") }
+    out
+}
+
+/// A terminal's screen as lines, without the empty ones at its foot; of a very tall one the last.
+fn inside_rows(said: [str]) -> Vec<str> {
+    let end = said.len()
+    while end > 0 && said[end - 1].trim().is_empty() { end -= 1 }
+    let out: Vec<str> = []
+    for i in (if end > INSIDE_ROWS { end - INSIDE_ROWS } else { 0u64 })..end { out.push("| ${inside_row(said[i])}") }
+    out
+}
+
+/// Starts the helper; "" or why not. `rest`: what follows the window's client, title and size.
+fn Page.link_inside_start(mut p: Page, k: u64, ask: LinkAsk, win: u32, of: Foreign, verb: str, how: str, rest: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+    let helper = "${own_folder()}/$INSIDE_HELPER"
+    let there = try { std.sys.Fs.exists(helper)? } catch { std.sys.IoError { .. } => false }
+    if !there { return "$INSIDE_HELPER is not beside omaplane" }
+    // (the system's own python: its `gi` is the one that has Atspi)
+    let argv: Vec<str> = ["/usr/bin/python3", "-I", helper, verb.clone(), "${of.pid}", of.title.clone(), "${of.w}", "${of.h}"]
+    for word in rest { argv.push(word.clone()) }
+    p.link_inside_run(k, ask, win, how, argv)
+}
+
+/// Starts `argv`, whose answer is taken in by `link_inside_turn`; "" or why not.
+fn Page.link_inside_run(mut p: Page, k: u64, ask: LinkAsk, win: u32, how: str, move argv: Vec<str>) -> str needs { std.sys.Env, desk.ffi.Proc, launch.Posix } {
+    if p.agent_link.inside.is_some() { return "another program is being asked: try again" }
+    let env: Vec<str> = ["LC_ALL=C.UTF-8", "NO_AT_BRIDGE=1"]
+    for name in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME"] {
+        if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") }
+    }
+    let up: Vec<i32> = [-1i32, -1]
+    // O_CLOEXEC, and our end does not wait
+    if desk.ffi.Proc.pipe2(mut up, 524288) != 0 { return "no pipe" }
+    let _ = desk.ffi.Proc.fcntl(up[0], 4, 2048u64)
+    let run = Piped {}
+    let why: str = ""
+    try {
+        let program: str = argv[0].clone()
+        run.pid = launch.spawn(launch.Run { program, argv: move argv, env: move env, dir: "", output: "", out: up[1] })?
+    } catch {
+        launch.NotStarted { why: said } => { why = "what asks cannot be run: $said" }
+    }
+    let _ = launch.Posix.close(up[1])
+    run.from = up[0]
+    if !why.is_empty() {
+        run.end(mut p.plane.uncollected)
+        return why
+    }
+    p.agent_link.inside = .Some(AskedInside { run, number: p.agent_link.joined[k].number, id: ask.id, win, how: how.clone(), since: ask.since, json: ask.json, until: std.perf.now_ns() + INSIDE_NS })
+    ""
+}
+
+/// `see window NAME` of another program's window: "" once it is asked (answered later), none where NAME is none.
+fn Page.link_inside_see(mut p: Page, k: u64, ask: LinkAsk) -> Option<str> needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+    if p.agent_link.mode != LINK_ALL || !ask.line.starts_with("window ") { return .None }
+    let of: str = unquoted(ask.line[7..ask.line.len()].trim())
+    p.turn_to(p.keys_at)
+    let ids = p.link_windows(of)
+    let foreign: Vec<u32> = []
+    for id in ids { if p.link_foreign(id).is_some() { foreign.push(id) } }
+    if foreign.is_empty() { return .None }
+    if ids.len() > 1 {
+        let names: Vec<str> = []
+        for id in ids { names.push("slab.$id") }
+        return .Some(link_plain(ask.id, "more than one window is '$of': say ${std.text.join(names, " or ")}"))
+    }
+    if p.link_secret_up() { return .Some(link_plain(ask.id, "a secret field is up: words are not told")) }
+    let .Some(program) = p.link_foreign(foreign[0]) else { return .None }
+    // a terminal tells accessibility nothing, but the shell omaplane keeps for it has its screen
+    let screen: Option<Vec<str>> = if p.plane.launchers.is_empty() { .None } else { p.plane.launchers[0].shell_screen(program.pid) }
+    let why = if screen is .Some(argv) { p.link_inside_run(k, ask, foreign[0], "screen", argv.clone()) } else { p.link_inside_start(k, ask, foreign[0], program, "see", "see", []) }
+    .Some(if why.is_empty() { "" } else { link_plain(ask.id, why) })
+}
+
+/// `press`, and `type` into a part of another program: "" once it is asked, none where the request is none of these.
+fn Page.link_inside_act(mut p: Page, k: u64, ask: LinkAsk) -> Option<str> needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+    if p.agent_link.mode != LINK_ALL || (ask.what != "press" && ask.what != "type") { return .None }
+    p.turn_to(p.keys_at)
+    let said: str = ask.line.trim().clone()
+    let words = std.text.split(said, " ")
+    let name: str = said.clone()
+    let text: str = ""
+    let how: str = ask.what.clone()
+    if ask.what == "type" {
+        // only a part's number here: what follows is the text
+        if words.len() < 2 || inside_name(words[0]).is_none() { return .None }
+        name = words[0].clone()
+        text = said[words[0].len() + 1..said.len()].clone()
+        if text.len() > HAND_TYPE_MOST { return .Some(link_plain(ask.id, "type takes at most 500 bytes")) }
+        if link_controls(text) { return .Some(link_plain(ask.id, "type takes no control characters: press Enter with key")) }
+    } else {
+        let last: str = words[words.len() - 1].clone()
+        if words.len() > 1 && (last == "right" || last == "double") {
+            how = last.clone()
+            name = said[0..said.len() - last.len() - 1].trim().clone()
+        }
+        name = unquoted(name)
+    }
+    let found = match p.link_inside_named(name) {
+        .Ok(f) => f
+        .Err(why) => { return .Some(link_plain(ask.id, why)) }
+    }
+    let .Some(at) = found else { return .None }
+    if p.link_secret_up() { return .Some(link_plain(ask.id, "a secret field or a question is up: a connection can only press Escape there")) }
+    let .Some(program) = p.link_foreign(at.0) else { return .Some(link_plain(ask.id, "slab.${at.0} is gone: see again")) }
+    let told: Vec<str> = []
+    for m in p.agent_link.met {
+        if m.win != at.0 || at.1 > m.parts.len() { continue }
+        let i = at.1 - 1
+        if m.parts[i].kind == "password" { return .Some(link_plain(ask.id, "a password field takes nothing from a connection")) }
+        told = [m.parts[i].path.clone(), m.parts[i].kind.clone(), m.parts[i].name.clone()]
+    }
+    // a right or a double press is the pointer's alone
+    if ask.what == "type" { told.push(text) } else if how != "press" { told.push("point") }
+    let why = p.link_inside_start(k, ask, at.0, program, ask.what, how, told)
+    .Some(if why.is_empty() { "" } else { link_plain(ask.id, why) })
+}
+
+/// Where the content of window `id` is on the screen, and how many screen px one of its own is.
+fn Page.link_content(p: Page, id: u32) -> Option<[f32; 3]> {
+    let .Some(i) = p.plane.slab_index(id) else { return .None }
+    let name = space.slab_name(id)
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    for n in 0..p.v.parts.len() {
+        if p.v.parts[n].kind != desk.scene.APP || p.v.parts[n].name != name { continue }
+        let number = (n + 1).to_u32()
+        let .Some(b) = p.v.scene.seen_box(number, w, h, p.v.camera.at) else { return .None }
+        let hot = p.v.scene.hot_rect(number)
+        let wide = p.plane.slabs[i].w.to_f32()
+        if hot.w <= 0.0 || wide <= 0.0 { return .None }
+        let s = (b[2] - b[0]) / hot.w
+        let each = (b[2] - b[0] - 2.0 * desk.scene.RIM * s) / wide
+        return .Some([b[0] + desk.scene.RIM * s, b[3] - desk.scene.RIM * s - p.plane.slabs[i].h.to_f32() * each, each])
+    }
+    .None
+}
+
+/// A window's line with its place as `c` has its content.
+fn Page.link_inside_window(p: Page, id: u32, c: [f32; 3]) -> Vec<Beheld> {
+    let seen: Vec<Beheld> = []
+    let .Some(i) = p.plane.slab_index(id) else { return seen }
+    for a in p.list().apps {
+        if a.id == id { seen.push(Beheld { x: see_px(c[0]), y: see_px(c[1]), w: see_px(p.plane.slabs[i].w.to_f32() * c[2]), h: see_px(p.plane.slabs[i].h.to_f32() * c[2]), ..p.see_window(a) }) }
+    }
+    seen
+}
+
+/// The answer for a terminal: its window's line and its screen.
+fn Page.link_inside_screen(mut p: Page, run_id: i64, id: u32, since: u32, json: bool, said: [str]) -> str {
+    if p.plane.slab_index(id).is_none() { return link_plain(run_id, "slab.$id is gone: see again") }
+    // one that is not in the view has its parts told without places
+    let c = p.link_content(id) ?? [0.0f32, 0.0, 0.0]
+    let seen = p.link_inside_window(id, c)
+    let lines = link_lines(seen.view_of())
+    for row in inside_rows(said) {
+        lines.push(row.clone())
+        seen.push(Beheld { kind: "line", name: "", words: row[2..row.len()].clone(), win: id })
+    }
+    p.link_sight(LinkAsk { id: run_id, since, json }, lines, seen)
+}
+
+/// The answer for a program's window as the helper told it; its parts are kept for their numbers.
+fn Page.link_inside_told(mut p: Page, run_id: i64, id: u32, since: u32, json: bool, lines: [str]) -> str {
+    let parts: Vec<InPart> = []
+    for i in 1..lines.len() { if parts.len() < INSIDE_PARTS && inside_part(lines[i]) is .Some(part) { parts.push(part) } }
+    if p.plane.slab_index(id).is_none() { return link_plain(run_id, "slab.$id is gone: see again") }
+    // one that is not in the view has its parts told without places
+    let c = p.link_content(id) ?? [0.0f32, 0.0, 0.0]
+    let seen = p.link_inside_window(id, c)
+    for n in 0..parts.len() {
+        let at = parts[n].at
+        seen.push(Beheld {
+            kind: parts[n].kind.clone(), name: "slab.$id:${n + 1}", words: see_words(parts[n].words()), state: parts[n].state.clone(), win: id
+            x: see_px(c[0] + at[0].to_f32() * c[2]), y: see_px(c[1] + at[1].to_f32() * c[2]), w: see_px(at[2].to_f32() * c[2]), h: see_px(at[3].to_f32() * c[2])
+        })
+    }
+    p.agent_link.met.retain { m => m.win != id }
+    p.agent_link.met.push(ToldWindow { win: id, parts })
+    if p.agent_link.met.len() > INSIDE_MET {
+        let _ = p.agent_link.met.remove(0) catch { std.NotFound { .. } => { return link_plain(run_id, "no window") } }
+    }
+    p.link_sight(LinkAsk { id: run_id, since, json }, link_lines(seen.view_of()), seen)
+}
+
+/// A press at a part's place, by the person's road, where the window is seen there; the answer.
+fn Page.link_inside_pointer(mut p: Page, win: u64, id: i64, slab: u32, how: str, line: str) -> str needs { std.sys.Env, std.sys.Stdio, std.sys.Net, outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } fails { std.sys.IoError } {
+    let f = std.text.split(line, "\t")
+    if f.len() != 5 { return link_plain(id, "the program's answer is not understood") }
+    let x = inside_number(f[1]) ?? 0i64
+    let y = inside_number(f[2]) ?? 0i64
+    let w = inside_number(f[3]) ?? 0i64
+    let h = inside_number(f[4]) ?? 0i64
+    let away = "its place is covered or off the screen: do app.go slab.$slab first"
+    let .Some(c) = p.link_content(slab) else { return link_plain(id, away) }
+    let sx = c[0] + (x + w / 2).to_f32() * c[2]
+    let sy = c[1] + (y + h / 2).to_f32() * c[2]
+    let seen = sx >= 0.0 && sy >= 0.0 && sx < p.v.w.to_f32() && sy < p.v.h.to_f32()
+    let on: bool = if p.under(sx, sy) is .Slab { win: on, spot: .Window } { on == slab } else { false }
+    if !seen || !on || !p.link_front().is_empty() { return link_plain(id, away) }
+    let (down, up) = if how == "right" { (outside.RIGHT_DOWN, outside.RIGHT_UP) } else { (outside.DOWN, outside.UP) }
+    p.window_event(win, event(outside.MOTION, sx, sy))?
+    for _ in 0..(if how == "double" { 2u32 } else { 1u32 }) {
+        p.window_event(win, event(down, sx, sy))?
+        p.window_event(win, event(up, sx, sy))?
+    }
+    p.front_done()?
+    hand_said(id, "", "by the pointer; ${p.hand_note()}")
+}
+
+/// Takes in what the helper has said, and answers once it is done or has taken too long.
+fn Page.link_inside_turn(mut p: Page, win: u64, now: u64) needs { std.sys.Env, std.sys.Stdio, std.sys.Net, outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } fails { std.sys.IoError } {
+    let .Some(run) = std.mem.replace(mut p.agent_link.inside, .None) else { return }
+    let over = run.run.listen(INSIDE_BYTES)
+    let asked = p.agent_link.index_of(run.number)
+    if !over && now < run.until && asked.is_some() {
+        p.agent_link.inside = .Some(run)
+        return
+    }
+    let text: str = try { std.text.from_utf8_slice(run.run.heard.view_of())?.clone() } catch { std.Malformed { .. } => "no\tits answer is no text" }
+    run.run.end(mut p.plane.uncollected)
+    let .Some(k) = asked else { return }
+    let lines = std.text.split(text, "\n")
+    let head: str = lines[0].clone()
+    p.turn_to(p.keys_at)
+    let answer: str = if !over {
+        link_plain(run.id, "the program did not answer in time")
+    } else if run.how == "screen" {
+        p.link_inside_screen(run.id, run.win, run.since, run.json, lines.view_of())
+    } else if head.starts_with("no\t") {
+        link_plain(run.id, see_words(head[3..head.len()]))
+    } else if head == "ok" && run.how == "see" {
+        p.link_inside_told(run.id, run.win, run.since, run.json, lines.view_of())
+    } else if head == "done" && run.how != "see" {
+        hand_said(run.id, "", "by accessibility")
+    } else if head.starts_with("pointer\t") && run.how != "see" {
+        if p.link_secret_up() { link_plain(run.id, "a secret field came up") } else { p.link_inside_pointer(win, run.id, run.win, run.how, head)? }
+    } else {
+        link_plain(run.id, "accessibility cannot be asked: at-spi2-core and python-gobject are needed")
+    }
+    p.agent_link.joined[k].say(answer)
+}
