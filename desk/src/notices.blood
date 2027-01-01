@@ -11,7 +11,7 @@ const SUMMARY_MOST: u64 = 120
 const BODY_MOST: u64 = 400
 
 @derive(std.Json)
-struct Row { key: str = "", app: str = "", summary: str = "", body: str = "", source: str = "", plainBody: bool = false, ts: f64 = 0.0 }
+struct Row { key: str = "", app: str = "", summary: str = "", body: str = "", source: str = "", plainBody: bool = false, ts: f64 = 0.0, closed_ts: f64 = 0.0, closed_reason: str = "" }
 
 /// One notice: `app` is the name it is stacked under, `ts` when it came (seconds after 1970).
 pub struct Notice { key: str, app: str, summary: str, body: str, ts: i64, when: str = "" }
@@ -118,6 +118,34 @@ fn rows(text: str) -> Vec<Row> {
     try { std.json.decode<Vec<Row>>(text)? } catch { std.json.Bad { .. } => [] }
 }
 
+/// A row as it is shown: its words made plain and bounded; none where it has no words.
+fn notice_of(r: Row) -> Option<Notice> {
+    let body = one_line(if r.plainBody { r.body.clone() } else { unmarked(r.body) }, BODY_MOST)
+    let summary = one_line(r.summary, SUMMARY_MOST)
+    if summary.is_empty() && body.is_empty() { return .None }
+    .Some(Notice { key: r.key.clone(), app: stacked_as(r), summary, body, ts: if std.f64.is_finite(r.ts) && r.ts > 0.0 && r.ts < 1000000000000.0 { r.ts.to_i64() } else { 0 } })
+}
+
+/// A notice nobody showed: `at` is when the shell wrote it to its history (seconds after 1970).
+pub struct Unshown { notice: Notice, at: f64 }
+
+/// The rows of history.json that no screen showed, written after `after`, the oldest first: those the shell kept
+/// off a full screen (`closed_reason` "fullscreen", its Delivery.js). One kept off by do not disturb says
+/// "silenced" and is not here, and neither is one that was on the screen. A row that holds a code is as redacted
+/// as the file has it.
+pub fn unshown(history: str, after: f64) -> Vec<Unshown> {
+    let out: Vec<Unshown> = []
+    let all = rows(history)
+    // the file has the newest first
+    for i in 0..all.len() {
+        let r = all[all.len() - 1 - i].clone()
+        if r.key.is_empty() || r.closed_reason != "fullscreen" || !(r.closed_ts > after) { continue }
+        let at = r.closed_ts
+        if notice_of(r) is .Some(notice) { out.push(Unshown { notice, at }) }
+    }
+    out
+}
+
 /// The notices of the two files, newest first, each key once (the one on screen wins), without those `gone`.
 pub fn read(history: str, live: str, gone: [str]) -> Vec<Notice> {
     let out: Vec<Notice> = []
@@ -125,10 +153,7 @@ pub fn read(history: str, live: str, gone: [str]) -> Vec<Notice> {
     for text in files {
         for r in rows(text) {
             if out.len() >= MOST_ROWS || r.key.is_empty() || gone.any({ k => k == r.key }) || out.any({ n => n.key == r.key }) { continue }
-            let body = one_line(if r.plainBody { r.body.clone() } else { unmarked(r.body) }, BODY_MOST)
-            let summary = one_line(r.summary, SUMMARY_MOST)
-            if summary.is_empty() && body.is_empty() { continue }
-            let notice = Notice { key: r.key.clone(), app: stacked_as(r), summary, body, ts: if std.f64.is_finite(r.ts) && r.ts > 0.0 && r.ts < 1000000000000.0 { r.ts.to_i64() } else { 0 } }
+            let .Some(notice) = notice_of(r) else { continue }
             let at: u64 = 0
             while at < out.len() && out[at].ts >= notice.ts { at += 1 }
             // `at` is within the list: it cannot fail
