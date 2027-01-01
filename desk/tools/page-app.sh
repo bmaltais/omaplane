@@ -135,6 +135,30 @@ sleep 0.8
 copied=$(timeout 3 wl-paste -n 2>/dev/null)
 echo "  a double press copies <$copied>"
 [ -n "$copied" ] && [ "${#copied}" -lt 20 ] || fail "a word: <$copied>"
+word=$copied
+sleep 0.6
+for _ in 1 2 3; do point down; point up; done
+sleep 0.3
+ctrl c
+sleep 0.8
+copied=$(timeout 3 wl-paste -n 2>/dev/null)
+[ "${#copied}" -gt "${#word}" ] && [ "${#copied}" -gt 20 ] && echo "  ok: a triple press takes the block" || fail "the block: <$copied>"
+point "to $px $py"
+point rdown; point rup
+shot menu
+key Escape
+key Home
+point "finger 0 60"; point "finger 0 60"; point lift
+says "two fingers scroll" ' blocks top [1-9]| blocks top 0 off [1-9]'
+key Home
+read -r bx by <<<"$(last | sed -nE 's/.* bar <(-?[0-9]+) (-?[0-9]+)>.*/\1 \2/p')"
+if [ -n "${bx:-}" ]; then
+  point "to $((px + bx)) $((py + by))"; point down; point "to $((px + bx)) 1060"; point up
+  says "the bar is dragged to the end" ' blocks top [1-9][0-9]* '
+  read -r bx by <<<"$(last | sed -nE 's/.* bar <(-?[0-9]+) (-?[0-9]+)>.*/\1 \2/p')"
+  point "to $((px + bx)) $((py + by))"; point down; point "to $((px + bx)) 40"; point up
+  says "and back to the start" " $(top)"
+else fail "no bar"; fi
 ctrl a
 ctrl c
 sleep 0.8
