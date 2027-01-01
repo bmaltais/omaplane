@@ -1673,6 +1673,9 @@ A file may give the pane another shape (`looks/bars/skylight-quick.toml`, Skylig
 - `tall` a tile's height where it is not `cell`, `under` the room under it for its name (a `round`, `wide` or `list`
   tile is then one cell and switches by a press anywhere on it), `corner` the tile's corner.
 - `slider_tall`: each slider has a row of this height, without name and state; `knob` is its knob.
+- `rows`: the most rows of tiles at once (0: all). The others are on further pages, each with a dot in the right
+  margin; a press on a dot or a notch of the wheel turns. Skylight has two rows, and on the second page the
+  microphone's mute and Stay awake, which the pencil cannot leave out.
 - Colours: `edge` (the line round a tile) and `foot_face` beside the others. Any colour and share may have a
   `_night` of its own, and a colour the file does not say is the theme's.
 
