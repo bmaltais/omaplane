@@ -1,0 +1,309 @@
+/// The program that reads the PDF in the viewer, `omaplane-pdf`, and what is asked of it: one thing at a time, over
+/// pipes that are never waited on. It runs in a box (bubblewrap): no network, no home, no environment, this one file
+/// to read and nothing to write, with bounds on its memory and processor time, and it ends with the desk. Without the
+/// box no PDF is read.
+namespace desk.app
+
+const PDF_BOX: str = "/usr/bin/bwrap"
+const PDF_BOUNDS: str = "/usr/bin/prlimit"
+const PDF_PROGRAM: str = "omaplane-pdf"
+/// How long an answer may take, ns.
+const PDF_NS: u64 = 20000000000
+/// The pages whose pixels are kept, and the bytes of them all.
+const PDF_HELD: u64 = 7
+const PDF_BYTES: u64 = 134217728
+/// The keys of the pages' pictures on the card.
+const PDF_KEY: u64 = 3302829850624
+
+@derive(Copy, Eq)
+enum PdfState { Opening, Open, Locked, Failed }
+
+/// A page's pixels (`b g r a`), asked `wide` px across. `key`: its picture on the card (0: none yet); `send`: the
+/// card has not what it should show.
+struct PdfPix { n: u64, wide: u64, w: u32, h: u32, pixels: Vec<u8>, key: u64 = 0, send: bool = true }
+
+/// A place on a page, in points.
+@derive(Copy)
+struct PdfPoint { page: u64 = 0, x: f32 = 0.0, y: f32 = 0.0 }
+
+/// What has the keys in the window: nothing, the box for what is looked for, the page's number, the password.
+@derive(Copy, Eq)
+enum PdfEntry { None, Find, Page, Password }
+
+/// The document in the viewer (`on`: there is one).
+struct PdfDoc {
+    on: bool = false
+    run: Piped = Piped {}
+    state: PdfState = .Opening
+    why: str = ""
+    /// What is waited for, of which page and how wide.
+    wait: PdfAsk = .None
+    of: u64 = 0
+    of_wide: u64 = 0
+    /// The pages' sizes in points.
+    sizes: Vec<(f32, f32)> = []
+    /// Screen px to a point; `fit`: 0 as set, 1 the widest page across, 2 one page whole.
+    zoom: f32 = 1.0
+    fit: u32 = 1
+    /// How far down the pages the view is, how far it is on its way to, and how far to the right.
+    top: f32 = 0.0
+    to: f32 = 0.0
+    left: f32 = 0.0
+    moved: u64 = 0
+    held: Vec<PdfPix> = []
+    bad: Vec<u64> = []
+    keys: u64 = 0
+    entry: PdfEntry = .None
+    find: desk.scene.Editor = pdf_box_empty()
+    goto: desk.scene.Editor = pdf_box_empty()
+    secret: desk.wireless.Secret = desk.wireless.Secret {}
+    tried: bool = false
+    /// What is looked for, the places found, the one shown, the next page to ask and how many are still to be asked.
+    query: str = ""
+    found: Vec<PdfBox> = []
+    at: u64 = 0
+    next: u64 = 0
+    left_to: u64 = 0
+    /// The selection: where the button went down, where the pointer is, by letters, words or lines (1, 2, 3); the
+    /// lines it covers, whether they are to be asked for again, and its text, asked for and come.
+    from: Option<PdfPoint> = .None
+    till: PdfPoint = PdfPoint {}
+    grain: u32 = 1
+    stale: bool = false
+    lines: Vec<PdfBox> = []
+    copy: bool = false
+    copied: Option<str> = .None
+    clicked: u64 = 0
+    click_x: f32 = 0.0
+    click_y: f32 = 0.0
+    clicks: u32 = 0
+}
+
+fn pdf_box_empty() -> desk.scene.Editor { desk.scene.Editor.new() }
+
+fn viewer_pdf(name: str) -> bool { std.text.ascii_lower_str(name).ends_with(".pdf") }
+
+/// The box and the program in it, reading `file`.
+fn pdf_argv(program: str, file: str) -> Vec<str> {
+    [PDF_BOUNDS.clone(), "--data=1073741824", "--cpu=600", "--fsize=0", "--core=0", "--nofile=64", "--", PDF_BOX.clone(),
+        "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL",
+        "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--ro-bind-try", "/etc/fonts", "/etc/fonts",
+        "--proc", "/proc", "--dev", "/dev", "--ro-bind", program.clone(), "/app/omaplane-pdf", "--ro-bind", file.clone(), "/in.pdf",
+        "--", "/app/omaplane-pdf", "/in.pdf"]
+}
+
+/// The program is ended and what was read of the document forgotten.
+fn Page.pdf_stop(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    p.plane.viewer.pdf.run.end(mut p.plane.uncollected)
+    p.plane.viewer.pdf.secret.wipe()
+    p.plane.viewer.pdf = PdfDoc {}
+    p.plane.view_keys.clear()
+}
+
+/// A failure: the program is ended and the window says why. What was read stays gone.
+fn Page.pdf_fail(mut p: Page, why: str) needs { desk.ffi.Proc, launch.Posix } {
+    p.plane.viewer.pdf.run.end(mut p.plane.uncollected)
+    p.plane.viewer.pdf.state = .Failed
+    p.plane.viewer.pdf.why = why.clone()
+    p.plane.viewer.pdf.wait = .None
+    p.plane.viewer.pdf.held = []
+    p.plane.viewer.pdf.entry = .None
+    p.plane.view_keys.clear()
+    p.viewer_lay()
+    p.settings_redraw()
+}
+
+/// Starts the program on the window's file. Its first line of input is the password typed, or an empty one; the
+/// password goes nowhere else and is written over.
+fn Page.pdf_start(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    p.plane.viewer.pdf.run.end(mut p.plane.uncollected)
+    p.plane.viewer.pdf.state = .Opening
+    p.plane.viewer.pdf.why = ""
+    let program = "${own_folder()}/$PDF_PROGRAM"
+    let file: str = p.plane.viewer.path.clone()
+    if !there(PDF_BOX) || !there(PDF_BOUNDS) {
+        p.pdf_fail("PDFs are read in a box made by bubblewrap (bwrap), which is not installed here")
+        return
+    }
+    if !there(program) {
+        p.pdf_fail("This build has no reader for PDFs (omaplane-pdf)")
+        return
+    }
+    if !there(file) {
+        p.pdf_fail("This document is not there any more")
+        return
+    }
+    let why: str = ""
+    p.plane.viewer.pdf.run.start(pdf_argv(program, file), true, mut why)
+    if p.plane.viewer.pdf.run.pid == 0 {
+        p.pdf_fail("The reader for PDFs could not be started: $why")
+        return
+    }
+    // a pipe takes a line at once, and an answer of many pixels comes faster through a larger one (F_SETPIPE_SZ)
+    let _ = desk.ffi.Proc.fcntl(p.plane.viewer.pdf.run.from, 1031, 1048576u64)
+    let n = p.plane.viewer.pdf.secret.line()
+    let _ = desk.ffi.Proc.write(p.plane.viewer.pdf.run.to, p.plane.viewer.pdf.secret.bytes.view_of()[0..n], n)
+    p.plane.viewer.pdf.secret.wipe()
+    p.plane.viewer.pdf.wait = .Open
+    p.plane.viewer.pdf.run.since = std.perf.now_ns()
+}
+
+fn Page.pdf_send(mut p: Page, asked: PdfAsk, n: u64, wide: u64, move line: str) needs { desk.ffi.Proc } {
+    line.push("\n")
+    p.plane.viewer.pdf.wait = asked
+    p.plane.viewer.pdf.of = n
+    p.plane.viewer.pdf.of_wide = wide
+    p.plane.viewer.pdf.run.out = std.bytes.of_str(line)
+    p.plane.viewer.pdf.run.since = std.perf.now_ns()
+    p.plane.viewer.pdf.run.flush()
+}
+
+/// The next thing to ask for, the most wanted first: a selection, a page that is seen, the finding, the pages next to
+/// those seen.
+fn Page.pdf_ask(mut p: Page) needs { desk.ffi.Proc } {
+    if p.plane.viewer.pdf.wait != .None || p.plane.viewer.pdf.state != .Open { return }
+    if p.plane.viewer.pdf.from is .Some(from) && (p.plane.viewer.pdf.stale || p.plane.viewer.pdf.copy && p.plane.viewer.pdf.copied.is_none()) {
+        let till = p.plane.viewer.pdf.till
+        let copy = !p.plane.viewer.pdf.stale
+        p.plane.viewer.pdf.stale = false
+        p.pdf_send(if copy { .Text } else { .Lines }, 0, 0, "S ${from.page} ${pdf_place(from.x)} ${pdf_place(from.y)} ${till.page} ${pdf_place(till.x)} ${pdf_place(till.y)} ${p.plane.viewer.pdf.grain} ${if copy { 1u32 } else { 0u32 }}")
+        return
+    }
+    let (first, last) = p.pdf_seen()
+    for n in first..last + 1 {
+        if p.pdf_wants(n) is .Some(wide) {
+            p.pdf_send(.Page, n, wide, "R $n $wide")
+            return
+        }
+    }
+    if p.plane.viewer.pdf.left_to > 0 {
+        let n = p.plane.viewer.pdf.next
+        p.pdf_send(.Find, n, 0, "F $n ${pdf_words(p.plane.viewer.pdf.query)}")
+        return
+    }
+    let all = p.plane.viewer.pdf.sizes.len()
+    for n in [last + 1, if first == 0 { all } else { first - 1 }] {
+        if n < all && p.pdf_wants(n) is .Some(wide) {
+            p.pdf_send(.Page, n, wide, "R $n $wide")
+            return
+        }
+    }
+}
+
+/// How wide page `n` is to be asked for; none when it is here at that width, or cannot be drawn.
+fn Page.pdf_wants(p: Page, n: u64) -> Option<u64> {
+    if n >= p.plane.viewer.pdf.sizes.len() { return .None }
+    for m in p.plane.viewer.pdf.bad { if m == n { return .None } }
+    let wide = pdf_drawn_wide(p.plane.viewer.pdf.sizes[n], p.plane.viewer.pdf.zoom)
+    for h in p.plane.viewer.pdf.held { if h.n == n && h.wide == wide { return .None } }
+    .Some(wide)
+}
+
+/// A page's pixels have come: they take the place of what it had, and the farthest from the view are let go of.
+fn Page.pdf_keep(mut p: Page, n: u64, w: u32, h: u32, move pixels: Vec<u8>) {
+    let wide = p.plane.viewer.pdf.of_wide
+    p.plane.viewer.pdf.keys += 1
+    let key: u64 = PDF_KEY + p.plane.viewer.pdf.keys
+    p.plane.viewer.pdf.held.retain { x => x.n != n }
+    p.plane.viewer.pdf.held.push(PdfPix { n, wide, w, h, pixels: move pixels, key })
+    let (first, last) = p.pdf_seen()
+    while true {
+        let bytes: u64 = 0
+        for x in p.plane.viewer.pdf.held { bytes += x.pixels.len() }
+        if p.plane.viewer.pdf.held.len() <= PDF_HELD && bytes <= PDF_BYTES || p.plane.viewer.pdf.held.len() <= last - first + 1 { break }
+        let far: u64 = 0
+        let most: u64 = 0
+        for i in 0..p.plane.viewer.pdf.held.len() {
+            let m = p.plane.viewer.pdf.held[i].n
+            let d: u64 = if m < first { first - m } else if m > last { m - last } else { 0u64 }
+            if d >= most {
+                most = d
+                far = i
+            }
+        }
+        if most == 0 { break }
+        let keep = p.plane.viewer.pdf.held[far].n
+        p.plane.viewer.pdf.held.retain { x => x.n != keep }
+    }
+}
+
+/// An answer that has passed the checks.
+fn Page.pdf_got(mut p: Page, move said: PdfSaid) needs { desk.ffi.Proc, launch.Posix } {
+    p.plane.viewer.pdf.wait = .None
+    match move said {
+        .Opened(sizes) => {
+            p.plane.viewer.pdf.sizes = move sizes
+            p.plane.viewer.pdf.state = .Open
+            p.plane.viewer.pw = 0
+            p.viewer_titled()
+        }
+        .Refused(why) => {
+            if why == "locked" {
+                let tried = p.plane.viewer.pdf.tried
+                p.plane.viewer.pdf.run.end(mut p.plane.uncollected)
+                p.plane.viewer.pdf.state = .Locked
+                p.plane.viewer.pdf.entry = .Password
+                p.plane.viewer.pdf.why = if tried { "That is not the password" } else { "This document has a password" }
+            } else {
+                p.pdf_fail(if why == "large" { "This document has too many pages to show" } else { "This document is damaged, or of a kind that cannot be read" })
+            }
+        }
+        .Drawn { n, w, h, pixels } => { p.pdf_keep(n, w, h, move pixels) }
+        .Undrawn(n) => { p.plane.viewer.pdf.bad.push(n) }
+        .Found { n, boxes } => { p.pdf_found(n, move boxes) }
+        .Lines(boxes) => {
+            p.plane.viewer.pdf.lines = move boxes
+            p.pdf_marks_moved()
+        }
+        .Text(text) => { if p.plane.viewer.pdf.copy { p.plane.viewer.pdf.copied = .Some(text) } }
+        .More | .Wrong => {}
+    }
+    p.viewer_lay()
+    p.settings_redraw()
+}
+
+/// What was heard of the program, its time, the view on its way, and what to ask next. Once a turn of the loop.
+fn Page.pdf_turn(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix } {
+    if !p.plane.viewer.pdf.on { return }
+    p.pdf_glide()
+    if p.plane.viewer.pdf.run.pid != 0 {
+        p.plane.viewer.pdf.run.flush()
+        let wait = p.plane.viewer.pdf.wait
+        let closed = p.plane.viewer.pdf.run.listen(pdf_most(wait))
+        while p.plane.viewer.pdf.wait != .None && !p.plane.viewer.pdf.run.heard.is_empty() {
+            let (said, took) = pdf_said(p.plane.viewer.pdf.run.heard.view_of(), p.plane.viewer.pdf.wait, p.plane.viewer.pdf.of, p.plane.viewer.pdf.of_wide)
+            if said is .More { break }
+            if said is .Wrong {
+                p.pdf_fail("This document is damaged: its reader gave up")
+                return
+            }
+            p.plane.viewer.pdf.run.heard = p.plane.viewer.pdf.run.heard.view_of()[took..p.plane.viewer.pdf.run.heard.len()].to_vec()
+            p.pdf_got(move said)
+            if p.plane.viewer.pdf.state != .Open { break }
+        }
+        let late = p.plane.viewer.pdf.wait != .None && std.perf.now_ns() - p.plane.viewer.pdf.run.since > PDF_NS
+        // says something that was not asked, ends, or says nothing for too long
+        let odd = p.plane.viewer.pdf.wait == .None && !p.plane.viewer.pdf.run.heard.is_empty()
+        if p.plane.viewer.pdf.run.pid != 0 && (closed || late || odd) {
+            p.pdf_fail(if late { "This document takes too long to read" } else { "This document is damaged, or of a kind that cannot be read" })
+            return
+        }
+    }
+    p.pdf_ask()
+    if std.mem.take(mut p.plane.viewer.pdf.copied) is .Some(text) {
+        p.plane.viewer.pdf.copy = false
+        if !text.is_empty() { p.field_copy(win, move text) }
+    }
+}
+
+/// How long the loop may wait, `ms` being what else allows.
+fn Page.pdf_wait(p: Page, ms: i32) -> i32 {
+    if !p.plane.viewer.pdf.on { return ms }
+    // the view is on its way: a picture every refresh; an answer comes on the pipe, and its lateness is looked at
+    let most: i32 = if p.pdf_gliding() { 7i32 } else if p.plane.viewer.pdf.wait != .None { 100i32 } else { return ms }
+    if ms < 0 { most } else { std.num.min(ms, most) }
+}
+
+fn Page.pdf_busy(p: Page) -> bool { p.plane.viewer.pdf.on && (p.plane.viewer.pdf.wait != .None || p.pdf_gliding() || p.plane.viewer.pdf.left_to > 0 || p.plane.viewer.pdf.stale) }
+
+fn Page.pdf_files(p: Page, mut files: Vec<i32>) { if p.plane.viewer.pdf.run.from >= 0 { files.push(p.plane.viewer.pdf.run.from) } }

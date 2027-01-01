@@ -21,6 +21,9 @@ install -m755 build/omaplane-runner "$lib/"
 install -Dm644 ../runner/LICENSE-wasmtime -t "$notices/wasmtime"
 install -Dm755 -t "$lib/omarchy-ask" build/omarchy-ask/omarchy-menu-select build/omarchy-ask/omarchy-menu-input
 install -m644 build/omarchy-ask/.omaplane-ask "$lib/omarchy-ask/"
+# the reader of PDFs, its engine taken from sanguina, and the notices of the fonts and names in it
+install -m755 build/omaplane-pdf "$lib/"
+install -Dm644 ../pdf/LICENSE ../pdf/THIRD-PARTY-NOTICES.md -t "$notices/sanguina"
 # beside the program: what Update in the settings runs, and the version it compares with (src/release_run.blood)
 install -m644 ../install.sh "$lib/"
 echo "$OMAPLANE_VERSION" >"$lib/version"
