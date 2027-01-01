@@ -91,6 +91,7 @@ def card_clock():
 def one(out, run, drawing, views):
     here = pathlib.Path(os.environ["OMAPLANE_HEADLESS"])
     env = dict(os.environ, HOME=f"{out}/home", XDG_CACHE_HOME=f"{out}/cache",
+               OMAPLANE_WEATHER="1",
                OMAPLANE_WEATHER_NOW=(pathlib.Path(out) / "now").read_text().strip(),
                https_proxy="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9", ALL_PROXY="http://127.0.0.1:9")
     for _ in range(int(views) - 1):
