@@ -168,6 +168,25 @@ omaplane_elsewhere = { ["SUPER + D"] = "my-show-desktop" }
 Inside omaplane the browser and editor are the ones Omarchy starts (`omarchy-launch-browser` and so on). One that
 hands new windows to a copy of itself that already runs opens its window there, outside.
 
+### Links from programs that started elsewhere
+
+A herdr or tmux server started on Omarchy's desktop gives its shells that desktop's display, also when its window is
+inside omaplane. **Open links here while omaplane is in front** (`app.open_inside`, `src/open_inside.blood`) has what
+they open come in here, by the one rule the keys have: whether the active window is omaplane.
+
+- A desk with a window writes `$XDG_RUNTIME_DIR/omaplane/PID.env` (folder 0700, file 0600): its process and when that
+  started, its display, its stand-ins' folder and its browsers' folder. It is removed as the desk ends; one of a desk
+  that crashed is not taken for another's, by the start time.
+- `hypr/open-inside.sh` is copied to `~/.local/bin` as `omarchy-launch-browser`, `omarchy-launch-webapp`,
+  `omarchy-launch-files`, `omarchy-launch-editor` and `xdg-terminal-exec`. With omaplane in front it reads that file
+  (as `NAME=value`, known names only; never sourced) and runs the real command, found on `PATH` without its own
+  folder, with that environment. In every other case and on any doubt the environment is untouched. It marks its
+  environment (`OMAPLANE_OPEN_VIA`), so that a command that calls the name again is not sent round for ever.
+- The switch, and `../install.sh keys` and `no-keys`, put the script there and take it away. A file or a link of the
+  person's by one of the names is never written or removed. Delete the five files to be rid of it by hand.
+
+`tools/open-inside.sh` holds it: the script among made-up commands, then a hidden session.
+
 ## A flat desktop
 
 The setting "Flat desktop" (`/`, then "flat"; or `--change app.flat=2`): As the look, Off, On. On, it is the same

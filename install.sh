@@ -218,7 +218,7 @@ named_there() {
 }
 
 doctor_links() {
-  local name file found script ours=0
+  local name file found script ours=0 before=$bad
   script=$(stand_file)
   for name in $stand_ins; do
     file=$bin/$name
@@ -239,7 +239,7 @@ doctor_links() {
     good "links from outside open as ever (to have them open in omaplane: the same command with keys)"
   elif ! command -v jq >/dev/null || ! command -v hyprctl >/dev/null; then
     wrong "links from outside open as ever: jq or hyprctl is missing"
-  else
+  elif [ "$bad" = "$before" ]; then
     good "links from outside open in omaplane while it is in front"
   fi
 }
