@@ -1359,6 +1359,10 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
   box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the
   strokes in a bar over the whole width; the strokes stand until it is loaded.
+  `sign = {wifi.sign}` and `{battery.sign}` have a key only where the computer has Wi-Fi or a battery: the kernel's
+  files are read every 30 s and nothing is run. Wi-Fi's strokes go by its strength (`strokes`, `strokes_mid` under
+  two thirds, `strokes_low` under one third, `strokes_off` with no network); the battery's charge is a thick line
+  over its strokes, `fill = from height to`. `OMAPLANE_MACHINE` is a folder read in place of `/` (the checks).
 - `click` and `right`: an action's line. `open month`, `open sound` and `open models` hang that pane under the key;
   the clock's or the sound's tab is not there then. The wheel over the sound's key is the output's volume.
 - `menu = Words > action | - | Words > action`: a menu the key opens (`-` starts a group). `menu = {app.menu}` is
