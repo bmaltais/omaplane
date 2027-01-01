@@ -12,6 +12,8 @@ const JOB_SAVE_AS: u32 = 4
 const JOB_CLOSE: u32 = 5
 /// A file opened with the app, or dropped on it: its path is known.
 const JOB_GIVEN: u32 = 6
+/// The file of a handle read again (an app with no box of text).
+const JOB_RELOAD: u32 = 7
 /// The most files a window holds at once.
 const FILE_HOLDS: u64 = 16
 
@@ -101,7 +103,7 @@ fn Page.bundle_files_heard(mut p: Page, k: u64, asked: [BFile], by_hand: bool) {
             p.plane.bundles.wins[k].unsaved = a.on
             continue
         }
-        let what: u32 = if a.what == "new" { JOB_NEW } else if a.what == "open" { JOB_OPEN } else if a.what == "save" { JOB_SAVE } else if a.what == "save_as" { JOB_SAVE_AS } else { 0u32 }
+        let what: u32 = if a.what == "new" { JOB_NEW } else if a.what == "open" { JOB_OPEN } else if a.what == "save" { JOB_SAVE } else if a.what == "save_as" { JOB_SAVE_AS } else if a.what == "reload" { JOB_RELOAD } else { 0u32 }
         if what == 0 || !by_hand || p.file_busy(win) { continue }
         p.file_queue(FileJob { win, what, handle: a.handle, types: a.types.clone(), name: a.name.clone() })
     }
@@ -250,6 +252,8 @@ fn Page.file_job(mut p: Page, move job: FileJob) needs { host.wire.Wire, host.wi
         p.file_load(k, job.path)
     } else if what == JOB_OPEN {
         p.fpick_open(move job)
+    } else if what == JOB_RELOAD {
+        p.file_reload(k, job.handle)
     } else if !job.path.is_empty() {
         p.file_new_hold(k, move job)
     } else if what == JOB_SAVE && p.file_hold(job.win, job.handle) is .Some(i) {
@@ -260,8 +264,22 @@ fn Page.file_job(mut p: Page, move job: FileJob) needs { host.wire.Wire, host.wi
     p.settings_redraw()
 }
 
-/// The file at `path` is read into window `k`.
-fn Page.file_load(mut p: Page, k: u64, path: str) needs { std.sys.Fs } {
+/// The file of `handle` read again, for an app with no box of text. The leave was for the place the name led to
+/// then: a name that leads elsewhere now is not read.
+fn Page.file_reload(mut p: Page, k: u64, handle: u64) needs { std.sys.Fs } {
+    let win = p.plane.bundles.wins[k].id
+    let .Some(i) = p.file_hold(win, handle) else { return }
+    if handle == 0 || p.plane.bundles.files.holds[i].boxed || p.plane.bundles.files.holds[i].fresh { return }
+    let path: str = p.plane.bundles.files.holds[i].spot.path.clone()
+    if file_spot(path).real != p.plane.bundles.files.holds[i].spot.real {
+        p.file_failed(win, "${shown_name(last_name(path))} is not read again: its name leads elsewhere now")
+        return
+    }
+    p.file_load(k, path, handle)
+}
+
+/// The file at `path` is read into window `k`; `again`: the handle it is already held by (0: a new one).
+fn Page.file_load(mut p: Page, k: u64, path: str, again: u64 = 0) needs { std.sys.Fs } {
     let win = p.plane.bundles.wins[k].id
     let boxed = !p.plane.bundles.wins[k].edit.is_empty()
     let spot = file_spot(path)
@@ -293,7 +311,13 @@ fn Page.file_load(mut p: Page, k: u64, path: str) needs { std.sys.Fs } {
         p.file_failed(win, "${shown_name(last_name(path))} is not opened: $why")
         return
     }
-    let at = p.file_hold_push(FileHold { handle: 0, win, spot, seen: mark, bom, boxed })
+    let at: u64 = match p.file_hold(win, again) {
+        .Some(i) if again != 0 => {
+            p.plane.bundles.files.holds[i].seen = mark
+            i
+        }
+        _ => p.file_hold_push(FileHold { handle: 0, win, spot, seen: mark, bom, boxed })
+    }
     let n = bytes.len()
     if !boxed {
         // the bytes go first, so that the app has them when it hears of the file
@@ -387,7 +411,8 @@ fn Page.file_wrote(mut p: Page, i: u64, move job: FileJob, bytes: [u8]) needs { 
 /// The most the runner's pipe may hold for window `k` now.
 fn Page.bundle_files_most(p: Page, k: u64) -> u64 {
     let win = p.plane.bundles.wins[k].id
-    if p.plane.bundles.files.takes.any({ t => t.win == win }) { FILE_BYTES_MOST + REPLY_MOST } else { REPLY_MOST }
+    let reply = reply_most(p.plane.bundles.wins[k].info.page)
+    if p.plane.bundles.files.takes.any({ t => t.win == win }) { FILE_BYTES_MOST + reply } else { reply }
 }
 
 /// The next line window `k`'s app said; the bytes asked of it are taken on the way.
@@ -430,6 +455,16 @@ fn Page.file_openers(p: Page, file: str) -> Vec<(str, str)> {
         if a.files && a.why.is_empty() && !a.opens.is_empty() && file_of_types(file, a.opens.view_of()) { out.push((a.path.clone(), a.name.clone())) }
     }
     out
+}
+
+/// The app a double click in Files gives a Markdown file to: the first of the person's that shows a page and opens
+/// its ending. None: the person's default program, as for any other file.
+fn Page.file_page_opener(p: Page, file: str) -> Option<str> {
+    if !file_of_types(file, ["md", "markdown"]) { return .None }
+    for a in p.plane.bundles.apps {
+        if a.page && a.files && a.why.is_empty() && !a.opens.is_empty() && file_of_types(file, a.opens.view_of()) { return .Some(a.path.clone()) }
+    }
+    .None
 }
 
 /// The person hands `file` to the app (Open With, a drop). Why it could not, else "".
