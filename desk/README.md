@@ -218,6 +218,12 @@ when the look changes.
 - A new window opens wholly on the screen in use, stepped from the one used last there. A title bar stays in reach.
 - A double click steps into a thing, with its app's HUD, and out again the desktop is as it was.
 - A new thing opens on the screen in use too, on top of the windows there, and stays on a screen.
+- Nothing of the 3D view is offered or reached by chance: going back or home, leaning, turning, zooming, fitting the
+  view to a window, lifting, the map, the view keys, groups and their trays (they are there again on a 3D desk) and
+  the board of parts. An action says so itself (`view3d` in `src/act.blood`, and in `src/hud_list.blood` for a
+  component of the HUD), and the search, the menus, the settings pages, the desk's keys and the keys line ask it.
+  Called by its name (`--do`, a binding, an agent) it is done as ever, and a component you have set yourself keeps its
+  settings rows. Leaned over (below), the search has them again.
 - Switched on, windows and things on no screen are brought onto one; switched off, those not moved since go back, after a
   restart too, and the cameras look where they did (these are not kept over a restart).
 
@@ -228,7 +234,8 @@ the look's `[move_flat]` (the four looks the others lie over say 700 ms); Reduce
 does not say it give the change at once. The look's materials change at once as it starts. From one flat look to
 another the view stays. A press or a key while it is under way ends it at once. What a desk starts as is not turned to.
 
-**Looking from the side** (`view.peek`, "Look at the desk from the side" in the search). The desk leans as "Lean the
+**Looking from the side** (`view.peek`: by that name, from a binding or an agent; leaned over, and on a desk that is
+not flat, "Look at the desk from the side" in the search). The desk leans as "Lean the
 view" does, and may be turned and moved with the right drag, `Ctrl` and left drag, the wheel on the ground, a drag
 of the bare ground and the keys `I` `K` `E` `R` `O` `L` (the other bare keys stay as the look has them). Windows stay
 where they are and are used as on a 3D desk: pressed, typed in, scrolled, dragged by their bars (where one is let go
@@ -2929,7 +2936,7 @@ and lean, and where the horizon is in the window it goes to the farthest ground 
   (with reduced motion it comes and goes at once). It never comes over an app that fills the view. Where it is not
   drawn it takes no input.
 - **`m`** shows it and keeps it, and puts it away again; the action is `map`, found in the search as map, minimap,
-  overview or navigator.
+  overview or navigator. On a flat desktop neither has it ("A flat desktop").
 - **Drag the frame** to move the view; press bare ground to go there, or drag it to take the view along. The wheel
   zooms the view about the point of the plane under the pointer. A right drag (or Ctrl and left) turns and leans
   the view as on the plane. One drag is one step of undo.
