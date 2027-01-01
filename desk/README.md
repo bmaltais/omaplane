@@ -459,7 +459,8 @@ had them. The dock, the tabs, things that stand and groups' trays stay; the cons
 - What you change meanwhile (icons moved) stays.
 - A window out of sight is not drawn, takes no pointer and no keys, and no key closes it. Nothing of this state is
   kept: a desk that ends like that has lost nothing.
-- A look may say how it moves (`[move_desktop]`, `[move_desktop_back]`, see "Movements"); Glass does, as measured on
+- A look may say how it moves (`[move_desktop]`, `[move_desktop_back]`, see "Movements"; Skylight: off past the edges
+  and back); Glass does, as measured on
   the Mac: the windows slide off in 350 ms and back in 450, 12 px of each stay at the screen's edge under a dark frame
   16 wide, and a press on the frame or on one of those strips brings them back. Without the movement they go and come
   at once. Off a flat desktop it takes the windows only, at once. Not on the board, nor from inside a thing.
