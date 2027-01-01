@@ -216,6 +216,35 @@ part_slide() {
   done
 }
 
+# the desktop's icons are on every desktop: small in the strip's pictures, and with both desktops of a slide
+part_icons() {
+  entry test-red Red 'foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=cc2222 -a test-red -T Red sleep 600'
+  mkdir -p "$dir/files/Box" "$HOME/.config"
+  echo made >"$dir/files/one.txt"
+  printf 'XDG_DESKTOP_DIR="%s/files"\n' "$dir" >"$HOME/.config/user-dirs.dirs"
+  run --preset Glass --change overall.speed=7 --do 'app.close console' --do 'app.start test-red'
+  await "Red's window" apps "1 "
+  await "the files" desktop "[one.txt "
+  across d
+  await "a second desktop" desktops "at 2 of 2"
+  sleep 4
+  settle
+  shot second
+  across Left
+  sleep 0.9
+  grim "$dir/half-way.png"
+  sleep 5
+  settle
+  shot first
+  [ "$(differ "$dir/first.png" "$dir/second.png" "200x300+1720+40")" -lt 200 ] || fail "the icons are not the same on both desktops"
+  super_e
+  await "All windows" windows "up true"
+  point "to 960 12"
+  sleep 4
+  settle
+  grim "$dir/strip.png"
+}
+
 # Task View shows the windows of the desktop the strip points at, Mission Control does not
 part_peek() {
   entry test-red Red 'foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=cc2222 -a test-red -T Red sleep 600'
@@ -425,4 +454,4 @@ strip_part() { # look, a y on the strip
 part_glass() { strip_part Glass 12; }
 part_skylight() { strip_part Skylight 940; }
 
-checks desktops "$@" -- one two three late slide screens peek glass skylight
+checks desktops "$@" -- one two three late slide icons screens peek glass skylight
