@@ -1535,7 +1535,9 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
   is the corner of a flat plate under the pointed key and the one in use (0: none). A minimised window stays in its
   app's key. Keys touch: each has half the gap beside it. `group_edge` shows a second edge on the plate of an app
   with several windows, in place of their number; `press_icon` is the share a held key's picture shrinks to;
-  `mark_wide_asks` is the mark under an app that asks. `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
+  `mark_wide_asks` is the mark under an app that asks, and `flash = 0` marks no app that asks (Skylight's taskbar
+  settings: Smaller taskbar buttons, `dock.small`, and Show flashing on taskbar apps, `dock.flash`; combining, badges
+  and another edge have nothing behind them and are not offered). `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
   (each also `_night`) are colours of the bar's own, and so are `mark_colour_active` (the mark under the app in use,
   else the accent), `plate_line` (a line round the flat plate) and `plate_foot` (its darker foot); `keep` and `unkeep` are the words of the app menu's row.
 - `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
