@@ -293,6 +293,8 @@ part_glass() {
   until_ "Right opens it" 1 has 'sub Omarchy:Tools:true'
   key -k Right
   until_ "Right again, a level down" 1 has 'sub Tools:Font:true path /Omarchy/'
+  # ticked, dimmed and hidden as the conditions say
+  [ "$(has '✓Big Font')$(has 'dim:There Font')$(has 'Hidden Font')" = 110 ] || fail "conditions: $(menu_)"
   key -k Left
   until_ "Left closes it" 1 has 'sub Tools:Font:false path /Omarchy/'
   key -k Left
@@ -403,6 +405,20 @@ part_skylight() {
   reach "sub Appearance"
   until_ "a level more" 1 has 'sub Appearance:'
   shot start-right
+  unhand
+  # the same list and page by night
+  browse_start skylight-night --do 'look Skylight' --do 'night on=true'
+  hand
+  click 825 1055
+  until_ "the pane by night" 1 in_pane '[extra Omarchy '
+  shot pane-list-night
+  read -r x y <<<"$(cell 'extra Omarchy')"
+  click "$x" "$y"
+  until_ "its page by night" 1 in_pane 'page Omarchy'
+  read -r x y <<<"$(cell 'row Appearance >')"
+  click "$x" "$y"
+  until_ "a page in it by night" 1 in_pane 'page Appearance'
+  shot pane-page-night
   unhand
 }
 
