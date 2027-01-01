@@ -57,7 +57,9 @@ part_bar() {
   settle
   grim "$dir/own-menu.png"
   last menu >"$dir/own-menu.txt"
-  wtype -s 100 -k Down -k Return
+  # the activity monitor's row is over it, where that is installed
+  ! command -v btop >/dev/null || has "the activity monitor's row" menu "Task Manager"
+  wtype -s 100 -k Up -k Return
   await "the settings window, on the alignment" system "set:dock.align "
   settle
   grim "$dir/settings.png"

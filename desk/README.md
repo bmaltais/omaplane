@@ -1569,7 +1569,8 @@ Its menus: `jump = yes` of the apps' piece makes a key's menu Windows' jump list
 of it; pin or unpin; close window or windows; no rows of its windows and no "Show all windows", which the cards and
 the key already do). The piece's `signs = yes` gives its rows and the bar's own menu their signs (`[row_signs]`),
 `sign_words` is where their words start, and `window_signs = yes` (Glass) gives a window's row alone its sign, after
-its tick. `bar_menu_wide` and `bar_menu_gap` of `[bar]` are the least width of the bar's own menu and how far it
+its tick. Skylight's bar menu is Task Manager (`apps.press btop`, Omarchy's activity monitor; a row that presses an app
+which is not installed is left out), a line and Taskbar settings. `bar_menu_wide` and `bar_menu_gap` of `[bar]` are the least width of the bar's own menu and how far it
 stands off the bar, its left edge at the pointer. A key with `sign = {notices.sign}` is there only while there are notices or do not disturb is on, with
 `strokes_off` then; the switch is asked once and is then as the desk last read or set it.
 
