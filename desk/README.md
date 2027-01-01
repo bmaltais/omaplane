@@ -64,6 +64,7 @@ tools/reach.sh                                     # a shadow and a lamp that re
 tools/looks.sh                                     # looks and materials edited, broken and mended while the desk runs
 tools/first-look.sh                                # the card that asks a new install how the desktop should look
 tools/wallpaper.sh                                 # the ground's wallpaper: a look's, a broken one, your own over it
+tools/omarchy-menu.sh                              # Omarchy's menu in the search, with a made-up Omarchy (needs Node.js and an Omarchy to copy one file from)
 ```
 
 `desk --check-views` (the window checks run with it) builds every resting view anew and names what differs from
@@ -825,6 +826,28 @@ typed, a click takes a row, the wheel scrolls. `Ctrl+W` or `Ctrl+Backspace` empt
 
 The field copies and pastes with the same clipboard as the apps and the desktop ("Copy and paste"), and a copied
 file pastes as its path.
+
+**Omarchy's menu** (on Omarchy, in every look). Every action of `Super+Space`'s menu there is found here too, your
+own entries with it (`~/.config/omarchy/extensions/omarchy-menu.jsonc`). There is no list of ours:
+`omarchy-menu.js`, beside the program, reads the menu with Omarchy's own `MenuModel.js` (it needs Node.js), again
+when a file of the menu has changed, so what Omarchy adds or changes is here the next time the search opens.
+
+- A row is found by its label, its path and its search words, as Omarchy's `docs/menu.md` says (no slip forgiven),
+  and shows its path (`Setup › Defaults › Browser › Zen`). Nothing of the menu is listed while nothing is typed. It
+  ranks under apps, settings and actions of an equal match.
+- The menu's conditions run in the background as the search opens, at most once in 10 seconds: a row may be hidden
+  (before the first answer, every row with a condition is), ticked (`✓`), or dimmed and not taken. What a submenu of
+  Remove holds is listed only when the words name `remove`, `uninstall` or `delete`.
+- `Enter` runs the row's own line in bash, as Omarchy does, with the environment of apps started from omaplane: its
+  windows and terminals open here. Omarchy's shell, which draws its pickers and panels, is still the desktop's.
+- A question comes first, `Cancel` chosen, for what removes, resets or reinstalls, and for restarting, shutting down,
+  logging out and hibernating.
+- Where omaplane has a row of its own (Wi-Fi, Bluetooth, sound, night light, do not disturb, stay awake, power
+  profile, update, channel, default browser), that row stands for Omarchy's, if this look has it. Rows that act on
+  Omarchy's own bar, dock, workspace layout or windows say "Omarchy's desktop".
+- If the menu cannot be read (no Node.js, a file of Omarchy's changed its shape), one row, "Open Omarchy's menu",
+  says why and opens it. `OMAPLANE_SYSTEM=0` leaves all of this out (`tools/omarchy-menu.sh` brings a made-up
+  Omarchy).
 
 **A video:** start the player with the desk: `./start.sh --app 'mpv FILE'`. The search has no row for mpv on
 Omarchy, whose launcher hides it.
