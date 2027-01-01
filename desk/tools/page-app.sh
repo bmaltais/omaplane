@@ -7,6 +7,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 # shellcheck source-path=SCRIPTDIR source=fresh.sh
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
 source tools/fresh.sh
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   out=$(realpath -m "${1:-$(fresh_out page-app)}")
@@ -17,7 +18,7 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   # the same viewer with a long text in place of its help
   rm -rf "${out:?}/big-app"
   mkdir -p "$out/big-app/apps"
-  cp -r ../apps/markdown "$out/big-app/apps/markdown"
+  cp -R ../apps/markdown "$out/big-app/apps/markdown"
   cp ../package.lock "$out/big-app/"
   sed -i 's/^name = .*/name = "Big"/; s/^id = .*/id = "org.omaplane.markdown.big"/' "$out/big-app/apps/markdown/app.toml"
   sed -i 's/^fn document() -> str .*/fn document() -> str {\n    let out: str = ""\n    for i in 0..4400u64 { out.push("## Part $i\\n\\nSome *words* of a long text, with `code` and a [link](#part-1), and more of them so that the paragraph is a few rows long in any window: the quick brown fox jumps over the lazy dog, again and again.\\n\\n- one point\\n- another\\n\\n") }\n    out\n}/' "$out/big-app/apps/markdown/src/lib.blood"
@@ -156,7 +157,7 @@ ctrl w
 t0=$(date +%s%N)
 timeout 20 build/desk "do" 'omaplane.app file=Big' >>"$out/act.log" 2>&1
 says "a text of 1 MB opens" 'org.omaplane.markdown.big> .* page [0-9]{5} blocks top 0 '
-echo "  measured: $(((($(date +%s%N) - t0) / 1000000))) ms to the page, program start and all"
+echo "  measured: $((($(date +%s%N) - t0) / 1000000)) ms to the page, program start and all"
 shot big
 where p~page; point "to $x $y"
 key End
