@@ -2093,6 +2093,7 @@ A list asked for by the pointer may be placed and told so (also under `[menu_row
 | `above`, `sub_gap` | 0, 4 | over 0: the list's left edge is at the pointer and its top this far above it; how far off it a submenu stands (under 0: over its edge) |
 | `faint` | 0 | over 0: shortcuts and the words of a row that is off are this share of the ink |
 | `keys_spaced` | 0 | 1: a shortcut's keys are joined by spaces (`Ctrl Z`), else by `+` |
+| `cast_night` | 0 | over 0: by night the shade under a list of glass is this dark, in place of its material's `cast_ink` (Glass 0.34) |
 | `share_day`, `share_night` | 1, 1 | how much of the accent a chosen row is filled with |
 
 On a flat desktop the right button opens a menu as it goes down; let go after a drag it takes the row it is on, or
@@ -2266,7 +2267,7 @@ pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by
 
 **Glass for panes** (`[see-through]` of a look) is a material file of its own kind, `materials/glass-pane.toml` or
 `materials/glass-NAME.toml`, six at the most: blur, tint by day and night (its share over a calm ground and over
-one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
+one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), `bend_end` (with `bend_reach`: over the rim's width, the bend ends this deep instead, where a tight corner makes the rim narrower than its tail), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
 inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
 plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), `colour_past` (1: the colour behind, made stronger, is cut only after the tint
 is over it), `night_add` (0 to 1: how far the rim's light adds at night instead of mixing toward white), `outline_day` and `outline_night` (a 1 px dark line just
