@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/bmaltais/omaplane/main/install.sh |
 release, checks it, puts it there and hands [Omarchy's keys](#omarchys-keys) to omaplane while it has the focus. Then
 start **omaplane** from the app menu, or type `omaplane`.
 
-The same line again **updates** it.
+The same line again **updates** it, and so does [**Update** in omaplane's settings](#update-from-omaplane).
 
 **Uninstall:**
 
@@ -55,6 +55,21 @@ Removing gives Omarchy's keys back and ends *Start at login*; your settings stay
 **Rather not pipe a script into your shell?** Good habit. [Install by hand](#install-by-hand) has every step the script
 takes, [Build it](#build-it) compiles it from source, and [Security and trust](#security-and-trust) says what you are
 trusting.
+
+### Update from omaplane
+
+In Settings, on the page for updates (Glass: **General**, **Software Update**; Skylight: **System update**), or by
+typing `omaplane` in the search:
+
+- the version that runs, **Check now**, and what it found;
+- **What is new** opens that release's page in the browser;
+- **Update**, there when a newer release is, runs the `install.sh` that came with your copy (never one fetched from
+  the net) in a terminal: the download's checksum is checked, and your keys, your settings and *Start at login* stay
+  as they are. A pacman package: pacman asks for your password there. Then omaplane offers to restart, and your apps
+  stay open.
+
+**Look for new versions once a day** is a switch there, **off as shipped**. With it on, omaplane says once that a
+newer release is out. It never installs by itself. A copy you built from source says so and offers no update.
 
 The mixing console, the weather and the glowing cube are part of it; the weather needs the internet and no account.
 Music (internet radio) is there too, but its player, `musicd`, is not in the package yet.
@@ -80,7 +95,8 @@ curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v
 sha256sum -c omaplane-$v-1-x86_64.pkg.tar.zst.sha256
 ```
 
-**3. Look inside.** One program, its looks (settings, pictures, fonts), the keys' file and the licences.
+**3. Look inside.** One program, its looks (settings, pictures, fonts), the keys' file, its version, the installer
+that **Update** runs and the licences.
 
 ```sh
 bsdtar -tf omaplane-$v-1-x86_64.pkg.tar.zst
@@ -110,7 +126,8 @@ it loads is [short and readable](desk/hypr/omaplane.lua).
 pcall(dofile, os.getenv("HOME") .. "/.local/share/omaplane-app/hypr/omaplane.lua")
 ```
 
-**To update,** do steps 1 to 4 with the new number. **To remove it,** turn *Start at login* off if you had turned it on,
+**To update,** do steps 1 to 4 with the new number, or press [**Update**](#update-from-omaplane), which then also
+gives you the app menu entry and the `omaplane` command. **To remove it,** turn *Start at login* off if you had turned it on,
 delete that line from `bindings.lua`, turn *Open links here*
 off if you had turned it on ([what it puts where](#links-from-outside)), then:
 
@@ -305,7 +322,7 @@ it.** If your computer needs that, wait, or read the code first.
 - Apps in it cannot read each other's keys or take pictures of each other's windows through omaplane. They **can** read
   the clipboard at any time, because clipboard tools like `wl-paste` need that.
 
-**What goes online.** There is no account, no telemetry and no automatic update.
+**What goes online.** There is no account, no telemetry and no automatic update: omaplane installs nothing by itself.
 
 | What | When | Where |
 |---|---|---|
@@ -313,6 +330,7 @@ it.** If your computer needs that, wait, or read the code first.
 | music | when you play a station | that station, through `musicd` |
 | apps of another computer | when you set one up | that computer, through your own `ssh` |
 | updates, AI models and their usage | when you open those pages | Omarchy's own commands, which go online themselves |
+| a newer release of omaplane | when you press **Check now**, or once a day if you turn that on (off as shipped) | one request to `github.com` for the newest release's number, with nothing about you in it; **Update** downloads the release from there |
 
 The apps you open go online as they always do.
 

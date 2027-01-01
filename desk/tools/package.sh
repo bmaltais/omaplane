@@ -18,6 +18,9 @@ install -m755 build/desk "$lib/omaplane"
 install -m644 build/omarchy-menu.js "$lib/"
 install -Dm755 -t "$lib/omarchy-ask" build/omarchy-ask/omarchy-menu-select build/omarchy-ask/omarchy-menu-input
 install -m644 build/omarchy-ask/.omaplane-ask "$lib/omarchy-ask/"
+# beside the program: what Update in the settings runs, and the version it compares with (src/release_run.blood)
+install -m644 ../install.sh "$lib/"
+echo "$OMAPLANE_VERSION" >"$lib/version"
 # every folder of the looks, so that a new one is not forgotten
 looks=(../looks/*/)
 cp -R "${looks[@]%/}" ../looks/wash*.toml "$lib/looks/"
