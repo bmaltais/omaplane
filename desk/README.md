@@ -338,10 +338,8 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 | `hover_share` | 0 | over 0: the icon under the pointer stands on the chosen one's plate, this share of the names' ink; the pointer is followed only then, and the ink redrawn only when the icon under it changes |
 | `field_line`, `field_day`, `field_night`, `field_corner`, `field_high`, `field_pad` | none, white, `#2b2b2b`, 4, 0, 10 | with a line said (and no `rename_ring`), the box a name is typed in is a plain one: that line, its fill by day and at night, its corner, its height (0: a line of words) and its room beside the name; the chosen words lie on the solid colour of `band` |
 
-The ground's menu is the look's to order, under `[desk]`: `ground_new_folder`, `ground_paste`, `ground_info`,
-`ground_wallpaper`, `ground_sort`, `ground_clean_up`, each a number that is the row's place (the tens part the groups;
-0 or unsaid: left out). What such a menu leaves out must be in a bar's menu, as Glass has it at the sign. In a bar's
-menu some rows are the desk's own ("Menus"), for what a theme cannot name. A look's `[search] esc_clears = 1` makes `Esc`
+The ground's menu is the look's to say whole (`desktop_menu`, "The right-click menu"). What it leaves out must be in a
+bar's menu, as Glass has it at the sign. A look's `[search] esc_clears = 1` makes `Esc`
 empty the field first.
 
 ### Quick Look
@@ -878,8 +876,8 @@ when a file of the menu has changed, so what Omarchy adds or changes is here the
 
 A look's files say where it stands (`../looks/bars/glass-top.toml`, `skylight-start.toml`, `skylight-dock.toml`):
 the action `omarchy.menu` is the whole menu as a submenu under the file's words, `omarchy.row id=system.suspend` one
-entry by Omarchy's id, not listed when it is gone or hidden. A file names an entry, never a command line. A ground
-menu of listed rows asks for it with `ground_omarchy = N`.
+entry by Omarchy's id, not listed when it is gone or hidden. A file names an entry, never a command line. A look's
+`desktop_menu` asks for the whole menu with a line of its own (`Omarchy > omarchy.menu`).
 
 **A video:** start the player with the desk: `./start.sh --app 'mpv FILE'`. The search has no row for mpv on
 Omarchy, whose launcher hides it.
@@ -1296,7 +1294,7 @@ from the right; the first stays. With a menu open, the pointer on another title 
 
 A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
 in use), `{windows}` (its app's windows, the one in use ticked), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
-`{sort}`, `{clean_up}` (the desktop folder). There is no row that copies or pastes inside an app: the desk sends
+`{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
 
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
@@ -2140,6 +2138,23 @@ slices over the rim.
 is an action, so `Ctrl+Z` takes back what it did. A new action needs one row in `src/menu_rows.blood`.
 
 `tools/front.sh` checks it (part `menu`, needs foot); its rows, keys and place are unit tests.
+
+**Menus a look says whole.** A look's bar may give, in `[bar]`, `desktop_menu` (a flat desktop's ground),
+`icon_menu` (the chosen icons) and `title_menu` (a window's title bar on a flat desktop; `-`: no menu, as on the
+Mac), written as a top bar's menus are ("Bars"). `{file:WHAT}` places the desk's own row for `desktop.file WHAT`,
+left out where it cannot be done; a file action itself a look cannot name. `Head / {…}` puts it in a submenu.
+`[row_words]` of the look's settings file renames a row by what it does (`desktop.file:trash = Delete`),
+`[row_signs]` gives its drawing (an empty one: none). Without these keys the menus are the desk's.
+
+- **Glass:** the Mac's desktop menu; an icon's is the desk's; a title bar has none. Look, Night, Undo, Redo, the
+  search, the HUD, full screen and Settings are under the sign at the top bar's left, with "About This Computer".
+  The top bar's File on the desktop has Finder's rows, grey while they can do nothing (`greys = yes` of the piece).
+- **Skylight:** Windows' desktop menu (what it has not is under "Show more options"), file menu (Copy, Rename,
+  Delete as keys) and window menu (Restore, Minimize, Maximize, Close).
+
+`Home` and `End` light the first and last row. While a submenu is open, a pointer going slantwise towards it
+crosses other rows without choosing them; one it stays on is taken after 0.3 s. `tools/menus.sh` checks the looks'
+menus.
 
 ## Close, asked first
 
