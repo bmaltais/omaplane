@@ -255,6 +255,9 @@ screen, and then two things show them as small pictures, each zone a place a win
 
 The zone pointed at takes the accent. `app.arrange how=zone layout=2 zone=1` does it from `--do`. A window dragged
 off its zone has its former size, and undo takes a snap back like any move. They need a flat desktop with tiling on.
+Skylight's Settings shows tiling as the switch "Snap windows" with its parts under it: the offer after a snap
+(`app.snap_offer`), the layouts when resting on the maximise key (`app.snap_hover`; `Super+Z` stays) and the bar at
+the top (`app.snap_bar`), each on as shipped.
 
 `[layouts]` has a line a layout, `name = x y w h, x y w h`: each zone's corner and size as shares (`0.5` or `1/2`) of
 the room the bars leave; at most 8 layouts and 24 zones. A look that lists some replaces its base's. `[snap]` says
@@ -267,8 +270,9 @@ own strength) and `preview_in` (px in from the room's edges). `tools/snap.sh` tr
 **Snap Assist** (`src/snap_assist.blood`; `[snap] assist = 1`, of those shipped Skylight). After a window goes into a
 zone, by a layout, the bar or an edge, every zone left free gets a pane, and the first one shows the screen's other
 windows as cards, last used first, each its sign, title and live picture. A press on a card puts that window in the
-zone, and the next free one offers the rest. Esc, a press beside the cards or any other key ends it (Esc goes no
-further; other keys go on to where they would). Minimised windows, windows of other screens and those already in a
+zone, and the next free one offers the rest. The arrows choose a card and `Enter` takes it; the card pointed at has
+a key that closes its window. `Esc` or a press beside the cards ends it; other keys are left alone, and with
+`Super`, `Ctrl` or `Alt` they end it and go on to where they would. Minimised windows, windows of other screens and those already in a
 zone are not offered. `[snap]` says the rest: `assist_in` (px a pane stands inside its zone), `assist_pad`,
 `assist_round`, `card_title`, `card_high`, `card_gap`, `card_icon`, `card_ring`, `card_ring_out`, and the colours
 `assist_face`, `assist_line`, `card_face`, `card_line`. Cards that do not fit are made smaller.
@@ -392,6 +396,8 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 | `enter_opens`, `rename_f2`, `info_alt_enter`, `arrows_move`, `all_ctrl_a` | 0 | 1: `Enter` opens (else it renames), `F2` renames, `Alt+Enter` is Get Info, the arrows move the choice, `Ctrl+A` chooses all. Skylight has all five; `tools/quicklook.sh OUT keys` tries them, and that Glass's `Enter` renames |
 | `name_end` | 0 | 1: a name too long for two lines is cut at its end (else in its middle) and a chosen icon's is shown whole, over what is under it |
 | `hover_share` | 0 | over 0: the icon under the pointer stands on the chosen one's plate, this share of the names' ink; the pointer is followed only then, and the ink redrawn only when the icon under it changes |
+| `plate_edge` | 0 | over 0: the ring of a chosen icon's plate in this share of the names' ink (else the fainter of two shares as shipped) |
+| `tip_after` | 0 | over 0: ms a pointer rests on an icon before a plate says when it was made, its size and, of a folder, its first names (read by a program beside the loop; the bar draws it, so it needs a bar with tips). The bin says what it is; an app's starter says nothing |
 | `field_line`, `field_day`, `field_night`, `field_corner`, `field_high`, `field_pad` | none, white, `#2b2b2b`, 4, 0, 10 | with a line said (and no `rename_ring`), the box a name is typed in is a plain one: that line, its fill by day and at night, its corner, its height (0: a line of words) and its room beside the name; the chosen words lie on the solid colour of `band` |
 
 The ground's menu is the look's to say whole (`desktop_menu`, "The right-click menu"). What it leaves out must be in a
@@ -489,7 +495,7 @@ Every window of a flat desktop at once, none covering another, as the Mac's Miss
 
 The look's `[overview]` says: `ms` out and back (none with reduced movement), by the look's curve; `gap` between
 windows and `margin` to the screen's edges (16, 24); `names = 1`, every window named at once; `icons = 1`, the
-desktop's icons stay; `head`, a card's head this high over each window with its sign and name, in place of the pill
+desktop's icons stay; `first = 1`, in even rows the first card has the ring as it opens; `head`, a card's head this high over each window with its sign and name, in place of the pill
 (Skylight: 40); `pill`, `ring`, `ring_out` and `dock` as under "Drawn back". The arranging is a pure function
 (`src/spread.blood`, `spread_tests.blood`), the view `src/spread_view.blood`, the window check `tools/windows.sh`.
 
@@ -923,7 +929,11 @@ beside it to close.
 With nothing typed you get your open apps, last used first, without the one you are in on top: so `Super+Space`,
 `Enter` goes to the other app, and again comes back. Then come the apps you start most. A look may open with the field
 alone (`[search] bare`; Glass does): `Down` or `Tab` then brings that list, so there it is `Super+Space`, `Down`,
-`Enter`. A sum typed (`12*7`, `(2+3)×4`, `17%5` for what is left over, `2^10`) has its result on top, and `Enter`
+`Enter`. Where rows of one app would read alike (Glass, and the flyout below), an app with an open window is listed
+as that window only (`Shift+Enter` starts another). Where a look says `[search] earlier = 1` (Glass), `Up` on the top
+row of an empty field brings back what you searched for before and took a row of, again for the one before: kept in
+memory while omaplane runs, never written to a file or a log, nothing of what Omarchy's menu asked you, and nothing
+while "Show recently opened items" is off. A sum typed (`12*7`, `(2+3)×4`, `17%5` for what is left over, `2^10`) has its result on top, and `Enter`
 copies it. Typing finds the start of a
 word before the middle of one, forgives one slip, and remembers what you picked for the same letters (kept in
 `~/.local/state/omaplane/launch-history`).
@@ -954,7 +964,11 @@ opens it from its bar's box (`open finder`) and by `Super+Space`, over the box, 
 of its own where the bar shows no box). At rest it has Suggested apps, Quick searches (pills, the file's) and Top
 apps; with words typed, tabs, the best match over groups, and what can be done with it at the right: Open, pin to
 Start or the taskbar, Open file location, Uninstall (Omarchy's own Remove row, which asks first). Words typed in
-Start's field go on there. Its place, size, tabs, words and signs are the file's.
+Start's field go on there. An arrow before the tabs goes back to the rest view, and every row under the best match
+ends in a chevron. With `named = 1` the rows of one bar or thing, which the look has no name for (`[row_words]`),
+are listed only where no setting with a name is found. A setting's sign is its page's; Omarchy's rows and the actions take theirs from the settings
+file's `[finds]` (`omarchy.install` and so on, by the menu a row is in). Its place, size, tabs, words and signs are
+the file's.
 
 **Omarchy's menu** (on Omarchy, in every look). Every action of `Super+Space`'s menu there is found here too, your
 own entries with it (`~/.config/omarchy/extensions/omarchy-menu.jsonc`). There is no list of ours:
@@ -1778,7 +1792,18 @@ system has it (the full name in `/etc/passwd`, else the login name) with its fir
 the account is read. The hidden sessions say a made-up name (`OMAPLANE_PERSON`).
 
 **The looks as pictures**: a box that names `look.pictures` (Skylight, at the top of Personalisation) shows each
-look that has a picture for the first start's card, the one in use ringed; a press puts that look on.
+look that has a picture for the first start's card, the one in use ringed; a press puts that look on. With
+`[window] preview` (Skylight) a larger picture of the desk as it is stands beside them: the wallpaper chosen, else
+that of the look in use.
+
+**The apps installed** (`apps.installed`; Skylight, Apps > Installed apps): the desk's own list by name, a row
+each with **Open**. Nothing is removed from here.
+
+Skylight's update page is headed by its state and a key that asks again (**Check for updates**).
+
+**Suggestions under the search box** (`[window] suggest`; Skylight 6): what is typed lists so many rows of what was
+found under the box, the page staying as it was; the arrows and `Enter`, or a press, go to a row's page. Else what
+was found takes the page's place.
 
 **By keys.** `Tab` goes from the search field to the column to the page and round; the arrows move through pages or
 rows and, `Left` and `Right`, move a slider or a list; `Space` and `Enter` use the row in hand, which has a ring.
@@ -1827,7 +1852,7 @@ and they are taken up while the desk runs.
 
 | Section | Says |
 |---|---|
-| `[window]` | sizes in points, plain numbers, and `resize = both`, `height` or `none` (`resize wide_least tall_least wide_most tall_most side_least side_rail side_away page_least page_most account`: "Its size", above; `box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark back keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
+| `[window]` | sizes in points, plain numbers, and `resize = both`, `height` or `none` (`resize wide_least tall_least wide_most tall_most side_least side_rail side_away page_least page_most account`: "Its size", above; `box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark back keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). `preview` over 0: the box of the looks' pictures shows the desk as it is beside them, this wide. The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[finds]` | the signs the search gives what has no picture of its own: a setting has its page's, the rest `kind = page or sign`, a kind being `setting`, `action` (or an action's name, or its first part), `look`, `wallpaper`, `device`; `tint = "#rrggbb"` for what has no colour of its own. None: no signs |
 | `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus (and a window's, with `[menu_row] sign_windows`): `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head. Drawn where the look's `[menu_row] sign_words` says where the words then start |
@@ -2122,6 +2147,7 @@ words are held against what comes of it. With no wallpaper it is solid. It shows
 under it.
 
 **The search, notices and dialogs.** `[search]`, `[notices]` and `[dialogs]` set them out; px unless said.
+`[dialogs] face_day = 1` lays the card over its foot white by day (Skylight).
 
 | `[search]` | default | |
 | --- | --- | --- |

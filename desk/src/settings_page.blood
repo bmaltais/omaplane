@@ -10,9 +10,11 @@ pub const GROUP: str = "group."
 /// What the desk itself can show beside the table and Omarchy: the sound's devices and volumes, the wallpapers and looks,
 /// and Wi-Fi's networks and Bluetooth's devices (settings_sound.blood, settings_walls.blood,
 /// settings_wireless.blood).
-pub const DESK_ROWS: [str; 25] = ["display.screen", "display.map", "display.brightness", "display.scale", "display.all", "display.resolution", "display.orientation", "display.rate", "display.multiple", "display.name", "display.mode", "mixer.output", "mixer.volume", "mixer.mute", "mixer.input", "mixer.input_volume", "mixer.input_mute", "wallpaper.pictures", LOOK_PICTURES, "wifi.current", "wifi.known", "wifi.other", "wifi.refresh", "bluetooth.devices", "bluetooth.nearby"]
+pub const DESK_ROWS: [str; 26] = [APPS, "display.screen", "display.map", "display.brightness", "display.scale", "display.all", "display.resolution", "display.orientation", "display.rate", "display.multiple", "display.name", "display.mode", "mixer.output", "mixer.volume", "mixer.mute", "mixer.input", "mixer.input_volume", "mixer.input_mute", "wallpaper.pictures", LOOK_PICTURES, "wifi.current", "wifi.known", "wifi.other", "wifi.refresh", "bluetooth.devices", "bluetooth.nearby"]
 /// The looks as small pictures, for a look's file that has a box of them (settings_walls.blood).
 pub const LOOK_PICTURES: str = "look.pictures"
+/// The apps there are, a row each with a key that opens it.
+pub const APPS: str = "apps.installed"
 /// The setting that can be shown as small pictures of day and night.
 pub const NIGHT: str = "app.night"
 fn is_desks(id: str) -> bool {
@@ -101,8 +103,14 @@ fn setting_row(e: desk.editor.Editor, i: u64, said_row: kit.pages.Row, word: str
     let way = own_way(s.kind)
     if said_row.way is .Some(w) && can(s.kind, w) && drawn(w) { way = w }
     if said_row.way == .Some(.Pictures) && s.id == NIGHT { way = .Themes }
+    // snapping's own choice shown as a switch: on or off, however it came to be so
+    let tri = said_row.way == .Some(.Switch) && s.id == "app.tile"
+    if tri { way = .Switch }
     let label: str = if !said_row.label.is_empty() { said_row.label.clone() } else if !word.is_empty() { word.clone() } else { s.name.clone() }
     let out = ShownRow { id: s.id.clone(), label, way, value: e.seen(i), choices: s.names.clone(), changed: e.differs(i) }
+    if tri { out.value = if e.tiles() { 1.0 } else { 0.0 } }
+    // the parts of snapping say nothing while it is off
+    if s.id.starts_with("app.snap_") && !e.tiles() { out.dim = true }
     // the magnified size says nothing while Magnification is off
     if s.id == "dock.large" && e.table.find("dock.grow") is .Some(grow) && e.value(grow) <= 0.5 { out.dim = true }
     // the hours say nothing unless day and night go by them
@@ -235,6 +243,17 @@ fn pictured(page: kit.pages.Page) -> bool {
     false
 }
 
+/// The row of the update check as a page's head: its name is the state the updates row has, its key the action.
+fn headed_check(system: [ShownRow], mut rows: Vec<ShownRow>) {
+    let head = rows[0].clone()
+    head.says = "Check for updates"
+    head.label = "Updates"
+    for one in system {
+        if one.id == desk.omarchy.UPDATES && !one.dim { head.label = if one.value == 0.0 { "You're up to date" } else if one.says.contains("wait") || one.says.contains("checkout") { "Updates available" } else { one.says.clone() } }
+    }
+    rows[0] = move head
+}
+
 /// The pages to show, in the column's order: the file's by their `group`, then "All settings" with what no box
 /// names, a box a group of the table. A box with no row and a page with no box are left out. What is wrong with
 /// the file's words goes into `said`. `p`: as `pages` gives it. `system`: Omarchy's rows that there are here; one a
@@ -282,6 +301,8 @@ pub fn shown(p: kit.pages.Pages, e: desk.editor.Editor, system: [ShownRow], mut 
                     rows.push(setting_row(e, i, r, p.row_word(r.id), mut said))
                 }
             }
+            // the update check as a page's head (its box is named so) says how things stand, and its key what it does
+            if b.name == "head" && rows.len() > 0 && rows[0].id == desk.omarchy.CHECK { headed_check(system, mut rows) }
             // with the switch for it off, the resolutions are not listed
             if rows.any({ r => r.id == "display.all" && r.value == 0.0 }) { rows.retain { r => r.id != "display.resolution" } }
             if !rows.is_empty() { out.boxes.push(ShownBox { title: b.title.clone(), note: b.note.clone(), head: b.head.clone(), rows }) }
@@ -480,14 +501,16 @@ fn laid_row(z: kit.pages.Sizes, r: ShownRow, at: engine.geom.Rect, switch: (f32,
         .Pick => (z.size, z.size)
         .Themes | .Net | .Secret | .Toggles | .Screens | .Sizes => (0.0, 0.0)
         // a look's name in it
-        .Key => (if r.id == RESTORE { std.f32.min(inner * 0.45, KEY_WIDE * 0.85) } else { std.f32.min(inner * 0.4, KEY_WIDE * 0.6) }, key_high(z))
+        .Key => (if r.id == RESTORE { std.f32.min(inner * 0.45, KEY_WIDE * 0.85) } else { std.f32.min(inner * 0.4, std.f32.max(KEY_WIDE * 0.6, r.says.len().to_f32() * NAME_WIDE * z.size + 24.0)) }, key_high(z))
     }
     let control = engine.geom.rect(right - w, middle - h * 0.5, w, h)
     if r.way == .Pictures {
         let out = LaidRow { rect: at, label: engine.geom.rect(at.x, at.y, 0.0, 0.0), control: at }
-        let (across, step) = pictures_across(z, at.w)
+        let shown = preview_wide(z, r)
+        let (across, step) = pictures_across(z, at.w - shown)
+        if shown > 0.0 { out.control = engine.geom.rect(at.x + z.line_inset, at.y + z.line_inset, z.preview, std.f32.round(z.preview * 0.625)) }
         for i in 0..r.choices.len() {
-            let left = at.x + z.line_inset + (i % across).to_f32() * step
+            let left = at.x + shown + z.line_inset + (i % across).to_f32() * step
             let top = at.y + z.line_inset + (i / across).to_f32() * picture_cell(z)
             out.choices.push(engine.geom.rect(left, top, z.thumb, std.f32.round(z.thumb * 0.625)))
         }
@@ -564,9 +587,17 @@ fn pictures_across(z: kit.pages.Sizes, w: f32) -> (u64, f32) {
     (across, step)
 }
 
-fn pictures_high(z: kit.pages.Sizes, n: u64, w: f32) -> f32 {
-    let (across, _) = pictures_across(z, w)
-    z.line_inset + ((n + across - 1) / across).to_f32() * picture_cell(z)
+/// The room the preview of the desk takes beside the looks' pictures: none for other pictures, nor where the box
+/// is too narrow for it and two of them.
+pub fn preview_wide(z: kit.pages.Sizes, r: ShownRow) -> f32 {
+    if r.id == LOOK_PICTURES && z.preview > 0.0 { z.preview + z.line_inset } else { 0.0 }
+}
+
+fn pictures_high(z: kit.pages.Sizes, r: ShownRow, w: f32) -> f32 {
+    let shown = preview_wide(z, r)
+    let (across, _) = pictures_across(z, w - shown)
+    let lines = z.line_inset + ((r.choices.len() + across - 1) / across).to_f32() * picture_cell(z)
+    if shown > 0.0 { std.f32.max(lines, 2.0 * z.line_inset + std.f32.round(z.preview * 0.625)) } else { lines }
 }
 
 /// Where the window's things lie with the page at `at` (past the last: the first) chosen. `switch`: the width and
@@ -680,7 +711,7 @@ pub fn laid_out(z: kit.pages.Sizes, pages: Vec<ShownPage>, page: ShownPage, swit
         let rows: Vec<LaidRow> = []
         for i in 0..b.rows.len() {
             if i > 0 { y += z.row_gap }
-            let high: f32 = if b.rows[i].way == .Pictures { pictures_high(z, b.rows[i].choices.len(), w) } else if b.rows[i].way == .Themes { themes_high(z) } else if b.rows[i].way == .Toggles { quick_high(z, switch) } else if b.rows[i].way == .Screens { 230.0 } else if b.rows[i].way == .Sizes { 112.0 } else { z.row + z.row_more * (lines(b.rows[i]) - 1).to_f32() }
+            let high: f32 = if b.rows[i].way == .Pictures { pictures_high(z, b.rows[i], w) } else if b.rows[i].way == .Themes { themes_high(z) } else if b.rows[i].way == .Toggles { quick_high(z, switch) } else if b.rows[i].way == .Screens { 230.0 } else if b.rows[i].way == .Sizes { 112.0 } else { z.row + z.row_more * (lines(b.rows[i]) - 1).to_f32() }
             if carded(z, b.rows[i]) { high = z.card }
             let at = engine.geom.rect(x, y, w, high)
             // the key's room is kept in every row, so that nothing moves when it appears
