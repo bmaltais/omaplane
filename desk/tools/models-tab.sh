@@ -308,7 +308,7 @@ until_ "and then that it runs" 1 has '[Small Talker 4B; This computer · Running
 [ "$(asked 'omarchy models start small-talker')" = 1 ] || fail "started $(asked 'omarchy models start') times"
 [ "$(asked 'stop small-talker')" = 0 ] || fail "a resting key stopped something"
 [ "$(asked 'start big-thinker')" = 0 ] || fail "a line with no key started something"
-[ "$(has '[Small Talker 4B; Text;')" = 0 ] || fail "listed twice: $(tab)"
+[ "$(has '[Small Talker 4B; Running; Stop ')" = 1 ] || fail "what runs is not in its computer's list: $(tab)"
 point "to 700 600"
 shot running
 press_key "Small Talker"
@@ -329,9 +329,9 @@ still
 [ "$(has '[Tiny Voice; Voice; Start keys ')" = 1 ] || fail "the keys are not on the voice model: $(tab)"
 shot keys
 key -k Return
-until_ "Enter presses the key of the line the keys are on, which they stay with" 1 has '[Tiny Voice; This computer · Running; Stop keys '
-# on to the subscriptions' heading: Right opens, Left shuts, and Enter both
-key -k Down
+until_ "Enter presses the key of the line the keys are on, which they stay with" 1 has '[Tiny Voice; Running; Stop keys '
+# up to the subscriptions' heading: Right opens, Left shuts, and Enter both
+for _ in 1 2 3 4 5; do key -k Up; done
 key -k Right
 still
 [ "$(opened)" = 'Subscriptions,' ] || fail "Right does not open: $(opened)"
@@ -550,6 +550,7 @@ tap() {
 }
 topped() { grep "^top:" "$log" | tail -1 | grep -cF '[models ' || true; }
 secret=sk-made-up-0123456789
+echo active >"$dir/state/far-seer"
 for look in Skylight Glass; do
   for n in off on; do
     kill "$desk" && wait "$desk" 2>/dev/null || true
@@ -570,6 +571,19 @@ for look in Skylight Glass; do
     until_ "$look: with the key that adds" 1 has '{key + '
     until_ "$look: and the subscriptions" 1 has '{Subscriptions; '
     still
+    fold crunchbox
+    until_ "$look: a model running on another computer is in that one's list, switched on" 1 has '[Far Seer 27B; Running; Stop '
+    point "to 700 600"
+    shot "$look-$n-0-switches"
+    if [ "$look $n" = "Glass on" ]; then
+      read -r sx sy <<<"$(keyed 'Far Seer 27B; Running')"
+      [ -n "${sy:-}" ] || fail "no switch on the running model: $(tab)"
+      click "${sx:-0}" "${sy:-0}"
+      until_ "its switch stops it, there" 1 asked 'startdgx stop someone@crunchbox far-seer'
+      until_ "and then it is off" 1 has '[Far Seer 27B; Text; Start '
+      point "to 700 600"
+      shot "$look-$n-0-switched-off"
+    fi
     [ "$(stands Subscriptions)" = open ] || fold Subscriptions
     point "to 700 600"
     shot "$look-$n-1-subscriptions"
