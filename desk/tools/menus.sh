@@ -73,7 +73,7 @@ skylight() { # night
   esc; esc
   # shellcheck disable=SC2046
   rpress $(dock_key); grim "$dir/skylight-dock.png"; say "Skylight taskbar: $(rows)"; esc
-  rpress 40 40; grim "$dir/skylight-icon.png"; say "Skylight icon: $(rows)"; esc; esc
+  rpress 40 140; grim "$dir/skylight-icon.png"; say "Skylight icon: $(rows)"; esc; esc
   # shellcheck disable=SC2046
   rpress $(title_spot); grim "$dir/skylight-title.png"
   is "Skylight's window menu" "Restore|Minimize|Maximize|Close"
