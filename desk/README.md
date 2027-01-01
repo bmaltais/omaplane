@@ -311,7 +311,8 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
 - A press selects, with `Ctrl` or `Shift` adds; a drag over bare ground frames what it selects; a press on bare
   ground lets go.
 - A double click opens: a `.desktop` file is started as an app of the dock is, anything else by the person's default
-  program (`xdg-open`). No file is run for being executable.
+  program (`xdg-open`). No file is run for being executable. An app started so, or by a menu's row, has the keys
+  when its window comes, as one started from the search or the dock; one a script starts does not.
 - A `.desktop` file is a stranger's until its owner has made it executable (`chmod +x`), or it is a link into one of
   the folders of installed apps. Until then it is an ordinary file: its own file name, a text file's picture, opened
   by the default program and its `Exec` never run. Asked again when it is started, not only when listed. A trusted one
@@ -2217,7 +2218,7 @@ quitting).
 | `space`, `key_high`, `bottom` | 24, 32, 20 | above the keys, their height, under them |
 | `key_wide`, `key_gap`, `side` | 0, 16, 24 | a key's width (0: 82, 110 on a wider card, 154 before a quit), between the two, and from the card's sides |
 | `share` | 0 | 1: the two keys share the width, and lie one over the other where their words need it |
-| `ring` | 1 | 0: no focus ring on the filled key, the one `Enter` takes |
+| `ring` | 1 | 0: no focus ring on the filled key, the one `Enter` takes, until an arrow or `Tab` has chosen |
 | `icon`, `icon_x`, `icon_y` | 0, 22, 22 | over 0: the picture's size and place (`icon_y` 0: in the card's middle) |
 | `words_x` | 0 | where the words start from the card's left; 0: `inset` |
 | `title_line` | 0 | over 0: a long title is broken into lines this far apart, else it is cut |
