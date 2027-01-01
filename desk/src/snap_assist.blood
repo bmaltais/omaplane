@@ -1,7 +1,7 @@
 /// Snap Assist, where a look has it (`[snap] assist`): a window was put into a zone, or at an edge, and the zones it
 /// leaves free offer the other windows of that screen as live cards, until the zones are full. It is a menu of the
-/// front layer (snap_assist_draw.blood paints it): a press on a card puts that window into the next zone; a press
-/// beside, Esc or any other key ends it.
+/// front layer (snap_assist_draw.blood paints it): a press on a card, or Enter on the one the arrows chose, puts
+/// that window into the next zone; a card's close key closes its window; a press beside or Esc ends it.
 namespace desk.app
 
 const ASSIST: str = "assist"
@@ -131,13 +131,97 @@ fn Page.assist_offer(mut p: Page, id: u32, zone: Option<u64>) needs { host.wire.
 
 fn Page.assisting(p: Page) -> bool { p.menu_open_now() && !p.v.front.menu.assist.panes.is_empty() }
 
-/// What of an event is the offer's own, before the menu has it: any key ends it (only Esc is its own), and a press
-/// let go of on a card says where that window flies from. A press beside is the menu's to end it. True: taken.
-fn Page.assist_event(mut p: Page, ev: outside.Event) -> bool {
-    if !p.assisting() { return false }
-    if ev.kind == outside.KEY && !((ev.key >= 65505 && ev.key <= 65518) || ev.key == 65027 || ev.key == 65407) {
+/// A key while the offer is up: Esc ends it, the arrows choose a card, Enter takes it, and any other key is left
+/// alone. One with Super, Ctrl or Alt ends it and does what it does. True: taken.
+fn Page.assist_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    // a modifier alone is neither here nor there
+    if (key >= 65505 && key <= 65518) || key == 65027 || key == 65407 { return true }
+    if mods & (outside.SUPER | outside.CTRL | outside.ALT) != 0 {
         p.menu_close()
-        return ev.key == outside.XK_ESCAPE
+        return false
+    }
+    let shown = p.v.front.menu.assist
+    let n = shown.ids.len()
+    if key == outside.XK_ESCAPE {
+        p.menu_close()
+        return true
+    }
+    if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER {
+        if shown.ringed is .Some(i) && i < n {
+            p.tiling.from = .Some((shown.ids[i], shown.cards[i].moved(p.v.camera.to.pan_x, p.v.camera.to.pan_y)))
+            p.menu_take(false, i)
+        }
+        return true
+    }
+    let dx: f32 = if key == outside.XK_LEFT { -1.0 } else if key == outside.XK_RIGHT { 1.0 } else { 0.0 }
+    let dy: f32 = if key == outside.XK_UP { -1.0 } else if key == outside.XK_DOWN { 1.0 } else { 0.0 }
+    if (dx == 0.0 && dy == 0.0) || n == 0 { return true }
+    let next: u64 = 0
+    if shown.ringed is .Some(i) && i < n {
+        next = desk.overview.toward(shown.cards, shown.cards[i].cx(), shown.cards[i].cy(), dx, dy) ?? i
+    }
+    p.v.front.menu.assist.ringed = .Some(next)
+    p.v.front.old = true
+    true
+}
+
+/// The close key of a card was let go on: that window is asked to close and its card goes.
+fn Page.assist_close(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let id = p.v.front.menu.assist.ids[i]
+    p.do_(desk.act.call("app.close").word("app", space.slab_name(id)))
+    if !p.assisting() { return }
+    let rows: Vec<desk.scene.MenuRow> = []
+    let ids: Vec<u32> = []
+    let icons: Vec<u32> = []
+    let letters: Vec<str> = []
+    for k in 0..p.v.front.menu.assist.ids.len() {
+        if k == i { continue }
+        rows.push(p.v.front.menu.rows[k].clone())
+        ids.push(p.v.front.menu.assist.ids[k])
+        icons.push(p.v.front.menu.assist.icons[k])
+        letters.push(p.v.front.menu.assist.letters[k].clone())
+    }
+    p.v.front.menu.rows = move rows
+    p.v.front.menu.assist.ids = move ids
+    p.v.front.menu.assist.icons = move icons
+    p.v.front.menu.assist.letters = move letters
+    p.v.front.menu.assist.on_shut = false
+    p.v.front.menu.pointed = .None
+    p.v.front.menu.pressed = .None
+    if p.v.front.menu.assist.ids.is_empty() {
+        p.menu_close()
+        return
+    }
+    let shapes: Vec<f32> = []
+    for w in p.v.front.menu.assist.ids {
+        if p.plane.slab_index(w) is .Some(k) { shapes.push(p.plane.slabs[k].w.to_f32() / std.f32.max(p.plane.slabs[k].h.to_f32(), 1.0)) }
+    }
+    p.v.front.menu.assist.cards = p.look.chrome.snap.assist.cards(p.v.front.menu.assist.panes[0], shapes.view_of())
+    p.v.front.old = true
+}
+
+/// What of an event is the offer's own, before the menu has it: its keys, a card's close key, and a press let go
+/// of on a card, which says where that window flies from. A press beside is the menu's to end it. True: taken.
+fn Page.assist_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.assisting() { return false }
+    if ev.kind == outside.KEY { return p.assist_key(ev.key, ev.mods) }
+    if ev.kind == outside.MOTION || ev.kind == outside.UP {
+        let a = p.look.chrome.snap.assist
+        let on: Option<u64> = .None
+        for i in 0..p.v.front.menu.assist.cards.len() {
+            if desk.scene.assist_shut(a, p.v.front.menu.assist.cards[i]).has(ev.x, ev.y) { on = .Some(i) }
+        }
+        if ev.kind == outside.MOTION {
+            // the pointer has the ring again, and the close key under it is lit
+            if p.v.front.menu.assist.ringed is .Some(_) || p.v.front.menu.assist.on_shut != (on is .Some(_)) {
+                p.v.front.menu.assist.ringed = .None
+                p.v.front.menu.assist.on_shut = on is .Some(_)
+                p.v.front.old = true
+            }
+        } else if on is .Some(i) && p.menu_hit(ev.x, ev.y) is .Some(at) && p.v.front.menu.pressed == .Some(at) && at.1 == i {
+            p.assist_close(i)
+            return true
+        }
     }
     if ev.kind == outside.UP && p.menu_hit(ev.x, ev.y) is .Some(at) && p.v.front.menu.pressed == .Some(at) && at.1 < p.v.front.menu.assist.ids.len() {
         // the card, a head over a picture, is as the window with its title bar

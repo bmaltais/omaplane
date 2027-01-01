@@ -181,6 +181,26 @@ part_bar() {
   rests "the bar is gone"
 }
 
+part_close() {
+  local x y
+  open_two "${sky[@]}"
+  carry 2 0 500
+  point up
+  offered "a half"
+  read -r x y <<<"$(card "first words")"
+  point "to $x $y"
+  settle
+  # the close key at the end of the card's title row
+  point "to $((x + 193)) $((y - 155))"
+  settle
+  shot assist-close
+  point down
+  point up
+  no_offer "its only card closed"
+  settle
+  [[ "$(plane) " != *"slab.1 "* ]] || fail "the card's close key left its window: $(plane)"
+}
+
 part_night() {
   local x y
   open_two "${sky[@]}" --change app.night=1
@@ -260,7 +280,15 @@ part_assist() {
   point up
   offered "a half a third time"
   press -k a
-  no_offer "a key"
+  settle
+  offered "a letter is left alone"
+  # the arrows choose a card, Enter takes it
+  press -k Right
+  settle
+  shot assist-keys
+  press -k Return
+  stands 1 "960,32 960x1000" "a card taken by the keys"
+  no_offer "the screen is full by the keys"
   # quarters: the zones fill one after another, from the pane under the maximise key
   carry 2 900 500
   point up
@@ -343,4 +371,4 @@ part_restore() {
   stands 1 "0,548 960x484" "Win+Down again"
 }
 
-checks snap "$@" -- pane bar night none assist restore
+checks snap "$@" -- pane bar night none assist restore close
