@@ -31,20 +31,64 @@ test "raw HTML is text, a picture its words, a link is kept by its number" {
     assert b.links == ["#two-words", "http://www.example.org"] && slug(b.heads[0].words) == "two-words"
 }
 
-test "the sample starts with its headings and its page, and stays within the desk's limits" {
-    let s = State { heading: 0, link: 0 }
-    let a = whole(s)
-    assert (a.title ?? "") == "Markdown" && a.parts.any({ p => p.id == "page" && p.blocks.len() > 20 })
-    assert a.parts.any({ p => p.id == "t1" && p.within == "contents" })
-    let text: str = std.json.encode(a)
-    assert text.len() < 100000
+const NOTE: str = "# Notes\n\n## Tables\n\nSee [them](#tables) or [the web](https://example.org/a).\n\n## More\n\nEnd.\n"
+
+priv fn given(mut s: State, text: str, handle: u64) -> Answer {
+    take(mut s, std.bytes.of_str(text))
+    said(mut s, "{\"file\":{\"opened\":{\"id\":\"\",\"handle\":$handle,\"name\":\"notes.md\",\"bytes\":1}}}")
+}
+
+test "with no file a short page and a key that opens one; Open and Reload are asked of the desk" {
+    let s = State {}
+    let a = whole(mut s)
+    assert a.parts.any({ p => p.id == "open" && p.kind == "key" }) && !a.parts.any({ p => p.id == "side" })
+    assert !a.menus[0].rows[1].on
+    let b = said(mut s, r#"{"press":{"id":"open"}}"#)
+    let text: str = std.json.encode(b)
+    assert text.contains(r#""file":{"do":"open","types":["md","markdown"]}"#)
+    assert said(mut s, r#"{"key":{"name":"r","mods":["ctrl"]}}"#).asks.is_empty()
+    assert said(mut s, r#"{"key":{"name":"o","mods":["ctrl"]}}"#).asks.len() == 1
+}
+
+test "a file is shown from its top under its name; read again it stays, another starts at its top" {
+    let s = State {}
+    let a = given(mut s, NOTE, 1)
+    assert (a.title ?? "") == "notes.md" && a.parts.any({ p => p.id == "t2" }) && a.gone.contains("open")
+    assert a.asks.len() == 1 && a.asks[0].show.is_some() && a.menus[0].rows[1].on
+    let r = said(mut s, r#"{"menu_row":{"id":"reload"}}"#)
+    let asks: str = std.json.encode(r)
+    assert asks.contains(r#""file":{"do":"reload","handle":1}"#)
+    assert given(mut s, NOTE, 1).asks.is_empty()
+    let b = given(mut s, "just words\n", 2)
+    assert b.gone.contains("side") && b.gone.contains("t2") && b.asks.len() == 1
+    assert b.parts.any({ p => p.id == "page" && p.blocks[0].id == "top" })
+}
+
+priv fn words_of(a: Answer) -> str {
+    let out: str = std.json.encode(a)
+    out
+}
+
+test "an empty file, one that is not text and one too large say so" {
+    let s = State {}
+    assert words_of(given(mut s, "", 1)).contains("This file is empty.")
+    assert words_of(given(mut s, " \n\n", 2)).contains("This file is empty.")
+    assert words_of(given(mut s, "a\u{0}b", 3)).contains("not text")
+    let bad: Vec<u8> = [255u8, 254, 1]
+    take(mut s, bad.view_of())
+    assert s.why == NOT_TEXT && s.text == 0
+    take(mut s, Vec.filled(FILE_MOST + 1, 65u8).view_of())
+    assert s.why == TOO_LARGE
+    take(mut s, std.bytes.of_str("\u{feff}# T\n"))
+    assert s.why == 0 && document(s) == "# T\n"
 }
 
 test "a heading pressed is shown; a web address is only shown at the foot, and copied when asked" {
-    let s = State { heading: 0, link: 0 }
+    let s = State {}
+    let _ = given(mut s, NOTE, 1)
     let a = said(mut s, r#"{"choose":{"id":"contents","item":"t2"}}"#)
     assert a.asks.len() == 1 && a.asks[0].show.is_some() && s.heading == 3
-    let book = read(document())
+    let book = read(NOTE)
     let web: u64 = 0
     let inner: u64 = 0
     for i in 0..book.links.len() {

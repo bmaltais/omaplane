@@ -1,14 +1,21 @@
 /// The Markdown viewer: a Markdown text shown as a page (desk/README.md, Apps in one file), its headings at the
-/// side. The parser is Blood's `md` (CommonMark and GFM). The app opens no file yet: `document` gives the text it
-/// shows, which is also its help. Raw HTML is shown as text, a picture as its alternate text; nothing is fetched.
+/// side. The parser is Blood's `md` (CommonMark and GFM). It opens a file the person chose (README, An app's files),
+/// reads it and never saves it. Raw HTML is shown as text, a picture as its alternate text; nothing is fetched.
 namespace markdown
 
-/// The text shown. This is the one place where a file's bytes are to come in.
-fn document() -> str { SAMPLE.clone() }
+/// The largest file shown, in bytes.
+const FILE_MOST: u64 = 2097152
 
-/// All zero is the start: the heading chosen (its number and one) and the link shown at the foot (the same).
+/// Why a file has no page.
+const EMPTY: u32 = 1
+const NOT_TEXT: u32 = 2
+const TOO_LARGE: u32 = 3
+
+/// All zero is the start. `text`: the box (`std.hot`) the file's text lies in, 0 for none; `why`: why the file last
+/// given has no page; `file`: its handle; `heading`: the one chosen (its number and one); `link`: the one shown at
+/// the foot (the same); `rows`: how many headings stand at the side.
 @repr(C) @derive(Copy)
-pub struct State { heading: u32, link: u32 }
+pub struct State { text: u64 = 0, file: u64 = 0, why: u32 = 0, heading: u32 = 0, link: u32 = 0, rows: u32 = 0 }
 
 /// The answer did not fit the host's buffer.
 const TOO_SMALL: u32 = 0xffffffff
@@ -61,12 +68,29 @@ pub struct Copied { text: str }
 pub struct Ask {
     @std.Json(omit_empty) show: Option<Show> = .None
     @std.Json(omit_empty) copy: Option<Copied> = .None
+    @std.Json(omit_empty) file: Option<Filing> = .None
 }
+
+/// `do`: `open` (`types`: the endings offered) or `reload` (the file of `handle`).
+@derive(std.Json)
+pub struct Filing {
+    @std.Json(rename: "do") what: str
+    @std.Json(omit_empty) handle: Option<u64> = .None
+    @std.Json(omit_empty) types: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Row { id: str, words: str, key: str, on: bool = true, group: u32 = 0 }
+
+@derive(std.Json)
+pub struct Menu { id: str, rows: Vec<Row> }
 
 @derive(std.Json)
 pub struct Answer {
     parts: Vec<Part> = []
     @std.Json(omit_empty) gone: Vec<str> = []
+    @std.Json(omit_empty) order: Vec<str> = []
+    @std.Json(omit_empty) menus: Vec<Menu> = []
     @std.Json(omit_empty) title: Option<str> = .None
     @std.Json(omit_empty) asks: Vec<Ask> = []
 }
@@ -340,17 +364,77 @@ fn named(heads: [Head], name: str) -> Option<u64> {
     .None
 }
 
-fn whole(s: State) -> Answer {
-    let book = read(document())
-    let title: str = if book.heads.is_empty() { "Markdown" } else { book.heads[0].words.clone() }
+/// The text held.
+fn document(s: State) -> str {
+    if s.text == 0 { return "" }
+    std.hot.try_with_box<str, str>(s.text, { t => t.clone() }) ?? ""
+}
+
+fn menus(s: State) -> Vec<Menu> {
+    let again = Row { id: "reload", words: "Reload", key: "Ctrl+R", group: 1 }
+    again.on = s.file != 0
+    [Menu { id: "file", rows: [Row { id: "open", words: "Open…", key: "Ctrl+O" }, move again] }]
+}
+
+/// A short page with the key that opens a file: at the start, and in place of a file that cannot be shown.
+fn start_page(why: u32) -> Book {
+    let said: str = if why == EMPTY { "This file is empty." }
+        else if why == NOT_TEXT { "This file is not text, so it is not shown." }
+        else if why == TOO_LARGE { "This file is too large to show: the most is 2 MB." }
+        else { "Open a Markdown file with the key below, or with `Ctrl+O`." }
+    read("# Markdown\n\n$said\n")
+}
+
+/// The whole window. A file has its headings at the side; with none there is the key that opens one.
+fn whole(mut s: State) -> Answer {
+    let shown = s.text != 0 && s.why == 0
+    let book = if shown { read(document(s)) } else { start_page(s.why) }
     let parts: Vec<Part> = [Part { id: "main", kind: "box", lay: "row" }]
-    if !book.heads.is_empty() {
+    let gone: Vec<str> = []
+    let rows: u64 = 0
+    if shown && !book.heads.is_empty() {
         parts.push(Part { id: "side", kind: "box", role: "side", within: "main" })
         parts.push(Part { id: "contents", kind: "list", role: "contents", within: "side" })
+        for row in side(book.heads.view_of(), s.heading) { parts.push(row.clone()) }
+        rows = book.heads.len()
+    } else {
+        gone.push("side")
+        gone.push("contents")
     }
-    for row in side(book.heads.view_of(), s.heading) { parts.push(row.clone()) }
+    for i in rows..s.rows.to_u64() { gone.push("t$i") }
+    s.rows = rows.to_u32()
     parts.push(Part { id: "page", kind: "page", role: "page", within: "main", blocks: std.mem.take(mut book.blocks) })
-    Answer { parts, title: .Some(title) }
+    if shown {
+        gone.push("start")
+        gone.push("open")
+    } else {
+        parts.push(Part { id: "start", kind: "box", lay: "row", role: "foot" })
+        parts.push(Part { id: "open", kind: "key", words: "Open…", role: "action", within: "start" })
+    }
+    let order: Vec<str> = []
+    for p in parts { order.push(p.id.clone()) }
+    Answer { parts, gone, order, menus: menus(s) }
+}
+
+/// A file was read: its page from the top, or the same file read again where it was.
+fn opened(mut s: State, file: Filed) -> Answer {
+    let again = file.handle == s.file
+    s.file = file.handle
+    if !again { s.heading = 0 }
+    let foot = s.link > 0
+    s.link = 0
+    let out = whole(mut s)
+    if foot { for id in FOOT { out.gone.push(id.clone()) } }
+    out.title = .Some(file.name.clone())
+    if !again {
+        for i in 0..out.parts.len() {
+            if out.parts[i].kind != "page" || out.parts[i].blocks.is_empty() { continue }
+            // the desk keeps the place over new blocks, so a new file asks for its first one
+            if out.parts[i].blocks[0].id.is_empty() { out.parts[i].blocks[0].id = "top" }
+            out.asks.push(Ask { show: .Some(Show { id: "page", block: out.parts[i].blocks[0].id.clone() }) })
+        }
+    }
+    out
 }
 
 /// A web address at the foot, with what may be done with it.
@@ -391,11 +475,18 @@ pub struct Chosen { id: str, item: str }
 pub struct Linked { id: str, link: str }
 
 @derive(std.Json)
-pub struct Key { name: str }
+pub struct Key { name: str, mods: Option<Vec<str>> = .None }
+
+@derive(std.Json)
+pub struct Filed { handle: u64 = 0, name: str = "" }
+
+@derive(std.Json)
+pub struct News { opened: Option<Filed> = .None }
 
 @derive(std.Json)
 pub struct Event {
     press: Option<Named> = .None, choose: Option<Chosen> = .None, link: Option<Linked> = .None, key: Option<Key> = .None
+    menu_row: Option<Named> = .None, file: Option<News> = .None
 }
 
 /// The number after `head` in `id`.
@@ -405,12 +496,33 @@ fn numbered(id: str, head: str) -> Option<u64> {
     .Some(n)
 }
 
+/// `open` or `reload`, asked of the desk.
+fn asked(s: State, what: str) -> Answer {
+    if what == "open" { return Answer { asks: [Ask { file: .Some(Filing { what: "open", types: ["md", "markdown"] }) }] } }
+    if what == "reload" && s.file != 0 { return Answer { asks: [Ask { file: .Some(Filing { what: "reload", handle: .Some(s.file) }) }] } }
+    Answer {}
+}
+
+/// What a key asks for; "" for none.
+fn key_row(key: Key) -> str {
+    let ctrl = match key.mods { .Some(list) => list.any({ m => m == "ctrl" }), .None => false }
+    let name: str = std.text.ascii_lower_str(key.name)
+    if ctrl && name == "o" { "open" } else if ctrl && name == "r" { "reload" } else { "" }
+}
+
 fn turn(mut s: State, e: Event) -> Answer {
+    if e.file is .Some(f) && f.opened is .Some(o) { return opened(mut s, o) }
+    if e.menu_row is .Some(r) { return asked(s, r.id) }
+    if e.key is .Some(k) {
+        let what: str = key_row(k)
+        if !what.is_empty() { return asked(s, what) }
+    }
+    if e.press is .Some(p) && p.id == "open" { return asked(s, "open") }
     if e.choose is .Some(c) && numbered(c.item, "t") is .Some(i) {
-        return go(mut s, read(document()).heads.view_of(), i)
+        return go(mut s, read(document(s)).heads.view_of(), i)
     }
     if e.link is .Some(l) && numbered(l.link, "l") is .Some(n) {
-        let book = read(document())
+        let book = read(document(s))
         if n >= book.links.len() { return Answer {} }
         let to: str = book.links[n].clone()
         if to.starts_with("#") {
@@ -424,7 +536,7 @@ fn turn(mut s: State, e: Event) -> Answer {
     if e.press is .Some(p) {
         if p.id == "shut" { return shut(mut s) }
         if p.id == "copy" && s.link > 0 {
-            let book = read(document())
+            let book = read(document(s))
             let i = (s.link - 1).to_u64()
             if i < book.links.len() { return Answer { asks: [Ask { copy: .Some(Copied { text: book.links[i].clone() }) }] } }
         }
@@ -449,7 +561,40 @@ pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
 @export("oa_start")
 pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     let _ = ev
-    put(whole(s), mut out)
+    put(whole(mut s), mut out)
+}
+
+/// A file's bytes, kept as text; or why they cannot be shown.
+fn take(mut s: State, bytes: [u8]) {
+    if s.text != 0 { let _ = std.hot.try_box_drop<str>(s.text) }
+    s.text = 0
+    s.why = if bytes.len() > FILE_MOST { TOO_LARGE } else if bytes.len() == 0 { EMPTY } else { 0u32 }
+    if s.why != 0 { return }
+    for i in 0..bytes.len() { if bytes[i] == 0u8 { s.why = NOT_TEXT } }
+    if s.why != 0 { return }
+    let text: str = std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => {
+            s.why = NOT_TEXT
+            return
+        }
+    }
+    // without a byte order mark
+    let from: u64 = if text.starts_with("\u{feff}") { 3u64 } else { 0u64 }
+    let kept: str = text[from..text.len()].clone()
+    if kept.trim_end().is_empty() {
+        s.why = EMPTY
+        return
+    }
+    match std.hot.try_box_new<str>(move kept) {
+        .Ok(at) => { s.text = at }
+        .Err(_) => { s.why = TOO_LARGE }
+    }
+}
+
+@export("oa_data_in")
+pub fn data_in(mut s: State, bytes: [u8]) -> u32 {
+    take(mut s, bytes)
+    0
 }
 
 fn heard(ev: [u8]) -> Option<Event> {
