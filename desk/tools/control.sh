@@ -417,6 +417,27 @@ press back
 press press.power
 until_ "the power modes in the pane" 1 has '(Balanced'
 press back
+# the pencil: a press leaves a tile out without switching it, and it stays out once the pane is shut
+press press.edit
+until_ "the pencil's way" 1 has ' editing '
+press press.wifi
+until_ "Wi-Fi is left out" 1 has '{wifi left-out '
+[ "$(value_of wifi)" = true ] || fail "leaving a tile out switched Wi-Fi off"
+quiet
+shot sky-edit
+press press.edit
+until_ "the others close up" 1 has '[tile.bluetooth 1572,'
+[[ "$(grep "^dock:" "$log" | tail -1)" != *'[tile.wifi '* ]] || fail "the tile left out is still there"
+click 400 600
+closed "shut with a tile left out"
+sky_open
+[[ "$(grep "^dock:" "$log" | tail -1)" != *'[tile.wifi '* ]] || fail "the tile left out is back after opening"
+press press.edit
+until_ "it is there to be taken back" 1 has '{wifi left-out '
+press press.wifi
+until_ "taken back" 1 has '{wifi on'
+key -k Escape
+until_ "Esc leaves the pencil's way, the pane open" 1 has '[tile.wifi 1572,708,96,48]'
 press press.settings
 closed "the key in the foot closes it and opens the settings"
 grep -q '^system:' "$log" || fail "no settings"
