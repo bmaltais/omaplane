@@ -187,7 +187,7 @@ fn veil(colour: vec3f, a: f32) -> vec4f { return vec4f(colour * a, a); }
         let there = (1.0 - x * x) * smoothstep(-1.0, 0.35, f.q.y);
         if there <= 0.0 { discard; }
         var c = ground_at(px - vec2f(x * f.look.y / step * 2.2, 0.0));
-        c = c * (1.0 - 0.13 * smoothstep(0.35, 1.0, abs(x))) + tone * 0.035 * saturate(-x * l.x);
+        c = c * (1.0 - 0.1 - 0.14 * smoothstep(0.35, 1.0, abs(x))) + tone * 0.08 * saturate(-x * sign(l.x)) * saturate(0.5 + f.q.y);
         return veil(c, smoothstep(0.0, 0.25, there));
     }
     // a drop: a cap of water on the glass, pinched at the top when it hangs down

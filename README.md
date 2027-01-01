@@ -282,6 +282,12 @@ In both you can have several desktops, work with the files on the desktop, and r
 (`Super+Space` on its desktop) from the search and the settings. They are not exact copies, and both are still being
 worked on.
 
+**Weather on the wallpaper (a first trial, not in Settings).** Drops of water on the glass, snow, and the slow
+lift of the light in a thunderstorm can be drawn over any wallpaper, under the windows. It is off, and nothing is
+fetched: start the program with `OMAPLANE_SKY=rain`, `snow`, or `KIND:AMOUNT:WIND:thunder` with the numbers from 0 to 1
+(`rain:1:0.3:thunder`). Only what moves asks for pictures (24 a second while a drop runs or snow falls, 4 while new drops
+come), none under a maximised window that hides the desktop, and none with reduced motion, where the drops stand.
+
 ## Omarchy's keys
 
 While omaplane has the focus, the keys below act on what is in it; everywhere else they do what they always did. The
