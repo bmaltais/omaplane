@@ -101,12 +101,13 @@ pub struct Answer {
 const BLOCKS_MOST: u64 = 19000
 const RUNS_MOST: u64 = 95000
 const BYTES_MOST: u64 = 1400000
-/// An answer is 3 MB at most: the letters, and about what each run and block costs to say, stop well before it.
+/// An answer is 3 MB at most: what the blocks take stops well before it.
 const SAID_MOST: u64 = 2600000
 const BLOCK_MOST: u64 = 60000
 const COLS_MOST: u64 = 24
 const CELLS_MOST: u64 = 2000
 const HEADS_MOST: u64 = 200
+const SIDE_MOST: u64 = 120
 
 /// A heading for the side: its level, its letters and the block's id.
 struct Head { level: u32, words: str, id: str }
@@ -119,6 +120,8 @@ struct Book {
     links: Vec<str> = []
     runs: u64 = 0
     bytes: u64 = 0
+    /// About what the blocks take in the answer, as they will be sent.
+    said: u64 = 0
     quote: u64 = 0
     list: u64 = 0
     /// The mark of an item whose first block is still to come.
@@ -136,12 +139,24 @@ fn Book.block(mut b: Book) -> Block {
 
 fn Book.put(mut b: Book, move block: Block) {
     if b.full { return }
-    if b.blocks.len() >= BLOCKS_MOST || b.runs >= RUNS_MOST || b.bytes >= BYTES_MOST || b.bytes + 16 * b.runs + 32 * b.blocks.len() >= SAID_MOST {
+    if b.blocks.len() >= BLOCKS_MOST || b.runs >= RUNS_MOST || b.bytes >= BYTES_MOST || b.said >= SAID_MOST {
         b.full = true
         b.blocks.push(Block { runs: [Run { t: "The rest of this text is not shown: it is too long.", i: .Some(true) }] })
         return
     }
+    // its own words and marks; a code block's and the runs' letters were counted as they came
+    b.said += 90
     b.blocks.push(move block)
+}
+
+/// The bytes `text` takes in the answer: a backslash, a quote or a line's end is two, another control letter six.
+fn sent(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        n += if c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t' { 2u64 } else if c < 32u8 { 6u64 } else { 1u64 }
+    }
+    n
 }
 
 /// An item that showed nothing of its own still has its mark.
@@ -176,6 +191,9 @@ fn Book.run(mut b: Book, mut runs: Vec<Run>, mut room: u64, w: Ways, text: str, 
     b.bytes += t.len()
     b.runs += 1
     let a: str = if w.link > 0 { "l${w.link - 1}" } else { "" }
+    // `{"t":"…"},` is nine, each of its ways nine more
+    let ways: u64 = (if w.bold > 0 { 1u64 } else { 0u64 }) + (if w.italic > 0 { 1u64 } else { 0u64 }) + (if w.struck > 0 { 1u64 } else { 0u64 }) + (if code { 1u64 } else { 0u64 })
+    b.said += sent(t) + 9 + 9 * ways + if a.is_empty() { 0u64 } else { a.len() + 7 }
     runs.push(Run { t, b: yes(w.bold > 0), i: yes(w.italic > 0), s: yes(w.struck > 0), c: yes(code), a })
 }
 
@@ -243,6 +261,7 @@ fn Book.code(mut b: Book, text: str) {
         block.k = "code"
         block.text = piece.trim_end().clone()
         b.bytes += piece.len()
+        b.said += sent(block.text)
         b.put(move block)
         if piece.len() >= rest.len() { break }
         rest = rest[piece.len()..rest.len()].clone()
@@ -264,7 +283,9 @@ fn Book.table(mut b: Book, mut sc: md.Inlines, text: [u8], columns: [md.TableCol
     let cells = cols
     let at = body
     let spans: Vec<md.Span> = []
-    while at < text.len && cells + cols <= CELLS_MOST && !b.full && b.runs < RUNS_MOST {
+    // an empty cell is `[],`, a row two more
+    b.said += 3 * cols + 2
+    while at < text.len && cells + cols <= CELLS_MOST && !b.full && b.runs < RUNS_MOST && b.said < SAID_MOST {
         let end = at
         while end < text.len && text[end] != 10u8 { end += 1 }
         let line = text[at..end]
@@ -272,6 +293,7 @@ fn Book.table(mut b: Book, mut sc: md.Inlines, text: [u8], columns: [md.TableCol
         let row: Vec<Vec<Run>> = []
         for i in 0..cols { row.push(if i < spans.len() { b.inline(mut sc, spans[i].slice(line), true) } else { [] }) }
         block.rows.push(move row)
+        b.said += 3 * cols + 2
         cells += cols
         at = end + 1
     }
@@ -353,7 +375,7 @@ fn side(heads: [Head], chosen: u32) -> Vec<Part> {
     for i in 0..heads.len() {
         let inset: str = ""
         for _ in 1..heads[i].level { inset.push("\u{a0}\u{a0}\u{a0}") }
-        out.push(Part { id: "t$i", kind: "row", words: "$inset${heads[i].words}", role: "contents", within: "contents", chosen: yes(chosen.to_u64() == i + 1) })
+        out.push(Part { id: "t$i", kind: "row", words: "$inset${cut(heads[i].words, SIDE_MOST)}", role: "contents", within: "contents", chosen: yes(chosen.to_u64() == i + 1) })
     }
     out
 }

@@ -11,7 +11,8 @@
 #define MEMORY_MOST (64 * 1024 * 1024)
 #define FUEL 1000000000ull /* for each call */
 #define IN_CAP (512u * 1024u)
-#define OUT_CAP (3072u * 1024u) /* a page of text is long (the desk reads as much) */
+#define OUT_CAP (400u * 1024u)
+#define OUT_PAGE_CAP (3072u * 1024u) /* of an app that shows a page: its text is long */
 #define STATE_MOST (64u * 1024u)
 #define DATA_MOST (16u * 1024u * 1024u) /* a file's bytes, either way */
 #define BAND (1u << 20) /* of a canvas, at a time */
@@ -22,6 +23,7 @@ static wasmtime_context_t *ctx;
 static wasmtime_instance_t instance;
 static wasmtime_memory_t memory;
 static uint32_t state_at, in_at, out_at, data_at, band_at; /* data_at: 0 until a file's bytes are given or asked */
+static uint32_t out_cap;
 static char *say;
 static size_t say_n;
 
@@ -80,8 +82,9 @@ static int alloc(uint32_t n, uint32_t *at) {
     return 0;
 }
 
-int32_t eng_load(const uint8_t *wasm, size_t n, char *msg, size_t msg_n) {
+int32_t eng_load(const uint8_t *wasm, size_t n, int32_t page, char *msg, size_t msg_n) {
     say = msg, say_n = msg_n;
+    out_cap = page ? OUT_PAGE_CAP : OUT_CAP;
     wasm_config_t *config = wasm_config_new();
     wasmtime_config_consume_fuel_set(config, true);
     wasmtime_config_max_wasm_stack_set(config, 1u << 20);
@@ -107,7 +110,7 @@ int32_t eng_load(const uint8_t *wasm, size_t n, char *msg, size_t msg_n) {
     if (call("oa_state_size", NULL, 0, &r, 1)) return 1;
     uint32_t state = (uint32_t)r.of.i32;
     if (state > STATE_MOST) return tell("the app's state is too large", "", 0);
-    return alloc(state ? state : 1, &state_at) || alloc(IN_CAP, &in_at) || alloc(OUT_CAP, &out_at);
+    return alloc(state ? state : 1, &state_at) || alloc(IN_CAP, &in_at) || alloc(out_cap, &out_at);
 }
 
 int32_t eng_call(int32_t first, const uint8_t *ev, size_t ev_n, uint8_t *out, size_t cap, uint64_t *len, char *msg, size_t msg_n) {
@@ -115,12 +118,12 @@ int32_t eng_call(int32_t first, const uint8_t *ev, size_t ev_n, uint8_t *out, si
     uint8_t *in = ev_n <= IN_CAP ? guest(in_at, ev_n) : NULL;
     if (!in) return tell("the event is too long", "", 0);
     memcpy(in, ev, ev_n);
-    uint32_t at[5] = {state_at, in_at, (uint32_t)ev_n, out_at, OUT_CAP};
+    uint32_t at[5] = {state_at, in_at, (uint32_t)ev_n, out_at, out_cap};
     wasmtime_val_t args[5], r;
     for (int i = 0; i < 5; i++) args[i] = (wasmtime_val_t){.kind = WASMTIME_I32, .of.i32 = (int32_t)at[i]};
     if (call(first ? "oa_start" : "oa_event", args, 5, &r, 1)) return 1;
     uint32_t n = (uint32_t)r.of.i32;
-    uint8_t *from = n <= OUT_CAP && n <= cap ? guest(out_at, n) : NULL;
+    uint8_t *from = n <= out_cap && n <= cap ? guest(out_at, n) : NULL;
     if (!from) return tell("the app's answer is too long", "", 0);
     memcpy(out, from, n);
     *len = n;
