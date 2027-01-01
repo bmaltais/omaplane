@@ -1599,7 +1599,7 @@ for On or Off; `switch_round = 1`: the knob is a disc, and off is an outline. Th
 What no box names is on a last page, "All settings", so a file can be short and cannot hide a setting. A row shows a
 setting: a file sets no value and names no action or command. An id there is none of is said and skipped; a wrong
 value or a broken line breaks the file, which is said with its line, and the last good one stays. A file may be
-64 KiB, with 32 pages, 32 boxes a page and 400 rows.
+64 KiB, with 64 pages, 32 boxes a page, 800 rows and 128 signs.
 
 ## Omarchy's settings
 
