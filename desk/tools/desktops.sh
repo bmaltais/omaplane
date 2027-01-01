@@ -91,4 +91,67 @@ part_two() {
   holds "no line left" sh -c '! grep -q @desktops "$XDG_STATE_HOME/omaplane/plane"'
 }
 
-checks desktops "$@" -- one two
+# the x the plane's file has for the console
+console_x() { saved | grep -o '^console .* x -*[0-9.]*' | grep -o '[-0-9.]*$'; }
+
+part_three() {
+  # three desktops, the console on the second, a window on the first
+  run --do 'look Glass'
+  await "up" plane "middle="
+  settle
+  super d
+  super d
+  await "three" desktops "at 3 of 3"
+  super Left
+  super Left
+  await "on the first" desktops "at 1 of 3"
+  sleep 1
+  run --do 'look Glass' --do 'app.desktop console 2' --do 'app.start test-alpha'
+  await "its window" apps "1 "
+  settle
+  sleep 1
+  local x
+  x=$(console_x)
+  say "app.desktop: the console is at $x"
+  [ "${x%.*}" -gt 3000 ] || fail "app.desktop did not move the console: $(saved)"
+  super Right
+  await "to the second" desktops "at 2 of 3"
+  shot second
+  super F4
+  await "the middle one closed" desktops "at 1 of 2"
+  settle
+  sleep 1
+  say "after the close the console is at $(console_x)"
+  [ "$(console_x | cut -d. -f1)" = "$((${x%.*} - 4040))" ] || fail "the console did not go to the desktop on the left: $(console_x), was $x"
+  # a window in the hand as the desktop is switched lies down where it is
+  local px py
+  px=$(($(of slab.1 1) + 80)) py=$(($(of slab.1 2) - 16))
+  # shellcheck disable=SC2046
+  point "to $(at $px $py)"
+  point down
+  # shellcheck disable=SC2046
+  point "to $(at $((px + 100)) $((py + 60)))"
+  sleep 0.2
+  super Right
+  await "switched with a window in the hand" desktops "at 2 of 2"
+  point "to 600 600"
+  point up
+  settle
+  [ "$(of slab.1 1)" -lt 2000 ] || fail "the window in the hand was taken along: $(place slab.1)"
+}
+
+# a window that comes after the desktop was left opens on the one in use, and pulls nobody back
+part_late() {
+  entry test-late Late 'sh -c "sleep 4; exec foot -o csd.preferred=none -o cursor.blink=no -a test-late -T Window sleep 600"'
+  run --do 'app.close console' --do 'look Glass' --do 'app.start test-late'
+  await "its empty slab" plane "| slab.1 "
+  super d
+  await "a second desktop, in use" desktops "at 2 of 2"
+  await "its window" apps "1 "
+  sleep 0.5
+  settle
+  has "nobody pulled back" desktops "at 2 of 2"
+  [ "$(of slab.1 1)" -gt 3000 ] || fail "the late window is not on the desktop in use: $(place slab.1)"
+}
+
+checks desktops "$@" -- one two three late
