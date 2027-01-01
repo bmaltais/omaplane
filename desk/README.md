@@ -792,6 +792,34 @@ window. It is a first version.
 
 The check: `tools/omaplane-app.sh OUT [glass|sky|plain]`, in a hidden session.
 
+### A terminal
+
+A part of kind `terminal` is a shell's screen. The app gives its place, the letters' `size` and the look's colours;
+omaplane draws it, and a program of its own (`../term`) has the shell. `apps/terminal` is the app.
+
+- **The right.** `app.toml` says `asks = ["terminal"]`, and the person says yes once for each app. The yes is kept
+  with the file's SHA-256 (`~/.local/state/omaplane/apps/ID.terminal`), so a changed file asks again. Without both the
+  part says so and no shell starts. The question is the desk's own card, so an app cannot cover or reword it; its
+  chosen key is "Don't allow".
+- **The app gets nothing.** It cannot say what runs, type, or read the screen. A window with a terminal is sent no
+  `key` or `paste` events, and may show no field and no box of text. An app with a terminal opens one more window
+  each time it is opened.
+- **Keys.** Everything goes to the shell, Ctrl+C and Ctrl+W too, but: Ctrl+Shift+C and Ctrl+Shift+V (Ctrl+Insert,
+  Shift+Insert) copy and paste, Ctrl+Shift+W closes, Shift+PageUp and PageDown and the wheel go back through what
+  went by, and the desk's own Super and Alt keys and Ctrl+Esc stay the desk's.
+- **Pointer.** Dragging chooses letters, a second press a word, a third a line. The right button offers Copy and
+  Paste. A program that asks for the pointer gets the wheel only.
+- **Asked first.** A paste of several lines into a program that does not take pastes whole, and closing a window
+  where something other than the shell runs. The end mark of a bracketed paste is taken out of what is pasted.
+- **Agents.** A `safe` connection has no hand, so it cannot type, paste, press keys or answer the questions, and it is
+  told the app's name in place of the program's title. No agent is told the letters by `see`; one with `all` can take
+  pictures and type, as anywhere.
+- **Restarting the desk** leaves the shells running; the next desk finds them (`$XDG_RUNTIME_DIR/omaplane-terminals`)
+  and opens their windows again, not at their old places. Quitting the desk without keeping apps ends them.
+- **Not yet:** tabs, search, clickable links, pictures, splits, pointer clicks for programs, input methods.
+
+The check: `tools/terminal.sh [OUT [glass|sky|plain]]`.
+
 ## Undo
 
 One history of everything done to the plane, in the order it was done: any object moved, sized, lifted or put down
