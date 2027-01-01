@@ -286,6 +286,16 @@ keys size one window, which then leaves its group, as does a window moved, minim
 none, and no group is kept when the desk ends. A third window snapped after a shared edge was moved does not join,
 as the zones are no longer where the others stand.
 
+In All windows with cards in rows (Skylight's Task View) a group is one card beside the single windows, its windows
+in it as they lie on the screen, under one head that says their titles. One ring goes round it, the arrows take it as
+one, and a press on it brings every window of it forward, the pressed one on top with the keys. It has no close key,
+and it is not carried to another desktop. A maximised window of a group has a card of its own. Checked by
+`tools/windows.sh` (`group`).
+
+The cards over an app's key on the bar have one more card for each group a window of the app is in, after the app's
+own: the group's windows as they lie, with their titles and no close key. A press brings all of them forward and
+gives the keys to the app's window among them. Checked by `tools/taskbar.sh` (`group`).
+
 A window standing where tiling put it keeps its corners and shadow unless the look's `[window]` says
 `zoned_square = 1` (square corners) or `zoned_shadow = 0` (none). Skylight squares it and keeps the shadow, as
 measured. What stands where is not kept over a restart.
@@ -301,6 +311,7 @@ A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Gl
 | `maximised_stays` | 1 (and unsaid): on a flat desktop a maximised window keeps its size and place when another comes over it (see "A maximised window stays maximised"). 0: it steps back to its place, scaled down |
 | `minimise_to_bar` | 1: on a flat desktop a minimised window leaves it for the bar that shows the apps (below, "Minimising"). 0 as shipped: a tile where it stood |
 | `bare_keys` | 0: on a flat desktop bare letters, digits (but `1` to `6`, the look's switches) and Space do nothing on the ground, and menus show no such key; `/`, `Esc` and everything with `Ctrl`, `Alt` or `Super` stay. In a menu, typing then jumps to the row by its name. 1 as shipped |
+| `widgets` | 1: widgets on the ground of a flat desktop, and `widget_step`, the px of their grid (below, "Widgets on the desktop"). 0 as shipped |
 | `console` | 0: a desk that remembers nothing yet starts with the console closed; it opens from the search, its key or the sound tab, and what the desk remembers of it wins. 1, as shipped, starts with it |
 | `icons` | 1: the desktop folder's icons on the ground (below). 0 as shipped |
 | `icon_size`, `icon_text` | a picture's side and a name's letters, px (64, 12) |
@@ -459,6 +470,25 @@ card) with `quick_plate_day` and `quick_plate_night` (the grey's level); `quick_
 in fixed-width letters, long lines wrapped, in a field); `quick_page_wide = 1` (a landscape PDF page as wide as the
 window may be, not only as long as it may be high).
 
+### Widgets on the desktop
+
+A look with `[desk] widgets = 1` (Glass) has widgets on the ground of a flat desktop: over the wallpaper, under every
+window. They are Notification Center's own (the same drawings, sizes, colours and readings, from its file), so a look
+needs that file too. "Edit Widgets" in the desktop's menu, and the key of that name under Notification Center's cards
+(`widgets.edit [on|off]`), take the windows out of the way and put up a pane at the screen's foot with one widget of
+each kind. A press on one adds it at the first free place, down the left and then across; each widget then has a
+round minus that takes it off, and can be dragged. It comes to rest on a grid of `widget_step` px (90), never over
+another. "Done", `Esc` or a press on the empty desktop ends it. Outside editing a widget takes no drag.
+
+- What is there and where is the person's: the line `look.NAME.desktop.widgets = kind@column,row@screen ...` of the
+  settings file, kept by look; a look can put none there. Every change is a step of `Ctrl+Z`, and "Restore NAME" drops
+  them with the look's other lines. One whose screen is gone is shown on the first.
+- The desktop's icons give way to them and come back when they go.
+- They are built anew only when what they say or where they are changes: the clock once a minute (or as the clock's
+  seconds say), load and memory once a minute; one that a single window covers does not count.
+- Each plate is solid, never see-through glass.
+- `src/widgets.blood` (the grid, what is kept), `src/widgets_view.blood`; `tools/widgets.sh` tries it all.
+
 ### Show the desktop
 
 `Super+D`, "Show the desktop" in the search, or `view.desktop [on|off]`: every window goes out of sight, on every
@@ -471,7 +501,8 @@ had them. The dock, the tabs, things that stand and groups' trays stay; the cons
 - What you change meanwhile (icons moved) stays.
 - A window out of sight is not drawn, takes no pointer and no keys, and no key closes it. Nothing of this state is
   kept: a desk that ends like that has lost nothing.
-- A look may say how it moves (`[move_desktop]`, `[move_desktop_back]`, see "Movements"); Glass does, as measured on
+- A look may say how it moves (`[move_desktop]`, `[move_desktop_back]`, see "Movements"; Skylight: off past the edges
+  and back); Glass does, as measured on
   the Mac: the windows slide off in 350 ms and back in 450, 12 px of each stay at the screen's edge under a dark frame
   16 wide, and a press on the frame or on one of those strips brings them back. Without the movement they go and come
   at once. Off a flat desktop it takes the windows only, at once. Not on the board, nor from inside a thing.
@@ -986,7 +1017,10 @@ of its own where the bar shows no box). At rest it has Suggested apps, Quick sea
 apps; with words typed, tabs, the best match over groups, and what can be done with it at the right: Open, pin to
 Start or the taskbar, Open file location, Uninstall (Omarchy's own Remove row, which asks first). Words typed in
 Start's field go on there. An arrow before the tabs goes back to the rest view, and every row under the best match
-ends in a chevron. With `named = 1` the rows of one bar or thing, which the look has no name for (`[row_words]`),
+ends in a chevron. With `apart = NAME` the settings that the look's
+settings window has only on its page NAME, on a part of that page or under "All settings" are not found (Skylight:
+`omaplane`, the desk's inner ones; they stay in the settings window, and in the search of a look that names none).
+With `named = 1` the rows of one bar or thing, which the look has no name for (`[row_words]`),
 are listed only where no setting with a name is found. A setting's sign is its page's; Omarchy's rows and the actions take theirs from the settings
 file's `[finds]` (`omarchy.install` and so on, by the menu a row is in). Its place, size, tabs, words and signs are
 the file's.
@@ -1546,7 +1580,9 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
   is the corner of a flat plate under the pointed key and the one in use (0: none). A minimised window stays in its
   app's key. Keys touch: each has half the gap beside it. `group_edge` shows a second edge on the plate of an app
   with several windows, in place of their number; `press_icon` is the share a held key's picture shrinks to;
-  `mark_wide_asks` is the mark under an app that asks. `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
+  `mark_wide_asks` is the mark under an app that asks, and `flash = 0` marks no app that asks (Skylight's taskbar
+  settings: Smaller taskbar buttons, `dock.small`, and Show flashing on taskbar apps, `dock.flash`; combining, badges
+  and another edge have nothing behind them and are not offered). `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
   (each also `_night`) are colours of the bar's own, and so are `mark_colour_active` (the mark under the app in use,
   else the accent), `plate_line` (a line round the flat plate) and `plate_foot` (its darker foot); `keep` and `unkeep` are the words of the app menu's row.
 - `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
@@ -1580,7 +1616,8 @@ Its menus: `jump = yes` of the apps' piece makes a key's menu Windows' jump list
 of it; pin or unpin; close window or windows; no rows of its windows and no "Show all windows", which the cards and
 the key already do). The piece's `signs = yes` gives its rows and the bar's own menu their signs (`[row_signs]`),
 `sign_words` is where their words start, and `window_signs = yes` (Glass) gives a window's row alone its sign, after
-its tick. `bar_menu_wide` and `bar_menu_gap` of `[bar]` are the least width of the bar's own menu and how far it
+its tick. Skylight's bar menu is Task Manager (`apps.press btop`, Omarchy's activity monitor; a row that presses an app
+which is not installed is left out), a line and Taskbar settings. `bar_menu_wide` and `bar_menu_gap` of `[bar]` are the least width of the bar's own menu and how far it
 stands off the bar, its left edge at the pointer. A key with `sign = {notices.sign}` is there only while there are notices or do not disturb is on, with
 `strokes_off` then; the switch is asked once and is then as the desk last read or set it.
 
@@ -1681,6 +1718,9 @@ A file may give the pane another shape (`looks/bars/skylight-quick.toml`, Skylig
 - `tall` a tile's height where it is not `cell`, `under` the room under it for its name (a `round`, `wide` or `list`
   tile is then one cell and switches by a press anywhere on it), `corner` the tile's corner.
 - `slider_tall`: each slider has a row of this height, without name and state; `knob` is its knob.
+- `rows`: the most rows of tiles at once (0: all). The others are on further pages, each with a dot in the right
+  margin; a press on a dot or a notch of the wheel turns. Skylight has two rows, and on the second page the
+  microphone's mute and Stay awake, which the pencil cannot leave out.
 - Colours: `edge` (the line round a tile) and `foot_face` beside the others. Any colour and share may have a
   `_night` of its own, and a colour the file does not say is the theme's.
 
@@ -1695,7 +1735,9 @@ months beside it, the days' names and six weeks, today in a round mark (`width`,
 `row`, `mark`, `size`, `padding`, `foot`; `inset`, `drop`, `radius`; `head_weight`, the head's words' weight;
 `ways_filled = 1`, the two ways as filled triangles; `fold = 1`, a key in the head that folds the month away under
 it). The keys, the wheel, the week numbers and the
-first day of the week are the clock's. `tools/taskbar.sh` tries both panes.
+first day of the week are the clock's. A look that says `[desk] week_system = 1` (Skylight) starts the week as the system's
+setting does (`locale first_weekday week-1stday`, asked once, Sunday where it does not say Monday or says
+nothing) until the person says a day; other looks start it on Monday. `tools/taskbar.sh` tries both panes.
 
 **A Focus session** (`session`, the foot's height; 0: no foot): less, the minutes (`session_mins`, `session_step`),
 more and "Focus" under the month. "Focus" switches Omarchy's do not disturb on for that time; the foot then says
@@ -1753,7 +1795,7 @@ next turn of the desk (at the latest when the minute turns). With `[bar] none_pl
 of an empty pane stand alone over the wallpaper. Where the panes are not
 see-through glass, each card and widget has a solid plate of its own.
 
-`[bar]` holds its sizes, words, colours and the time it takes; `[calendar]`, `[clock]`, `[load]` and `[battery]` are
+`[bar]` holds its sizes, words, colours and the time it takes; `edit` is the word of the key under the widgets that edits the desktop's ("Widgets on the desktop"). `[calendar]`, `[clock]`, `[load]` and `[battery]` are
 the widgets (`piece = round`: small, two beside each other; `wide`: a row, `tall` high), in that order.
 `tools/notices.sh` tries it, and the pane over Skylight's month, with a made-up home and made-up notices.
 

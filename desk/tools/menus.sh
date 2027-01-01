@@ -58,7 +58,7 @@ title_spot() { local at; at=$(place slab.1); echo "$(( $(of slab.1 1) + 150 )) $
 glass() { # night
   desk_of Glass "$1"
   both Glass "$1"
-  is "Glass's desktop menu" "New Folder|Get Info|Change Wallpaper…|Use Stacks|Sort By|Clean Up|Clean Up By|Show View Options"
+  is "Glass's desktop menu" "New Folder|Get Info|Change Wallpaper…|Edit Widgets|Use Stacks|Sort By|Clean Up|Clean Up By|Show View Options"
   esc
   # shellcheck disable=SC2046
   rpress $(dock_key); grim "$dir/glass-dock.png"; say "Glass dock: $(rows)"; esc
@@ -292,7 +292,9 @@ emptied() {
   is "the bin's menu" "Open|Empty Recycle Bin"
   # shellcheck disable=SC2046
   click $(spot 'Empty Recycle Bin'); sleep 1; grim "$dir/skylight-bin-asks.png"
-  press -k Return; sleep 1
+  # Tab goes to the other key and shows the ring there; and back
+  press -k Tab; sleep 0.4; grim "$dir/skylight-bin-asks-tab.png"
+  press -k Tab; press -k Return; sleep 1
   [ -f "$bin/files/old folder/a" ] || fail "Enter on the question emptied the bin"
   # shellcheck disable=SC2046
   rpress $(icon 'Recycle Bin')

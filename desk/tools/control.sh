@@ -395,6 +395,14 @@ for night in 0 1; do
   quiet
   shot "sky-$night"
 done
+# two rows of tiles at once: the others are on a second page, by its dot
+press dot.1
+until_ "the second page" 1 has ' turned 1'
+until_ "its first tile where the first page's was" 1 has '[tile.mic 1572,708,96,48]'
+quiet
+shot sky-page2
+press dot.0
+until_ "and the first again" 1 has '[tile.wifi 1572,708,96,48]'
 was=$(value_of night)
 press press.nightlight
 until_ "a tile switches" "$([ "$was" = true ] && echo false || echo true)" value_of night
