@@ -17,7 +17,8 @@ const FULL: f32 = 0.8
 /// What a machine's section is named by: this and its host. This computer's, the one open at first, is this alone.
 pub const SECTION: str = "m:"
 
-pub struct Model { recipe: str, name: str, kind: str, unit: str, fits: bool = true, fit_reason: str = "", error: str = "" }
+/// `update`: the catalog has moved on from it (only this computer's answer says so, and `updating`, `shared`).
+pub struct Model { recipe: str, name: str, kind: str, unit: str, fits: bool = true, fit_reason: str = "", error: str = "", update: bool = false, updating: bool = false, shared: bool = false }
 
 /// One machine's answer.
 pub struct Reading { models: Vec<Model> = [], free_gib: Option<f64> = .None, total_gib: Option<f64> = .None }
@@ -52,6 +53,18 @@ pub fn text_of(at: std.json.Cursor, key: str) -> str {
 /// A field's key ("": it is not a word).
 fn key_of(f: std.json.Field) -> str {
     (try { Option.Some(f.key_str()?) } catch { std.json.Bad { .. } => .None }) ?? ""
+}
+
+fn yes(at: std.json.Cursor, key: str) -> bool {
+    let .Some(v) = field(at, key) else { return false }
+    try { v.as_bool()? } catch { std.json.Bad { .. } => false }
+}
+
+/// Whether there is such a field and it says something: not `null`.
+fn said(at: std.json.Cursor, key: str) -> bool {
+    let .Some(v) = field(at, key) else { return false }
+    try { v.as_null()? } catch { std.json.Bad { .. } => { return true } }
+    false
 }
 
 pub fn number_of(at: std.json.Cursor, key: str) -> Option<f64> {
@@ -123,6 +136,7 @@ pub fn read(text: str) -> Result<Reading, str> {
         out.models.push(Model {
             name: if name.is_empty() { recipe.clone() } else { name }
             kind: text_of(m, "kind"), unit: text_of(m, "unit"), fits, fit_reason: text_of(m, "fit_reason"), error: text_of(m, "error")
+            update: said(m, "update"), updating: yes(m, "updating"), shared: yes(m, "shared")
             recipe
         })
     }
@@ -145,6 +159,40 @@ pub fn hosts(text: str) -> Result<Vec<str>, str> {
         if !host.is_empty() && !host.starts_with("-") { out.push(host) }
     }
     .Ok(move out)
+}
+
+/// What Omarchy's last survey of the tailnet says (agent-local/network.json): the models of other computers this one
+/// is paired with, by Omarchy's name for each (`host/recipe`), and whether this computer can share its own.
+pub struct Survey { paired: Vec<str> = [], can_share: bool = false }
+
+/// A survey that cannot be read says nothing: no computer is paired.
+pub fn survey(text: str) -> Survey {
+    let out = Survey {}
+    let .Some(bytes) = document(text) else { return move out }
+    let doc = std.json.Cursor.new(bytes.view_of())
+    out.can_share = yes(doc, "can_share")
+    let .Some(found) = field(doc, "models") else { return move out }
+    let models = found
+    while out.paired.len() < 8 * MOST_MODELS {
+        let next: Option<std.json.Field> = try { models.next_field()? } catch { std.json.Bad { .. } => .None }
+        let .Some(f) = next else { break }
+        if yes(f.value, "paired") { out.paired.push(key_of(f)) }
+    }
+    move out
+}
+
+/// Omarchy's name for a model, as its commands take it: the recipe here, `host/recipe` for one of a computer it is
+/// paired with, which startdgx may call `user@name` or by a longer name. .None: there is none, or it holds what no
+/// command is given.
+pub fn target(paired: [str], host: str, recipe: str) -> Option<str> {
+    if !desk.agents.safe(recipe) { return .None }
+    if host.is_empty() { return .Some(recipe.clone()) }
+    let name: str = std.text.split(called(host), ".")[0].lower()
+    for key in paired {
+        let words = std.text.split(key, "/")
+        if words.len() == 2 && words[1] == recipe && desk.agents.safe(words[0]) && words[0].lower() == name { return .Some(key.clone()) }
+    }
+    .None
 }
 
 /// "Needs 18.6 GiB GPU memory (only 15.4 GiB free)" as "needs 18.6 GiB, 15.4 free"; else what stands before a
@@ -206,11 +254,71 @@ fn failed_of(m: Machine, recipe: str) -> str {
     out
 }
 
+/// What there is to do more with a model than start and stop it: which of Omarchy's commands are there
+/// (`omarchy-agent`, `omarchy-default-agent`, `omarchy-models`), what its survey says, the default local model as
+/// Omarchy names it ("": the default agent is no local one), and the line that is unfolded.
+pub struct Can {
+    agent: bool = false
+    default: bool = false
+    manage: bool = false
+    survey: Survey = Survey {}
+    chosen: str = ""
+    unfolded: str = ""
+}
+
+/// A key of an unfolded line: its word and what it asks ("": it rests).
+struct Offer { word: str, act: str }
+
+fn no_offers() -> Vec<Offer> { [] }
+
+/// What can be done with model `m` of machine `k`, which runs: its keys, and whether an agent cannot be opened on it
+/// only because its computer is not paired.
+fn offered(can: Can, k: u64, host: str, m: Model) -> (Vec<Offer>, bool) {
+    let out: Vec<Offer> = []
+    let unpaired = false
+    let at: str = "$k ${m.recipe}"
+    // Omarchy says no kind for what is older than its image models: a text model
+    if m.kind == "text" || m.kind.is_empty() {
+        if target(can.survey.paired.view_of(), host, m.recipe) is .Some(name) {
+            // Omarchy opens a local model in Pi whatever the default agent is
+            if can.agent { out.push(Offer { word: "Open in Pi", act: "pi $at" }) }
+            if can.default { out.push(if can.chosen == name { Offer { word: "Default", act: "" } } else { Offer { word: "Make default", act: "default $at" } }) }
+        } else {
+            unpaired = can.agent && !host.is_empty() && desk.agents.safe(m.recipe)
+        }
+    }
+    if host.is_empty() && can.manage && desk.agents.safe(m.recipe) {
+        if m.shared {
+            out.push(Offer { word: "Stop sharing", act: "unshare $at" })
+        } else if can.survey.can_share {
+            out.push(Offer { word: "Share", act: "share $at" })
+        }
+        if m.update && !m.updating { out.push(Offer { word: "Update", act: "update $at" }) }
+    }
+    (move out, unpaired)
+}
+
+/// The keys under a line, three to a row so that their words fit.
+fn push_offers(mut out: Vec<desk.panel.Line>, id: str, offers: [Offer]) {
+    let i: u64 = 0
+    while i < offers.len() {
+        let words: Vec<str> = []
+        let acts: Vec<str> = []
+        for n in i..std.num.min(i + 3, offers.len()) {
+            words.push(offers[n].word.clone())
+            acts.push(offers[n].act.clone())
+        }
+        out.push(.Keys { id: "$id:$i", words: move words, acts: move acts })
+        i += 3
+    }
+}
+
 /// The top of the tab: a card for each model that runs, starts or stops, on whichever machine; with no machine
-/// known, a line saying so. A key's word is `start` or `stop`, the machine's number and the recipe, and a line's
-/// name for the keys is the last two. With `switches` a card has no key: the switch on the model's line, in its
-/// machine's section, is the one thing that stops it.
-pub fn live(machines: [Machine], switches: bool) -> Vec<desk.panel.Line> {
+/// known, a line saying so. A key's word is a verb (`asked`), the machine's number and the recipe, and a line's
+/// name for the keys is the last two. With `switches` a card has no key to stop it: the switch on the model's line,
+/// in its machine's section, is the one thing that does. Its key then opens an agent on it, where one can be. What
+/// else can be done with a model that runs is under its card, unfolded by the card's second key.
+pub fn live(machines: [Machine], switches: bool, can: Can) -> Vec<desk.panel.Line> {
     let out: Vec<desk.panel.Line> = []
     if machines.is_empty() { out.push(.Note { text: "No machine known yet" }) }
     for k in 0..machines.len() {
@@ -223,11 +331,27 @@ pub fn live(machines: [Machine], switches: bool) -> Vec<desk.panel.Line> {
             if !is_live(reading.models[i], doing) { continue }
             let (state, lit, _, rest) = state_of(reading.models[i], doing, "")
             if out.is_empty() { out.push(.Head { title: "Running" }) }
-            let under = "${called(machines[k].host)} · $state"
+            let runs = doing is .None && reading.models[i].unit == "active"
+            let (offers, unpaired) = if runs { offered(can, k, machines[k].host, reading.models[i]) } else { (no_offers(), false) }
+            // where a card has no key to stop, what is done most with a model is on it
+            let first = switches && !offers.is_empty() && offers[0].act.starts_with("pi ")
+            let key: str = if first { offers[0].word.clone() } else if switches { "" } else { "Stop" }
+            let act: str = if first { offers[0].act.clone() } else if switches { "" } else { "stop $k $recipe" }
+            // and the rest under it
+            let rest_of: Vec<Offer> = []
+            for n in (if first { 1u64 } else { 0u64 })..offers.len() { rest_of.push(Offer { word: offers[n].word.clone(), act: offers[n].act.clone() }) }
+            let more: str = if rest_of.is_empty() && !unpaired { "" } else { "more $k $recipe" }
+            let now: str = if runs && reading.models[i].updating { "Updating…" } else { state }
+            let under = "${called(machines[k].host)} · $now"
+            let open = !more.is_empty() && can.unfolded == "$k $recipe"
             out.push(.Card {
                 id: "run $k $recipe", name: desk.panel.cut(reading.models[i].name, NAME_CHARS), under: desk.panel.cut(under, STATE_CHARS)
-                lit, key: if switches { "" } else { "Stop" }, rest: doing is .Some(_) || rest, act: if switches { "" } else { "stop $k $recipe" }
+                lit, key, rest: !first && (doing is .Some(_) || rest), act, more
             })
+            if open {
+                push_offers(mut out, "card $k $recipe", rest_of.view_of())
+                if unpaired { out.push(.Note { text: "Pair this computer in Omarchy to open an agent" }) }
+            }
         }
     }
     out
@@ -270,8 +394,9 @@ fn small_of(m: Model, state: str, switches: bool) -> str {
 
 /// The sections of the tab, one a machine, with all its models in their order, running or not, each a line whose
 /// key stops it when it runs or starts and starts it else. A heading is marked for a failure in it. With
-/// `switches` the keys are switches, and every line has one.
-pub fn lines(machines: [Machine], switches: bool) -> Vec<desk.panel.Line> {
+/// `switches` the keys are switches, and every line has one. A failed model of this computer unfolds the key that
+/// shows its log.
+pub fn lines(machines: [Machine], switches: bool, can: Can) -> Vec<desk.panel.Line> {
     let out: Vec<desk.panel.Line> = []
     for k in 0..machines.len() {
         let (right, used, failed) = summed(machines[k])
@@ -297,18 +422,59 @@ pub fn lines(machines: [Machine], switches: bool) -> Vec<desk.panel.Line> {
             let stays = rest && !is_live(reading.models[i], doing)
             let key: str = if stays && !switches { "" } else if on { "Stop" } else { "Start" }
             let act = "${if on { "stop" } else { "start" }} $k $recipe"
-            out.push(.Row { id: "$k $recipe", name: desk.panel.cut(reading.models[i].name, NAME_CHARS), small: small_of(reading.models[i], state, switches), bad, key, rest, on, act })
+            let logged = !bad.is_empty() && machines[k].host.is_empty() && can.manage && desk.agents.safe(recipe)
+            let more: str = if logged { "more $k $recipe" } else { "" }
+            out.push(.Row { id: "$k $recipe", name: desk.panel.cut(reading.models[i].name, NAME_CHARS), small: small_of(reading.models[i], state, switches), bad, key, rest, on, act, more })
+            if logged && can.unfolded == "$k $recipe" { push_offers(mut out, "log $k $recipe", [Offer { word: "Show the log", act: "log $k $recipe" }]) }
         }
     }
     out
 }
 
-/// A key's word taken apart: whether it starts, the machine and the recipe.
-pub fn asked(act: str) -> Option<(bool, u64, str)> {
+/// What a press on a model asks: `More` only unfolds its line.
+@derive(Copy, Eq)
+pub enum Verb { Start, Stop, More, Pi, Default, Share, Unshare, Update, Log }
+
+fn verb_of(word: str) -> Option<Verb> {
+    match word {
+        "start" => .Some(.Start)
+        "stop" => .Some(.Stop)
+        "more" => .Some(.More)
+        "pi" => .Some(.Pi)
+        "default" => .Some(.Default)
+        "share" => .Some(.Share)
+        "unshare" => .Some(.Unshare)
+        "update" => .Some(.Update)
+        "log" => .Some(.Log)
+        _ => .None
+    }
+}
+
+/// A key's word taken apart: what it asks, the machine and the recipe.
+pub fn asked(act: str) -> Option<(Verb, u64, str)> {
     let words = std.text.split(act, " ")
-    if words.len() != 3 || (words[0] != "start" && words[0] != "stop") { return .None }
+    if words.len() != 3 { return .None }
+    let .Some(verb) = verb_of(words[0]) else { return .None }
     let k = std.num.parse_u64(words[1].clone()) catch { std.Malformed { .. } | std.Overflow => { return .None } }
-    .Some((words[0] == "start", k, words[2].clone()))
+    .Some((verb, k, words[2].clone()))
+}
+
+/// Omarchy's command for what is asked of the model it calls `name` (`target`; the recipe alone where it is done
+/// on this computer), each argument by itself; [] when there is none. The log's stays up until Enter, since its
+/// terminal closes with it.
+pub fn command(verb: Verb, name: str) -> Vec<str> {
+    let words = std.text.split(name, "/")
+    if words.len() > 2 { return [] }
+    for w in words { if !desk.agents.safe(w) { return [] } }
+    match verb {
+        .Pi => ["omarchy-agent", "--inline", "--local-model", name.clone(), "--cli"]
+        .Default => ["omarchy-default-agent", "--select", "local", name.clone()]
+        .Share => ["omarchy-models", "share", name.clone()]
+        .Unshare => ["omarchy-models", "share", name.clone(), "--off"]
+        .Update => ["omarchy-models", "update", "--detach", name.clone()]
+        .Log => ["sh", "-c", "omarchy-models logs \"$$1\"; echo; echo 'Enter closes this.'; read -r _", "sh", name.clone()]
+        .Start | .Stop | .More => []
+    }
 }
 
 /// Whether a model runs anywhere, as far as was last heard.
@@ -346,7 +512,10 @@ pub fn Machine.heard(mut m: Machine, move answer: Result<Reading, str>, since: u
 fn copied(all: [Model]) -> Vec<Model> {
     let out: Vec<Model> = []
     for m in all {
-        out.push(Model { recipe: m.recipe.clone(), name: m.name.clone(), kind: m.kind.clone(), unit: m.unit.clone(), fits: m.fits, fit_reason: m.fit_reason.clone(), error: m.error.clone() })
+        out.push(Model {
+            recipe: m.recipe.clone(), name: m.name.clone(), kind: m.kind.clone(), unit: m.unit.clone(), fits: m.fits, fit_reason: m.fit_reason.clone(), error: m.error.clone()
+            update: m.update, updating: m.updating, shared: m.shared
+        })
     }
     out
 }

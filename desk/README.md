@@ -2236,7 +2236,9 @@ machines `startdgx` knows, and the paid subscriptions, as one piece that folds (
 
 - **Running**, on top: each model that runs, starts or stops, on whichever machine, on a raised card with its name,
   its machine and its state. Nothing runs: no such part. In a look with keys the card has its **Stop** key (at rest
-  while a start or stop we asked for is under way); with switches it has none, the model's line being the one switch.
+  while a start or stop we asked for is under way); with switches it has no such key, the model's line being the one
+  switch, and **Open in Pi** stands there in its place. What else a running model offers is behind the card's **…**
+  key (below).
 - **Sections that fold**, one for the subscriptions and one a machine; opening one shuts the others, and a press on
   the open one shuts it. Shut, a section is one line: chevron, name and, at the right, how many run there and how
   many failed, its free memory or why it gives nothing, with a meter of the memory used where the machine says its
@@ -2254,15 +2256,33 @@ machines `startdgx` knows, and the paid subscriptions, as one piece that folds (
   turning; the wheel glides the list by px. Lines are cut at the edge they pass under. It takes the time and curve
   of the tab's opening, and with reduced motion none. A list longer than 70 % of the window's height scrolls
   inside a tab that keeps its height. Still, it draws nothing.
-- **Keys:** `Up` and `Down` through cards, headings and the lines of the open section, `Enter` or `Space` presses or
-  folds, `Right` opens and `Left` shuts a section, `Esc` closes the tab.
+- **What a running model offers**, by Omarchy's own commands, only what applies. **…** on its card unfolds a line
+  of keys under it (one model's at a time); in a look with keys **Open in Pi** stands first on that line.
+
+  | key | when | command |
+  |---|---|---|
+  | **Open in Pi** | a text model; Omarchy opens a local model in Pi whatever the default agent is | `omarchy-agent --inline --local-model TARGET --cli`, in a terminal window |
+  | **Make default** | a text model; **Default**, at rest, when it is that already | `omarchy-default-agent --select local TARGET` |
+  | **Share**, **Stop sharing** | this computer's, where Omarchy can share, or it is shared | `omarchy-models share RECIPE`, with `--off` to stop |
+  | **Update** | this computer's, when the catalog has moved on from it and it is not updating | `omarchy-models update --detach RECIPE` |
+  | **Show the log** | a model of this computer that failed: a press on its line, or `Right`, unfolds the key | `omarchy-models logs RECIPE`, in a terminal window that waits for `Enter` |
+
+  `TARGET` is the recipe here and `host/recipe` elsewhere. An agent opens on another computer only where Omarchy is
+  **paired** with it (`~/.local/state/omarchy/agent-local/network.json`, as Omarchy last wrote it; its host is
+  matched to `startdgx`'s by its first name, without regard to case); else the line says "Pair this computer in
+  Omarchy to open an agent". The default local model is read from `~/.config/omarchy/defaults/local-model`. A host
+  or recipe reaches a command only as letters, digits and `._-`. A command that fails says why at the top. A model
+  is not removed from here.
+- **Keys:** `Up` and `Down` through cards and their two keys, headings and the lines of the open section, `Enter` or
+  `Space` presses or folds, `Right` opens and `Left` shuts a section or a failed model's line, `Esc` closes the tab.
 - **Glass (a trial):** the setting "Glass AI models tab" (As the look, Off, On; `/`, or `--change models.glass=2`; undo
   takes it back), or a look that says `[see-through]` `models`, makes the tab see-through, closed and open: what lies under it blurred, lightly tinted and a little more saturated,
   bent in at a curved rim with a bright line where the light falls. The small words take more ink to stay readable.
   Only as a tab of the top edge; placed elsewhere it is the plate it was.
 
 A dot on the chip and on a card says that something runs. It is a face over Omarchy's own commands and no more
-(`omarchy-local-ai status`, `omarchy models start|stop`, `startdgx hosts|status|start|stop`, and the agents' commands below), each in a process of
+(`omarchy-local-ai status`, `omarchy models start|stop`, `startdgx hosts|status|start|stop`, and the models' and
+agents' commands above and below), each in a process of
 its own that the desk never waits for. There is a tab only where they are found (`src/models_run.blood`), or
 Omarchy's usage records (below). Open, every machine is asked every 5 seconds; closed, this computer at the start
 and every 5 minutes, and no other; hidden by `models.show`, nothing. A read is given up after 20 s ("Does not

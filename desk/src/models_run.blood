@@ -49,6 +49,17 @@ struct Models {
     jobs: Vec<ModelsJob> = []
     /// Starts and stops pressed that are not yet running: whether it starts, the host and the recipe.
     wanted: Vec<(bool, str, str)> = []
+    /// What else was pressed and is not yet carried out (models.blood, `asked`).
+    doings: Vec<str> = []
+    /// Which of Omarchy's commands for more than that are there.
+    agent: bool = false
+    default: bool = false
+    manage: bool = false
+    /// Omarchy's survey of the tailnet, the default local model as its file says, and the line that is unfolded
+    /// (the machine's number and the recipe).
+    survey: desk.models.Survey = desk.models.Survey {}
+    pinned: str = ""
+    unfolded: str = ""
     /// A view has the tab open (said anew each turn of the loop), and it had then.
     seen: bool = false
     open: bool = false
@@ -87,11 +98,48 @@ fn Page.models_look(mut p: Page) needs { desk.ffi.Proc, std.sys.Env, std.sys.Fs 
         if can_run(kept) { p.models.far = kept }
     }
     if p.models.local { p.models.machines.push(desk.models.Machine { host: "" }) }
+    p.models.agent = !path_of("omarchy-agent").is_empty()
+    p.models.default = !path_of("omarchy-default-agent").is_empty()
+    p.models.manage = !path_of("omarchy-models").is_empty()
     let state = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.local/state"
     let dir = "$state/omarchy/agents/usage"
     p.agents.adder = path_of("omarchy-agent-account-add")
     // where an account can be added, the records may come to be
     if !p.agents.adder.is_empty() || (std.sys.Fs.exists(dir) catch { std.sys.IoError { .. } => false }) { p.models.usage.dir = dir }
+}
+
+/// Reads what Omarchy keeps of the computers it is paired with and of the default local model.
+fn Page.models_kept(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    p.models.survey = desk.models.survey(kept_text("$home/.local/state/omarchy/agent-local/network.json"))
+    p.models.pinned = desk.models.first_line(kept_text("$home/.config/omarchy/defaults/local-model"))
+}
+
+/// A file's words ("": there is none, or it cannot be read, which is said).
+fn kept_text(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => true }) { return "" }
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("desk: models: cannot read $path")
+            ""
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("desk: models: not text: $path")
+            ""
+        }
+    }
+}
+
+/// What there is to do with a model besides starting and stopping it.
+fn Page.models_can(p: Page) -> desk.models.Can {
+    let paired: Vec<str> = []
+    for key in p.models.survey.paired { paired.push(key.clone()) }
+    desk.models.Can {
+        agent: p.models.agent, default: p.models.default, manage: p.models.manage
+        survey: desk.models.Survey { paired: move paired, can_share: p.models.survey.can_share }
+        chosen: if p.agents.default == "local" { p.models.pinned.clone() } else { "" }
+        unfolded: p.models.unfolded.clone()
+    }
 }
 
 /// Reads the records anew, in the order of their names.
@@ -172,6 +220,7 @@ fn Page.models_round(mut p: Page, open: bool) needs { desk.ffi.Proc, launch.Posi
     if p.models.local { p.models_read("") }
     if !open { return }
     p.usage_read()
+    p.models_kept()
     let hosts: Vec<str> = []
     for m in p.models.machines { if !m.host.is_empty() { hosts.push(m.host.clone()) } }
     for h in hosts { p.models_read(h) }
@@ -210,12 +259,13 @@ fn Page.models_done(mut p: Page, what: ModelsRead, host: str, recipe: str, since
     }
     if what == .Default {
         if end == .Fine { p.agents.default = std.text.trim(desk.models.first_line(said)).clone() }
+        p.models_kept()
         p.agents_redraw()
         return
     }
     if what == .Act {
         if end != .Fine {
-            std.sys.Stdio.eprintln("desk: models: an agent's command failed")
+            std.sys.Stdio.eprintln("desk: models: a command that changes something failed")
             let why: str = if end == .Late { "it took too long" } else { desk.agents.plain(desk.models.last_line(said)) }
             p.agents.note = if why.is_empty() { "That did not work" } else { why }
             // it is said at the top
@@ -224,6 +274,8 @@ fn Page.models_done(mut p: Page, what: ModelsRead, host: str, recipe: str, since
         p.usage_read()
         p.agents_read()
         p.agents_redraw()
+        // whether a model is shared or updated is this computer's to say
+        if p.models.local { p.models_read("") }
         return
     }
     if what == .Usage {
@@ -279,6 +331,7 @@ fn Page.models_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.En
         // where it was left, but for a sign-in that goes on or has failed
         if !p.agents.signing() { p.agents.view = .Sections }
         p.agents.unfolded = ""
+        p.models.unfolded = ""
         p.agents_read()
     }
     if !p.models.there() { return }
@@ -308,7 +361,7 @@ fn Page.models_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.En
 fn Page.models_due(p: Page) -> u64 {
     if !p.models.looked { return 1 }
     if !p.models.there() { return 0 }
-    if !p.agents.wanted.is_empty() || !p.models.wanted.is_empty() || (p.models.seen && !p.models.open) { return 1 }
+    if !p.agents.wanted.is_empty() || !p.models.wanted.is_empty() || !p.models.doings.is_empty() || (p.models.seen && !p.models.open) { return 1 }
     // a time gone by that nothing answers would spin the loop: hidden, no round is due
     let next: u64 = if p.models_hidden() { 0 } else { p.models.asked + if p.models.open { MODELS_OPEN_NS } else { MODELS_CLOSED_NS } }
     if p.agents.job is .Some(job) { next = if next == 0 { job.due() } else { std.num.min(next, job.due()) } }
@@ -320,11 +373,22 @@ fn Page.models_due(p: Page) -> u64 {
     next
 }
 
-/// The key of a line was pressed: the row says so at once, and the loop starts the command (`models_mind`).
+/// The key of a line was pressed: the row says so at once, and the loop starts the command (`models_mind`, and for
+/// what is more than a start or stop `models_do`).
 fn Page.models_press(mut p: Page, act: str) {
     let .Some(it) = desk.models.asked(act) else { return }
-    let (start, k, recipe) = it
+    let (verb, k, recipe) = it
     if k >= p.models.machines.len() { return }
+    if verb == .More {
+        let at = "$k $recipe"
+        p.models.unfolded = if p.models.unfolded == at { "" } else { at }
+        return
+    }
+    if verb != .Start && verb != .Stop {
+        p.models.doings.push(act.clone())
+        return
+    }
+    let start = verb == .Start
     for d in p.models.machines[k].doing { if d.recipe == recipe && d.done == 0 { return } }
     let host: str = p.models.machines[k].host.clone()
     p.models.machines[k].asks(recipe, start)
@@ -341,6 +405,42 @@ fn Page.models_run(mut p: Page, start: bool, host: str, recipe: str) needs { des
     if p.models_start(if start { .Start } else { .Stop }, host, recipe, move argv) { return }
     // else the row would say for ever that it starts or stops
     if p.models_machine(host) is .Some(k) { p.models.machines[k].ended(recipe, false, "it could not be run", std.perf.now_ns()) }
+}
+
+/// Carries out what was pressed besides starts and stops: Omarchy's own command for it, in a terminal window of the
+/// desk's where there is something to see.
+fn Page.models_do(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Env, std.sys.Stdio } {
+    let doings: Vec<str> = std.mem.replace(mut p.models.doings, [])
+    for act in doings {
+        let .Some(it) = desk.models.asked(act) else { continue }
+        let (verb, k, recipe) = it
+        if k >= p.models.machines.len() { continue }
+        let host: str = p.models.machines[k].host.clone()
+        // what is done on this computer is done to no other's model
+        if !host.is_empty() && verb != .Pi && verb != .Default { continue }
+        let .Some(name) = desk.models.target(p.models.survey.paired.view_of(), host, recipe) else { continue }
+        let argv = desk.models.command(verb, name)
+        if argv.is_empty() { continue }
+        p.agents.note = ""
+        p.models.unfolded = ""
+        if verb == .Pi || verb == .Log {
+            p.models_terminal(argv.view_of())
+        } else {
+            let busy = false
+            for j in p.models.jobs { if j.what == .Act && j.recipe == name { busy = true } }
+            if !busy { let _ = p.models_start(.Act, "", name, move argv) }
+        }
+    }
+}
+
+/// Runs a command in a terminal window of the desk's. A word with more to it than a name is quoted for the shell.
+fn Page.models_terminal(mut p: Page, argv: [str]) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Env } {
+    let line: str = if path_of("xdg-terminal-exec").is_empty() { "foot -e" } else { "xdg-terminal-exec" }
+    for w in argv {
+        line.push(if w.contains(" ") { " '${std.text.join(std.text.split(w, "'"), "'\\''")}'" } else { " $w" })
+    }
+    p.fold()
+    let _ = p.perform(.AppStart, desk.act.call("app.start").word("what", line))
 }
 
 /// As the desk ends: the reads end with it; a start or stop is left to go on by itself. Where the desk is the unit
