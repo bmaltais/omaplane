@@ -224,9 +224,50 @@ fn Page.meant_at(p: Page, x: f32, y: f32) -> Look {
     }
 }
 
+/// Whether the arrow `art` is dark where it is filled, a little down and right of the point it points with.
+fn dark_inside(art: outside.Art) -> bool {
+    let x = art.hot_x + (art.w / 8).to_i64()
+    let y = art.hot_y + (art.h / 4).to_i64()
+    if x < 0 || y < 0 || x >= art.w.to_i64() || y >= art.h.to_i64() { return false }
+    let i = (y.to_u64() * art.w.to_u64() + x.to_u64()) * 4
+    if i + 3 >= art.pixels.len() { return false }
+    art.pixels[i + 3] >= 200u8 && art.pixels[i + 1] < 100u8
+}
+
+test "only a dark arrow is turned" {
+    let pixels: Vec<u8> = []
+    for _ in 0..8 * 8 { for v in [20u8, 20u8, 20u8, 255u8] { pixels.push(v) } }
+    assert dark_inside(outside.Art { w: 8, h: 8, pixels: pixels.clone() })
+    for n in 0..pixels.len() { pixels[n] = 255u8 }
+    assert !dark_inside(outside.Art { w: 8, h: 8, pixels })
+}
+
+/// A pointer's greys turned over, black for white: its colours (a spinner's) stay. `b g r a`, alpha multiplied in.
+fn turned_light(mut art: outside.Art) {
+    let i = 0u64
+    while i + 3 < art.pixels.len() {
+        let (b, g, r, a) = (art.pixels[i], art.pixels[i + 1], art.pixels[i + 2], art.pixels[i + 3])
+        let low = std.num.min(b, std.num.min(g, r))
+        let high = std.num.max(b, std.num.max(g, r))
+        if high - low <= 24u8 && high <= a {
+            art.pixels[i] = a - b
+            art.pixels[i + 1] = a - g
+            art.pixels[i + 2] = a - r
+        }
+        i += 4
+    }
+}
+
+test "a black pointer edged white is turned to white edged black, its colours kept" {
+    let art = outside.Art { pixels: [0u8, 0u8, 0u8, 255u8, 128u8, 128u8, 128u8, 128u8, 200u8, 100u8, 0u8, 255u8] }
+    turned_light(mut art)
+    assert art.pixels == [255u8, 255u8, 255u8, 255u8, 0u8, 0u8, 0u8, 128u8, 200u8, 100u8, 0u8, 255u8]
+}
+
 /// The picture of shape `code` in the cursor theme, at the theme's size or the next above `want`.
 fn Page.theme_art(mut p: Page, code: u32, want: u32) -> outside.Art needs { std.sys.Env, std.sys.Fs } {
-    let key = code + 64 * want
+    let light = p.look.chrome.pointer_light
+    let key = code + 64 * want + if light { 2147483648u32 } else { 0u32 }
     if p.v.pointing.pictures.lookup(key) is .Some(art) { return art.clone() }
     if p.v.pointing.theme.is_none() { p.v.pointing.theme = .Some(outside.cursor_theme()) }
     let .Some(theme) = p.v.pointing.theme else { return outside.Art {} }
@@ -235,6 +276,8 @@ fn Page.theme_art(mut p: Page, code: u32, want: u32) -> outside.Art needs { std.
         .Some(a) => a
         .None => outside.Art {}
     }
+    // a theme whose arrow is light already is left as it is
+    if light && theme.art(shape_name(ARROW), size) is .Some(arrow) && dark_inside(arrow) { turned_light(mut art) }
     p.v.pointing.pictures.insert(key, art.clone())
     art
 }
@@ -275,7 +318,8 @@ fn Page.point_shape(mut p: Page, win: u64, stats: bool) needs { outside.Pointer,
     if look == .Shape(ARROW) && !p.plane.coming.is_empty() { look = .Shape(PROGRESS) }
     // over the front layer it is the compositor's: the layer is level. So it is over a drag's icon
     let lies = p.leans() && p.v.dnd.now.is_none() && !(p.v.front.there() && p.front_covers(x, y)) && !p.hud_covers(x, y)
-    let said = if look == .AppPicture { p.v.pointing.said } else { 0u64 }
+    let light = p.look.chrome.pointer_light
+    let said = if look == .AppPicture { p.v.pointing.said } else if light { 1u64 } else { 0u64 }
     if lies && (p.v.pointing.at[0] != x || p.v.pointing.at[1] != y) {
         p.v.pointing.at = [x, y]
         p.v.front.moved = true
@@ -299,7 +343,8 @@ fn Page.point_shape(mut p: Page, win: u64, stats: bool) needs { outside.Pointer,
         match look {
             .Shape(code) | .AppShape(code) => {
                 // without wp_cursor_shape_v1 the theme's picture is ours to show
-                if !outside.Pointer.shape(win, code) { outside.Pointer.picture(win, p.theme_art(code, p.theme_size())) }
+                // (a light one is a picture of ours: the compositor has the theme's own only)
+                if light || !outside.Pointer.shape(win, code) { outside.Pointer.picture(win, p.theme_art(code, p.theme_size())) }
             }
             .AppPicture => outside.Pointer.picture(win, p.v.pointing.art.clone())
             .AppHidden => outside.Pointer.hide(win)
