@@ -1379,7 +1379,7 @@ grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu op
 menu_tail click middle right drag` (`new_window`, `show_all`: the words of those two rows of a key's menu, Glass: the
 Mac's "New Window" and "Show All Windows"; `hide`: a row that puts the app's windows into its key, `apps.hide`, shown
 only where the file has the words; `remove` with `remove_past` (a
-plain number of px): a kept app's key dragged that far from the dock goes with the pointer, says the word, and let go
+plain number of px): a kept app's key dragged that far from the dock goes with the pointer, says the word, its place in the row closed, and let go
 there is no longer kept (`Ctrl+Z` takes it back); `drop_files = yes`: the desktop's files let go on an app's key open
 there, where the app takes their kind, and on the bin's go to the Trash; `line_share` above 0: the line between the parts is 1 px of the ink at that share,
 ending `line_inset` inside the pane; `ends_grow`: the pictures of the places at the end are that much larger;
@@ -2133,6 +2133,7 @@ A list asked for by the pointer may be placed and told so (also under `[menu_row
 | `above`, `sub_gap` | 0, 4 | over 0: the list's left edge is at the pointer and its top this far above it; how far off it a submenu stands (under 0: over its edge) |
 | `faint` | 0 | over 0: shortcuts and the words of a row that is off are this share of the ink |
 | `keys_spaced` | 0 | 1: a shortcut's keys are joined by spaces (`Ctrl Z`), else by `+` |
+| `cast_night` | 0 | over 0: by night the shade under a list of glass is this dark, in place of its material's `cast_ink` (Glass 0.34) |
 | `share_day`, `share_night` | 1, 1 | how much of the accent a chosen row is filled with |
 
 On a flat desktop the right button opens a menu as it goes down; let go after a drag it takes the row it is on, or
@@ -2201,6 +2202,7 @@ quitting).
 | `smoke` | 0 | over 0: this share of black over the whole window behind the card |
 | `middle` | 0 | 1: the question stands in the middle of the window, not by what it asks about |
 | `accent_first` | 0 | 1: the key Enter takes stands first, at the left |
+| `sheet` | 0 | over 0 (`[dialogs]`, Glass 0.22): a question about a window comes from under its title bar, over its middle, and the window is dimmed by this share of black (the title bar is not). Keys and answers are a card's. A window that is folded, or not seen whole enough for the card, gets the card |
 | `foot`, `foot_day`, `foot_night` | 0, 0, 0 | over 0: the keys stand in a strip this high at the card's foot, darker than the card by this share of black, with a line over it |
 
 | `[notices]` alone | default | |
@@ -2306,7 +2308,7 @@ pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by
 
 **Glass for panes** (`[see-through]` of a look) is a material file of its own kind, `materials/glass-pane.toml` or
 `materials/glass-NAME.toml`, six at the most: blur, tint by day and night (its share over a calm ground and over
-one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
+one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), `bend_end` (with `bend_reach`: over the rim's width, the bend ends this deep instead, where a tight corner makes the rim narrower than its tail), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
 inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
 plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), `colour_past` (1: the colour behind, made stronger, is cut only after the tint
 is over it), `night_add` (0 to 1: how far the rim's light adds at night instead of mixing toward white), `outline_day` and `outline_night` (a 1 px dark line just

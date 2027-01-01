@@ -34,6 +34,8 @@ struct Pane {
     // 1: a colour made stronger goes past black and white until the tint lies over it (else it is cut there first);
     // 1: at night the bright line and glow add their light, not mix toward white
     colour_past: f32, night_add: f32,
+    // over the rim's width: with `bend_reach` the bend ends this deep instead, px
+    bend_end: f32,
 }
 /// The nearest part of `edge_reach` in which the blur stays that of the edge.
 const EDGE_FLAT = 0.35;
@@ -108,7 +110,9 @@ fn nearer(deep: vec3f, at: vec2f, depth: f32) -> vec3f {
     // how much of the bend is here: of a quarter round, the more the steeper it gets, or of a lens whose pull
     // dies away inward
     var curve = t * t;
-    if m.bend_reach > 0.0 { curve = exp(-max(f.depth, 0.0) / m.bend_reach) * (1.0 - smoothstep(0.7 * rim, rim, f.depth)); }
+    // (a tight corner makes the rim narrower than the bend's tail)
+    let end = max(rim, m.bend_end);
+    if m.bend_reach > 0.0 { curve = exp(-max(f.depth, 0.0) / m.bend_reach) * (1.0 - smoothstep(0.7 * end, end, f.depth)); }
     let at = f.clip.xy - n * m.bend * curve;
     // a texel of `src` (the blurred quarter) is 4 px of the window, one of `soft` (the half) 2
     var deep = textureSampleLevel(src, lin, at / (4.0 * vec2f(textureDimensions(src))), 0.0).rgb;
