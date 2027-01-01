@@ -517,7 +517,9 @@ The mixing desk is the console of `../apps/console` on the computer's real sound
 for every app on the plane that makes sound (a program outside the desk gets none). The dial is the volume, the
 mute key mutes, the meter is the level; all three follow changes made elsewhere. From `--do`, or right click a
 dial or key: `sound.volume APP PERCENT` and `sound.mute APP [on|off]`, APP being an app's name, `speakers` or
-`microphone`; `Ctrl+Z` takes them back. The console grows away from the windows and never moves one.
+`microphone`; `Ctrl+Z` takes them back. The console grows away from the windows and never moves one. A column
+added on its left moves its left edge, not the columns that were there: `app.move` puts the edge it has at that
+moment where asked.
 
 Meters are read only while the console is in view, and never switch the microphone on: its meter moves while
 another program records. Without a sound system the two columns are there, off, and come alive when one starts.
@@ -1728,6 +1730,9 @@ A list asked for by the pointer may be placed and told so (also under `[menu_row
 
 On a flat desktop the right button opens a menu as it goes down; let go after a drag it takes the row it is on, or
 closes the menu off all rows; after a click the menu stays.
+
+A menu of something on the plane closes once the view moves, leans, turns or zooms, for what it is of moves away
+under it; a menu of the dock, the bar or the HUD stays, as those do.
 
 On a pane of glass the line between two groups is a share of the ink (twice `day_fill` or `night_fill`), not a
 colour.
