@@ -178,7 +178,7 @@ stop
 
 # a restart, a window over them, Show the desktop, Notification Center's key, night
 places() { line | grep -o '\[\(calendar\|clock\|load\) [^]]*\]' | sort | tr '\n' ' '; }
-was=$(log=$out/desk.log; places)
+was=$(places)
 start again --do 'night on=true' --do 'settings'
 [ "$(places)" = "$was" ] || fail "after a restart: '$(places)' for '$was'"
 shot night-window
