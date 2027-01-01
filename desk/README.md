@@ -405,7 +405,7 @@ and title, the chosen one ringed. A card's picture (here, in the snap offer and 
 without its title bar, and the card as wide as the window's shape asks. The key above `Tab` again goes on, with `Shift` back, the arrows too. Letting go
 goes there (a minimised window comes back), `Esc` or a press beside the pane leaves all as it was, a press on a card
 goes to it. The pane comes after `after` ms (150), so that a tap only switches. The cards are Snap Assist's (`[snap]`:
-`card_*`, `assist_*`) with a picture `high` and `pad` round them; more windows than fit a row shrink to `least` of
+`card_*`, `assist_*`) with a picture `high`, `pad` round them and `gap` between them (0: the snap offer's); more windows than fit a row shrink to `least` of
 their size and then wrap into rows; `margin` is left to the screen's edges. The places are `kit.look.Switch.lay`
 (`kit/src/snap_tests.blood`), the walk `src/switcher.blood` (`switcher_tests.blood`), the window check
 `tools/taskbar.sh`. A bar's key with `click = view.windows` (Skylight's after Start) opens "All windows" and leaves it.
@@ -1356,7 +1356,7 @@ off where `[bar]` says no wait:
 - `preview_fade`, `tip_fade` (ms; none with reduced movement), and the sizes and colours (`_night`) of the cards
   (`preview_wide`, `preview_tall`, `preview_picture_wide`, `preview_picture_tall`, `preview_over`, `preview_icon`,
   `preview_size`, `preview_round`, `preview_close`, `preview_row`, `preview_fill`, `preview_line`, `preview_lit`,
-  `preview_close_fill`) and of the plate (`tip_tall`, `tip_pad`, `tip_over`, `tip_size`, `tip_round`, `tip_fill`,
+  `preview_close_fill`, and `preview_strip`: the picture is then the whole window, its title bar a plate of this colour) and of the plate (`tip_tall`, `tip_pad`, `tip_over`, `tip_size`, `tip_round`, `tip_fill`,
   `tip_line`).
 
 `tools/taskbar.sh` tries it.
@@ -1913,6 +1913,7 @@ quitting).
 | `key_fit`, `key_pad` | 0, 16 | 1 (with `share`): keys that do not fit in halves get unequal widths before they lie one over the other; the room beside a key's words |
 | `smoke` | 0 | over 0: this share of black over the whole window behind the card |
 | `middle` | 0 | 1: the question stands in the middle of the window, not by what it asks about |
+| `accent_first` | 0 | 1: the key Enter takes stands first, at the left |
 | `foot`, `foot_day`, `foot_night` | 0, 0, 0 | over 0: the keys stand in a strip this high at the card's foot, darker than the card by this share of black, with a line over it |
 
 | `[notices]` alone | default | |
@@ -1934,6 +1935,8 @@ height and do not shade one another. A window filled with a border and one in fu
 | `soft`, `behind_soft` | 20, 12 | how soft its edge is, px (the blur's sigma, 1 to 40) |
 | `down`, `behind_down` | 0, 0 | how far down it is moved, px (0 to 40) |
 | `line_day`, `line_night` | 0, 0 | how dark a 1 px line round the window's edge is |
+| `side_soft`, `behind_side_soft` | as `soft` | the softness at the window's sides, where it is not the foot's |
+| `line_alone_day` | 0 | 1: by day the line lies in place of the shadow there, one colour all round |
 
 A small key (`[icon_key]`) that stands less than 1 px high (after Depth) has no body on a title bar: its rim would
 be drawn only here and there.
