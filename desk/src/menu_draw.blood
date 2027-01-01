@@ -40,6 +40,8 @@ pub const AT_SUB_DISK: u32 = 3
 pub const AT_CENTRE: u32 = 4
 /// The close key at a row's end.
 pub const AT_CLOSE: u32 = 5
+/// A row of a level above the one the keys are in: this and the level, the first being 0.
+pub const AT_UP: u32 = 6
 
 /// Where something of the menu is, for the pointer: a box turned about its middle, or a slice of a ring.
 @derive(Copy)
@@ -67,11 +69,16 @@ pub fn MenuSpot.has(s: MenuSpot, x: f32, y: f32) -> bool {
 @derive(Copy)
 pub struct Shade { r: engine.geom.Rect, radius: f32, slice: Option<Sector> }
 
-pub struct MenuDrawn { spots: Vec<MenuSpot> = [], shades: Vec<Shade> = [] }
+/// `fit`, `sub_fit`: how many rows of the level the keys are in, and of its submenu, are seen at once where not
+/// all are (0: all).
+pub struct MenuDrawn { spots: Vec<MenuSpot> = [], shades: Vec<Shade> = [], fit: u64 = 0, sub_fit: u64 = 0 }
+
+/// A level above the one the keys are in (menu.blood).
+pub struct LevelShown { rows: Vec<MenuRow>, at: u64, top: u64 }
 
 /// The submenu in sight: its row, its lit row, how far its ring is turned and has come (0 to 1).
 @derive(Copy)
-pub struct SubShown { of: u64, lit: u64, turned: f32, entered: bool, come: f32 }
+pub struct SubShown { of: u64, lit: u64, turned: f32, entered: bool, come: f32, top: u64 = 0 }
 
 pub struct MenuShown {
     title: str
@@ -104,6 +111,9 @@ pub struct MenuShown {
     least: f32 = 0.0
     rise: f32 = 0.0
     lead: f32 = 0.0
+    /// The levels above `rows`, the menu's own first, and the first row of `rows` seen.
+    above: Vec<LevelShown> = []
+    top: u64 = 0
     /// It is the places of a window, under its maximise key (places_draw.blood).
     places: bool = false
     /// Snap Assist (snap_assist_draw.blood).
@@ -299,7 +309,7 @@ fn list_size(mut ty: engine.text.Type, title: str, rows: [MenuRow], chrome: kit.
 /// The room a row's note and close key take at its end.
 fn end_of(mut ty: engine.text.Type, r: MenuRow) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let note: f32 = if r.note.is_empty() { 0.0 } else { width(mut ty, r.note, MENU_TEXT, 500) + 10.0 }
-    note + if r.closes.is_empty() { 0.0 } else { CLOSE_ROOM }
+    note + if r.closes.is_empty() { 0.0 } else { CLOSE_ROOM } + if r.note.is_empty() || r.sub.is_empty() { 0.0 } else { 14.0 }
 }
 
 /// The plate under a row or key that is chosen; true where it is filled with the accent, which everything on it
@@ -432,7 +442,7 @@ fn Scene.column(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, r:
         sc.card.veil = veil
         let closes = !rows[i].closes.is_empty()
         if !rows[i].note.is_empty() {
-            let end = right - if closes { CLOSE_ROOM + 8.0 } else { 8.0 }
+            let end = right - if closes { CLOSE_ROOM + 8.0 } else if !rows[i].sub.is_empty() { 22.0 } else { 8.0 }
             let from = end - width(mut ty, rows[i].note, MENU_TEXT, 500)
             let _ = sc.card.text(mut ty, on, rows[i].note, MENU_TEXT, 500, from, cy + 4.5, soft)
         }
@@ -509,8 +519,11 @@ pub fn side_place(y: f32, panel: engine.geom.Rect, side: f32, tail: f32, size: (
 }
 
 /// Where the submenu of the list `r` goes: beside it, level with its row `down` px under the top.
-fn beside_place(r: engine.geom.Rect, size: (f32, f32), down: f32, w: f32, h: f32, gap: f32) -> engine.geom.Rect {
-    let x = if r.x + r.w + gap + size.0 <= w - MENU_EDGE { r.x + r.w + gap } else { r.x - size.0 - gap }
+/// `leftward`: the levels before went to the left, and it goes on that way while there is room.
+fn beside_place(r: engine.geom.Rect, size: (f32, f32), down: f32, w: f32, h: f32, gap: f32, leftward: bool = false) -> engine.geom.Rect {
+    let right = r.x + r.w + gap + size.0 <= w - MENU_EDGE
+    let left = r.x - size.0 - gap >= MENU_EDGE
+    let x = if right && !(leftward && left) { r.x + r.w + gap } else { r.x - size.0 - gap }
     engine.geom.rect(std.f32.round(kept_in(x, size.0, w)), std.f32.round(kept_in(r.y + down, size.1, h)), size.0, size.1)
 }
 
@@ -638,19 +651,88 @@ fn Scene.places(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, ro
     }
 }
 
-/// The plain list just beside the pointer, a submenu beside its row.
+/// How many of `rows` fit a window `h` high, in a list of `tall` px all told; 0: all of them.
+fn seen_of(rows: [MenuRow], tall: f32, h: f32, chrome: kit.look.Chrome) -> u64 {
+    let room = h - 2.0 * MENU_EDGE
+    if tall <= room || rows.is_empty() { return 0 }
+    // the lines between groups are counted for all that are left out, which only shortens the list seen
+    let lines = tall - chrome.row_height * rows.len().to_f32()
+    let fit = std.f32.max((room - lines) / chrome.row_height, 1.0).to_u64()
+    if fit >= rows.len() { 0u64 } else { fit }
+}
+
+/// A list of `rows` as it is seen: all of it, or from row `top` those that fit, a small arrow at an end that has
+/// more. `r` is where it goes, sized for what is seen.
+fn Scene.level(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, r: engine.geom.Rect, title: str, rows: [MenuRow], top: u64, fit: u64, lit: Option<u64>, what: u32, v: MenuShown, mut out: MenuDrawn) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if fit == 0 {
+        sc.column(mut ty, look, r, title, rows, lit, what, v, mut out)
+        return
+    }
+    let first = std.num.min(top, rows.len() - fit)
+    let seen: Vec<MenuRow> = []
+    for i in first..first + fit { seen.push(rows[i].clone()) }
+    let here: Option<u64> = if lit is .Some(k) && k >= first && k < first + fit { .Some(k - first) } else { .None }
+    // what is pointed at is told by its place in the whole list
+    let pointed: Option<(u32, u64)> = if v.pointed is .Some(p) && p.0 == what && p.1 >= first { .Some((what, p.1 - first)) } else { v.pointed }
+    let from = out.spots.len()
+    sc.column(mut ty, look, r, title, seen.view_of(), here, what, MenuShown { pointed, ..v.clone() }, mut out)
+    for k in from..out.spots.len() { out.spots[k].row += first }
+    let on = sc.canvas_face().on()
+    let x = r.x + r.w * 0.5
+    if first > 0 { sc.card.triangle(on, x - 5.0, r.y + 5.0, x + 5.0, r.y + 5.0, x, r.y, engine.palette.MUTE) }
+    if first + fit < rows.len() { sc.card.triangle(on, x - 5.0, r.y + r.h - 5.0, x + 5.0, r.y + r.h - 5.0, x, r.y + r.h, engine.palette.MUTE) }
+}
+
+/// The size of a list as seen, and how many rows of it are (0: all).
+fn level_size(mut ty: engine.text.Type, title: str, rows: [MenuRow], chrome: kit.look.Chrome, least: f32, h: f32) -> ((f32, f32), u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let size = list_size(mut ty, title, rows, chrome, least)
+    let fit = seen_of(rows, size.1, h, chrome)
+    if fit == 0 { return (size, 0) }
+    ((size.0, std.f32.min(size.1, h - 2.0 * MENU_EDGE)), fit)
+}
+
+/// How far under a list's top row `i` of it lies, the first seen being `top`.
+fn down_to(rows: [MenuRow], i: u64, top: u64, fit: u64, chrome: kit.look.Chrome) -> f32 {
+    let first = if fit == 0 { 0u64 } else { std.num.min(top, rows.len() - fit) }
+    let at = if i > first { i } else { first }
+    strip_room(rows, chrome) + row_at(rows, at, chrome.row_height, chrome.row_gap) - row_at(rows, first, chrome.row_height, chrome.row_gap)
+}
+
+/// The plain list just beside the pointer, each submenu beside its row.
 fn Scene.lists(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, rows: [MenuRow], v: MenuShown, w: f32, h: f32, mut out: MenuDrawn) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
-    let high = look.chrome.row_height
-    let size = list_size(mut ty, v.title, rows, look.chrome, v.least)
+    let chrome = look.chrome
+    let root: Vec<MenuRow> = []
+    if v.above.is_empty() { for r in rows { root.push(r.clone()) } } else { for r in v.above[0].rows { root.push(r.clone()) } }
+    let (size, root_fit) = level_size(mut ty, v.title, root.view_of(), chrome, v.least, h)
     // the file says it from the component itself, the tail within
     let gap = if v.rise > 0.0 { std.f32.max(v.rise - v.tail, 0.0) } else { OVER_GAP }
-    let r = if v.hang { hung_place(v.at, size, w, h) } else if v.side != 0.0 && v.over is .Some(panel) { side_place(v.at[1], panel, v.side, v.tail, size, w, h) } else if v.over is .Some(panel) { over_place(v.at[0], engine.geom.rect(panel.x, panel.y - v.tail, panel.w, panel.h + 2.0 * v.tail), size, w, h, gap, v.lead) } else { list_place(v.at, size, w, h, high, head_room(look.chrome), look.chrome.above) }
+    let r = if v.hang { hung_place(v.at, size, w, h) } else if v.side != 0.0 && v.over is .Some(panel) { side_place(v.at[1], panel, v.side, v.tail, size, w, h) } else if v.over is .Some(panel) { over_place(v.at[0], engine.geom.rect(panel.x, panel.y - v.tail, panel.w, panel.h + 2.0 * v.tail), size, w, h, gap, v.lead) } else { list_place(v.at, size, w, h, chrome.row_height, head_room(chrome), chrome.above) }
+    let leftward = false
+    let title: str = v.title.clone()
+    let fit = root_fit
+    // the levels above, each with the row that leads on lit, and the next placed beside it
+    for k in 0..v.above.len() {
+        let level = v.above[k].rows.clone()
+        let at = v.above[k].at
+        sc.level(mut ty, look, r, title, level.view_of(), v.above[k].top, fit, .Some(at), AT_UP + k.to_u32(), v, mut out)
+        let next: Vec<MenuRow> = []
+        for x in level[at].sub { next.push(x.clone()) }
+        title = level[at].name.clone()
+        let (second, second_fit) = level_size(mut ty, title, next.view_of(), chrome, v.least, h)
+        let placed = beside_place(r, second, down_to(level.view_of(), at, v.above[k].top, fit, chrome), w, h, chrome.sub_gap, leftward)
+        leftward = placed.x < r.x
+        r = placed
+        fit = second_fit
+    }
     let lit: Option<u64> = if v.sub is .Some(s) { .Some(s.of) } else if v.unlit { .None } else { .Some(v.lit) }
-    sc.column(mut ty, look, r, v.title, rows, lit, AT_ROW, v, mut out)
+    out.fit = fit
+    sc.level(mut ty, look, r, title, rows, v.top, fit, lit, AT_ROW, v, mut out)
     let .Some(s) = v.sub else { return }
     let name: str = rows[s.of].name.clone()
-    let second = beside_place(r, list_size(mut ty, name, rows[s.of].sub, look.chrome, v.least), strip_room(rows, look.chrome) + row_at(rows, s.of, high, look.chrome.row_gap), w, h, look.chrome.sub_gap)
-    sc.column(mut ty, look, second, name, rows[s.of].sub, if s.entered { .Some(s.lit) } else { .None }, AT_SUB, v, mut out)
+    let (size2, fit2) = level_size(mut ty, name, rows[s.of].sub, chrome, v.least, h)
+    let second = beside_place(r, size2, down_to(rows, s.of, v.top, fit, chrome), w, h, chrome.sub_gap, leftward)
+    out.sub_fit = fit2
+    sc.level(mut ty, look, second, name, rows[s.of].sub, s.top, fit2, if s.entered { .Some(s.lit) } else { .None }, AT_SUB, v, mut out)
 }
 
 // ---- the sun ----
