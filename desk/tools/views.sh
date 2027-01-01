@@ -308,8 +308,8 @@ PLANE
 log=$first.cube
 build/desk --stats --check-views "${way[@]}" >"$log" 2>&1 &
 desk=$!
-# past the seconds it moves quicker for after a start
-sleep 6
+# past the seconds it moves quicker for after a start, which takes longer on a busy computer
+sleep 9
 read -r -a c <<<"$(grep -o 'of window [0-9]*$' "$log" | sort -u | grep -o '[0-9]*$' | sort -n | tr '\n' ' ')"
 [ "$(date +%-S)" -lt 57 ] || sleep 4
 a=("$(of "${c[0]}")" "$(of "${c[1]}")" "$(of "${c[2]}")")
