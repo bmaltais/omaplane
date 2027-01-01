@@ -745,7 +745,7 @@ setting ("Double-click a window's title bar to": as the look, fill, minimise, no
 **The places** (`[title_keys] places_ms`, Glass 830): resting on the maximize key opens a small pane of pictures
 under it: a half of the screen (left, right, top, bottom); fill, or the window and the ones next in front on its
 screen side by side (two, one and two quarters, four); and full screen. It closes when the pointer has left it for
-`places_leave_ms` (0.4 s; Glass 1.5 s), on `Esc` and on a press elsewhere. `app.arrange how=left-right` does the same from `--do`.
+`places_leave_ms` (0.4 s; 0: they stay, as in Glass), on `Esc` and on a press elsewhere. Full Screen has a list beside it: Entire, Left, Right of Screen (a half of the room for windows, not a full-screen split). `app.arrange how=left-right` does the same from `--do`.
 
 **Maximised with a border:** the same, but the window stops short of the screen's edges and stays the solid it is:
 its rim, rounded corners, bar and shadow, the desk seen round it. A pixel of the app is still one of the screen. The
@@ -2044,7 +2044,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `sign_round` | 0 | the corner of the square sign, up to 3 |
 | `full_screen` | 0 | 1: a press on the maximize key goes to full screen, with `Alt` it fills (below) |
 | `places_ms` | 0 | above 0: resting on the maximize key this long (up to 3000) opens the places (below) |
-| `places_leave_ms` | 400 | how long the places stay once the pointer has left them |
+| `places_leave_ms` | 400 | how long the places stay once the pointer has left them (0: until Esc or a press) |
 | `screen_minimise` | 1 | 0: in full screen the minimise key is greyed and does nothing |
 | `info_maximize` | 0 | Get Info's maximize key, which does nothing: 0 none, 1 greyed, 2 in its colour (for a key that is a disc) |
 | `[title_bar] down_after_ms`, `down_ms`, `down_black` | 0, 0, 0 | the bars brought down in full screen: the rest at the top edge before they come, how long they slide (0: the look's time for a change), 1: the top bar is solid black then |
@@ -2052,6 +2052,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `[title_bar] icon`, `x` | 16, 0 | the app's icon: its width, and how far in from the window's corner it starts (0: beside the keys); the name follows it |
 | `[title_bar] gap` | 8 | from the icon's tile, which begins 1 before the icon, to the name |
 | `one_name` | 0 | 1: the window's title alone, else the app's name, in place of both |
+| `ink_night_share`, `pale_night_share`, `behind_night_share` | 1 | under 1: by night the name in use, the one behind and the keys of a window behind are white over the bar at that share, so that they follow the bar's colour |
 | `ink_day`, `ink_night`, `pale_day`, `pale_night` | the look's ink and muted ink | the name of the window in use and of the others (their icons fade with it); said with `ink_day` |
 | `line_day`, `line_night` | none | a hairline under the bar, in place of the accent's line of the window in use; said with `line_day` |
 | `[menu_row] fill` | 0 | 1: the chosen or pointed row is filled with the accent, its words in white or ink, whichever reads |
