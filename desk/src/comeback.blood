@@ -1,0 +1,127 @@
+/// A desk that ends by a fault is started again. The process a person or a unit starts only stands by: it runs the
+/// desk as its child, waits for it (nothing is looked at meanwhile) and reads in how it ended whether that was
+/// wanted. Quit ends with 0, *Restart omaplane* is another program in the same child, and the session and a person
+/// end it by SIGTERM and the like: then it goes too. After anything else (a trap, SEGV, ABRT, an error) the program
+/// now on disk is started, and finds the apps at their host. Not the host's work: it cannot tell how a desk ended,
+/// knows neither its arguments nor its path, and a desk may have none.
+namespace desk.app
+
+/// This many faults within this long, and no more is started; from the second on the apps are left at their host.
+const FAULTS: u64 = 3
+const FAULTS_NS: u64 = 60000000000
+/// How long a host has to see its desk gone, and a compositor that ends to be gone, us.
+const AGAIN_US: u32 = 300000
+/// SIGHUP, SIGINT, SIGQUIT and SIGTERM: someone wants it ended.
+const WANTED: [i32; 4] = [1, 2, 3, 15]
+/// The environment: "0" stands by none (the checks), and the process that stands by, so that its desk does not.
+const WATCH: str = "OMAPLANE_WATCH"
+const WATCHER: str = "OMAPLANE_WATCHED"
+
+/// Whether our parent stands by us. Apps inherit the word, but have other parents.
+fn stood_by() -> bool needs { std.sys.Env, desk.ffi.Proc } {
+    std.sys.Env.var(WATCHER) is .Some(pid) && pid == "${desk.ffi.Proc.getppid()}"
+}
+
+/// What the wait's `status` says went wrong, none when the end was wanted.
+fn fault_of(status: i32) -> Option<str> {
+    let signal = status % 128
+    if signal == 0 {
+        let code = (status / 256) % 256
+        if code == 0 { .None } else { .Some("exit $code") }
+    } else {
+        for wanted in WANTED { if signal == wanted { return .None } }
+        .Some("signal $signal")
+    }
+}
+
+/// Whether the compositor we were started for is no more: a desk has nowhere to come back to.
+fn compositor_gone() -> bool needs { std.sys.Env, desk.ffi.Proc } {
+    let .Some(name) = std.sys.Env.var("WAYLAND_DISPLAY") else { return false }
+    let path: str = if name.starts_with("/") { name.clone() } else { "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""}/$name" }
+    let fd = link_dial(path)
+    if fd < 0 { return true }
+    let _ = desk.ffi.Proc.close(fd)
+    false
+}
+
+/// Whether we are the process of the unit of *Start at login*, or beside it.
+fn under_unit() -> bool needs { std.sys.Fs } {
+    let ours: str = std.sys.Fs.read_text("/proc/self/cgroup") catch { std.sys.IoError { .. } | std.Malformed { .. } => { return false } }
+    ours.contains("/$UNIT")
+}
+
+/// Stands by the desk of a start with `args` until it ends as wanted, or no more is started; our exit code. None
+/// where no child can be had: we are the desk ourselves then.
+fn stand_by(args: [str], restarted: bool) -> Option<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, launch.Posix } {
+    // one log for all the desks under us
+    keep_complaints(restarted)
+    let r = restart_from(args)
+    let called: str = if r.called.is_empty() { r.from.clone() } else { r.called.clone() }
+    let env: Vec<str> = []
+    for v in r.env { if !v.starts_with("$WATCHER=") { env.push(v.clone()) } }
+    env.push("$WATCHER=${launch.Posix.getpid()}")
+    // under the unit any other code has systemd start us again, which is our work
+    let unit = under_unit()
+    let argv: Vec<str> = [called.clone()]
+    for a in args { argv.push(a.clone()) }
+    let faults: Vec<u64> = []
+    loop {
+        let pid = launch.spawn(launch.Run { program: r.from.clone(), argv: argv.clone(), env: env.clone(), dir: "", output: "", out: 1 }) catch { launch.NotStarted { why } => {
+            std.sys.Stdio.eprintln("desk: omaplane cannot be started: $why")
+            if faults.is_empty() { return .None }
+            break
+        } }
+        let status: i32 = 0
+        // also what a desk before us left as our child
+        loop {
+            let got = desk.ffi.Proc.waitpid(-1i32, mut status, 0)
+            if got == pid { break }
+            if got < 0 { return .Some(1u8) }
+        }
+        let .Some(how) = fault_of(status) else { return .Some(if unit { 0u8 } else if status % 128 != 0 { (128 + status % 128).to_u8() } else { 0u8 }) }
+        let _ = desk.ffi.Proc.usleep(AGAIN_US)
+        if compositor_gone() { return .Some(if unit { 0u8 } else { 1u8 }) }
+        let now = std.perf.now_ns()
+        faults.retain { at => now < at + FAULTS_NS }
+        faults.push(now)
+        if faults.len() >= FAULTS {
+            let again: str = if unit { "systemctl --user start omaplane" } else { called.clone() }
+            std.sys.Stdio.eprintln("desk: omaplane ended by a fault ($how), $FAULTS times within a minute, and is not started again; the apps that were open run on; to start it: $again")
+            break
+        }
+        std.sys.Stdio.eprintln("desk: omaplane ended by a fault ($how); it is started again")
+        argv = [called.clone()]
+        for a in r.args { argv.push(a.clone()) }
+        argv.push("--came-back")
+        argv.push("${faults.len()}")
+    }
+    // what systemd ends with us has written the last line by then
+    if unit { let _ = desk.ffi.Proc.usleep(AGAIN_US) }
+    .Some(if unit { 0u8 } else { 1u8 })
+}
+
+/// At the start of a desk with a window: its exit code where it only stands by (`stand_by`), else none and this
+/// process is the desk.
+fn watch_over(o: Opts, args: [str]) -> Option<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, launch.Posix } {
+    if !o.window() || !o.movie.is_empty() || !o.bad.is_empty() || (std.sys.Env.var(WATCH) is .Some(w) && w == "0") { return .None }
+    if stood_by() {
+        // the one that stands by may be ended, and we with it (PR_SET_PDEATHSIG, SIGTERM)
+        let _ = desk.ffi.Proc.prctl(1, 15u64)
+        return .None
+    }
+    // a unit's start beside a desk that runs says so and ends (at_login.blood), its log left alone
+    if o.at_login && desk_runs() { return .None }
+    stand_by(args, o.restarted > 1)
+}
+
+/// What a desk says that was started again; `times`: the faults within the last minute.
+fn came_back_words(times: u32) -> str {
+    if times < 2 { return "omaplane had to start again" }
+    "omaplane ended again, so the open apps were left alone. Quit and start it again to have them back."
+}
+
+test "only a wanted end is the end" {
+    assert fault_of(0) is .None && fault_of(15) is .None && fault_of(2) is .None && fault_of(1) is .None && fault_of(3) is .None
+    assert fault_of(11) == .Some("signal 11") && fault_of(6 + 128) == .Some("signal 6") && fault_of(9) == .Some("signal 9")
+    assert fault_of(101 * 256) == .Some("exit 101") && fault_of(256) == .Some("exit 1")
+}
