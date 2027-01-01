@@ -391,7 +391,7 @@ for night in 0 1; do
   until_ "the volume's row" 1 has '[tile.volume 1572,900,312,72]'
   until_ "the key in the foot" 1 has '[press.settings 1876,996]'
   # the bar says the sound, so it has no tab of its own at the top edge
-  ! grep '^audio:' "$log" | tail -1 | grep -q 'shown true' || fail "the sound has a tab beside the bar"
+  [[ "$(grep '^audio:' "$log" | tail -1)" != *'shown true'* ]] || fail "the sound has a tab beside the bar"
   quiet
   shot "sky-$night"
 done

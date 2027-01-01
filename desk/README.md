@@ -1291,6 +1291,10 @@ name its glass (`see-through.dock = glass-dock`). `overall.shadows` (percent of 
 place of its base's lines. One that says nothing gets a general rule: no shadows, `overall.depth = 0`, square
 corners, solid panes. A switch that would do nothing in a look is not offered there, and its key says so.
 
+`[switch.tinted]` is no key's: it says what the setting "Glass" (`app.tinted`, Clear or Tinted) makes of the
+numbers, and a look without it (all but Glass) is not offered the setting. Glass switched see-through off is solid,
+tinted or not.
+
 ## Bars
 
 The dock is drawn from the bar file of id `dock` in the look in use, and a bar along the top edge from the one of
@@ -1528,7 +1532,9 @@ in a row, the latest first, each with how long ago (`recent_when`). They are the
 history says were started (`$XDG_STATE_HOME/omaplane/launch-history`) and the files of the desktop's list of recently
 used ones (`$XDG_DATA_HOME/recently-used.xbel`, which programs write as they open files): both are only read, the
 list once each time the pane comes, files that are gone or hidden left out. With more than are seen, a key shows all
-of them. `recent = 0` in the person's own file takes the section away.
+of them. `recent = 0` in the person's own file takes the section away, and the setting "Show recently opened items"
+(`app.recent`, On; Skylight: Personalisation > Start; Glass: Desktop & Dock) switched off takes away apps and files
+in every look, and the list is then not read at all.
 
 **Folders of pins** (`[bar] folders`): a pin dropped in the middle of another (`folder_join`, that share of its width)
 makes a folder of the two, and one dropped on a folder goes in; toward a cell's side it only moves there. A press
@@ -1705,7 +1711,7 @@ the search, brings the page back); wide, the boxes go to `page_most` and stay in
 Storage and Fonts, Accessibility, Lock Screen, Users & Groups, Keyboard, Mouse, Trackpad); Skylight has Windows'
 (Home, System, Bluetooth & devices with Printers, Mouse, Touchpad and Keyboard, Network & internet, Personalisation
 with Background, Colours, Themes, Lock screen, Taskbar and Fonts, Apps, Accounts, Time & language, Accessibility,
-Windows Update), with the desk's own settings on the page "omaplane".
+System update), with the desk's own settings on the page "omaplane".
 
 **The account block** (`[window] account`) stands at the column's top (Skylight, over it; Glass, under the search field): the person's name as the
 system has it (the full name in `/etc/passwd`, else the login name) with its first letter in a disc. Nothing else of
@@ -1723,9 +1729,9 @@ tab shows (no second reader). **Wallpaper** has small pictures of what can be ch
 ones, your own picture), day and night pairs as one; a press sets it (`wallpaper.set`, `wallpaper.show`). The small
 pictures are made once, off the loop.
 
-**Appearance** shows Light and Dark (`app.night`) as two small pictures of the desk, drawn from the look's own
-colours by day and by night, the chosen one ringed; `mini` in `[window]` is their height. There is no Auto: the desk
-has no day and night by the time.
+**Appearance** shows Light, Dark and Auto (`app.night`) as small pictures of the desk, drawn from the look's own
+colours by day and by night, the chosen one ringed; `mini` in `[window]` is their width, and `mini_first` which of
+the three stands first, as the table counts them (Glass: 2, Auto, as on the Mac).
 
 **Searching in it.** The field at the top of the column takes the typing after a click or `Ctrl+F`. While something
 is typed, the column holds only the pages with a hit and the content shows the rows found, under each page's name;
@@ -2376,7 +2382,8 @@ is an action, so `Ctrl+Z` takes back what it did. A new action needs one row in 
 Mac), written as a top bar's menus are ("Bars"). `{file:WHAT}` places the desk's own row for `desktop.file WHAT`,
 left out where it cannot be done; a file action itself a look cannot name. `Head / {…}` puts it in a submenu.
 `[row_words]` of the look's settings file renames a row by what it does (`desktop.file:trash = Delete`),
-`[row_signs]` gives its drawing (an empty one: none). Without these keys the menus are the desk's.
+`[row_signs]` gives its drawing (an empty one: none). Without these keys the menus are the desk's. Keyed by a
+setting's id (`overall.gloss = Shine`), `[row_words]` is also what the settings window and the search call it.
 
 - **Glass:** the Mac's desktop menu; an icon's is the desk's; a title bar has none. Look, Night, Undo, Redo, the
   search, the HUD, full screen and Settings are under the sign at the top bar's left, with "About This Computer".
