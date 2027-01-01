@@ -506,8 +506,9 @@ command line says it for one run only.
 30 or 24, for all screens and for each one alone. A screen joined by USB can have 24 while the main one keeps 60.
 What does not move is not drawn again, whatever is chosen.
 
-With **Start at login** on ([how](#open-it-by-itself-when-you-log-in)), omaplane also comes back with its apps after a crash;
-**Quit** leaves you in Omarchy underneath until the next login ([more](desk/README.md#start-at-login)).
+If omaplane crashes, it starts again by itself with its apps ([more](desk/README.md#after-a-fault)). With **Start at
+login** on ([how](#open-it-by-itself-when-you-log-in)), **Quit** leaves you in Omarchy underneath until the next
+login ([more](desk/README.md#start-at-login)).
 
 ## Recording the screen
 
