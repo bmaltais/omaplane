@@ -178,6 +178,13 @@ offered() { system | grep -c "set:offer:[a-z_-]*:0 " || true; }
 asked() { grep -c -- "^$1" "$state/calls" || true; }
 value_of() { cat "$state/$1" 2>/dev/null || echo none; }
 shot() { point "to 1900 1060"; sleep 0.4; grim "$out/$1.png"; }
+# whether the corner of the desk's preview is light or dark, in a picture taken now as $1
+preview_light() {
+  local x y
+  read -r x y <<<"$(at set:preview)"
+  shot "$1"
+  if [ "$(magick "$out/$1.png" -format "%[fx:round(255*p{$((x - 80)),$((y - 45))}.intensity)]" info:)" -lt 60 ]; then echo dark; else echo light; fi
+}
 asks() { grep "^front:" "$log" | tail -1 | grep -o "asks \[[^]]*\]" || true; }
 # a page by the action, as a person's search leads to it
 go() { build/desk --send "settings $1" >/dev/null 2>&1 || true; sleep 0.3; }
@@ -316,6 +323,7 @@ case "${PAGES_PART:-}" in
     shot sky-network
     go personalisation
     shot sky-personalisation
+    until_ "the preview by day" light preview_light sky-personalisation
     link start
     until_ "recent items as the look has them" 0 changed app.recent
     press set:app.recent
@@ -386,6 +394,9 @@ case "${PAGES_PART:-}" in
     sleep 0.6
     [[ $(system) != *link:page.touchpad* ]] || fail "a touchpad's page without a touchpad"
     shot sky-night-bluetooth
+    # the preview of the desk is the wallpaper in use: by night the night's, near black at its corner
+    go personalisation
+    until_ "the preview by night" dark preview_light sky-night-personalisation
     go system
     link about
     until_ "by night, the computer" 1 shows omarchy.computer 'says <Made-up 16-core>'

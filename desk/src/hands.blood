@@ -90,6 +90,10 @@ struct Hands {
     riders: Vec<u32> = []
     /// A tray was taken with Ctrl: it moves without what is in it.
     frame_only: bool = false
+    /// The window is held by the keys, with no button down (app.hold): the size it had then.
+    keyed: Option<[i64; 2]> = .None
+    /// A hold by the keys has not seen the pointer yet: its next place is the point held.
+    anchor: bool = false
 }
 
 /// The object the focus is on: a window's part, or the part that bears an object's name; 0 for none.
@@ -315,6 +319,7 @@ fn Page.take_size(mut p: Page, id: u32, dx: i64, dy: i64, from: [f32; 2]) {
         p.v.hands.started = [corner.0, corner.1]
         p.v.hands.asked = [w, h, corner.0, corner.1]
     }
+    p.v.hands.keyed = .None
     p.v.hands.hold = .Size { win: id, dx, dy, u: at.0, v: at.1, z, w, h }
 }
 
@@ -424,6 +429,10 @@ fn Page.take_keys(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
 /// The pointer moved. True when it is the apps' and the desk should not act on it.
 fn Page.app_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     p.v.at = [x, y]
+    if p.v.hands.keyed.is_some() && p.v.hands.anchor && (p.v.hands.hold is .Move || p.v.hands.hold is .Size) {
+        p.keyed_anchor(x, y)
+        return true
+    }
     if !p.plane.settings_win.slide.is_empty() {
         p.settings_slide(x, y)
         return true
@@ -591,7 +600,108 @@ fn Page.take(mut p: Page, id: u32, at: [f32; 2], below: f32) {
     p.v.hands.taken = p.plane.space.objects.clone()
     p.v.hands.riders = p.plane.space.take(id)
     if o.mat && p.v.hands.frame_only { p.v.hands.riders.clear() }
+    p.v.hands.keyed = .None
     p.v.hands.hold = .Move { win: id, off: [at[0] - o.at[0], at[1] - o.at[1]], below }
+}
+
+/// Takes window `id` with no button down: it follows the pointer as in a drag (moved whole, or by its right and
+/// bottom edges), until `keyed_key` or a click lets it go.
+fn Page.hold_by_keys(mut p: Page, id: u32, size: bool) -> desk.act.Answer {
+    let .Some(i) = p.plane.slab_index(id) else { return desk.act.no("only a window is moved or sized by the keys") }
+    if p.plane.space.object(id).parked() || p.plane.maxed(id) || p.v.of_plane.is_large(id) { return desk.act.no("it is minimised or fills the screen") }
+    if !(p.v.hands.hold is .Nothing) { return desk.act.no("the hand holds something already") }
+    if size && p.plane.slabs[i].win == 0 && !p.plane.is_settings(id) { return desk.act.no("its window has not come") }
+    let was: [i64; 2] = [p.plane.slabs[i].w, p.plane.slabs[i].h]
+    // taken by its middle: where the pointer is, a menu that was open does not say (keyed_anchor)
+    let o = p.plane.space.object(id)
+    if size { p.v.hands.hold = .Size { win: id, dx: 1, dy: 1, u: 0.0, v: 0.0, z: o.to_z, w: was[0], h: was[1] } } else { p.take(id, o.at, 0.0) }
+    if size {
+        let corner = p.plane.space.corner(id)
+        p.plane.slabs[i].right = .None
+        p.plane.slabs[i].bottom = .None
+        p.v.hands.started = [corner.0, corner.1]
+        p.v.hands.asked = [was[0], was[1], corner.0, corner.1]
+    }
+    p.v.hands.keyed = .Some(was)
+    p.v.hands.anchor = true
+    desk.act.done()
+}
+
+/// The first move of the pointer in a hold by the keys: the point it is at is the one held, so the window stays.
+fn Page.keyed_anchor(mut p: Page, x: f32, y: f32) {
+    p.v.hands.anchor = false
+    match p.v.hands.hold {
+        .Move { win, below, .. } => {
+            let o = p.plane.space.object(win)
+            if p.on_level(x, y, o.to_z) is .Some(at) { p.v.hands.hold = .Move { win, off: [at.0 - o.at[0], at.1 - o.at[1]], below } }
+        }
+        .Size { win, dx, dy, z, w, h, .. } => if p.on_level(x, y, z) is .Some(at) { p.v.hands.hold = .Size { win, dx, dy, u: at.0, v: at.1, z, w, h } }
+        _ => {}
+    }
+}
+
+/// A key while a window is held by the keys. The arrows step it (with Ctrl by one pixel), Enter keeps it where it
+/// is, Esc puts it back. False when no window is so held: the key is another's.
+fn Page.keyed_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let .Some(was) = p.v.hands.keyed else { return false }
+    let win: u32 = match p.v.hands.hold {
+        .Move { win, .. } | .Size { win, .. } => win
+        _ => 0u32
+    }
+    // let go of in another way: its window went
+    if win == 0 { return false }
+    let step: i64 = if mods & outside.CTRL != 0 { 1 } else { 10 }
+    let dx: i64 = if key == outside.XK_LEFT { 0 - step } else if key == outside.XK_RIGHT { step } else { 0 }
+    let dy: i64 = if key == outside.XK_UP { 0 - step } else if key == outside.XK_DOWN { step } else { 0 }
+    if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER {
+        p.keyed_keep()
+        p.v.hands.hold = .Nothing
+    } else if key == outside.XK_ESCAPE {
+        if p.v.hands.hold is .Move {
+            p.plane.space.put_back(p.v.hands.taken)
+        } else {
+            let call = desk.act.call("app.resize").word("app", p.plane.space.card(win).name).num("width", was[0].to_f32()).num("height", was[1].to_f32())
+            p.do_(call)
+        }
+        p.v.hands.hold = .Nothing
+        p.v.hands.keyed = .None
+        p.redraw(win)
+    } else if dx != 0 || dy != 0 {
+        match p.v.hands.hold {
+            .Move { off, below, .. } => {
+                let o = p.plane.space.object(win)
+                p.plane.unpin(win)
+                p.plane.space.move_to(win, [o.at[0] + dx.to_f32(), o.at[1] + dy.to_f32()], p.v.hands.riders)
+                // the pointer goes on from where the window now is
+                p.v.hands.hold = .Move { win, off: [off[0] - dx.to_f32(), off[1] - dy.to_f32()], below }
+                p.redraw(win)
+            }
+            .Size { dx: ex, dy: ey, z, w, h, .. } => {
+                if p.v.hands.anchor { p.keyed_anchor(p.v.at[0], p.v.at[1]) }
+                let .Size { u, v, .. } = p.v.hands.hold else { return true }
+                let wide = std.num.min(std.num.max(w + dx, p.plane.least_w), 4096)
+                let tall = std.num.min(std.num.max(h + dy, LEAST_H), 4096)
+                p.v.hands.hold = .Size { win, dx: ex, dy: ey, u, v, z, w: wide, h: tall }
+                p.size_slab(win, p.v.at[0], p.v.at[1], [u, v, z], [wide, tall], ex, ey)
+            }
+            _ => {}
+        }
+    }
+    // every other key is taken too: nothing is typed into the window that is held
+    true
+}
+
+/// A window held by the keys stays where it is: the click's or Enter's. The release that follows is nobody's.
+fn Page.keyed_keep(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    p.v.hands.keyed = .None
+    match p.v.hands.hold {
+        .Move { win, .. } => {
+            p.let_fall()
+            p.tile_drop(win)
+        }
+        _ => p.settings_let_go()
+    }
+    p.v.hands.hold = .Spent
 }
 
 /// The held one follows the hand, what rode on it along: where it may stay is asked when it is let go of.
@@ -637,7 +747,11 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
             p.hand_button(code)
             return true
         }
-        .Move { .. } | .Size { .. } | .Bar { .. } | .Key { .. } | .Spent => { return true }
+        .Move { .. } | .Size { .. } => {
+            if p.v.hands.keyed.is_some() && code == outside.LEFT_BUTTON { p.keyed_keep() }
+            return true
+        }
+        .Bar { .. } | .Key { .. } | .Spent => { return true }
         .Nothing => {}
     }
     let left_button = code == outside.LEFT_BUTTON
@@ -740,6 +854,8 @@ fn Page.app_release(mut p: Page, x: f32, y: f32, code: u32) -> bool needs { host
         p.v.hands.buttons.retain { b => b != code }
         p.plane.command(.Button { code, down: false })
     }
+    // held by the keys: the release of the press that chose the row ends nothing
+    if p.v.hands.keyed.is_some() && (p.v.hands.hold is .Move || p.v.hands.hold is .Size) { return true }
     match p.v.hands.hold {
         .App { .. } => {
             if p.v.hands.buttons.is_empty() {
