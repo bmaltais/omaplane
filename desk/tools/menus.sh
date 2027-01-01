@@ -359,6 +359,12 @@ part_icons-glass() {
   # shellcheck disable=SC2046
   double $(icon beta.txt); sleep 1.5
   grep -qF "xdg-open|$dir/$folder/beta.txt|" "$dir/opened" || fail "a double click: $(cat "$dir/opened" 2>&1)"
+  # what a double click starts has the keys when its window comes
+  cp "$out/data/applications/pad.desktop" "$dir/$folder/"
+  sleep 1.5
+  # shellcheck disable=SC2046
+  double $(icon Pad)
+  await "what an icon started has the keys" plane "keys=slab."
 }
 # Glass's dock and menus as the Mac's: Recent Items and Quit an App under the sign, the green key's list beside Full
 # Screen, a file let go on an app's key, and a kept app dragged far off the dock, taken back by Undo.
