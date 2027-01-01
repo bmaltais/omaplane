@@ -919,7 +919,11 @@ beside it to close.
 With nothing typed you get your open apps, last used first, without the one you are in on top: so `Super+Space`,
 `Enter` goes to the other app, and again comes back. Then come the apps you start most. A look may open with the field
 alone (`[search] bare`; Glass does): `Down` or `Tab` then brings that list, so there it is `Super+Space`, `Down`,
-`Enter`. A sum typed (`12*7`, `(2+3)×4`, `17%5` for what is left over, `2^10`) has its result on top, and `Enter`
+`Enter`. Where rows of one app would read alike (Glass, and the flyout below), an app with an open window is listed
+as that window only (`Shift+Enter` starts another). Where a look says `[search] earlier = 1` (Glass), `Up` on the top
+row of an empty field brings back what you searched for before and took a row of, again for the one before: kept in
+memory while omaplane runs, never written to a file or a log, nothing of what Omarchy's menu asked you, and nothing
+while "Show recently opened items" is off. A sum typed (`12*7`, `(2+3)×4`, `17%5` for what is left over, `2^10`) has its result on top, and `Enter`
 copies it. Typing finds the start of a
 word before the middle of one, forgives one slip, and remembers what you picked for the same letters (kept in
 `~/.local/state/omaplane/launch-history`).
@@ -950,7 +954,11 @@ opens it from its bar's box (`open finder`) and by `Super+Space`, over the box, 
 of its own where the bar shows no box). At rest it has Suggested apps, Quick searches (pills, the file's) and Top
 apps; with words typed, tabs, the best match over groups, and what can be done with it at the right: Open, pin to
 Start or the taskbar, Open file location, Uninstall (Omarchy's own Remove row, which asks first). Words typed in
-Start's field go on there. Its place, size, tabs, words and signs are the file's.
+Start's field go on there. An arrow before the tabs goes back to the rest view, and every row under the best match
+ends in a chevron. With `named = 1` only settings the look has a name for (`[row_words]`) are listed, so not the rows
+of one bar or thing. A setting's sign is its page's; Omarchy's rows and the actions take theirs from the settings
+file's `[finds]` (`omarchy.install` and so on, by the menu a row is in). Its place, size, tabs, words and signs are
+the file's.
 
 **Omarchy's menu** (on Omarchy, in every look). Every action of `Super+Space`'s menu there is found here too, your
 own entries with it (`~/.config/omarchy/extensions/omarchy-menu.jsonc`). There is no list of ours:

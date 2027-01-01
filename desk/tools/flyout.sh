@@ -92,6 +92,17 @@ part_flyout() {
   settle
   aside
   shot day-typed
+  # the arrow before the tabs goes back to the pane at rest
+  # shellcheck disable=SC2046
+  click $(last launcher | grep -o '\[back [0-9]*,[0-9]*' | grep -o '[0-9]*,[0-9]*' | tr ',' ' ')
+  await "back to the rest" launcher "[item Alpha "
+  # a setting is found by its name, never as a row of one bar or thing
+  wtype -s 100 -d 20 bright
+  await "a setting" launcher "detail("
+  [[ "$(last launcher)" != *"[row Glow brightness "* ]] || fail "an inner row is listed: $(last launcher)"
+  settle
+  aside
+  shot day-setting
   wtype -s 100 -k Escape
   await "Esc closes it" launcher "shown false"
   open_box
@@ -107,7 +118,8 @@ part_flyout() {
   aside
   shot day-files
   press_on cell tab Photos
-  await "the Photos tab" launcher "detail(zebra.png: File)"
+  await "the Photos tab" launcher " tab Photos "
+  await "its picture" launcher "detail(zebra.png: File)"
   has "show in folder" launcher "[act Show in folder "
   press_on cell tab All
   wtype -s 100 -k Escape
@@ -157,9 +169,38 @@ part_flyout() {
   await "the files in Glass" search "zebra.png"
   settle
   shot glass-files
+  # a row taken, the search comes again: Up brings what was searched for
+  wtype -s 100 -k Return
+  await "it goes" front "shown false"
+  settle
+  wtype -s 100 /
+  await "the field again" front "query []"
+  settle
+  wtype -s 100 -k Up
+  await "the earlier search" front "query [zebra]"
+  wtype -s 100 -k Escape -k Escape
+  await "closed" front "shown false"
   glass_scopes "${trial[@]}"
   by_the_hour
   dock_keeps_its_blur
+  # last, since the switch stays off
+  # with recent items off nothing is kept or brought
+  run --do 'app.close console' --do 'look Glass' --do 'setting.set app.recent 0'
+  await "Glass's dock" dock "[Trash"
+  settle
+  wtype -s 100 /
+  settle
+  wtype -s 100 -d 20 zebra
+  await "the files in Glass" search "zebra.png"
+  wtype -s 100 -k Return
+  await "it goes" front "shown false"
+  settle
+  wtype -s 100 /
+  await "the field again" front "query []"
+  settle
+  wtype -s 100 -k Up
+  settle
+  has "nothing comes back" front "query []"
   alive
 }
 # The soft picture is made once, with the strongest pane's blur. The dock's is weaker than a menu's and stays its own
