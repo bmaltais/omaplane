@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The menus a look says as a whole (`desktop_menu`, `icon_menu`, `title_menu` and the top bar's File), by a right
 # click on a flat desktop, day and night in the pictures.
-#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night] [acts] [icons] [icons-glass] [edit] [dockacts] [grab] [send]]     (no part: all of them)
+#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night] [acts] [icons] [icons-glass] [edit] [dockacts] [grab] [send] [shortcut]]     (no part: all of them)
 # WALL: a picture to stand behind, in place of a made one.
 # shellcheck disable=SC2329,SC2154
 set -euo pipefail
@@ -509,9 +509,61 @@ part_grab() {
   sleep 0.8
   [ "$(place slab.1)" = "$was" ] || fail "Esc on a size: $(place slab.1) for $was"
 }
+# New > Shortcut: the card asks where, then the name; a link comes to the desktop, and nothing is written over
+new_shortcut() {
+  rpress 900 700
+  # shellcheck disable=SC2046
+  point "to $(spot New)"; sleep 0.8; grim "$dir/shortcut-menu.png"
+  # shellcheck disable=SC2046
+  click $(spot Shortcut); sleep 1
+  await "the card" front "asks [Type the location of the item]"
+}
+part_shortcut() {
+  local to x y tall name="a file with a rather long name, longer than the field of the card.txt"
+  desk_of Skylight Day
+  to="$dir/a place/deeper/still deeper/$name"
+  mkdir -p "${to%/*}"
+  echo rice >"$to"
+  new_shortcut
+  grim "$dir/shortcut.png"
+  wtype -s 100 -d 5 'https://example.org'; press -k Return
+  has "a web address is refused" front "says [A web address cannot"
+  sleep 0.5; grim "$dir/shortcut-web.png"
+  press -M ctrl -k a -m ctrl
+  wtype -s 100 -d 5 "$dir/nothing"; press -k Return
+  has "a path that is not there" front "says [There is no file or folder there.]"
+  printf %s "$to" | wl-copy
+  press -M ctrl -k a -m ctrl
+  press -M ctrl -k v -m ctrl; sleep 0.8
+  has "pasted" front "query [$to]"
+  has "an edit takes back what was said" front "says [A file or a folder"
+  grim "$dir/shortcut-pasted.png"
+  press -k Return; sleep 0.5
+  has "then the name" front "asks [Type a name for this shortcut]"
+  has "the file's own name is offered" front "query [$name]"
+  grim "$dir/shortcut-name.png"
+  press -k Return; sleep 1
+  [ "$(readlink "$dir/$folder/$name")" = "$to" ] || fail "no link: $(ls -l "$dir/$folder")"
+  await "the card is gone" front "shown false"
+  grim "$dir/shortcut-made.png"
+  # a name that is there is not written over, and Esc leaves all as it was
+  new_shortcut
+  wtype -s 100 -d 5 "$to"; sleep 0.5
+  # the card's right key by the pointer: it stands at the left, from the card's foot
+  IFS=, read -r x y _ tall <<<"$(last front | grep -oE 'panel [0-9,]+' | cut -d' ' -f2)"
+  click $((x + 93)) $((y + tall - 40)); sleep 0.8
+  has "Next by the pointer" front "asks [Type a name for this shortcut]"
+  wtype -s 100 -d 5 beta.txt; press -k Return
+  has "a name that is there" front "says [Something on the desktop has that name already.]"
+  sleep 0.5; grim "$dir/shortcut-taken.png"
+  press -k Escape
+  await "Esc" front "shown false"
+  [ "$(cat "$dir/$folder/beta.txt")" = "beans, then basil" ] && [ ! -L "$dir/$folder/beta.txt" ] || fail "a file is written over"
+  [ "$(find "$dir/$folder" -type l | wc -l)" = 1 ] || fail "links: $(ls -l "$dir/$folder")"
+}
 part_glass() { glass Day; }
 part_glass-night() { glass Night; }
 part_skylight() { skylight Day; }
 part_skylight-night() { skylight Night; }
 
-checks menus "$@" -- glass skylight glass-night skylight-night acts icons icons-glass edit dockacts grab send
+checks menus "$@" -- glass skylight glass-night skylight-night acts icons icons-glass edit dockacts grab send shortcut

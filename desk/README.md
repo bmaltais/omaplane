@@ -372,6 +372,7 @@ Nothing is ever written over, and nothing is deleted.
 | Duplicate | "x copy", "x copy 2", beside the loop | `Ctrl+D` |
 | Compress | "x.zip" for one, "Archive.zip" for more, packed by `bsdtar` in a hidden folder and named when whole; links as links. No row without `/usr/bin/bsdtar` | |
 | Make Alias | a symbolic link "x alias" beside it | |
+| New > Shortcut (`{file:new-shortcut}`: Skylight) | a card asks "Type the location of the item", then the name (the item's own offered, numbered if taken), in a field with a caret and `Ctrl+V`; `Enter` is Next and Finish, `Esc` cancels. A whole path that is there (`~` is the home) becomes a symbolic link on the desktop. Anything else is refused in the card with a sentence, a web address too: the desk starts a desktop entry only as an application, so it has no link file to make. Nothing typed is run, and no name that is there is taken | |
 | New Folder with Selection | "New Folder With Items", the chosen moved into it: all, or each is put back and the folder is gone. Undo moves them out again; the folder goes only when nothing else came into it | |
 | Open With | the apps whose desktop entry (or `mimeapps.list`) names the file's kind and takes a file, the default first; started by the entry's own `Exec` line with the path as one argument, never through a shell | |
 | Sort By, Clean Up | only the icons' places change (by name, kind, date or size; or the gaps closed) | |
