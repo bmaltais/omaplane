@@ -1,16 +1,19 @@
-// See-through glass on the front layer (src/gpu_glass.blood). Four small passes make
-// what lies under a pane soft: `base` halved, halved again, and that blurred across and down. The pane then shows
+// See-through glass on the front layer (src/gpu_glass.blood). Small passes make
+// what lies under a pane soft: `base` halved, halved again, and that blurred across and down by the weakest blur
+// on screen, and once more for the strongest. The pane mixes the two to its own blur, shows
 // it lightly tinted and a little more saturated, bent inward at its thick curved edge, where the light falls in a
 // thin bright line and faintly again on the far side. A pane is triangles the caller made: each corner knows how
 // far in from the edge it lies and which way is out, so it takes any outline.
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var lin: sampler;
 @group(0) @binding(2) var soft: texture_2d<f32>;
+// `src` blurred once more (only read where the share of it is above 0)
+@group(0) @binding(3) var softer: texture_2d<f32>;
 
 // What the material is comes from its file (../../looks/materials/glass-pane.toml), in the order of the kit's
 // glass.blood; its last numbers are that file's alone. Colours as the picture has them (sRGB).
 struct Pane {
-    // the blur's sigma, px of the window
+    // the blur's sigma, px of the window; for a pane's own draw the share of `softer` that gives it
     blur: f32,
     day_r: f32, day_g: f32, day_b: f32,
     night_r: f32, night_g: f32, night_b: f32,
@@ -29,7 +32,7 @@ struct Pane {
     bend_reach: f32,
     // how wide the bright line is, px
     line_wide: f32,
-    // above 0: the blur's sigma near the edge, px; it grows to `blur` this far in (`edge_reach`, px)
+    // the same near the edge; it grows to `blur` this far in (`edge_reach`, px)
     blur_edge: f32, edge_reach: f32,
     // 1: a colour made stronger goes past black and white until the tint lies over it (else it is cut there first);
     // 1: at night the bright line and glow add their light, not mix toward white
@@ -86,19 +89,6 @@ struct V { @builtin(position) clip: vec4f, @location(0) depth: f32, @location(1)
     return vec4f(select(tint_day(), tint_night(), f.rim_night.y > 0.5), saturate(f.depth + 0.5));
 }
 
-// What `deep` is at `at` with the less blur it has `depth` px from the edge: sharpened by its difference from the four
-// round it, one sigma away. How much: what a blur of that sigma leaves of waves 1.7 radians a sigma, where stripes and
-// words behind show the most; an edge goes 2 % past its own ends at 0.75 of the blur.
-fn nearer(deep: vec3f, at: vec2f, depth: f32) -> vec3f {
-    let part = mix(clamp(m.blur_edge / m.blur, 0.6, 1.0), 1.0, smoothstep(EDGE_FLAT * m.edge_reach, m.edge_reach, depth));
-    let more = (exp(1.445 * (1.0 - part * part)) - 1.0) / 0.564;
-    let dim = 4.0 * vec2f(textureDimensions(src));
-    let x = vec2f(m.blur, 0.0);
-    let round = textureSampleLevel(src, lin, (at + x) / dim, 0.0).rgb + textureSampleLevel(src, lin, (at - x) / dim, 0.0).rgb
-        + textureSampleLevel(src, lin, (at + x.yx) / dim, 0.0).rgb + textureSampleLevel(src, lin, (at - x.yx) / dim, 0.0).rgb;
-    return saturate(deep + more * (deep - 0.25 * round));
-}
-
 @fragment fn fs_pane(f: V) -> @location(0) vec4f {
     let inside = saturate(f.depth + 0.5);
     if inside <= 0.0 { discard; }
@@ -115,8 +105,10 @@ fn nearer(deep: vec3f, at: vec2f, depth: f32) -> vec3f {
     if m.bend_reach > 0.0 { curve = exp(-max(f.depth, 0.0) / m.bend_reach) * (1.0 - smoothstep(0.7 * end, end, f.depth)); }
     let at = f.clip.xy - n * m.bend * curve;
     // a texel of `src` (the blurred quarter) is 4 px of the window, one of `soft` (the half) 2
-    var deep = textureSampleLevel(src, lin, at / (4.0 * vec2f(textureDimensions(src))), 0.0).rgb;
-    if m.blur_edge > 0.0 && f.depth < m.edge_reach { deep = nearer(deep, at, f.depth); }
+    let quarter = at / (4.0 * vec2f(textureDimensions(src)));
+    var deep = textureSampleLevel(src, lin, quarter, 0.0).rgb;
+    let part = mix(m.blur_edge, m.blur, smoothstep(EDGE_FLAT * m.edge_reach, m.edge_reach, f.depth));
+    if part > 0.0 { deep = mix(deep, textureSampleLevel(softer, lin, quarter, 0.0).rgb, part); }
     let near = textureSampleLevel(soft, lin, at / (2.0 * vec2f(textureDimensions(soft))), 0.0).rgb;
     var c = mix(deep, near, m.clear_rim * smoothstep(0.0, 0.7, t));
     let grey = dot(c, vec3f(0.2126, 0.7152, 0.0722));

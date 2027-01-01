@@ -1,11 +1,11 @@
 /// See-through panes on the front layer (../shaders/glass.wgsl): what of the kept picture of the plane lies under
-/// them is made soft in two small pictures, again only when the plane was drawn anew or a pane reaches past what
+/// them is made soft in small pictures, by the weakest blur on screen and once more for the strongest, again only when the plane was drawn anew or a pane reaches past what
 /// was made, and the panes are drawn over a page's shadows and under its solids. The small pictures are
 /// not made until a page has a pane.
 namespace engine.ffi
 
 /// The numbers of a pane's material, as glass.wgsl takes them (the last four are not the shader's, and
-/// harmless there), and the places of the two that say how far past a pane is read.
+/// harmless there), and the places of those read here.
 const PANE_BYTES: u32 = 112
 const PANE_BLUR: u64 = 0
 const PANE_BEND: u64 = 12
@@ -20,11 +20,13 @@ const GLASS_KEEPS: u32 = 8
 @derive(Copy)
 struct GlassKit { set_layout: u64, layout: u64, half: u64, quarter: u64, across: u64, down: u64, pane: u64, plain: u64 }
 
-/// A target's: the halved picture, the two quarters, and a set for each pass and one for the panes.
+/// A target's: the halved picture, the quarters (the soft one, the one of the pass between, and the softer one
+/// for the strongest blur), and a set for each pass and one for the panes.
 struct GlassSheets {
     half: Picture
     soft: Picture
     other: Picture
+    softer: Picture
     pool: u64
     /// Reading `base`, the half, the quarter, the other quarter; and the panes'.
     sets: Vec<u64>
@@ -36,8 +38,9 @@ fn Card.glass_kit(mut c: Card) -> GlassKit needs { Vk, Mem, std.sys.Stdio, std.U
         SetLayoutBinding { binding: 0, descriptorType: 2, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 }
         SetLayoutBinding { binding: 1, descriptorType: 0, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 }
         SetLayoutBinding { binding: 2, descriptorType: 2, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 }
+        SetLayoutBinding { binding: 3, descriptorType: 2, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 }
     ])
-    let info = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 3, pBindings: bindings })
+    let info = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 4, pBindings: bindings })
     let set_layout: u64 = 0
     check(Vk.create_set_layout(c.device, info, 0, mut set_layout), "vkCreateDescriptorSetLayout")
     reset(c.pad)
@@ -76,11 +79,12 @@ fn Card.glass_sheets(mut c: Card, kit: GlassKit, base: u64) -> Option<GlassSheet
     let half = c.picture(c.format, (w + 1) / 2, (h + 1) / 2, 1, 1, 20, COLOUR) ?? none
     let soft = c.picture(c.format, (w + 3) / 4, (h + 3) / 4, 1, 1, 20, COLOUR) ?? none
     let other = c.picture(c.format, (w + 3) / 4, (h + 3) / 4, 1, 1, 20, COLOUR) ?? none
+    let softer = c.picture(c.format, (w + 3) / 4, (h + 3) / 4, 1, 1, 20, COLOUR) ?? none
     reset(c.pad)
-    let sizes = keep(c.pad, [DescriptorPoolSize { r#type: 2, descriptorCount: 10 }, DescriptorPoolSize { r#type: 0, descriptorCount: 5 }])
+    let sizes = keep(c.pad, [DescriptorPoolSize { r#type: 2, descriptorCount: 15 }, DescriptorPoolSize { r#type: 0, descriptorCount: 5 }])
     let pooled = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 5, poolSizeCount: 2, pPoolSizes: sizes })
     let pool: u64 = 0
-    let made = half.image != 0 && soft.image != 0 && other.image != 0 && c.made(c.vk_pool(pooled, mut pool), "vkCreateDescriptorPool")
+    let made = half.image != 0 && soft.image != 0 && other.image != 0 && softer.image != 0 && c.made(c.vk_pool(pooled, mut pool), "vkCreateDescriptorPool")
     let sets: Vec<u64> = []
     if made {
         for reads in [(base, base), (half.view, half.view), (soft.view, soft.view), (other.view, other.view), (soft.view, half.view)] {
@@ -89,10 +93,12 @@ fn Card.glass_sheets(mut c: Card, kit: GlassKit, base: u64) -> Option<GlassSheet
             c.point_image(set, 0, reads.0)
             c.point_sampler(set, 1)
             c.point_image(set, 2, reads.1)
+            // the panes' alone reads it
+            c.point_image(set, 3, softer.view)
             sets.push(set)
         }
     }
-    let sheets = GlassSheets { half, soft, other, pool, sets }
+    let sheets = GlassSheets { half, soft, other, softer, pool, sets }
     if sheets.sets.len() < 5 {
         c.drop_glass_sheets(sheets)
         return .None
@@ -115,22 +121,28 @@ fn Card.glassed(c: Card) -> Vec<FrontPage> {
     out
 }
 
-/// What the soft pictures of the next picture are made by: one blur serves all panes, the strongest, and they
-/// are made as far out as the pane that reads farthest needs.
+/// What the soft pictures of the next picture are made by: the strongest blur any pane asks for (`PANE_BLUR`),
+/// the weakest, at an edge or all over (`PANE_BLUR_EDGE`), and they are made as far out as the pane that reads
+/// farthest needs.
 fn Card.glass_numbers(c: Card) -> Option<[f32; 28]> {
     let out: Option<[f32; 28]> = .None
     for p in c.glassed() {
-        if out is .Some(o) {
-            let n = o
-            n[PANE_BLUR] = std.f32.max(n[PANE_BLUR], p.pane[PANE_BLUR])
-            n[PANE_BEND] = std.f32.max(n[PANE_BEND], p.pane[PANE_BEND])
-            out = .Some(n)
-        } else {
-            out = .Some(p.pane)
-        }
+        let blur = p.pane[PANE_BLUR]
+        let least = if p.pane[PANE_BLUR_EDGE] > 0.0 { std.f32.min(p.pane[PANE_BLUR_EDGE], blur) } else { blur }
+        let n = if out is .Some(o) { o } else { p.pane }
+        n[PANE_BLUR_EDGE] = if out.is_some() { std.f32.min(n[PANE_BLUR_EDGE], least) } else { least }
+        n[PANE_BLUR] = std.f32.max(n[PANE_BLUR], blur)
+        n[PANE_BEND] = std.f32.max(n[PANE_BEND], p.pane[PANE_BEND])
+        out = .Some(n)
     }
     out
 }
+
+/// What blurring the soft picture again must add to make `strong` of `weak`: variances add.
+fn added_blur(weak: f32, strong: f32) -> f32 { std.f32.sqrt(std.f32.max(strong * strong - weak * weak, 0.0)) }
+
+/// How far a pass of `blur` reaches, px.
+fn pass_reach(blur: f32) -> f32 { std.f32.ceil(blur / 3.0) * 8.0 }
 
 /// The part of the window the panes of the next picture lie over (x, y, right, below), if there are any.
 fn Card.glass_under(c: Card) -> Option<[u32; 4]> {
@@ -150,13 +162,16 @@ fn Card.glass_ready(mut c: Card, redrawn: bool) needs { Vk, Mem, std.sys.Stdio, 
     let .Some(over) = c.glass_under() else { return }
     let .Some(numbers) = c.glass_numbers() else { return }
     if c.t.front.base.image == 0 { return }
-    let blur = numbers[PANE_BLUR]
-    // another blur: what was made soft is stale
-    if blur != c.t.front.glass_blur {
+    let weak = numbers[PANE_BLUR_EDGE]
+    let strong = numbers[PANE_BLUR]
+    // other blurs: what was made soft is stale
+    if weak != c.t.front.glass_blur[0] || strong != c.t.front.glass_blur[1] {
         c.t.front.glass_made = .None
-        c.t.front.glass_blur = blur
+        c.t.front.glass_blur = [weak, strong]
     }
-    let reach = std.num.max(GLASS_REACH, (std.f32.ceil(blur / 3.0) * 8.0 + numbers[PANE_BEND] + 2.0).to_u32())
+    let more = added_blur(weak, strong)
+    let far = pass_reach(weak) + if more > 0.0 { pass_reach(more) } else { 0.0 }
+    let reach = std.num.max(GLASS_REACH, (far + numbers[PANE_BEND] + 2.0).to_u32())
     let .Some(kit) = c.glass else { return }
     let sheets = std.mem.replace(mut c.t.front.glass, .None)
     if sheets is .None && c.may(GLASS, c.t.w, c.t.h) {
@@ -169,7 +184,7 @@ fn Card.glass_ready(mut c: Card, redrawn: bool) needs { Vk, Mem, std.sys.Stdio, 
         let serves = c.t.front.glass_made is .Some(m) && m[0] <= over[0] && m[1] <= over[1] && m[2] >= over[2] && m[3] >= over[3]
         if !serves {
             if c.t.front.glass_fresh {
-                for image in [s.half.image, s.soft.image, s.other.image] {
+                for image in [s.half.image, s.soft.image, s.other.image, s.softer.image] {
                     reset(c.pad)
                     // what is read of them is drawn before; only their edges far past a pane are not
                     c.turn(image, COLOUR, UNDEFINED, GENERAL)
@@ -180,8 +195,15 @@ fn Card.glass_ready(mut c: Card, redrawn: bool) needs { Vk, Mem, std.sys.Stdio, 
             let from: [u32; 4] = [over[0] - std.num.min(over[0], reach), over[1] - std.num.min(over[1], reach), std.num.min(over[2] + reach, c.t.w), std.num.min(over[3] + reach, c.t.h)]
             c.glass_pass(kit, kit.half, s.sets[0], s.half, from, 2, numbers)
             c.glass_pass(kit, kit.quarter, s.sets[1], s.soft, from, 4, numbers)
-            c.glass_pass(kit, kit.across, s.sets[2], s.other, from, 4, numbers)
-            c.glass_pass(kit, kit.down, s.sets[3], s.soft, from, 4, numbers)
+            let by = numbers
+            by[PANE_BLUR] = weak
+            c.glass_pass(kit, kit.across, s.sets[2], s.other, from, 4, by)
+            c.glass_pass(kit, kit.down, s.sets[3], s.soft, from, 4, by)
+            if more > 0.0 {
+                by[PANE_BLUR] = more
+                c.glass_pass(kit, kit.across, s.sets[2], s.other, from, 4, by)
+                c.glass_pass(kit, kit.down, s.sets[3], s.softer, from, 4, by)
+            }
             c.t.front.glass_made = .Some([over[0] - std.num.min(over[0], GLASS_KEEPS), over[1] - std.num.min(over[1], GLASS_KEEPS), std.num.min(over[2] + GLASS_KEEPS, c.t.w), std.num.min(over[3] + GLASS_KEEPS, c.t.h)])
         }
     }
@@ -226,15 +248,24 @@ fn Card.push_pane(c: Card, kit: GlassKit, numbers: [f32; 28]) needs { Vk, Mem, s
     Vk.push_constants(c.t.cb, kit.layout, 16, 0, PANE_BYTES, values)
 }
 
-/// A pane's numbers over soft pictures made with the blur `made`, the strongest pane's: a weaker one is told it is
-/// its blur near the edge all over, and the shader sharpens what it reads back to that (`nearer`, good down to 0.6
-/// of `made`). So a dock keeps its own blur while a menu is open.
-fn own_blur(numbers: [f32; 28], made: f32) -> [f32; 28] {
+/// The share of the softer picture that gives `blur` between the two made (weak, strong): variances mix.
+fn softer_share(blur: f32, made: [f32; 2]) -> f32 {
+    let weak = made[0]
+    let span = made[1] * made[1] - weak * weak
+    if span > 0.0 { std.f32.min(std.f32.max((blur * blur - weak * weak) / span, 0.0), 1.0) } else { 0.0 }
+}
+
+/// A pane's numbers over soft pictures made with the blurs `made` (weak, strong): in the places of its blur and
+/// its blur near the edge, the share of the softer picture that gives each. So a dock keeps its own blur while a
+/// menu is open.
+fn own_blur(numbers: [f32; 28], made: [f32; 2]) -> [f32; 28] {
     let out = numbers
-    if numbers[PANE_BLUR] > 0.0 && numbers[PANE_BLUR] < made {
-        out[PANE_BLUR] = made
-        out[PANE_BLUR_EDGE] = numbers[PANE_BLUR]
-        out[PANE_EDGE_REACH] = 1000000.0
+    out[PANE_BLUR] = softer_share(numbers[PANE_BLUR], made)
+    if numbers[PANE_BLUR_EDGE] > 0.0 {
+        out[PANE_BLUR_EDGE] = softer_share(numbers[PANE_BLUR_EDGE], made)
+    } else {
+        out[PANE_BLUR_EDGE] = out[PANE_BLUR]
+        out[PANE_EDGE_REACH] = 1.0
     }
     out
 }
@@ -261,6 +292,7 @@ fn Card.drop_glass_sheets(c: Card, s: GlassSheets) needs { Vk } {
     c.drop_picture(s.half)
     c.drop_picture(s.soft)
     c.drop_picture(s.other)
+    c.drop_picture(s.softer)
     Vk.destroy_descriptor_pool(c.device, s.pool, 0)
 }
 
