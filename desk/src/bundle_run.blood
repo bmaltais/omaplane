@@ -1,0 +1,113 @@
+/// The processes of apps of one file, none ever waited for: the listing (bundle_list.blood) and one runner for each
+/// window (runner/), in a box with no network, no home and no environment, with bounds on its memory and processor
+/// time; the runner bounds each answer's fuel. Lines of JSON go down one pipe and come up the other.
+namespace desk.app
+
+const BUNDLE_BOX: str = "/usr/bin/bwrap"
+const BUNDLE_BOUNDS: str = "/usr/bin/prlimit"
+const RUNNER: str = "omaplane-runner"
+/// How long an answer may take, and the longest one.
+const REPLY_NS: u64 = 10000000000
+const REPLY_MOST: u64 = 409600
+const LISTING_MOST: u64 = 8388608
+
+/// A process and our ends of its pipes (-1: none).
+struct Piped {
+    pid: i32 = 0
+    to: i32 = -1
+    from: i32 = -1
+    out: Vec<u8> = []
+    heard: Vec<u8> = []
+    since: u64 = 0
+}
+
+/// The folder the program lies in.
+fn own_folder() -> str needs { std.sys.Fs } {
+    let exe: str = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => { return "" } }
+    std.path.parent(exe) catch { NotFound => { return "" } }
+}
+
+/// The runner beside the program, boxed, with the app's file to read.
+fn runner_argv(runner: str, file: str) -> Vec<str> {
+    [BUNDLE_BOUNDS.clone(), "--data=536870912", "--cpu=600", "--fsize=67108864", "--core=0", "--", BUNDLE_BOX.clone(),
+        "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL",
+        "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--proc", "/proc", "--dev", "/dev",
+        "--ro-bind", runner.clone(), "/app/runner", "--ro-bind", file.clone(), "/app/file.omaplane",
+        "--", "/app/runner", "/app/file.omaplane"]
+}
+
+/// Starts `argv`, with a pipe from it and, when `asked`, one to it. `why` is set when it cannot be started.
+fn Piped.start(mut r: Piped, move argv: Vec<str>, asked: bool, mut why: str) needs { desk.ffi.Proc, launch.Posix } {
+    let down: Vec<i32> = [-1i32, -1]
+    let up: Vec<i32> = [-1i32, -1]
+    // O_CLOEXEC
+    if desk.ffi.Proc.pipe2(mut up, 524288) != 0 {
+        why = "no pipe"
+        return
+    }
+    // our ends alone do not wait (F_SETFL, O_NONBLOCK)
+    let _ = desk.ffi.Proc.fcntl(up[0], 4, 2048u64)
+    if asked && desk.ffi.Proc.pipe2(mut down, 524288) == 0 { let _ = desk.ffi.Proc.fcntl(down[1], 4, 2048u64) }
+    try {
+        let program: str = argv[0].clone()
+        r.pid = launch.spawn(launch.Run { program, argv: move argv, env: [], dir: "", output: "", out: up[1], input: down[0] })?
+    } catch {
+        launch.NotStarted { why: said } => { why = said.clone() }
+    }
+    let _ = launch.Posix.close(up[1])
+    if down[0] >= 0 { let _ = launch.Posix.close(down[0]) }
+    r.from = up[0]
+    r.to = down[1]
+    r.since = std.perf.now_ns()
+    if r.pid == 0 { r.end(mut []) }
+}
+
+/// Ends the process and all it started; the number is left for the loop to collect.
+fn Piped.end(mut r: Piped, mut uncollected: Vec<i32>) needs { desk.ffi.Proc, launch.Posix } {
+    if r.pid != 0 {
+        let _ = desk.ffi.Proc.kill(-r.pid, 9)
+        uncollected.push(r.pid)
+        r.pid = 0
+    }
+    if r.to >= 0 { let _ = launch.Posix.close(r.to) }
+    if r.from >= 0 { let _ = launch.Posix.close(r.from) }
+    r.to = -1
+    r.from = -1
+    r.out = []
+    r.heard = []
+}
+
+/// Writes what the pipe takes of what waits.
+fn Piped.flush(mut r: Piped) needs { desk.ffi.Proc } {
+    while r.to >= 0 && !r.out.is_empty() {
+        let n = std.num.min(r.out.len(), 65536u64)
+        let put = desk.ffi.Proc.write(r.to, r.out.view_of()[0..n], n)
+        if put <= 0 { break }
+        r.out = r.out.view_of()[put.to_u64()..r.out.len()].to_vec()
+    }
+}
+
+/// Reads what is there, `most` bytes kept at the most; true when the other end is closed or it said too much.
+fn Piped.listen(mut r: Piped, most: u64) -> bool needs { desk.ffi.Proc } {
+    if r.from < 0 { return true }
+    let chunk: Vec<u8> = Vec.filled(65536, 0u8)
+    for _ in 0..16 {
+        let got = desk.ffi.Proc.read(r.from, mut chunk, 65536u64)
+        if got < 0 { break }
+        if got == 0 { return true }
+        r.heard.push_bytes(chunk[0..got.to_u64()])
+        if r.heard.len() > most { return true }
+    }
+    false
+}
+
+/// The first whole line heard, taken out.
+fn Piped.line(mut r: Piped) -> Option<str> {
+    for i in 0..r.heard.len() {
+        if r.heard[i] != 10u8 { continue }
+        let text: str = try { std.text.from_utf8_slice(r.heard.view_of()[0..i])?.clone() } catch { std.Malformed { .. } => "" }
+        r.heard = r.heard.view_of()[i + 1..r.heard.len()].to_vec()
+        return .Some(text)
+    }
+    .None
+}

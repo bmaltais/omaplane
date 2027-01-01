@@ -1,0 +1,135 @@
+/// An app's looks (levels 1 to 3 of the contract): files of values only. The person's own wins over the look's, which
+/// wins over the app's, value by value; what none says is drawn the generic way (bundle_lay.blood). A value that is
+/// wrong is said and left out.
+namespace desk.app
+
+const THEME_MOST: u64 = 16384
+const THEME_LINES: u64 = 400
+
+/// `level`: 0 the person's, 1 the look's, 2 the app's.
+struct ThemeValue { level: u32, section: str, key: str, value: str }
+
+struct BundleTheme { values: Vec<ThemeValue> = [] }
+
+/// A list as `[a, "b", 3]` says it; none when it is no list.
+fn theme_list(value: str) -> Option<Vec<str>> {
+    if value.len() < 2 || !value.starts_with("[") || !value.ends_with("]") { return .None }
+    let out: Vec<str> = []
+    let inside: str = value[1..value.len() - 1].clone()
+    for item in std.text.split(inside, ",") {
+        let word: str = item.trim().clone()
+        if word.len() >= 2 && word.starts_with("\"") && word.ends_with("\"") { word = word[1..word.len() - 1].clone() }
+        if !word.is_empty() { out.push(word) }
+    }
+    .Some(out)
+}
+
+/// The look's names for colours, as the palette's; none: not one of them.
+fn theme_token(name: str) -> Option<u32> {
+    if name == "ink" { .Some(engine.palette.INK) }
+    else if name == "muted" { .Some(engine.palette.MUTE) }
+    else if name == "accent" { .Some(engine.palette.FILL) }
+    else if name == "on_accent" || name == "white" { .Some(engine.palette.ON_FILL) }
+    else if name == "raised" { .Some(engine.palette.RAISED) }
+    else if name == "well" { .Some(engine.palette.WELL) }
+    else if name == "line" { .Some(engine.palette.LINE) }
+    else if name == "tint" { .Some(engine.palette.TINT) }
+    else { .None }
+}
+
+fn theme_number(value: str, lo: u64, hi: u64) -> bool {
+    let n = std.num.parse_u64(value) catch { std.Malformed { .. } | std.Overflow => { return false } }
+    n >= lo && n <= hi
+}
+
+/// What is wrong with a line of a theme's, "" for nothing.
+fn theme_wrong(section: str, key: str, value: str) -> str {
+    let ok = if section == "app" {
+        true
+    } else if section == "place" {
+        match theme_list(value) {
+            .Some(list) => if key == "hide" { list.all({ id => bundle_id(id) }) } else { bundle_id(key) && list.len() == 4 && theme_number(list[0], 0, 31) && theme_number(list[1], 0, 63) && theme_number(list[2], 1, 32) && theme_number(list[3], 1, 32) }
+            .None => false
+        }
+    } else if section == "grid" {
+        (key == "gap" || key == "pad") && theme_number(value, 0, 64) || key == "row" && theme_number(value, 16, 200)
+    } else if section == "window" {
+        key == "merged" && (value == "0" || value == "1" || value == "true" || value == "false")
+    } else if section.starts_with("box.") && key == "from" {
+        theme_number(value, 0, 4000)
+    } else if key == "colour" || key == "colour_night" {
+        theme_token(value).is_some() || browse_colour(value) != 0
+    } else if key == "words" {
+        theme_token(value).is_some()
+    } else if key == "corner" || key == "radius" {
+        value == "round" || theme_number(value, 0, 200)
+    } else if key == "size" || key == "type_size" {
+        theme_number(value, 8, 160)
+    } else if key == "weight" {
+        theme_number(value, 100, 900)
+    } else if key == "align" {
+        value == "left" || value == "centre" || value == "center" || value == "right"
+    } else {
+        return "no such value: [$section] $key"
+    }
+    if ok { "" } else { "a wrong value: [$section] $key" }
+}
+
+/// Adds a file of level `level`; what is wrong in it is added to `said`.
+fn BundleTheme.read(mut t: BundleTheme, level: u32, text: str, mut said: Vec<str>) {
+    if text.len() > THEME_MOST {
+        said.push("a look's file is too long")
+        return
+    }
+    let lines = look_lines(text)
+    for i in 0..std.num.min(lines.len(), THEME_LINES) {
+        let (section, key, value) = (lines[i].0.clone(), lines[i].1.clone(), lines[i].2.clone())
+        let why = theme_wrong(section, key, value)
+        if !why.is_empty() {
+            if said.len() < 4 { said.push(bundle_words(why, 100)) }
+            continue
+        }
+        let name: str = if key == "radius" { "corner" } else if key == "type_size" { "size" } else { key }
+        t.values.push(ThemeValue { level, section, key: name, value })
+    }
+}
+
+/// The value of `key` in the first of `sections` that says it, in the file that wins.
+fn BundleTheme.get(t: BundleTheme, sections: [str], key: str) -> Option<str> {
+    for level in 0..3u32 {
+        for section in sections {
+            for v in t.values { if v.level == level && v.section == section && v.key == key { return .Some(v.value.clone()) } }
+        }
+    }
+    .None
+}
+
+/// A value of a part's: by its kind and role, then its role, then its kind.
+fn BundleTheme.of(t: BundleTheme, part: BPart, key: str) -> Option<str> {
+    let kind: str = BUNDLE_KINDS[part.kind.to_u64()].clone()
+    if part.role.is_empty() { return t.get([kind], key) }
+    t.get(["$kind.${part.role}", part.role.clone(), kind], key)
+}
+
+fn BundleTheme.number(t: BundleTheme, sections: [str], key: str, other: f32) -> f32 {
+    match t.get(sections, key) {
+        .Some(v) => browse_number(v, other)
+        .None => other
+    }
+}
+
+/// Where the theme puts a part, if it says.
+fn BundleTheme.place(t: BundleTheme, id: str) -> Option<[u32; 4]> {
+    let .Some(value) = t.get(["place"], id) else { return .None }
+    let .Some(list) = theme_list(value) else { return .None }
+    if list.len() != 4 { return .None }
+    let at: [u32; 4] = [0; 4]
+    for i in 0..4u64 { at[i] = browse_number(list[i], 0.0).to_u32() }
+    .Some(at)
+}
+
+/// Whether a part is not shown: a `hide` of the theme's, or its box shows only from a wider window.
+fn BundleTheme.hidden(t: BundleTheme, id: str, wide: f32) -> bool {
+    if t.get(["place"], "hide") is .Some(value) && theme_list(value) is .Some(list) && list.contains(id) { return true }
+    wide < t.number(["box.$id"], "from", 0.0)
+}

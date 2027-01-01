@@ -1,0 +1,141 @@
+/// What apps of one file say of themselves: `desk --bundles ICONS PATH...`, this program again as a process of its
+/// own, reads each `.omaplane` file (a folder: those in it), checks its `app.toml`, puts its icon in ICONS and says
+/// all of it as one JSON. The desk never reads such a file itself. Every other file of a folder is left alone.
+namespace desk.app
+
+const BUNDLES_MOST: u64 = 64
+const ICON_MOST: u64 = 65536
+
+/// A value an app takes from a look (`[values.NAME]`).
+@derive(std.Json)
+struct BundleValue { name: str, number: bool, of: Vec<str>, lo: f32, hi: f32, start: str }
+
+@derive(std.Json)
+struct BundleLook { name: str, text: str }
+
+/// One file; `why`: what keeps it from being run, "" for nothing.
+@derive(std.Json)
+struct BundleInfo {
+    path: str
+    id: str
+    name: str
+    maker: str
+    icon: str
+    why: str
+    wide: u32
+    tall: u32
+    least_wide: u32
+    least_tall: u32
+    fixed: bool
+    values: Vec<BundleValue>
+    looks: Vec<BundleLook>
+}
+
+@derive(std.Json)
+struct BundleListed { apps: Vec<BundleInfo> }
+
+fn bundle_blank(path: str, why: str) -> BundleInfo {
+    let file: str = last_name(path)
+    let name: str = if file.ends_with(".omaplane") { file[0..file.len() - 9].clone() } else { file }
+    BundleInfo { path: path.clone(), id: "", name: bundle_words(name, 64), maker: "", icon: "", why: why.clone(), wide: 360, tall: 480, least_wide: 240, least_tall: 240, fixed: false, values: [], looks: [] }
+}
+
+fn manifest_value(lines: [(str, str, str)], section: str, key: str) -> str {
+    for l in lines { if l.0 == section && l.1 == key { return l.2.clone() } }
+    ""
+}
+
+fn manifest_size(lines: [(str, str, str)], key: str, other: u32, lo: u32, hi: u32) -> u32 {
+    let n = browse_number(manifest_value(lines, "window", key), other.to_f32())
+    std.f32.clamp(n, lo.to_f32(), hi.to_f32()).to_u32()
+}
+
+/// What `app.toml` says; `why` is set when it cannot be run.
+fn bundle_manifest(path: str, text: str) -> BundleInfo {
+    let lines = look_lines(text)
+    let out = bundle_blank(path, "")
+    let name: str = bundle_words(manifest_value(lines.view_of(), "", "name"), 64)
+    if !name.is_empty() { out.name = name }
+    let id: str = manifest_value(lines.view_of(), "", "id")
+    if bundle_id(id) && !id.starts_with(".") { out.id = id }
+    out.maker = bundle_words(manifest_value(lines.view_of(), "", "maker"), 64)
+    let asks: str = manifest_value(lines.view_of(), "", "asks")
+    let abi: str = manifest_value(lines.view_of(), "", "abi")
+    if out.id.is_empty() { out.why = "it names no id" }
+    else if abi != "1" { out.why = "it is made for another omaplane (abi)" }
+    else if !asks.is_empty() && asks != "[]" { out.why = "it asks for something this omaplane cannot give" }
+    out.wide = manifest_size(lines.view_of(), "width", out.wide, 200, 1600)
+    out.tall = manifest_size(lines.view_of(), "height", out.tall, 150, 1200)
+    out.least_wide = manifest_size(lines.view_of(), "min_width", std.num.min(out.wide, 240), 160, 1600)
+    out.least_tall = manifest_size(lines.view_of(), "min_height", std.num.min(out.tall, 240), 120, 1200)
+    out.fixed = manifest_value(lines.view_of(), "window", "resizable") == "false"
+    for l in lines {
+        if !l.0.starts_with("values.") || l.1 != "kind" || out.values.len() >= 32 { continue }
+        let section: str = l.0.clone()
+        let word: str = section[7..section.len()].clone()
+        if !bundle_id(word) { continue }
+        out.values.push(BundleValue {
+            name: word, number: l.2 == "number", of: theme_list(manifest_value(lines.view_of(), section, "of")) ?? []
+            lo: browse_number(manifest_value(lines.view_of(), section, "min"), 0.0), hi: browse_number(manifest_value(lines.view_of(), section, "max"), 1000000.0)
+            start: bundle_words(manifest_value(lines.view_of(), section, "start"), 64)
+        })
+    }
+    out
+}
+
+fn bundle_file(path: str, icons: str) -> BundleInfo needs { std.sys.Fs } {
+    let bytes: Vec<u8> = try {
+        let about = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        if about.kind != .File || about.len > launch.BUNDLE_FILE { return bundle_blank(path, "the file is too large, or none") }
+        std.sys.Fs.read(path)?
+    } catch { std.sys.IoError { .. } => { return bundle_blank(path, "cannot read the file") } }
+    try {
+        let entries = launch.unzip(bytes.view_of())?
+        let .Some(manifest) = launch.zipped(entries.view_of(), "app.toml") else { return bundle_blank(path, "no app.toml in it") }
+        let text: str = std.text.from_utf8_slice(manifest.view_of()) catch { std.Malformed { .. } => { return bundle_blank(path, "app.toml is no text") } }
+        let out = bundle_manifest(path, text)
+        if launch.zipped(entries.view_of(), "app.wasm").is_none() { out.why = "no app.wasm in it" }
+        for e in entries {
+            let named: str = e.name.clone()
+            if !named.starts_with("looks/") || !named.ends_with(".toml") || e.data.len() > THEME_MOST || out.looks.len() >= 16 { continue }
+            let look: str = named[6..named.len() - 5].clone()
+            if !bundle_id(look) { continue }
+            let words: str = std.text.from_utf8_slice(e.data.view_of()) catch { std.Malformed { .. } => { continue } }
+            out.looks.push(BundleLook { name: look, text: words.clone() })
+        }
+        if launch.zipped(entries.view_of(), "icon.svg") is .Some(svg) && svg.len() <= ICON_MOST && !icons.is_empty() {
+            let file = "$icons/${std.hash.crc32(bytes.view_of())}.svg"
+            try {
+                std.sys.Fs.write(file, svg)?
+                out.icon = file
+            } catch { std.sys.IoError { .. } => {} }
+        }
+        return out
+    } catch {
+        launch.Refused { why } => { return bundle_blank(path, why) }
+    }
+}
+
+/// `desk --bundles ICONS PATH...`.
+fn bundle_child(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let icons: str = if args.len() > 0 { args[0].clone() } else { "" }
+    let all = BundleListed { apps: [] }
+    for i in 1..args.len() {
+        let path: str = args[i].clone()
+        if path.ends_with(".omaplane") {
+            all.apps.push(bundle_file(path, icons))
+            continue
+        }
+        let names: Vec<str> = []
+        try {
+            for e in std.sys.Fs.list(path)? { if e.name.ends_with(".omaplane") && !e.name.starts_with(".") { names.push(e.name.clone()) } }
+        } catch { std.sys.IoError { .. } => {} }
+        names.sort()
+        for n in names { if all.apps.len() < BUNDLES_MOST { all.apps.push(bundle_file("$path/$n", icons)) } }
+    }
+    let text: str = std.json.encode(all)
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?
+        0u8
+    } catch { std.sys.IoError { .. } => 1u8 }
+}

@@ -1,0 +1,179 @@
+/// The pointer, the wheel, the keys and the paste of an app's window: each becomes a line to the app and nothing
+/// else.
+namespace desk.app
+
+fn Page.bundle_has(p: Page, x: f32, y: f32) -> bool {
+    let name: str = p.name_of(p.hit(x, y))
+    name.starts_with("ab:")
+}
+
+/// The part under the pointer, by its place in window `k`'s list.
+fn Page.bundle_under(p: Page, k: u64, x: f32, y: f32) -> Option<u64> {
+    let name: str = p.name_of(p.hit(x, y))
+    let words = std.text.split(name, ":")
+    if words.len() != 3 || words[0] != "ab" || words[2].len() < 3 { return .None }
+    let word: str = words[2].clone()
+    let id: str = word[2..word.len()].clone()
+    for i in 0..p.plane.bundles.wins[k].parts.len() { if p.plane.bundles.wins[k].parts[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn Page.bundle_press(mut p: Page, win: u32, x: f32, y: f32, right: bool) {
+    let .Some(k) = p.bundle_index(win) else { return }
+    if right { return }
+    p.settings_redraw()
+    let name: str = p.name_of(p.hit(x, y))
+    if name == "ab:$win:~again" {
+        p.bundle_again(k)
+        return
+    }
+    let .Some(i) = p.bundle_under(k, x, y) else {
+        p.plane.bundles.wins[k].menu = ""
+        p.plane.bundles.wins[k].focus = ""
+        return
+    }
+    let part = bundle_copy(p.plane.bundles.wins[k].parts[i])
+    p.plane.bundles.wins[k].flash = part.id.clone()
+    p.plane.bundles.wins[k].flashed = std.perf.now_ns() + FLASH_NS
+    p.plane.bundles.wins[k].focus = if part.kind == B_FIELD { part.id.clone() } else { "" }
+    if part.kind == B_KEY || part.kind == B_SWITCH {
+        p.plane.bundles.wins[k].menu = ""
+        p.bundle_send(k, "{\"press\":{\"id\":\"${part.id}\"}}", true)
+    } else if part.kind == B_MENU {
+        let shut = p.plane.bundles.wins[k].menu == part.id
+        p.plane.bundles.wins[k].menu = if shut { "" } else { part.id.clone() }
+        if !shut { p.bundle_send(k, "{\"menu\":{\"id\":\"${part.id}\"}}", true) }
+    } else if part.kind == B_ROW {
+        p.plane.bundles.wins[k].menu = ""
+        p.bundle_send(k, "{\"choose\":{\"id\":\"${part.of}\",\"item\":\"${part.id}\"}}", true)
+    }
+}
+
+/// The wheel scrolls the list under the pointer.
+fn Page.bundle_wheel(mut p: Page, win: u32, down: f32) {
+    let .Some(k) = p.bundle_index(win) else { return }
+    let .Some(i) = p.bundle_under(k, p.v.at[0], p.v.at[1]) else { return }
+    let part = bundle_copy(p.plane.bundles.wins[k].parts[i])
+    let list: str = if part.kind == B_ROW { part.of.clone() } else { part.id.clone() }
+    let rows: u64 = 0
+    for other in p.plane.bundles.wins[k].parts { if other.of == list { rows += 1 } }
+    let to = std.f32.clamp(bundle_scrolled(p.plane.bundles.wins[k].scrolls.view_of(), list) + down * 36.0, 0.0, rows.to_f32() * 36.0)
+    let kept: Vec<(str, f32)> = []
+    for s in p.plane.bundles.wins[k].scrolls { if s.0 != list { kept.push((s.0.clone(), s.1)) } }
+    kept.push((list.clone(), to))
+    p.plane.bundles.wins[k].scrolls = move kept
+    p.settings_redraw()
+}
+
+/// A key's name as the app hears it; "" for one that says nothing.
+fn bundle_key_name(key: u32, ch: u32) -> str {
+    let named: [(u32, str)] = [(65293, "Return"), (65421, "Return"), (65307, "Escape"), (65288, "BackSpace"), (65535, "Delete"), (65289, "Tab"), (65360, "Home"), (65361, "Left"), (65362, "Up"), (65363, "Right"), (65364, "Down"), (65365, "PageUp"), (65366, "PageDown"), (65367, "End")]
+    for n in named { if n.0 == key { return n.1.clone() } }
+    if key >= 65470 && key <= 65481 { return "F${key - 65469}" }
+    let c: u32 = if ch >= 32 && ch != 127 { ch } else if key >= 32 && key < 127 { key } else { 0u32 }
+    if c == 0 || c > 0x10ffff || c >= 0xd800 && c < 0xe000 { return "" }
+    let out: str = ""
+    std.text.push_char(mut out, std.text.Char(c))
+    out
+}
+
+/// A key while an app's window has the keys. False: it is not the window's.
+fn Page.bundle_key(mut p: Page, key: u32, mods: u32, ch: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let id = p.keys_app()
+    if mods & outside.SUPER != 0 || !p.plane.is_bundle(id) { return false }
+    let .Some(k) = p.bundle_index(id) else { return false }
+    let ctrl = mods & outside.CTRL != 0
+    let alt = mods & outside.ALT != 0
+    let letter: u32 = if key >= 65 && key <= 90 { key + 32 } else { key }
+    if ctrl && letter == code_of("w") {
+        p.do_(desk.act.call("app.close").word("app", space.slab_name(id)))
+        return true
+    }
+    if !p.plane.bundles.wins[k].why.is_empty() {
+        if key == 65293 { p.bundle_again(k) }
+        return true
+    }
+    if key == KEY_ESCAPE && !p.plane.bundles.wins[k].menu.is_empty() {
+        p.plane.bundles.wins[k].menu = ""
+        p.settings_redraw()
+        return true
+    }
+    let name: str = bundle_key_name(key, ch)
+    if name.is_empty() { return true }
+    let focus: str = p.plane.bundles.wins[k].focus.clone()
+    if !focus.is_empty() && !ctrl && !alt {
+        if name == "Escape" {
+            p.plane.bundles.wins[k].focus = ""
+            p.settings_redraw()
+            return true
+        }
+        let one = bundle_one(name)
+        if one || name == "BackSpace" {
+            p.bundle_typed(k, focus, if one { name } else { "" }, name == "BackSpace")
+            return true
+        }
+    }
+    let held: Vec<str> = []
+    if ctrl { held.push("\"ctrl\"") }
+    if mods & outside.SHIFT != 0 { held.push("\"shift\"") }
+    if alt { held.push("\"alt\"") }
+    p.bundle_send(k, "{\"key\":{\"name\":${quoted_json(name)},\"mods\":[${std.text.join(held, ",")}]}}", true)
+    true
+}
+
+/// One letter, not a key's name.
+fn bundle_one(name: str) -> bool {
+    let n: u64 = 0
+    for _ in name.chars() { n += 1 }
+    n == 1
+}
+
+/// Letters into the field that has them; the app hears the whole text.
+fn Page.bundle_typed(mut p: Page, k: u64, field: str, more: str, back: bool) {
+    for i in 0..p.plane.bundles.wins[k].parts.len() {
+        if p.plane.bundles.wins[k].parts[i].id != field { continue }
+        let text: str = p.plane.bundles.wins[k].parts[i].words.clone()
+        if back {
+            let kept: str = ""
+            let n: u64 = 0
+            for _ in text.chars() { n += 1 }
+            let at: u64 = 0
+            for c in text.chars() {
+                if at + 1 < n { std.text.push_char(mut kept, c) }
+                at += 1
+            }
+            text = kept
+        } else {
+            text = bundle_words("$text$more", 400)
+        }
+        p.plane.bundles.wins[k].parts[i].words = text.clone()
+        p.bundle_send(k, "{\"text\":{\"id\":\"$field\",\"value\":${quoted_json(text)}}}", true)
+        p.settings_redraw()
+        return
+    }
+}
+
+/// What was pasted into window `win`.
+fn Page.bundle_pasted(mut p: Page, win: u32, line: str) {
+    let .Some(k) = p.bundle_index(win) else { return }
+    let focus: str = p.plane.bundles.wins[k].focus.clone()
+    if !focus.is_empty() {
+        p.bundle_typed(k, focus, line, false)
+        return
+    }
+    p.bundle_send(k, "{\"paste\":{\"text\":${quoted_json(bundle_words(line, 16000))}}}", true)
+}
+
+/// `Ctrl+V` in an app's window: the clipboard is asked as a field's is.
+fn Page.bundle_paste(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix } {
+    let id = p.keys_app()
+    p.paste_drop()
+    p.clip_out(win)
+    if p.clip.by == .Desk {
+        let text: str = p.clip.text.clone()
+        p.bundle_pasted(id, std.text.split(text, "\n")[0])
+        return
+    }
+    p.plane.bundles.pasting = id
+    p.field_paste_from(win, false)
+}
