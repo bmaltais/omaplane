@@ -145,6 +145,7 @@ part_icons() {
   grim "$dir/skylight-thumbs.png"
   [ -n "$(find "$XDG_CACHE_HOME/omaplane/thumbnails" -name '*.png' 2>/dev/null)" ] || fail "no thumbnail was kept"
   [ -d "$XDG_CACHE_HOME/thumbnails" ] && fail "the shared cache was written to"
+  [ "$(stat -c %a "$XDG_CACHE_HOME/omaplane/thumbnails")" = 700 ] || fail "the kept thumbnails are open to others"
   was=$(icon shore.png)
   rpress 900 700
   # shellcheck disable=SC2046

@@ -56,3 +56,36 @@ test "a cut is said to file managers as a cut, and a copy as a copy" {
     assert cut_offered(paths.view_of(), GNOME_FILES, false).starts_with("copy\n")
     assert cut_offered(paths.view_of(), URI_LIST, true) == files_offered(paths.view_of(), URI_LIST)
 }
+
+fn png_of(w: u32, h: u32) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.filled((w * h * 4).to_u64(), 255u8)
+    image.png.encode(image.Image { w, h, pixels }) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => [] }
+}
+
+test "the shared thumbnail cache is taken for the file as it is now, else one is made and kept in our own folder" {
+    provide { std.sys.Host, std.os.Libc, QuickFile } {
+        try {
+            let dir = std.r#test.TempDir.with_prefix("desk-thumbs")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            let file = "$root/p.png"
+            std.sys.Fs.write(file, png_of(40, 20))?
+            let when = std.i64.div_floor(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))?.modified.ns, 1000000000)
+            std.sys.Fs.make_dir_all("$root/cache/thumbnails/large")?
+            let uri = thumb_uri(file)
+            let shared = "$root/cache/thumbnails/large/${thumb_md5(uri)}.png"
+            let small = png_of(8, 4)
+            let dated = thumb_noted(thumb_noted(small.view_of(), "Thumb::URI", uri).view_of(), "Thumb::MTime", "$when")
+            std.sys.Fs.write(shared, dated)?
+            assert thumb_source(file, "$root/cache", "$root/own") is .Some(taken) && taken.w == 8
+            assert !there("$root/own")
+            // a stale one is not taken: the file is read, and the small picture kept as ours
+            std.sys.Fs.write(shared, thumb_noted(thumb_noted(small.view_of(), "Thumb::URI", uri).view_of(), "Thumb::MTime", "1"))?
+            assert thumb_source(file, "$root/cache", "$root/own") is .Some(made) && made.w == 40
+            assert there("$root/own/${thumb_md5(uri)}.png")
+            assert thumb_source("$root/none.png", "$root/cache", "$root/own").is_none()
+        } catch {
+            std.sys.IoError { .. } => { assert false }
+        }
+    }
+}
