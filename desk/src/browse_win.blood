@@ -66,6 +66,14 @@ struct FilesWin {
     listed: u64 = 0
     drawn: u64 = 0
     find: desk.scene.Editor = desk.scene.Editor { text: "", caret: 0, anchor: 0 }
+    /// The tabs, and which is in front (browse_tabs.blood).
+    tabs: Vec<FilesTab> = []
+    tab: u64 = 0
+    /// The list's columns as their headings were dragged (none: the look's).
+    widths: Vec<(str, f32)> = []
+    /// A path is being typed, to go there (browse_more.blood).
+    going: bool = false
+    go: desk.scene.Editor = desk.scene.Editor { text: "", caret: 0, anchor: 0 }
     /// Where it was before its maximise key filled the room (settings_size.blood).
     filled: Option<SettingsFill> = .None
 }
@@ -80,7 +88,7 @@ struct BrowseMenu { kind: u32, x: f32, y: f32 }
 
 /// The window without its listing, which is large: what draws and acts read this.
 fn FilesWin.brief(w: FilesWin) -> FilesWin {
-    FilesWin { id: w.id, folder: w.folder.clone(), serial: w.serial, got: w.got, late: w.late, failed: w.failed.clone(), more: w.more, view: w.view, by: w.by, turned: w.turned, hidden: w.hidden, picked: w.picked.clone(), cursor: w.cursor.clone(), seek: w.seek, scroll: w.scroll, past: w.past.clone(), ahead: w.ahead.clone(), renaming: w.renaming.clone(), filled: w.filled, seeking: w.seeking, find: w.find.clone() }
+    FilesWin { id: w.id, folder: w.folder.clone(), serial: w.serial, got: w.got, late: w.late, failed: w.failed.clone(), more: w.more, view: w.view, by: w.by, turned: w.turned, hidden: w.hidden, picked: w.picked.clone(), cursor: w.cursor.clone(), seek: w.seek, scroll: w.scroll, past: w.past.clone(), ahead: w.ahead.clone(), renaming: w.renaming.clone(), filled: w.filled, seeking: w.seeking, find: w.find.clone(), tabs: w.tabs.clone(), tab: w.tab, going: w.going, go: w.go.clone(), anchor: w.anchor.clone(), widths: w.widths.clone() }
 }
 
 /// The window takes a reading it waits for; a late or another one it leaves be.
@@ -118,6 +126,8 @@ struct Browsing {
     copying: str = ""
     /// What is dragged now (browse_drag.blood).
     drag: Option<FilesDrag> = .None
+    /// The listings of the column view's earlier columns.
+    trail: Vec<FilesTrail> = []
 }
 
 fn Plane.is_browse(pl: Plane, id: u32) -> bool { id != 0 && pl.browse.wins.any({ w => w.id == id }) && pl.slab_index(id) is .Some(_) }
@@ -200,7 +210,7 @@ fn Page.browse_open(mut p: Page, folder: str, another: bool) -> desk.act.Answer 
     p.plane.slabs[k].name = FILES_TITLE
     p.plane.slabs[k].icon = "folder"
     let id = p.plane.slabs[k].id
-    let view: u32 = if look.views[0] == "list" { VIEW_LIST } else { VIEW_ICONS }
+    let view: u32 = view_named(look.views[0])
     p.plane.browse.wins.push(FilesWin { id, view })
     p.plane.browse.front = id
     p.plane.card_slabs()
@@ -245,6 +255,13 @@ fn Page.browse_up(mut p: Page, k: u64) {
 }
 
 fn Page.browse_show(mut p: Page, k: u64, folder: str) {
+    // in the column view the folder left is a column of what comes
+    let columns = p.plane.browse.wins[k].view == VIEW_COLUMNS
+    if columns && !p.plane.browse.wins[k].all.is_empty() && p.plane.browse.wins[k].find.text.is_empty() {
+        let was: str = p.plane.browse.wins[k].folder.clone()
+        p.browse_trail_keep(was, p.plane.browse.wins[k].all.clone())
+    }
+    p.plane.browse.wins[k].going = false
     p.plane.browse.wins[k].folder = folder.clone()
     p.plane.browse.wins[k].all.clear()
     p.plane.browse.wins[k].shown.clear()
@@ -261,6 +278,14 @@ fn Page.browse_show(mut p: Page, k: u64, folder: str) {
     p.plane.browse.wins[k].seeking = false
     p.plane.browse.wins[k].find = desk.scene.Editor { text: "", caret: 0, anchor: 0 }
     p.browse_read(k)
+    if columns {
+        // what is known of it stands there until it is read again
+        if p.browse_trail_at(folder) is .Some(i) && !p.plane.browse.trail[i].entries.is_empty() {
+            p.plane.browse.wins[k].all = p.plane.browse.trail[i].entries.clone()
+            p.browse_arrange(k)
+        }
+        p.browse_trail_ask(k, true)
+    }
     p.browse_titled(k)
     p.settings_redraw()
 }
@@ -269,7 +294,7 @@ fn Page.browse_show(mut p: Page, k: u64, folder: str) {
 fn Page.browse_titled(mut p: Page, k: u64) {
     let .Some(s) = p.plane.slab_index(p.plane.browse.wins[k].id) else { return }
     let called = p.browse_called(p.plane.browse.wins[k].folder)
-    let title: str = if p.plane.browse.look.bare { "" } else { called.clone() }
+    let title: str = if p.plane.browse.look.bare || p.plane.browse.look.tabs_title { "" } else { called.clone() }
     if p.plane.slabs[s].title == title { return }
     p.plane.slabs[s].title = title
     p.plane.card_slabs()
@@ -318,6 +343,7 @@ fn Page.browse_read(mut p: Page, k: u64) {
 fn Page.browse_got(mut p: Page, got: BrowseRead) {
     p.plane.browse.asked.retain { a => a.0 != got.serial }
     if !got.places.is_empty() { p.plane.browse.places = got.places.clone() }
+    p.browse_trail_got(got)
     for k in 0..p.plane.browse.wins.len() {
         let w: FilesWin = p.plane.browse.wins[k].clone()
         if !w.takes(got) { continue }
@@ -463,10 +489,10 @@ fn Page.browse_do(mut p: Page, what: str, app: str) -> desk.act.Answer needs { h
     for file in chosen { paths.push(p.browse_path(k, file)) }
     let binned = paths.any({ path => p.browse_trashed(path) })
     paths = outermost(paths.view_of())
-    let writes = what == "new-folder" || what == "rename" || what == "trash" || what == "cut" || what == "paste" || what == "duplicate"
+    let writes = what == "compress" || what == "alias" || what == "new-folder" || what == "rename" || what == "trash" || what == "cut" || what == "paste" || what == "duplicate"
     if writes && (w.got != w.serial && p.plane.browse.wins[k].all.is_empty() || !w.failed.is_empty()) { return desk.act.no("the folder has not been read") }
     if writes && (p.browse_trashed(w.folder) || binned && what != "rename" && what != "new-folder" && what != "paste") { return desk.act.no("what is in the Trash is not changed here; Undo puts back what went there") }
-    let needs_one = what == "open" || what == "open-default" || what == "open-with" || what == "rename" || what == "trash" || what == "copy" || what == "cut" || what == "duplicate"
+    let needs_one = what == "compress" || what == "alias" || what == "copy-path" || what == "open" || what == "open-default" || what == "open-with" || what == "rename" || what == "trash" || what == "copy" || what == "cut" || what == "duplicate"
     if needs_one && chosen.is_empty() { return desk.act.no("nothing is chosen") }
     let why: str = ""
     if what == "open" {
@@ -522,8 +548,9 @@ fn Page.browse_do(mut p: Page, what: str, app: str) -> desk.act.Answer needs { h
         p.browse_history(k, what == "back")
     } else if what == "up" {
         p.browse_up(k)
-    } else if what == "view-icons" || what == "view-list" {
-        p.plane.browse.wins[k].view = if what == "view-list" { VIEW_LIST } else { VIEW_ICONS }
+    } else if what.starts_with("view-") {
+        p.plane.browse.wins[k].view = view_named(what[5..what.len()].clone())
+        if p.plane.browse.wins[k].view == VIEW_COLUMNS { p.browse_trail_ask(k, true) }
         p.plane.browse.wins[k].scroll = 0.0
         p.plane.browse.wins[k].seek = true
     } else if what.starts_with("sort-") {
@@ -545,6 +572,7 @@ fn Page.browse_do(mut p: Page, what: str, app: str) -> desk.act.Answer needs { h
         p.copies_stop()
     } else if what == "refresh" {
         p.browse_read(k)
+    } else if p.browse_more_do(k, what, chosen.view_of(), paths.view_of()) {
     } else if what == "new-window" {
         return p.browse_open(w.folder, true)
     }
