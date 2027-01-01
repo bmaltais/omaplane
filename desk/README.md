@@ -1492,12 +1492,12 @@ off where `[bar]` says no wait:
   `preview_close_fill`, and `preview_strip`: the picture is then the whole window, its title bar a plate of this colour) and of the plate (`tip_tall`, `tip_pad`, `tip_over`, `tip_size`, `tip_round`, `tip_fill`,
   `tip_line`).
 
-Its menus: `dock_jump = yes` makes a key's menu Windows' jump list (the app's picture and name, which opens one more
+Its menus: `jump = yes` of the apps' piece makes a key's menu Windows' jump list (the app's picture and name, which opens one more
 of it; pin or unpin; close window or windows; no rows of its windows and no "Show all windows", which the cards and
-the key already do). `dock_signs = yes` gives its rows their signs (`[row_signs]`), `dock_words` is where their words
-start. `bar_menu_wide` and `bar_menu_gap` are the least width of the bar's own menu and how far it stands off the
-bar, its left edge at the pointer. `dock_window_signs = yes` (Glass) gives a window's row alone its sign, after its
-tick. A key with `sign = {notices.sign}` is there only while there are notices or do not disturb is on, with
+the key already do). The piece's `signs = yes` gives its rows and the bar's own menu their signs (`[row_signs]`),
+`sign_words` is where their words start, and `window_signs = yes` (Glass) gives a window's row alone its sign, after
+its tick. `bar_menu_wide` and `bar_menu_gap` of `[bar]` are the least width of the bar's own menu and how far it
+stands off the bar, its left edge at the pointer. A key with `sign = {notices.sign}` is there only while there are notices or do not disturb is on, with
 `strokes_off` then; the switch is asked once and is then as the desk last read or set it.
 
 `tools/taskbar.sh` tries it.
