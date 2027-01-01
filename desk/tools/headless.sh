@@ -44,6 +44,8 @@ mkdir -p "$XDG_CONFIG_HOME"
 printf 'XDG_DESKTOP_DIR="%s/desktop"\n' "$dir" >"$XDG_CONFIG_HOME/user-dirs.dirs"
 # no desk here opens the apps of the one before: the check of that asks for it
 export OMAPLANE_REOPEN="${OMAPLANE_REOPEN:-0}"
+# nor is a desk here started again after a fault, so that the process started is the desk: the check of that sets 1
+export OMAPLANE_WATCH="${OMAPLANE_WATCH:-0}"
 # nor does one search the person's files by name: the check of that brings a made-up home and sets 1
 export OMAPLANE_FILES="${OMAPLANE_FILES:-0}"
 # nor does a desk here show the person's name: a made-up one

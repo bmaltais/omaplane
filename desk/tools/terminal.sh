@@ -137,6 +137,24 @@ says "a bigger window has more letters" 'terminal 1[0-9][0-9]x[3-9][0-9]'
 told=$(last | grep -o 'terminal [0-9]*x[0-9]*' | head -1 | awk '{ split($2, a, "x"); print a[2] " " a[1] }')
 typed 'stty size > out8; clear'
 has "and the shell is told" out8 "$told"
+# a ground and a colour for every letter, as busy monitors have: thousands at once, drawn anew and anew
+cat >"$H/confetti.py" <<'P'
+import os, random, sys, time
+w, h = os.get_terminal_size()
+for _ in range(30):
+    w, h = os.get_terminal_size()
+    sys.stdout.write("\033[H" + "".join("\033[48;2;%d;%d;%dm\033[38;5;%dm#" % (random.randrange(256), random.randrange(256), random.randrange(256), random.randrange(256)) for _ in range(w * h - 1)) + "\033[0m")
+    sys.stdout.flush()
+    time.sleep(0.1)
+open(sys.argv[1], "w").write("%d cells" % (w * h))
+P
+typed "python3 ~/confetti.py ~/out9"
+sleep 1.2; shot confetti
+# and while the window changes its size
+for size in "500 300" "1300 760" "700 700" "1380 400" "900 560"; do act "app.resize app=$APP width=${size% *} height=${size#* }"; sleep 0.3; done
+has "a colour for every letter" out9 cells
+typed 'clear; echo after > out10'
+has "and the desk goes on" out10 after
 # closing with something running asks
 typed 'sleep 60'
 act "app.close $APP"
@@ -179,6 +197,8 @@ says "given once: a new shell with no question" 'terminal [0-9]+x[0-9]+ on'
 act "app.close $APP"
 for _ in $(seq 30); do [ -z "$(ours)" ] && break; sleep 0.1; done
 [ -z "$(ours)" ] && echo "  ok: closing the window ends the program" || fail "the program stays after its window"
+for _ in $(seq 40); do last plane | grep -q 'slab\.' || break; sleep 0.1; done
+last plane | grep -q 'slab\.' && fail "the window stays when closed: $(last plane)" || echo "  ok: and the window goes"
 # a safe connection has no hand in a terminal, and is not told what it shows
 act 'omaplane.app file=Terminal'
 sleep 1.5
