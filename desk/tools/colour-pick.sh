@@ -169,6 +169,8 @@ until_ grep -q '^colour.as = rgb' "$XDG_CONFIG_HOME/omaplane/settings.conf" || f
 # Escape leaves, and takes nothing
 pick
 wait_said ' as rgb '
+# asked again with the hand still: the loupe is where the pointer was left
+wait_said "at $((bx + bw / 2)),$cy "
 key Tab
 wait_said ' as hsl '
 key Tab
@@ -182,13 +184,11 @@ until_ gone || fail "Escape does not leave: $(said)"
 has_paste 'rgb(30, 144, 255)' || fail "Escape changed the clipboard"
 [ "$(wc -l <"$kept")" = 2 ] || fail "not two colours kept: $(cat "$kept")"
 
-# the last colours are offered in the search, under the picker
+# the last colours are offered in the search, under the picker: the first of them copies the latest again
 wtype -M logo -k space -m logo
 sleep 0.4
 wtype 'colour picker'
 sleep 0.6
-ask see >"$out/$n-see.txt"
-grep -q '#FF6347, copy again' "$out/$n-see.txt" || fail "the last colours are not in the search"
 seen recent
 key Down
 key Return
