@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The menus a look says as a whole (`desktop_menu`, `icon_menu`, `title_menu` and the top bar's File), by a right
 # click on a flat desktop, day and night in the pictures.
-#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night] [acts] [icons] [icons-glass] [edit] [dockacts]]     (no part: all of them)
+#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night] [acts] [icons] [icons-glass] [edit] [dockacts] [grab]]     (no part: all of them)
 # WALL: a picture to stand behind, in place of a made one.
 # shellcheck disable=SC2329,SC2154
 set -euo pipefail
@@ -93,7 +93,7 @@ skylight() { # night
   rpress 40 140; grim "$dir/skylight-icon.png"; say "Skylight icon: $(rows)"; esc; esc
   # shellcheck disable=SC2046
   rpress $(title_spot); grim "$dir/skylight-title.png"
-  is "Skylight's window menu" "Restore|Minimize|Maximize|Move to|Close"
+  is "Skylight's window menu" "Restore|Move|Size|Minimize|Maximize|Move to|Close"
   has "Restore with nothing to restore" menu "dim:Restore"
   # with one desktop: that one, greyed, and a new one, which takes the window and leaves the view where it is
   # shellcheck disable=SC2046
@@ -424,9 +424,70 @@ part_dockacts() {
   say "undone: $(last dock)"
 }
 key_of() { last dock | sed -n "s/.*\[$1:[0-9]*\*\? \([0-9]*\),\([0-9]*\)\].*/\1 \2/p"; }
+# the title bar menu's Move and Size: the window is held by the keys, with no button down
+held_by() { # Move or Size; `at_row` is where the pointer is left
+  # shellcheck disable=SC2046
+  rpress $(title_spot)
+  at_row=$(spot "$1")
+  # shellcheck disable=SC2086
+  click $at_row
+  sleep 0.5
+}
+part_grab() {
+  local was x y
+  desk_of Skylight Day
+  held_by Move
+  was=$(place slab.1)
+  press -k Right -k Right -k Down
+  [ "$(place slab.1)" = "$(($(echo "$was" | cut -d, -f1) + 20)),$(($(echo "$was" | cut -d, -f2 | cut -d' ' -f1) + 10)) ${was#* }" ] || fail "the arrows: $(place slab.1) from $was"
+  # the pointer drags it, with no button down, and Enter keeps it
+  x=$(of slab.1 1) y=$(of slab.1 2)
+  # shellcheck disable=SC2086
+  set -- $at_row
+  # the first move says where the pointer is, the ones after it drag
+  point "to $1 $(($2 + 1))"
+  point "to $(($1 + 100)) $(($2 + 61))"
+  settle
+  [ "$(of slab.1 1) $(of slab.1 2)" = "$((x + 100)) $((y + 60))" ] || fail "the pointer: $(place slab.1) from $x,$y"
+  press -k Return
+  was=$(place slab.1)
+  point "to 900 800"
+  settle
+  [ "$(place slab.1)" = "$was" ] || fail "kept by Enter, and it moves: $(place slab.1)"
+  # Esc puts it back
+  held_by Move
+  press -k Left -k Up
+  point "to 1200 700"
+  press -k Escape
+  [ "$(place slab.1)" = "$was" ] || fail "Esc: $(place slab.1) for $was"
+  # a click keeps
+  held_by Move
+  press -k Right
+  point down
+  point up
+  settle
+  was=$(place slab.1)
+  point "to 600 800"
+  settle
+  [ "$(place slab.1)" = "$was" ] || fail "kept by a click, and it moves: $(place slab.1)"
+  # the size, by the right and bottom edges
+  x=$(of slab.1 3) y=$(of slab.1 4)
+  held_by Size
+  press -k Right -k Right -k Right -k Down -k Down
+  sleep 0.8
+  press -k Return
+  [ "$(of slab.1 3) $(of slab.1 4)" = "$((x + 30)) $((y + 20))" ] || fail "sized by the arrows: $(place slab.1) from $x $y"
+  was=$(place slab.1)
+  held_by Size
+  press -k Left -k Up
+  sleep 0.8
+  press -k Escape
+  sleep 0.8
+  [ "$(place slab.1)" = "$was" ] || fail "Esc on a size: $(place slab.1) for $was"
+}
 part_glass() { glass Day; }
 part_glass-night() { glass Night; }
 part_skylight() { skylight Day; }
 part_skylight-night() { skylight Night; }
 
-checks menus "$@" -- glass skylight glass-night skylight-night acts icons icons-glass edit dockacts
+checks menus "$@" -- glass skylight glass-night skylight-night acts icons icons-glass edit dockacts grab
