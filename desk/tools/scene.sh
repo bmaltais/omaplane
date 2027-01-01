@@ -22,7 +22,7 @@ if [ -z "${SCENE_INSIDE:-}" ]; then
   out=$(realpath -m "$2")
   # never a home that holds something: only one that an earlier scene made
   [ ! -e "$out/home" ] || [ -e "$out/home/.scene" ] || { echo "scene: $out/home is not a scene's" >&2 && exit 2; }
-  rm -rf "$out/home" "$out/omaplane-failed.png"
+  rm -rf "${out:?}/home" "$out/omaplane-failed.png"
   mkdir -p "$out/home/.config/omaplane"
   : >"$out/home/.scene"
   conf=$out/home/.config/omaplane/settings.conf

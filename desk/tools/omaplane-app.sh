@@ -3,6 +3,8 @@
 # copied from, kept, stopped and started again, two at once, themed by a file, and a desk without the runner.
 #   tools/omaplane-app.sh [OUT [glass|sky|plain]]
 # shellcheck disable=SC2329  # `stop` is run by the trap
+# (an echo does not fail: `a && echo ok || fail` is an if here)
+# shellcheck disable=SC2015
 set -u
 cd "$(dirname "$0")/.." || exit 1
 # shellcheck source-path=SCRIPTDIR source=fresh.sh
@@ -58,7 +60,7 @@ start() { # log, program, more arguments
   now=$out/$log
 }
 halt() { kill "$desk"; wait "$desk" 2>/dev/null; desk=; }
-act() { timeout 20 build/desk do "$1" >>"$out/act.log" 2>&1 || fail "do $1"; timeout 20 build/desk settled >>"$out/act.log" 2>&1; }
+act() { timeout 20 build/desk "do" "$1" >>"$out/act.log" 2>&1 || fail "do $1"; timeout 20 build/desk settled >>"$out/act.log" 2>&1; }
 point() { echo "$*" >&3; sleep 0.1; }
 click() { point "to $1 $2"; point down; point up; sleep 0.3; }
 key() { wtype -k "$1"; sleep 0.25; }
@@ -149,7 +151,7 @@ sleep 0.5
 
 # a desk with no runner beside it
 mkdir -p "$S/bare/build"
-cp -r build/desk "$S/bare/build/desk"
+cp build/desk "$S/bare/build/desk"
 start bare.log "$S/bare/build/desk"
 says "without the runner the desk starts and lists" 'apps <'
 act 'omaplane.app file=Counter'
