@@ -334,6 +334,21 @@ case "${PAGES_PART:-}" in
     link focus
     until_ "do not disturb is off" 1 shows omarchy.dnd 'switch value 0 '
     shot sky-focus
+    # snapping is one switch, and its parts say nothing while it is off
+    go system
+    link multitasking
+    sleep 0.6
+    shot sky-multitasking
+    press set:app.tile
+    until_ "snapping switched off" 1 changed app.tile
+    shot sky-multitasking-off
+    press set:app.tile
+    press set:app.snap_offer
+    until_ "a part of it off" 1 changed app.snap_offer
+    press set:app.snap_offer
+    until_ "and on again" 0 changed app.snap_offer
+    go time
+    shot sky-time
     go wifi
     until_ "the VPN among the network's rows" 1 shows omarchy.vpn 'says <Not connected>'
     go update
