@@ -1,0 +1,147 @@
+/// The sample app of one file: a counter. It knows nothing of looks: it gives parts and takes events. It is what an
+/// app's ABI looks like in Blood (desk/README.md, Apps in one file): the host keeps `State`'s memory, all zero at
+/// first; a line of JSON in, the parts that changed out, as JSON.
+namespace counter
+
+@repr(C) @derive(Copy)
+pub struct State { value: i64, tens: u32, n: u32, past: [i64; 5] }
+
+@derive(std.Json)
+pub struct Grid { col: u32, row: u32, wide: u32, high: u32 }
+
+@derive(std.Json)
+pub struct Part {
+    id: str
+    kind: str
+    words: str = ""
+    role: str = ""
+    @std.Json(rename: "in") within: str = ""
+    lay: str = ""
+    on: bool = false
+    grid: Option<Grid> = .None
+}
+
+@derive(std.Json)
+pub struct Copy { text: str }
+
+@derive(std.Json)
+pub struct Ask { copy: Copy }
+
+@derive(std.Json)
+pub struct Answer { parts: Vec<Part>, gone: Vec<str> = [], state: Option<str> = .None, asks: Vec<Ask> = [] }
+
+/// The answer did not fit the host's buffer.
+const TOO_SMALL: u32 = 0xffffffff
+
+fn part(id: str, kind: str, words: str, role: str, within: str) -> Part {
+    Part { id: id.clone(), kind: kind.clone(), words: words.clone(), role: role.clone(), within: within.clone() }
+}
+
+fn key(id: str, words: str, role: str, col: u32) -> Part {
+    let p = part(id, "key", words, role, "keys")
+    p.grid = .Some(Grid { col, row: 0u32, wide: 1u32, high: 1u32 })
+    p
+}
+
+fn display(s: State) -> Part { part("display", "words", "${s.value}", "display", "") }
+
+fn tens(s: State) -> Part {
+    let p = part("tens", "switch", "Count in tens", "", "")
+    p.on = s.tens != 0
+    p
+}
+
+/// The rows of the history, the newest first.
+fn history(s: State, mut parts: Vec<Part>, mut gone: Vec<str>) {
+    for i in 0..5u64 {
+        if i < s.n.to_u64() { parts.push(part("past$i", "row", "${s.past[i]}", "", "history")) }
+        else { gone.push("past$i") }
+    }
+}
+
+fn whole(s: State) -> Vec<Part> {
+    let keys = part("keys", "box", "", "", "")
+    keys.lay = "grid"
+    let parts: Vec<Part> = [display(s), keys, key("minus", "−", "operator", 0u32), key("clear", "Clear", "function", 1u32), key("plus", "+", "equals", 2u32), tens(s), part("history", "list", "", "history", "")]
+    let gone: Vec<str> = []
+    history(s, mut parts, mut gone)
+    parts
+}
+
+fn put(answer: Answer, mut out: [u8]) -> u32 {
+    let text: str = std.json.encode(answer)
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() > out.len() { return TOO_SMALL }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+/// The text at `outer.inner` of an event, "" where there is none.
+fn said(v: std.json.Value, outer: str, inner: str) -> str {
+    try { (v.get(outer)?.get(inner)?.as_str() ?? "").clone() } catch { std.NotFound { .. } => "" }
+}
+
+fn heard(ev: [u8]) -> Option<std.json.Value> {
+    let text: str = std.text.from_utf8_slice(ev) catch { std.Malformed { .. } => { return .None } }
+    let v: std.json.Value = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => { return .None } }
+    .Some(v)
+}
+
+fn number(text: str) -> i64 { std.num.parse_i64(text) catch { std.Malformed { .. } | std.Overflow => 0 } }
+
+@overflow(wrap)
+fn add(a: i64, b: i64) -> i64 { a + b }
+
+fn remember(mut s: State) {
+    for i in 0..4u64 { s.past[4 - i] = s.past[3 - i] }
+    s.past[0] = s.value
+    if s.n < 5 { s.n += 1 }
+}
+
+@export("oa_state_size")
+pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
+
+/// All parts, as a new window needs them; the value is what an earlier run kept.
+@export("oa_start")
+pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    if heard(ev) is .Some(v) { s.value = number(said(v, "start", "state")) }
+    put(Answer { parts: whole(s) }, mut out)
+}
+
+@export("oa_event")
+pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let parts: Vec<Part> = []
+    let gone: Vec<str> = []
+    let asks: Vec<Ask> = []
+    let before = s.value
+    let was = s.tens
+    let cleared = false
+    if heard(ev) is .Some(v) {
+        let press: str = said(v, "press", "id")
+        let key: str = said(v, "key", "name")
+        let chosen: str = said(v, "choose", "item")
+        let mods: str = std.json.encode(v)
+        let ctrl = mods.contains("\"ctrl\"")
+        let step: i64 = if s.tens != 0 { 10 } else { 1 }
+        if ctrl && (key == "c" || key == "C") { asks.push(Ask { copy: Copy { text: "${s.value}" } }) }
+        else if press == "plus" || key == "+" || key == "=" { s.value = add(s.value, step) }
+        else if press == "minus" || key == "-" { s.value = add(s.value, -step) }
+        else if press == "clear" || key == "Escape" {
+            cleared = s.value != 0
+            if cleared { remember(mut s) }
+            s.value = 0
+        } else if press == "tens" { s.tens = 1 - s.tens }
+        else if chosen.starts_with("past") {
+            let i = number(chosen[4..chosen.len()].clone())
+            if i >= 0 && i < s.n.to_i64() { s.value = s.past[i.to_u64()] }
+        } else if key == "!" {
+            // to see what omaplane says of an app that stops
+            assert false
+        }
+    }
+    if s.value != before { parts.push(display(s)) }
+    if s.tens != was { parts.push(tens(s)) }
+    if cleared { history(s, mut parts, mut gone) }
+    let state: Option<str> = if s.value != before { .Some("${s.value}") } else { .None }
+    put(Answer { parts, gone, state, asks }, mut out)
+}
