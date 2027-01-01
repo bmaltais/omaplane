@@ -1,0 +1,201 @@
+/// The menus an app of one file says of itself: `menus` of an answer, read as strictly and as bounded as its parts.
+/// The list knows no look; where it shows is the look's: the titles of its top bar, and where it says so a sign in
+/// the window's title bar. Nothing of a row is an action: choosing one sends its id back to the app.
+namespace desk.app
+
+const BUNDLE_MENUS: u64 = 8
+/// Rows of one menu, and rows under one row.
+const BUNDLE_MENU_ROWS: u64 = 32
+const BUNDLE_ROWS_ALL: u64 = 128
+const BUNDLE_MENU_GROUPS: u32 = 32
+
+/// The menus whose titles are the look's own; a menu of another id needs a title.
+const KNOWN_MENUS: [str; 4] = ["file", "edit", "view", "go"]
+
+struct BRow {
+    id: str
+    words: str
+    /// The key as shown ("": none); the app hears its keys itself.
+    key: str = ""
+    on: bool = true
+    tick: bool = false
+    group: u32 = 0
+    rows: Vec<BRow> = []
+}
+
+struct BMenu { id: str, title: str, rows: Vec<BRow> }
+
+/// A key as a menu writes it: `Ctrl+`, `Alt+`, `Shift+` in this order, then a letter, a digit, a sign or a key's name.
+fn bundle_key_cap(text: str) -> bool {
+    let rest: str = text.clone()
+    for held in ["Ctrl+", "Alt+", "Shift+"] { if rest.starts_with(held) { rest = rest[held.len()..rest.len()].clone() } }
+    if rest.len() == 1 {
+        let c = rest.byte(0)
+        return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '=' || c == ',' || c == '.' || c == '/' || c == '?'
+    }
+    ["Enter", "Esc", "Del", "Backspace", "Space", "Tab", "Left", "Right", "Up", "Down", "Home", "End", "PageUp", "PageDown", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"].any({ k => k == rest })
+}
+
+/// The rows of one list; `deep`: 1 under a row. `seen`: the ids taken, one for the whole of an answer.
+fn bundle_menu_rows(items: [std.json.Value], deep: u32, mut seen: Vec<str>, mut wrong: Vec<str>) -> Vec<BRow> {
+    let out: Vec<BRow> = []
+    for i in 0..items.len() {
+        if out.len() >= BUNDLE_MENU_ROWS || seen.len() >= BUNDLE_ROWS_ALL {
+            wrong.push("too many rows")
+            break
+        }
+        let item = items[i].clone()
+        let id: str = json_text(item, "id")
+        if !bundle_id(id) || seen.any({ s => s == id }) {
+            wrong.push("a row with no id of its own")
+            continue
+        }
+        let words: str = bundle_words(json_text(item, "words"), 64)
+        if words.trim().is_empty() {
+            wrong.push("row $id has no words")
+            continue
+        }
+        seen.push(id.clone())
+        let key: str = json_text(item, "key")
+        if !key.is_empty() && !bundle_key_cap(key) {
+            wrong.push("row $id: no such key")
+            key = ""
+        }
+        let group = json_member(item, "group").as_i64() ?? 0i64
+        let under = json_list(item, "rows")
+        let rows: Vec<BRow> = []
+        if !under.is_empty() {
+            if deep >= 1 { wrong.push("row $id: rows go one level under") } else { rows = bundle_menu_rows(under.view_of(), deep + 1, mut seen, mut wrong) }
+        }
+        out.push(BRow { id, words, key, on: json_flag(item, "on", true), tick: json_flag(item, "tick", false), group: if group > 0 && group < BUNDLE_MENU_GROUPS.to_i64() { group.to_u32() } else { 0u32 }, rows })
+    }
+    out
+}
+
+/// The `menus` of an answer. None: it says nothing of them (left out: as they were). What is wrong is left out of the
+/// list and said in `wrong`.
+fn bundle_menus(v: std.json.Value, mut wrong: Vec<str>) -> Option<Vec<BMenu>> {
+    let said = json_member(v, "menus")
+    if said is .Null { return .None }
+    if !(said is .List { .. }) {
+        wrong.push("menus is no list")
+        return .None
+    }
+    let out: Vec<BMenu> = []
+    let seen: Vec<str> = []
+    for item in json_list(v, "menus") {
+        if out.len() >= BUNDLE_MENUS {
+            wrong.push("too many menus")
+            break
+        }
+        let id: str = json_text(item, "id")
+        // `window` and `help` are the desk's titles
+        if !bundle_id(id) || id == "window" || id == "help" || out.any({ m => m.id == id }) {
+            wrong.push("a menu with no id of its own")
+            continue
+        }
+        let title: str = bundle_words(json_text(item, "title"), 24)
+        if title.trim().is_empty() && !KNOWN_MENUS.any({ k => k == id }) {
+            wrong.push("menu $id has no title")
+            continue
+        }
+        let rows = bundle_menu_rows(json_list(item, "rows").view_of(), 0, mut seen, mut wrong)
+        if rows.is_empty() {
+            wrong.push("menu $id has no rows")
+            continue
+        }
+        out.push(BMenu { id, title, rows })
+    }
+    .Some(out)
+}
+
+/// The row `id` of these, if it can be chosen.
+fn bundle_row_on(rows: [BRow], id: str) -> bool {
+    for r in rows {
+        if r.id == id { return r.on && r.rows.is_empty() }
+        if r.on && bundle_row_on(r.rows.view_of(), id) { return true }
+    }
+    false
+}
+
+/// A row of the app's as the desk's menus have it; `base`: the group its groups count from.
+fn bundle_desk_row(name: str, r: BRow, base: u32) -> desk.scene.MenuRow {
+    let call = desk.act.call("app.menu_row").word("app", name).word("id", r.id)
+    if r.rows.is_empty() { return menu_row(base + r.group, r.words, move call, r.key, r.on, r.tick) }
+    let under: Vec<desk.scene.MenuRow> = []
+    for s in r.rows { under.push(bundle_desk_row(name, s, 0u32)) }
+    // (flat_rows asks the action of a row's too: the row itself does nothing)
+    let row = desk.scene.under(base + r.group, r.words, move under)
+    row.on = r.on
+    row.mark = r.tick
+    row
+}
+
+/// The app's rows of menu `menu` in window `id`.
+fn Page.bundle_own_rows(p: Page, id: u32, menu: str, base: u32) -> Vec<desk.scene.MenuRow> {
+    let out: Vec<desk.scene.MenuRow> = []
+    let .Some(k) = p.bundle_index(id) else { return out }
+    if !p.plane.bundles.wins[k].why.is_empty() { return out }
+    let name: str = p.plane.space.card(id).name.clone()
+    for m in p.plane.bundles.wins[k].menus {
+        if m.id != menu { continue }
+        for r in m.rows { out.push(bundle_desk_row(name, r, base)) }
+    }
+    out
+}
+
+/// The app's menus with titles of their own, as `(id, title)`.
+fn Page.bundle_titles(p: Page, id: u32) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(k) = p.bundle_index(id) else { return out }
+    if !p.plane.bundles.wins[k].why.is_empty() { return out }
+    for m in p.plane.bundles.wins[k].menus { if !KNOWN_MENUS.any({ n => n == m.id }) { out.push((m.id.clone(), m.title.clone())) } }
+    out
+}
+
+/// A row chosen, in a menu or by `app.menu_row`: the app hears its id, if it offers such a row now.
+fn Page.bundle_menu_row(mut p: Page, id: u32, row: str) -> desk.act.Answer {
+    let .Some(k) = p.bundle_index(id) else { return desk.act.no("that window has no menus of its own") }
+    if !p.plane.bundles.wins[k].why.is_empty() || !p.plane.bundles.wins[k].menus.any({ m => bundle_row_on(m.rows.view_of(), row) }) { return desk.act.no("its menus have no such row to choose now") }
+    p.bundle_send(k, "{\"menu_row\":{\"id\":${quoted_json(row)}}}", true)
+    desk.act.done()
+}
+
+// ---- the sign in the title bar ----
+
+/// The sign that opens all the app's menus in one list, where the look says a window has it (`[title_bar]
+/// menu_sign`) and the app does not show its rows itself (`menus_shown`): three short lines at the title bar's far
+/// end from the keys, or beside them.
+fn Page.bundle_sign(p: Page, k: u64, mut l: Laid, wide: f32) {
+    let w = p.plane.bundles.wins[k]
+    if !p.look.chrome.menu_sign || w.info.menus_shown || w.menus.is_empty() || !w.why.is_empty() { return }
+    let .Some(i) = p.plane.slab_index(w.id) else { return }
+    let (_, chrome) = p.chrome_of(i)
+    let across: f32 = if chrome.rects() { chrome.key_wide } else { 24.0 }
+    let high: f32 = if chrome.rects() { std.f32.min(chrome.key_high, chrome.bar) } else { 24.0 }
+    let top: f32 = if p.bundle_merged(k) { chrome.bar } else { 0.0 }
+    let cy = top + if chrome.rects() { high * 0.5 - chrome.bar } else { chrome.key_y - chrome.bar }
+    let x = wide - across - 6.0
+    // keys on the right: it stands before them
+    if !chrome.keys_left {
+        for key in 0..4u64 {
+            if desk.scene.bar_key_rect(key, wide, true, chrome) is .Some(r) { x = std.f32.min(x, r.x - across) }
+        }
+    }
+    if x < 0.0 { return }
+    let cx = x + across * 0.5
+    for n in 0..3u32 { l.fill("m~$n", cx - 7.0, cy - 5.0 + n.to_f32() * 5.0, 14.0, 1.0, Fill { token: .Some(engine.palette.INK), rgb: 0 }, 0.5) }
+    let _ = l.hit("p~~menus", x, cy - high * 0.5, across, high, 0u32)
+}
+
+/// All the app's menus in one list, each menu a group of its own.
+fn Page.bundle_sign_menu(mut p: Page, k: u64, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let id = p.plane.bundles.wins[k].id
+    let rows: Vec<desk.scene.MenuRow> = []
+    let n: u32 = 0
+    for m in p.plane.bundles.wins[k].menus {
+        for r in p.bundle_own_rows(id, m.id, n * BUNDLE_MENU_GROUPS) { rows.push(r.clone()) }
+        n += 1
+    }
+    p.menu_show("app", "", move rows, x, y)
+}

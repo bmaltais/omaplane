@@ -103,6 +103,22 @@ says "a row chosen" '<display=12>'
 act 'night on=true'
 shot night
 act 'night on=false'
+# its own menu: in Glass a title of the top bar, elsewhere a sign in its title bar that opens the list
+if [ "$look" = Glass ]; then
+  for _ in $(seq 60); do grep -q "\[more [^]]*'Count'\]" "$now" && break; sleep 0.1; done
+  grep -q "\[more [^]]*'Count'\]" "$now" && echo "  ok: its menu has a title" || fail "no title Count in the top bar"
+else
+  press p~~menus
+  says "a sign in its title bar opens its menu" '\[row Count in tens ' menu
+  shot menu
+  key Escape
+fi
+act 'app.menu_row id=plus'
+act 'app.menu_row id=minus'
+act 'app.menu_row id=plus'
+says "a row of its menu is chosen" '<display=22>'
+act 'app.menu_row id=minus'
+says "and another" '<display=12>'
 wtype -M ctrl -k w -m ctrl; sleep 0.5
 says "Ctrl+W closes" '^bundles: apps <Broken> <Counter> <Tally>$'
 [ "$(cat "$XDG_STATE_HOME/omaplane/apps/org.omaplane.sample.counter.state")" = 12 ] && echo "  ok: state kept" || fail "no state kept"
