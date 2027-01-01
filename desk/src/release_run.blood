@@ -1,0 +1,342 @@
+/// omaplane's own releases at work (release_list.blood): which kind of copy runs, the look for a newer release and
+/// the update. Nothing goes online unasked: a look is *Check now*, or once a day where the person has turned that on
+/// (`app.update_check`, off as shipped). It asks GitHub where its newest release is, sends nothing about the person
+/// and installs nothing. *Update* runs the install.sh that came with this copy, never one from the net, in a
+/// terminal of its own; the restart notice does the rest (restart.blood).
+///
+/// The guard is Omarchy's rows' (omarchy_run.blood): `curl` and the terminal are looked for where
+/// `OMAPLANE_SYSTEM` says, and a hidden session without such a folder has none of this.
+namespace desk.app
+
+/// What is kept from one start to the next, in the state folder.
+const RELEASE_FILE: str = "release"
+/// How long curl may take, s, and the job that runs it, ns.
+const LOOK_CURL_S: str = "10"
+const LOOK_NS: u64 = 15000000000
+
+/// The actions and rows, each by one name.
+const CHECK_NAME: str = "omaplane.check"
+const NEWS_NAME: str = "omaplane.news"
+const UPDATE_NAME: str = "omaplane.update"
+
+struct Release {
+    looked: bool = false
+    /// The guard lets this session have the rows at all.
+    there: bool = false
+    kind: desk.release.Copy = .Other
+    folder: str = ""
+    known: desk.release.Known = desk.release.Known {}
+    curl: str = ""
+    terminal: bool = false
+    /// What an action or a row asked for and the next turn does, and whether the answer is to be said in words.
+    asked: str = ""
+    aloud: bool = false
+    /// The look under way was asked for on the settings' page, whose row says its answer.
+    quiet: bool = false
+    /// The actions the search offers now.
+    offered: Vec<str> = []
+    job: Option<Job> = .None
+    /// When a look last got its answer and when one last did not, s since 1970, and the version told of.
+    checked: u64 = 0
+    failed: u64 = 0
+    told: str = ""
+    /// When the loop has to come round for the daily look (0: never).
+    due: u64 = 0
+    /// The update's terminal while it is open, when it was asked for, and what stands under its row.
+    update: Option<Terminal> = .None
+    pressed: u64 = 0
+    note: str = ""
+    /// The settings' page and the program file as told of, when the files were last read.
+    seen: str = "-"
+}
+
+fn there_is(file: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(file)? } catch { std.sys.IoError { .. } => false }
+}
+
+/// The version a copy's folder says it holds ("": none that can be read).
+fn version_in(folder: str) -> str needs { std.sys.Fs } {
+    let text: str = std.text.trim(open_text("$folder/version") ?? "").clone()
+    if desk.release.version(text).is_none() { return "" }
+    text
+}
+
+/// Whether the two paths are one folder, however each is reached.
+fn one_folder(a: str, b: str) -> bool needs { std.sys.Fs } {
+    let x = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(a)) catch { std.sys.IoError { .. } => { return false } }
+    let y = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(b)) catch { std.sys.IoError { .. } => { return false } }
+    x.inode == y.inode && x.dev == y.dev
+}
+
+/// Where install.sh puts the program ("": no home).
+fn home_program() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(dir) && !dir.is_empty() { return "$dir/omaplane-app/program" }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { return "$home/.local/share/omaplane-app/program" }
+    ""
+}
+
+/// Finds once what kind of copy runs and what was kept.
+fn Page.release_look(mut p: Page) needs { desk.ffi.Proc, std.sys.Env, std.sys.Fs } {
+    if p.release.looked { return }
+    p.release.looked = true
+    p.system_look()
+    if desk.omarchy.looked_in(std.sys.Env.var("OMAPLANE_SYSTEM"), std.sys.Env.var("OMAPLANE_HEADLESS").is_some()).is_none() { return }
+    p.release.there = true
+    let program: str = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => { return } }
+    let folder: str = file_parent(program)
+    let runs = version_in(folder)
+    let shipped = !runs.is_empty() && there_is("$folder/install.sh")
+    let above: str = file_parent(folder)
+    let published = there_is("$above/from") && there_is("$above/update.sh")
+    let home = home_program()
+    p.release.kind = desk.release.copy_of(folder, if one_folder(folder, home) { folder.clone() } else { home }, desk.release.Beside { shipped, published })
+    p.release.folder = folder
+    p.release.known.runs = runs.clone()
+    p.release.known.installed = runs
+    // a local file's word, kept to what can be a line on a page
+    if p.release.kind == .Published {
+        let said = desk.omarchy.plain(std.text.trim(open_text("$above/version") ?? "").clone())
+        if said.len() <= 60 && !said.contains("\n") { p.release.known.published = said }
+    }
+    p.release.curl = p.system_program("curl")
+    p.release.terminal = !p.system_program(desk.omarchy.TERMINAL).is_empty()
+    p.settings.releases = p.release_can_look()
+    if state_file(RELEASE_FILE) is .Some(file) {
+        let kept = desk.release.kept_read(open_text(file) ?? "")
+        p.release.checked = kept.checked
+        p.release.known.found = kept.found
+        p.release.told = kept.told
+    }
+}
+
+fn Page.release_keep(p: Page) needs { std.os.Libc, std.sys.Env } {
+    let .Some(file) = state_file(RELEASE_FILE) else { return }
+    let _ = write_whole(file, desk.release.kept_text(desk.release.Kept { checked: p.release.checked, found: p.release.known.found.clone(), told: p.release.told.clone() }))
+}
+
+/// Whether a look can be made here.
+fn Page.release_can_look(p: Page) -> bool { p.release.there && desk.release.released(p.release.kind) && !p.release.curl.is_empty() }
+
+fn Page.release_offers(p: Page, name: str) -> bool {
+    if !p.release.there { return false }
+    if name == CHECK_NAME { return p.release_can_look() }
+    if name == NEWS_NAME { return desk.release.released(p.release.kind) }
+    p.release.terminal && desk.release.updatable(p.release.kind, p.release.known)
+}
+
+/// The rows of the settings' update page.
+fn Page.release_rows(p: Page) -> Vec<desk.settings_page.ShownRow> {
+    let out: Vec<desk.settings_page.ShownRow> = []
+    if !p.release.there { return out }
+    let k = p.release.known
+    let says: str = if k.runs.is_empty() { desk.release.copy_name(p.release.kind) } else { k.runs.clone() }
+    out.push(desk.settings_page.ShownRow { id: "omaplane.version", label: "omaplane", way: .Status, says, under: desk.release.stands(p.release.kind, k) })
+    if p.release_offers(UPDATE_NAME) {
+        let under: str = if !p.release.note.is_empty() { p.release.note.clone() } else if p.release.kind == .Package { "In a terminal, where pacman asks for your password" } else { "Runs in a terminal of its own; your apps stay open" }
+        out.push(desk.settings_page.ShownRow { id: UPDATE_NAME, label: "Update to ${k.found}", way: .Key, says: "Update", under })
+    }
+    if p.release_can_look() {
+        out.push(desk.settings_page.ShownRow { id: CHECK_NAME, label: "Look for a newer version", way: .Key, says: "Check now" })
+    }
+    if p.release_offers(NEWS_NAME) && !k.found.is_empty() {
+        out.push(desk.settings_page.ShownRow { id: NEWS_NAME, label: "Release notes of ${k.found}", way: .Key, says: "What is new" })
+    }
+    if p.release_can_look() {
+        out.push(desk.settings_page.ShownRow { id: "app.update_check", label: "Look for new versions once a day", way: .Switch, value: if p.settings.habit.update_check { 1.0 } else { 0.0 }, under: "Only asks GitHub for the newest version's number; installs nothing" })
+    }
+    out
+}
+
+/// Asks GitHub where its newest release is: one request, a time limit, nothing of the person's (`-q`: nor what a
+/// file of theirs would add to it).
+fn Page.release_check(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    if p.release.job.is_some() || !p.release_can_look() { return }
+    let curl: str = p.release.curl.clone()
+    let argv: Vec<str> = [curl.clone()]
+    for word in ["-q", "-fsSLI", "--proto", "=https", "--proto-redir", "=https", "--max-time", LOOK_CURL_S, "-o", "/dev/null", "-w", "%{url_effective}", desk.release.LATEST] { argv.push(word.clone()) }
+    let env: Vec<str> = []
+    for v in p.restarting.env { env.push(v.clone()) }
+    match job_start(curl, move argv, move env, LOOK_NS, true) {
+        .Ok(job) => {
+            p.release.job = .Some(move job)
+            p.release.known.looking = true
+        }
+        .Err(why) => { p.release.known.trouble = why }
+    }
+}
+
+fn Page.release_heard(mut p: Page, ended: Ended) needs { std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let now = release_now()
+    p.release.known.looking = false
+    let found: Option<str> = if ended.end == .Fine { desk.release.led_to(ended.said) } else { .None }
+    if found is .Some(v) {
+        p.release.known.found = v.clone()
+        p.release.known.trouble = ""
+        p.release.checked = now
+        p.release.failed = 0
+    } else {
+        p.release.known.trouble = if ended.end == .Fine { "GitHub's answer could not be read" } else { "GitHub could not be reached" }
+        p.release.failed = now
+    }
+    let news = desk.release.updatable(p.release.kind, p.release.known)
+    let out = "omaplane ${p.release.known.found} is out: Settings, Software Update"
+    // an action's answer is said whatever it is; a look by itself says a new version once; the page's own key says
+    // it on the page
+    let said: str = if p.release.aloud {
+        if news { out } else { desk.release.stands(p.release.kind, p.release.known) }
+    } else if news && !p.release.quiet && p.release.known.found != p.release.told {
+        out
+    } else {
+        ""
+    }
+    p.release.aloud = false
+    p.release.quiet = false
+    if !said.is_empty() {
+        std.sys.Stdio.eprintln("desk: $said")
+        p.say_words(said)
+    }
+    if news { p.release.told = p.release.known.found.clone() }
+    p.release_keep()
+}
+
+fn release_now() -> u64 needs { std.sys.Clock } {
+    let s = std.i64.div_floor(std.sys.Clock.wall().ns, 1000000000)
+    if s > 0 { s.to_u64() } else { 0u64 }
+}
+
+/// Runs the install.sh beside the program in a terminal, one at a time.
+fn Page.release_update(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc } {
+    let now = std.perf.now_ns()
+    if p.release.update.is_some() {
+        p.release.note = "The update's terminal is still open: answer what it asks there"
+        return
+    }
+    if p.release.pressed != 0 && now < p.release.pressed + UPDATE_AGAIN_NS { return }
+    let script = "${p.release.folder}/install.sh"
+    // Omarchy's terminal reads its words as one line of shell
+    let plain = for i in 0..script.len() {
+        let c = script.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '.' || c == '_' || c == '-') { break false }
+    } else { true }
+    match p.system_terminal(["bash", if plain { script.clone() } else { shell_quoted(script) }]) {
+        .Ok(terminal) => {
+            p.release.note = "Updating in a terminal${if terminal.job.is_some() { " of its own" } else { "" }}: answer what it asks there"
+            p.release.update = .Some(move terminal)
+            p.release.pressed = now
+        }
+        .Err(why) => { p.release.note = why }
+    }
+}
+
+/// Sees whether the update's terminal is closed.
+fn Page.release_updating(mut p: Page, now: u64) -> bool needs { desk.ffi.Proc, launch.Posix } {
+    let held = std.mem.replace(mut p.release.update, Option<Terminal>.None)
+    let .Some(taken) = held else { return false }
+    let t = taken
+    let job = std.mem.replace(mut t.job, Option<Job>.None)
+    if job is .Some(j) {
+        let one = j
+        if one.mind(now, mut p.plane.uncollected) is .Some(ended) {
+            p.release.note = if now < p.release.pressed + OPENING_NS && ended.end != .Fine { "The terminal did not open (it ended with code ${ended.code})" } else { "" }
+            if !p.release.note.is_empty() { p.release.pressed = 0 }
+            return true
+        }
+        t.job = .Some(move one)
+    } else if p.terminal_gone(t.window) {
+        p.release.note = ""
+        return true
+    }
+    p.release.update = .Some(move t)
+    false
+}
+
+/// Reads again what lies in the program's folder.
+fn Page.release_files_read(mut p: Page) needs { std.sys.Fs } {
+    if desk.release.released(p.release.kind) {
+        let there = version_in(p.release.folder)
+        if !there.is_empty() { p.release.known.installed = there }
+    }
+    let found = stamp(p.restarting.from)
+    p.release.known.replaced = !found.is_empty() && found != p.restarting.running
+}
+
+/// Once a turn of the loop: what was asked, the look under way, the daily one and the update's terminal.
+fn Page.release_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    p.release_look()
+    if !p.release.there { return }
+    let changed = false
+    let now = std.perf.now_ns()
+    if p.release_updating(now) {
+        p.release.seen = "-"
+        changed = true
+    }
+    // what lies in the folder is read when a settings page is come to and when the program file has changed
+    let seen = "${if p.plane.is_settings(p.plane.settings_win.id) { p.plane.settings_win.page.clone() } else { "" }} ${p.restarting.told}"
+    if seen != p.release.seen {
+        p.release.seen = seen
+        p.release_files_read()
+        changed = true
+    }
+    let asked: str = std.mem.replace(mut p.release.asked, "")
+    // only a look's answer is said in words
+    if !asked.is_empty() && asked != CHECK_NAME { p.release.aloud = false }
+    if asked == CHECK_NAME {
+        p.release.known.trouble = ""
+        p.release.quiet = !p.release.aloud
+        p.release_check()
+        changed = true
+    } else if asked == NEWS_NAME && p.release_offers(NEWS_NAME) {
+        let _ = p.start_app("xdg-open ${desk.release.page_of(p.release.known.found)}")
+        changed = true
+    } else if asked == UPDATE_NAME {
+        p.release_files_read()
+        if p.release_offers(UPDATE_NAME) { p.release_update() }
+        changed = true
+    }
+    if std.mem.replace(mut p.release.job, Option<Job>.None) is .Some(j) {
+        let one = j
+        if one.mind(now, mut p.plane.uncollected) is .Some(ended) {
+            p.release_heard(ended)
+            changed = true
+        } else {
+            p.release.job = .Some(move one)
+        }
+    }
+    p.release.due = 0
+    if p.settings.habit.update_check && p.release_can_look() && p.release.job.is_none() {
+        let wall = release_now()
+        let s = desk.release.wait(wall, p.release.checked, p.release.failed)
+        if s == 0 {
+            p.release_check()
+            changed = true
+        } else {
+            // at most an hour: a computer that slept, or a clock that was set, is seen then
+            p.release.due = now + std.num.min(s, desk.release.AGAIN_S) * 1000000000
+        }
+    }
+    let offered: Vec<str> = []
+    for name in [CHECK_NAME, NEWS_NAME, UPDATE_NAME] { if p.release_offers(name) { offered.push(name.clone()) } }
+    p.release.offered = offered
+    if changed { p.system_redraw() }
+}
+
+fn Page.release_files(p: Page, mut files: Vec<i32>) {
+    if p.release.job is .Some(j) { j.files(mut files) }
+    if p.release.update is .Some(t) && t.job is .Some(j) { j.files(mut files) }
+}
+
+fn Page.release_due(p: Page) -> u64 {
+    if !p.release.looked { return 1 }
+    let next = p.release.due
+    if p.release.job is .Some(j) { next = sooner(next, j.due()) }
+    if p.release.update is .Some(t) && t.job is .Some(j) { next = sooner(next, j.due()) }
+    if p.release.asked.is_empty() { next } else { 1 }
+}
+
+/// As the desk ends: a look ends with it; the update's terminal is not ours.
+fn Page.release_end(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    if std.mem.replace(mut p.release.job, Option<Job>.None) is .Some(j) {
+        let one = j
+        one.kill(mut p.plane.uncollected)
+    }
+}

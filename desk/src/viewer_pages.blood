@@ -1,0 +1,73 @@
+/// What gives the viewer its pages: how many there are, the size of page N, and its pixels at a scale. A picture is
+/// one page; another kind of file can come behind the same two structs. A page is read by threads of the viewer's own
+/// (`read_pages`), only ever read, bounded, and nothing in it is obeyed.
+namespace desk.app
+
+/// The largest file read, the most pixels a picture may have, and the longest side sent to the card (what every card
+/// takes).
+const PAGE_FILE: u64 = 134217728
+const PAGE_PIXELS: u64 = 80000000
+const PAGE_SIDE: u32 = 4096
+
+/// Asked: page `page` of the file at `path`, at `scale` pixels to one of the page's own, turned `turns` quarters
+/// clockwise; what is see-through lies over the grey `back`.
+struct PageJob { serial: u64, path: str, page: u64 = 0, scale: f32 = 1.0, turns: u32 = 0, back: u32 = 246 }
+
+/// Answered. `why` "": `pixels` (`b g r a`, `w` by `h`) show the page, `pw` by `ph` its size at scale 1, one of
+/// `pages`. `beside`: the names of the pictures in its folder, in their order.
+struct PageRead { serial: u64, pages: u64 = 0, pw: u32 = 0, ph: u32 = 0, pixels: Vec<u8> = [], w: u32 = 0, h: u32 = 0, why: str = "", beside: Vec<str> = [] }
+
+/// Whether the viewer shows a file of this name.
+fn viewer_takes(name: str) -> bool {
+    let low: str = std.text.ascii_lower_str(name)
+    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".webp") || low.ends_with(".bmp")
+}
+
+/// The pictures among `all`, in the order a files window lists names; the hidden only with `hidden`.
+fn viewer_order(all: [FileEntry], hidden: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in all { if !e.dir && (hidden || !e.file.starts_with(".")) && viewer_takes(e.file) { out.push(e.file.clone()) } }
+    out.sort_by { a, b => name_order(a, b) }
+    out
+}
+
+fn page_none(serial: u64, why: str) -> PageRead { PageRead { serial, why: why.clone() } }
+
+fn page_read(job: PageJob) -> PageRead needs { QuickFile, std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(job.path)) catch { std.sys.IoError { .. } => { return page_none(job.serial, "This picture is not there any more") } }
+    if st.kind != .File { return page_none(job.serial, "This is not a file") }
+    if st.len == 0 { return page_none(job.serial, "This file is empty") }
+    if st.len > PAGE_FILE { return page_none(job.serial, "This picture is too large to show") }
+    let .Some(bytes) = quick_bytes(job.path, PAGE_FILE) else { return page_none(job.serial, "This file cannot be read") }
+    let caps = image.Caps { max_pixels: PAGE_PIXELS }
+    let decoded = image.decode(bytes.view_of(), caps) catch {
+        image.Error.Malformed | image.Error.Unsupported => { return page_none(job.serial, "This picture is damaged, or of a kind that cannot be read") }
+        image.Error.PixelLimit { .. } => { return page_none(job.serial, "This picture is too large to show") }
+    }
+    let whole = engine.wallpaper.upright(move decoded, engine.wallpaper.turned(bytes.view_of()))
+    let sideways = job.turns % 2 == 1
+    let pw = if sideways { whole.h } else { whole.w }
+    let ph = if sideways { whole.w } else { whole.h }
+    if pw == 0 || ph == 0 { return page_none(job.serial, "This file is empty") }
+    // a picture has no more pixels than its own, and the card takes only so long a side
+    let long = std.num.max(pw, ph)
+    let asked = std.f32.round(long.to_f32() * std.f32.clamp(job.scale, 0.0, 1.0)).to_u32()
+    let side = std.num.max(std.num.min(asked, PAGE_SIDE), 1u32)
+    let .Some(made) = quick_fitted(whole, side, side, job.back) else { return page_none(job.serial, "This picture cannot be made smaller") }
+    // turned for the view alone, after it was made smaller: by the ways a camera's own turning has (6, 3, 8)
+    let way: u32 = [1u32, 6, 3, 8][(job.turns % 4).to_u64()]
+    let turned = engine.wallpaper.upright(image.Image { w: made.1, h: made.2, pixels: made.0.clone() }, way)
+    PageRead { serial: job.serial, pages: 1, pw, ph, w: turned.w, h: turned.h, pixels: turned.pixels.clone() }
+}
+
+/// A reader's thread, until the jobs' channel is closed. There are two, so that one that hangs on a drive leaves the
+/// other.
+fn read_pages(jobs: std.sync.Channel<PageJob>, done: std.sync.Channel<PageRead>) needs { QuickFile, std.sys.Fs } {
+    while true {
+        let job: PageJob = jobs.recv() catch { std.sync.ChannelClosed => { break } }
+        let out = page_read(job)
+        let found = folder_read(folder_of(job.path), BROWSE_MOST)
+        out.beside = viewer_order(found.0.view_of(), last_name(job.path).starts_with("."))
+        let _ = done.try_send(move out)
+    }
+}

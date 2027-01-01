@@ -330,8 +330,8 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   icon theme's picture for its kind (a trusted `.desktop` file its own icon and name, below) and its name on at most two lines, cut in the middle.
 - A press selects, with `Ctrl` or `Shift` adds; a drag over bare ground frames what it selects; a press on bare
   ground lets go.
-- A double click opens: a `.desktop` file is started as an app of the dock is, anything else by the person's default
-  program (`xdg-open`). No file is run for being executable. An app started so, or by a menu's row, has the keys
+- A double click opens: a `.desktop` file is started as an app of the dock is, a PNG, JPEG, WebP or BMP picture in
+  the viewer ("Viewer", below), anything else by the person's default program (`xdg-open`). No file is run for being executable. An app started so, or by a menu's row, has the keys
   when its window comes, as one started from the search or the dock; one a script starts does not.
 - A `.desktop` file is a stranger's until its owner has made it executable (`chmod +x`), or it is a link into one of
   the folders of installed apps. Until then it is an ordinary file: its own file name, a text file's picture, opened
@@ -650,6 +650,34 @@ folder). The dock's file key and the person's default file manager are as they w
 
 The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.
 
+## Viewer
+
+omaplane has a picture viewer of its own: one window, "Viewer", that shows one picture file. A picture opened in the
+Files window (double click, `Ctrl+O`, Skylight's `Enter`) or from an icon on the desktop shows there, and so does
+`viewer.open file=…` (a whole path, or one from `~/`). The person's default program for pictures is as it was:
+"Open in default program" in the Files menu and in the viewer starts it. It is a first version.
+
+- **Pictures.** PNG, JPEG, WebP and BMP. GIF and SVG go on opening in the default program.
+- **Looks.** `../looks/viewer/NAME.toml`, NAME as for the Files window: the size, the toolbar's and the foot's keys,
+  the keys to the one before and after at the sides, whether it has a title bar, the ground behind the picture, and
+  what `Ctrl+0` does. Glass has no title bar, and `Ctrl+0` is actual size; elsewhere `Ctrl+0` fits.
+- **Keys.** `Left` and `Right` (`PageUp`, `PageDown`, `Space`), `Home`, `End`: the folder's other pictures, by name
+  with numbers by their number, hidden ones left out, stopping at the ends. `Ctrl` `+` and `-` (or `+` and `-`) and
+  the wheel zoom, the wheel about the pointer; `Ctrl+0`, `Ctrl+9` fit, `Ctrl+1` actual size; a drag moves a picture
+  larger than the window. `Ctrl+R` and `Ctrl+L` turn it, for the view only. `Ctrl+W` closes; `Esc` fits a zoomed
+  picture, else closes. `viewer.do what=…` does the same.
+- **Files are safe.** The viewer only reads. It never writes to, renames or deletes a file.
+- **Limits.** A file over 128 MB or 80 million pixels is not shown. One longer than 4096 px on a side is made smaller
+  for the graphics card, so its actual size is not as sharp as the file. A broken, empty or vanished file says so.
+- **Reading** is on two threads of its own, so a drive that hangs holds neither the desk nor the next picture.
+- **Safe connections** are refused `viewer.open` and `viewer.do`, and a look's file may not name them.
+- **For other kinds of page.** The window asks only how many pages a file has, how large a page is and for its
+  pixels at a scale (`src/viewer_pages.blood`); a picture is one page.
+- **Not yet:** maximise, full screen and snapping of the window, a second window, thumbnails, a slide show, the
+  picture shown again after a restart, and noticing that the folder changed while a picture is shown.
+
+The check: `tools/viewer-window.sh [OUT [glass|sky|plain]]`, on made-up pictures in a hidden session.
+
 ## Undo
 
 One history of everything done to the plane, in the order it was done: any object moved, sized, lifted or put down
@@ -721,7 +749,7 @@ windows lie and how large, which one is in front, desktops, groups, the look, ni
 changed only what is seen (not one with a file, a kept setting, the look and night among them, the sound, or a close in
 it: those are yours to take back), and `app.start` of an installed app by its desktop ID or name, never a command line.
 Everything else is refused: saying who has the keys or the focus, the search, closing, quitting, command lines, files,
-the Files window and links, kept settings, Omarchy's rows, recording, sound.
+the Files window, the viewer and links, kept settings, Omarchy's rows, recording, sound.
 
 A safe connection can still **bring another window to the front, which then has the keys**. So it does nothing for 1.5 s
 after your last key, nor while a button is held, nor while a question or a password field is before you, and an app it
@@ -2059,7 +2087,7 @@ The window also holds some of Omarchy's own settings, on pages that stand where 
 | Energy | Power mode | `omarchy-powerprofiles-list --active-state` | `omarchy-powerprofiles-set autodetect NAME` |
 | Energy | Stay awake | `omarchy-toggle-idle status` | `omarchy-toggle-idle stay-awake` or `allow-idle` |
 | Default Apps (Glass: Desktop & Dock) | Default web browser | `omarchy-default-browser` | `omarchy-default-browser NAME` |
-| Software Update | versions, what waits, **Update now** | `omarchy-version`, `omarchy-update-available` | `omarchy-update`, in a terminal |
+| Software Update | Omarchy's version, what waits, **Update now** (omaplane's own box: below) | `omarchy-version`, `omarchy-update-available` | `omarchy-update`, in a terminal |
 | Keyboard | Layouts, input methods, shortcuts | | keys for `omarchy-setup-keyboard`, `omarchy-setup-input`, `omarchy-menu-keybindings` |
 | Keyboard, Mouse, Touchpad | Speed, scrolling, repeat, clicking | | **Edit file**: `omarchy-launch-editor ~/.config/hypr/input.lua`, as Omarchy's menu does |
 | Mouse, Accessibility | Pointer style | `omarchy-cursors current`, `list` | `omarchy-cursors set NAME` |
@@ -2116,6 +2144,27 @@ The hidden sessions (`tools/headless.sh`) start with `0`, so a test cannot reach
 `tools/settings-pages.sh OUT glass` and `OUT sky` check the computer's pages in the two looks against made-up
 commands, and `tools/system-pages.sh` checks the other pages against made-up ones (the channel's switch too, in a made-up terminal and in
 a real window of a hidden session), and with `--outlives` that the update's terminal outlives the desk.
+
+## omaplane's own releases
+
+The update page of Settings has a box for omaplane itself, in every look, and the search has **Check for a new
+omaplane**, **What is new in omaplane** and, when there is one, **Update omaplane** (`omaplane.check`, `.news`,
+`.update`; neither a theme nor a safe agent connection may name them).
+
+- **Which copy runs** is told from the program's folder: install.sh's in the home folder (its files put there by hand
+  too), the pacman package, a published development copy (`tools/publish.sh`) or a build. Only the first two are
+  offered a look and an update. The package holds `version` and `install.sh` beside the program, so they end up in
+  `~/.local/share/omaplane-app/program/` or `/usr/lib/omaplane/`.
+- **A look** is one `curl` for where GitHub's `/releases/latest` leads, with a time limit of 10 s, off the loop. The
+  number must be digits and dots, with at most a plain pre-release ending; anything else "could not be read". **Check
+  now** looks; so does **Look for new versions once a day** (`app.update_check`, off as shipped; a failed look is
+  tried again after an hour). What was found is kept in `~/.local/state/omaplane/release`.
+- **Update** runs `bash <that folder>/install.sh` in Omarchy's floating terminal, as the system's update is run, and
+  that window is not opened again after a restart of the computer. The restart notice does the rest.
+- The rows are there under Omarchy's rows' guard: with `OMAPLANE_SYSTEM`, `curl` and the terminal are that folder's.
+  `tools/self-update.sh` checks it all against a made-up GitHub and installer.
+
+`src/release_list.blood` is the versions, the kinds of copy and the words; `src/release_run.blood` is the rest.
 
 ## Wi-Fi and Bluetooth
 

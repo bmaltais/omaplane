@@ -114,11 +114,12 @@ fn Plane.is_browse(pl: Plane, id: u32) -> bool { id != 0 && pl.browse.wins.any({
 fn Page.bare_keys(p: Page, id: u32) -> Option<[f32; 2]> {
     if p.plane.is_settings(id) && p.plane.settings_win.bare { return .Some(p.plane.settings_win.keys_at) }
     if p.plane.is_browse(id) && p.plane.browse.look.bare { return .Some(p.plane.browse.look.keys) }
+    if p.plane.is_viewer(id) && p.plane.viewer.look.bare { return .Some(p.plane.viewer.look.keys) }
     .None
 }
 
 /// The action line that opens the desk's own window `app_id`; "": none does, it comes from something else.
-fn own_start(app_id: str) -> str { if app_id == SETTINGS_APP { "settings" } else if app_id == FILES_APP { "files.open" } else { "" } }
+fn own_start(app_id: str) -> str { if app_id == SETTINGS_APP { "settings" } else if app_id == FILES_APP { "files.open" } else if app_id == VIEWER_APP { "viewer.open" } else { "" } }
 
 /// The window's place in the list.
 fn Page.browse_index(p: Page, id: u32) -> Option<u64> {
@@ -369,8 +370,10 @@ fn Page.browse_rename_keep(mut p: Page, k: u64) {
     p.plane.browse.acts.push(BrowseAct { what: ACT_RENAME, win: p.plane.browse.wins[k].id, folder: p.plane.browse.wins[k].folder.clone(), paths: [path], name })
 }
 
-/// A folder is gone into, a file is opened by the person's default program, as the desktop opens it.
-fn Page.browse_enter(mut p: Page, k: u64, files: [str]) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+/// A folder is gone into, a picture is shown by the viewer (the first of those chosen: it goes on to the others), and
+/// any other file is opened by the person's default program, as the desktop opens it. `theirs`: a picture too.
+fn Page.browse_enter(mut p: Page, k: u64, files: [str], theirs: bool = false) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let viewed = false
     for file in files {
         let .Some(i) = p.browse_entry(k, file) else { continue }
         let path = p.browse_path(k, file)
@@ -378,6 +381,12 @@ fn Page.browse_enter(mut p: Page, k: u64, files: [str]) needs { host.wire.Wire, 
             if files.len() == 1 { p.browse_go(k, path) }
         } else if p.browse_trashed(path) {
             p.looks_show(["take it out of the Trash to open it"])
+        } else if !theirs && viewer_takes(file) {
+            if !viewed {
+                let answer = p.viewer_open(path)
+                if !answer.done { p.looks_show([answer.why.clone()]) }
+                viewed = true
+            }
         } else {
             let answer = p.act_by_hand(desk.act.call("app.start").word("what", "xdg-open ${shell_quoted(path)}"))
             if !answer.done { p.looks_show([answer.why.clone()]) }
@@ -409,11 +418,13 @@ fn Page.browse_do(mut p: Page, what: str, app: str) -> desk.act.Answer needs { h
     let writes = what == "new-folder" || what == "rename" || what == "trash" || what == "cut" || what == "paste" || what == "duplicate"
     if writes && (w.got != w.serial && p.plane.browse.wins[k].all.is_empty() || !w.failed.is_empty()) { return desk.act.no("the folder has not been read") }
     if writes && p.browse_trashed(w.folder) { return desk.act.no("what is in the Trash is not changed here; Undo puts back what went there") }
-    let needs_one = what == "open" || what == "open-with" || what == "rename" || what == "trash" || what == "copy" || what == "cut" || what == "duplicate"
+    let needs_one = what == "open" || what == "open-default" || what == "open-with" || what == "rename" || what == "trash" || what == "copy" || what == "cut" || what == "duplicate"
     if needs_one && chosen.is_empty() { return desk.act.no("nothing is chosen") }
     let why: str = ""
     if what == "open" {
         p.browse_enter(k, chosen.view_of())
+    } else if what == "open-default" {
+        p.browse_enter(k, chosen.view_of(), true)
     } else if what == "open-with" {
         for file in chosen {
             let path = p.browse_path(k, file)

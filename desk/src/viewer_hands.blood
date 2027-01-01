@@ -1,0 +1,90 @@
+/// The pointer, the wheel and the keys of the viewer.
+namespace desk.app
+
+const KEY_PLUS: u32 = 43
+const KEY_EQUAL: u32 = 61
+const KEY_MINUS: u32 = 45
+const KEY_ZERO: u32 = 48
+const KEY_PAD_ADD: u32 = 65451
+const KEY_PAD_SUBTRACT: u32 = 65453
+const KEY_PAD_ZERO: u32 = 65456
+
+/// Whether the pointer at `x`, `y` is on a part of the viewer (which is pressed, where the title bar would drag).
+fn Page.viewer_has(p: Page, x: f32, y: f32) -> bool {
+    let name: str = p.name_of(p.hit(x, y))
+    name.starts_with("pv:")
+}
+
+/// Where the pointer is from the middle of the picture's room, by the window's parts.
+fn Page.viewer_pointer(p: Page, x: f32, y: f32) -> Option<(f32, f32)> {
+    let part = p.id_of("pv:${p.plane.viewer.id}:view")
+    if part == 0 { return .None }
+    let .Some(at) = p.across(part, x, y) else { return .None }
+    let r = p.v.parts[part.to_u64() - 1].r
+    .Some((at.0 - r.x - 0.5 * r.w, at.1 - r.y - 0.5 * r.h))
+}
+
+/// A press in the window: on the picture it is taken to be dragged.
+fn Page.viewer_press(mut p: Page, x: f32, y: f32, right: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if right { return }
+    let name: str = p.name_of(p.hit(x, y))
+    let words = std.text.split(name, ":")
+    let what: str = if words.len() > 2 && words[0] == "pv" { words[2].clone() } else { "" }
+    if what == "view" {
+        p.plane.viewer.drag = p.viewer_pointer(x, y)
+        return
+    }
+    if what.is_empty() { return }
+    let does: str = if what == "back" { "previous" } else if what == "forward" { "next" } else if what == "default" { "open-default" } else { what }
+    let _ = p.viewer_do(does)
+}
+
+/// The pointer moves with the picture held.
+fn Page.viewer_drag(mut p: Page, x: f32, y: f32) {
+    let .Some(from) = p.plane.viewer.drag else { return }
+    let .Some(to) = p.viewer_pointer(x, y) else { return }
+    p.plane.viewer.drag = .Some(to)
+    p.plane.viewer.off = [p.plane.viewer.off[0] + to.0 - from.0, p.plane.viewer.off[1] + to.1 - from.1]
+    p.viewer_lay()
+    p.settings_redraw()
+}
+
+/// The wheel zooms, the point under the pointer staying.
+fn Page.viewer_wheel(mut p: Page, down: f32) {
+    if down == 0.0 { return }
+    let at = p.viewer_pointer(p.v.at[0], p.v.at[1]) ?? (0.0, 0.0)
+    p.viewer_zoom(std.f32.pow(VIEWER_NOTCH, -down), at)
+}
+
+/// A key while the viewer has the keys. False: it is not the window's.
+fn Page.viewer_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let id = p.keys_app()
+    if mods & (outside.SUPER | outside.ALT) != 0 || !p.plane.is_viewer(id) { return false }
+    let ctrl = mods & outside.CTRL != 0
+    let letter: u32 = if key >= 65 && key <= 90 { key + 32 } else { key }
+    let what: str = ""
+    if key == KEY_PLUS || key == KEY_EQUAL || key == KEY_PAD_ADD { what = "zoom-in" }
+    else if key == KEY_MINUS || key == KEY_PAD_SUBTRACT { what = "zoom-out" }
+    else if ctrl && (key == KEY_ZERO || key == KEY_PAD_ZERO) { what = if p.plane.viewer.look.zero_actual { "actual" } else { "fit" } }
+    else if ctrl && letter == code_of("1") { what = "actual" }
+    else if ctrl && letter == code_of("9") { what = "fit" }
+    else if ctrl && letter == code_of("r") { what = "turn-right" }
+    else if ctrl && letter == code_of("l") { what = "turn-left" }
+    else if ctrl && letter == code_of("w") {
+        p.do_(desk.act.call("app.close").word("app", space.slab_name(id)))
+        return true
+    } else if ctrl { return false }
+    else if key == KEY_LEFT || key == KEY_PAGE_UP { what = "previous" }
+    else if key == KEY_RIGHT || key == KEY_PAGE_DOWN || key == KEY_SPACE { what = "next" }
+    else if key == KEY_HOME { what = "first" }
+    else if key == KEY_END { what = "last" }
+    else if key == KEY_ESCAPE {
+        if p.plane.viewer.fit || !p.viewer_seeing() {
+            p.do_(desk.act.call("app.close").word("app", space.slab_name(id)))
+            return true
+        }
+        what = "fit"
+    } else { return false }
+    let _ = p.viewer_do(what)
+    true
+}
