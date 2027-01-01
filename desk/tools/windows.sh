@@ -554,6 +554,30 @@ part_edge() {
   await "its left edge was dragged" plane "slab.1 running at=862,32 size=1058x1000"
 }
 
+# a window back from the dock comes over the one it lies on, and none of them moves for it
+back_in() { # look
+  local look=$1 t
+  run --do 'app.close console' --do "look $look" --agents all --do 'app.start test-one' --do 'app.start test-two' --do 'app.move slab.1 300 200' --do 'app.move slab.2 480 320'
+  until_ "they run" "slab.2 running"
+  sleep 1.5
+  build/desk 'do' 'app.park slab.2' >/dev/null || fail "$look: not minimised"
+  build/desk 'do' 'app.go slab.1' >/dev/null
+  sleep 1.2
+  settle
+  shot "$look-parked"
+  build/desk 'do' 'app.go slab.2' >/dev/null || fail "$look: not back"
+  for t in 0.05 0.1 0.15 0.3; do
+    sleep "$t"
+    shot "$look-back-$t"
+    # inside the one that stays, left of the other and above its cursor: that and its shadow change as the keys leave it
+    [ "$(differ "$out/$look-parked.png" "$out/$look-back-$t.png" 140x130+320+280)" = 0 ] || fail "$look: a window moved as another came back from the dock ($t)"
+  done
+  sleep 1
+  has "it is back" plane "slab.2 running"
+}
+part_backsky() { back_in Skylight; }
+part_backglass() { back_in Glass; }
+
 # Skylight's show desktop moves its windows off and back: by the sliver at the far corner, a picture on the way each
 # time
 part_showdesk() {
@@ -576,4 +600,4 @@ part_showdesk() {
   [ "$(differ "$out/desk-back-way.png" "$out/desk-back.png" 1920x1000+0+0)" -gt 1000 ] || fail "they came without a movement"
 }
 
-checks windows "$@" -- view group more staysglass stayssky ways plain swapsky swapglass rows edge showdesk
+checks windows "$@" -- view group more staysglass stayssky ways plain swapsky swapglass rows edge showdesk backsky backglass
