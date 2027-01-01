@@ -960,8 +960,8 @@ window. It is a first version.
 
   | Ebb moving, plugged in | desk before | desk now |
   |---|---|---|
-  | Glass 1920x1080, nothing open | 5.8, 6.2, 7.6 % | 1.6, 1.7, 2.2 % |
-  | Glass 1920x1080, three windows | 5.4, 6.4, 6.7 % | 1.5, 1.7 % |
+  | Glass 1920x1080, nothing open | 5.8, 6.2, 7.6 % | 1.6, 2.2, 3.2 % |
+  | Glass 1920x1080, three windows | 5.4, 6.4, 6.7 % | 1.7, 1.9 % |
   | Skylight 2880x1920 at 2, nothing open | 6.4 % | 1.8 % |
   | Skylight 2880x1920 at 2, three windows | 5.9 % | 1.9 % |
   | covered by a maximised window | 0.0 to 0.1 % | 0.0 % |
