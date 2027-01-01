@@ -84,6 +84,8 @@ struct SettingsWin {
     /// The channel that was picked and is to be asked about ("": none).
     channel: str = ""
     query: desk.scene.Editor = desk.scene.Editor { text: "", caret: 0, anchor: 0 }
+    /// Which of the suggestions under the search field the arrows are on.
+    offer: u64 = 0
     typing: bool = false
     /// The last press or key was on the page, not on the column of pages: the column has no keys.
     on_page: bool = false
@@ -228,6 +230,39 @@ fn Page.settings_line(p: Page) -> str {
         }
     }
     out
+}
+
+/// The first `most` of what the search field's words find: each row's name and the page it stands on.
+fn Page.settings_offers(p: Page, shown: Vec<desk.settings_page.ShownPage>, most: u64) -> Vec<(str, str)> {
+    let (_, found) = desk.settings_page.found(shown, p.settings.table, p.plane.settings_win.query.text)
+    let out: Vec<(str, str)> = []
+    for b in found.boxes {
+        for r in b.rows {
+            if out.len() < most && !r.label.is_empty() && !b.page.is_empty() { out.push((r.label.clone(), b.page.clone())) }
+        }
+    }
+    out
+}
+
+/// The arrows and `Enter` in the search field of a look that suggests under it. False: not one of them, or no
+/// such look, and the key does as ever.
+fn Page.settings_offer_key(mut p: Page, key: u32) -> bool needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.Unsafe } {
+    let up = key == outside.XK_UP
+    let down = key == outside.XK_DOWN
+    let enter = key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER
+    if !(up || down || enter) || !p.plane.settings_win.typing || launch.query_words(p.plane.settings_win.query.text).is_empty() { return false }
+    let (pages, shown) = p.settings_shown()
+    if pages.sizes.suggest <= 0.0 { return false }
+    let offers = p.settings_offers(shown, pages.sizes.suggest.to_u64())
+    if offers.is_empty() { return true }
+    let at = std.num.min(p.plane.settings_win.offer, offers.len() - 1)
+    if enter {
+        p.settings_goto(offers[at].1.clone())
+    } else {
+        p.plane.settings_win.offer = if up { std.num.max(at, 1u64) - 1 } else { std.num.min(at + 1, offers.len() - 1) }
+        p.settings_redraw()
+    }
+    true
 }
 
 /// The small picture of the desk as it is, for beside the looks: the wallpaper chosen, else that of the look in
@@ -386,7 +421,8 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
     p.plane.settings_win.page = shown[n].name.clone()
     let preview = p.settings_preview()
     let query: str = p.plane.settings_win.query.text.clone()
-    let searching = !launch.query_words(query).is_empty()
+    let asked = !launch.query_words(query).is_empty()
+    let searching = asked && z.suggest <= 0.0
     // while something is typed the column has the pages with a hit and the page what was found
     let column: Vec<desk.settings_page.ShownPage> = []
     let page = shown[n].clone()
@@ -1009,7 +1045,35 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
         let thumb = std.f32.max(high * high / (high + most), 24.0)
         made.push(piece(desk.scene.SET_BAR, "set:bar:page", moved(engine.geom.rect(z.wide - 9.0, from + (high - thumb) * up / most, 5.0, thumb), at, 0.0), top, ""))
     }
-    if ringed is .Some(r) {
+    // the suggestions under the search field, over the page
+    if asked && z.suggest > 0.0 && p.plane.settings_win.typing {
+        let offers = p.settings_offers(shown, z.suggest.to_u64())
+        let high = z.side_row
+        let rows = std.num.max(offers.len(), 1u64)
+        let under = engine.geom.rect(laid.search.x, laid.search.y + laid.search.h + 2.0, laid.search.w, rows.to_f32() * high + 8.0)
+        made.push(bed("set:offers", moved(under, at, 0.0), top + beds, thick, edge, z.box_radius, z.box_shade))
+        beds += 1
+        let on = top + beds
+        // a plate that takes the presses between the rows
+        let plate = piece(desk.scene.SET_HIT, "set:offers:plate", moved(under, at, 0.0), on, "")
+        plate.rank = 2
+        made.push(move plate)
+        if offers.is_empty() { made.push(words("set:offers:none", moved(engine.geom.rect(under.x + 14.0, under.y + 4.0, under.w - 28.0, high), at, 0.0), on, "No results", z.size, engine.palette.MUTE)) }
+        for k in 0..offers.len() {
+            let row = engine.geom.rect(under.x + 4.0, under.y + 4.0 + k.to_f32() * high, under.w - 8.0, high)
+            if k == std.num.min(p.plane.settings_win.offer, offers.len() - 1) {
+                let lit = piece(desk.scene.SET_PANEL, "set:offers:lit", moved(row, at, 0.0), on, "")
+                lit.icon = (if p.night { z.box_hover_night } else { z.box_hover }).to_u32() + 1
+                lit.extra = z.side_pill
+                made.push(move lit)
+            }
+            made.push(words("set:offers:$k", moved(engine.geom.rect(row.x + 10.0, row.y, row.w - 20.0, row.h), at, 0.0), on, offers[k].0, z.size, engine.palette.INK))
+            let press = piece(desk.scene.SET_HIT, "set:offer:${offers[k].1}:$k", moved(row, at, 0.0), on, "")
+            press.rank = 0
+            made.push(move press)
+        }
+    }
+    if ringed is .Some(r) && !(asked && z.suggest > 0.0 && p.plane.settings_win.typing) {
         // above every bed, so that nothing hides it
         let ring = piece(desk.scene.SET_RING, "set:ring", r, top + beds, "")
         ring.extra = z.side_pill
@@ -1141,6 +1205,11 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
     }
     if what.starts_with("wall:") {
         p.settings_wall(std.num.parse_u64(what[5..what.len()].clone()) catch { std.Malformed { .. } | std.Overflow => { return } })
+        return
+    }
+    if what.starts_with("offer:") {
+        let parts = std.text.split(what, ":")
+        if parts.len() == 3 { p.settings_goto(parts[1].clone()) }
         return
     }
     for prefix in ["page:", "link:page."] {
@@ -1437,6 +1506,7 @@ fn Page.settings_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool n
         p.settings_back(key == outside.XK_RIGHT)
         return true
     }
+    if mods & outside.CTRL == 0 && p.settings_offer_key(key) { return true }
     if mods & outside.CTRL == 0 && p.settings_hand_key(key, mods) { return true }
     let ctrl = mods & outside.CTRL != 0
     let escape = key == outside.XK_ESCAPE && !ctrl
@@ -1459,7 +1529,10 @@ fn Page.settings_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool n
     } else {
         let before: str = p.plane.settings_win.query.text.clone()
         if !p.plane.settings_win.query.key(key, mods, character) { return false }
-        if p.plane.settings_win.query.text != before { p.settings_top() }
+        if p.plane.settings_win.query.text != before {
+            p.plane.settings_win.offer = 0
+            p.settings_top()
+        }
     }
     p.settings_redraw()
     true

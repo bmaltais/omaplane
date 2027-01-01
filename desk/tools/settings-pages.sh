@@ -174,6 +174,7 @@ until_() { # what, wanted, command...
 }
 # whether a row of the desk's own is changed from how it starts: its turning-back key is there
 changed() { system | grep -cF "[set:undo:$1 " || true; }
+offered() { system | grep -c "set:offer:[a-z_-]*:0 " || true; }
 asked() { grep -c -- "^$1" "$state/calls" || true; }
 value_of() { cat "$state/$1" 2>/dev/null || echo none; }
 shot() { point "to 1900 1060"; sleep 0.4; grim "$out/$1.png"; }
@@ -352,6 +353,14 @@ case "${PAGES_PART:-}" in
     until_ "and on again" 0 changed app.snap_offer
     go time
     shot sky-time
+    # what is typed is suggested under the box, the page staying; one is pressed and gone to
+    press set:search
+    key 'snap'
+    until_ "suggestions under the box" 1 offered
+    shot sky-search
+    press "$(system | grep -o 'set:offer:[a-z_-]*:0' | head -1)"
+    until_ "the suggestion is gone to" 0 offered
+    shot sky-offered
     go wifi
     until_ "the VPN among the network's rows" 1 shows omarchy.vpn 'says <Not connected>'
     go update

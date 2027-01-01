@@ -1768,6 +1768,10 @@ each with **Open**. Nothing is removed from here.
 
 Skylight's update page is headed by its state and a key that asks again (**Check for updates**).
 
+**Suggestions under the search box** (`[window] suggest`; Skylight 6): what is typed lists so many rows of what was
+found under the box, the page staying as it was; the arrows and `Enter`, or a press, go to a row's page. Else what
+was found takes the page's place.
+
 **By keys.** `Tab` goes from the search field to the column to the page and round; the arrows move through pages or
 rows and, `Left` and `Right`, move a slider or a list; `Space` and `Enter` use the row in hand, which has a ring.
 `Esc` lets go of it. From the big search, `Shift+Enter` on a setting opens its page with the ring on its row (`--do "settings dock.grow"`).
