@@ -42,6 +42,7 @@ install -Dm644 tools/package/omaplane.svg -t "$OMAPLANE_STAGE/usr/share/icons/hi
 install -m644 ../LICENSE "$notices/"
 # Selawik (SIL OFL, unchanged, from github.com/microsoft/Selawik 1.01), which a look is written in
 install -Dm644 ../looks/fonts/selawik/LICENSE.txt "$notices/selawik/LICENSE.txt"
+install -Dm644 ../looks/icons/fluent/LICENSE "$notices/fluent-system-icons/LICENSE"
 install -m644 "$root"/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/blood/"
 # the terminal's screen and shell are Blood's own packages, under Blood's licence above
 printf '%s\n' "omaplane's terminal uses Blood's packages vt and pty, MIT licence (../blood/LICENSE):" 'https://github.com/anomalyco/blood' >"$notices/blood/vt-pty.txt"

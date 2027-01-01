@@ -585,6 +585,8 @@ Text is drawn with a port of Eric Lengyel's [Slug](https://github.com/EricLengye
 
 The icons of the Glass and Skylight looks (`looks/icons/glass`, `looks/icons/skylight`) are omaplane's own models and drawings, under the licence below; the scripts beside them make them again.
 
+The Skylight look's icons of actions, settings, toolbars, menus and quick settings are Microsoft's [Fluent System Icons](https://github.com/microsoft/fluentui-system-icons) (MIT; the notice and what is taken in [looks/icons/fluent](looks/icons/fluent/README.md)), and the sizes, colours and motion of its controls are WinUI's, from [microsoft-ui-xaml](https://github.com/microsoft/microsoft-ui-xaml) (MIT). omaplane is not a Microsoft product and shows no Microsoft logo.
+
 ## Licence
 
 [MIT](LICENSE). The Slug port keeps its own notice, in `engine/shaders/slug.wgsl`.
