@@ -132,8 +132,8 @@ write 'x'
 ctrl s
 says "a file changed by another is asked about" '\[p~~yes '
 shot changed
-key Escape
-holds "and left" "$D/dos.txt" 'changed by another'
+key Return
+holds "Enter writes nothing over it" "$D/dos.txt" 'changed by another'
 ctrl n
 says "New asks about what is not saved" '\[p~~no '
 press 'p~~no'
@@ -150,11 +150,25 @@ holds "Enter keeps it" "$D/note.txt" 'hello world'
 press ch-ok files
 press ch-yes files
 holds "Replace writes it" "$D/note.txt" 'other'
+printf 'locked' >"$D/locked.txt"
+chmod 444 "$D/locked.txt"
+write '+'
+wtype -M ctrl -M shift -k s -m shift -m ctrl
+sleep 0.6
+says "Save As asks where" '\[ch-ok ' files
+write 'locked'
+key Return
+says "the locked one is in the way" '\[ch-yes ' files
+press ch-yes files
+sleep 0.8
+ctrl s
+holds "after a save that failed, Save goes to the file of before" "$D/note.txt" 'other+'
+holds "and the locked one is whole" "$D/locked.txt" 'locked'
 write '?'
 ctrl w
 says "asked again" '\[p~~yes '
 press 'p~~yes'
-holds "Save, then closed" "$D/note.txt" 'other?'
+holds "Save, then closed" "$D/note.txt" 'other+?'
 says "closed" '^bundles: apps <Bytes> <Text Editor>$'
 [ -e "$XDG_STATE_HOME/omaplane/apps/org.omaplane.text-editor.text" ] && fail "a saved file's text is kept as a loose one" || echo "  ok: nothing loose is kept"
 
@@ -225,9 +239,31 @@ key Return
 says "a typed path opens" 'text 12 bytes'
 ctrl o
 says "the chooser once more" '\[ch-ok ' files
+editor=$(last plane | grep -oE 'slab\.[0-9]+ [^|]*text-editor' | tail -1 | cut -d' ' -f1)
+for what in select-all cut; do timeout 20 build/desk "do" "app.edit app=$editor what=$what" >>"$out/act.log" 2>&1; done
+sleep 1
+says "its text is left alone while a file is chosen" 'text 12 bytes'
 key Escape
 for _ in $(seq 40); do last files | grep -q ch-ok || break; sleep 0.1; done
 last files | grep -q ch-ok && fail "Escape leaves the chooser there" || echo "  ok: Escape cancels"
+
+# another app that claims the editor's id: not beside it, and not given its kept text
+act 'omaplane.app file=Text Editor'
+ctrl n
+write 'mine'
+cp "$out/Text Editor.omaplane" "$H/Other.omaplane"
+act "omaplane.app file=$H/Other.omaplane"
+says "a second app with its id is refused" 'why <another app with its id is open'
+ctrl w
+act 'omaplane.app file=Text Editor'
+ctrl w
+says "both closed" '^bundles: apps <Bytes> <Text Editor>$'
+act "omaplane.app file=$H/Other.omaplane"
+says "alone it is not given the kept text" 'text 0 bytes'
+sleep 0.5
+ctrl w
+act 'omaplane.app file=Text Editor'
+says "which its owner still has" 'text 4 bytes'
 
 grep -E 'panic|error:' "$out"/*.log | head -5
 [ "$failed" = 0 ] && echo "files-app: ok ($name), pictures in $out"

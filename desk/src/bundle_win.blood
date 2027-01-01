@@ -32,6 +32,8 @@ struct BundleWin {
     title: str = ""
     why: str = ""
     answered: bool = false
+    /// What its kept text and state are named (bundle_kept_stem).
+    kept: str = ""
     /// It says it holds unsaved changes of a file (an app with no box of text).
     unsaved: bool = false
     focus: str = ""
@@ -173,6 +175,10 @@ fn Page.bundle_open(mut p: Page, asked: str) -> desk.act.Answer needs { desk.ffi
 /// large the window is (`bundle_show`).
 fn Page.bundle_window(mut p: Page, move info: BundleInfo) needs { std.sys.Env, std.sys.Fs } {
     if p.plane.bundles.wins.any({ w => w.info.path == info.path && !info.terminal }) || p.plane.bundles.wins.len() >= BUNDLE_WINDOWS || p.plane.slabs.len() + p.plane.coming.len() >= SLABS { return }
+    // two apps that claim one id would share what is kept by it
+    if info.why.is_empty() && p.plane.bundles.wins.any({ w => w.info.id == info.id && w.info.path != info.path && w.info.why.is_empty() }) {
+        info.why = "another app with its id is open: close that one, then open this again"
+    }
     // about the room it will have; the true one is said when the window is there
     let view: [u32; 2] = [std.num.max(info.wide, 40), std.num.max(info.tall, 40)]
     let allowed = term_allowed(info)
@@ -219,7 +225,27 @@ fn quoted_json(text: str) -> str {
     std.json.encode(words)
 }
 
-fn bundle_state_file(id: str) -> Option<str> needs { std.sys.Env } { state_file("apps/$id.state") }
+fn bundle_state_file(stem: str) -> Option<str> needs { std.sys.Env } { if stem.is_empty() { .None } else { state_file("apps/$stem.state") } }
+
+/// Whether an app takes over an id: only when no app that is there holds it, and then an installed one (in
+/// ~/Applications), or any while nothing is kept under the id.
+priv fn kept_taken(owned: bool, installed: bool, kept: bool) -> bool { !owned && (installed || !kept) }
+
+/// What the kept text and state of app `id` at `path` are named under apps/. The id is the app's own claim, so they
+/// are the path's too: the one written in ID.home has ID, any other has a name with its path in it. An id of no one's,
+/// or of one that is gone, is taken over by an app in ~/Applications, or by any while nothing is kept under it.
+fn bundle_kept_stem(id: str, path: str) -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let .Some(home) = state_file("apps/$id.home") else { return "" }
+    let owner: str = said_in(home) ?? ""
+    if owner == path { return id.clone() }
+    let kept = edit_kept_file(id) is .Some(text) && there(text) || bundle_state_file(id) is .Some(state) && there(state)
+    if kept_taken(!owner.is_empty() && there(owner), path.starts_with("${bundle_folder()}/"), kept) {
+        let why = write_whole(home, path)
+        if why.is_empty() { return id.clone() }
+    }
+    // forty characters of the path's hash: enough to tell paths apart, short enough for a file's name
+    "$id@${bundle_hash(std.bytes.of_str(path).view_of())[0..40]}"
+}
 
 /// Where a look's and the person's own values for app `id` are.
 fn Page.bundle_relook(mut p: Page, k: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
@@ -378,7 +404,7 @@ fn bundle_offset() -> i64 needs { std.sys.Clock } {
 }
 
 /// The app starts: a new process, its parts anew, what it kept given back.
-fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } {
     p.plane.bundles.wins[k].run.end(mut p.plane.uncollected)
     p.plane.bundles.wins[k].waits = []
     p.plane.bundles.wins[k].parts = []
@@ -390,6 +416,7 @@ fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, s
     p.plane.bundles.wins[k].menus = []
     p.plane.bundles.wins[k].timer = 0
     p.bundle_canvas_start(k)
+    p.bundle_files_anew(p.plane.bundles.wins[k].id)
     let folder = own_folder()
     let runner = "$folder/$RUNNER"
     if !p.plane.bundles.wins[k].info.why.is_empty() {
@@ -399,13 +426,14 @@ fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, s
     }
     if !p.plane.bundles.wins[k].why.is_empty() { return }
     let why: str = ""
+    p.plane.bundles.wins[k].kept = bundle_kept_stem(p.plane.bundles.wins[k].info.id, p.plane.bundles.wins[k].info.path)
     p.plane.bundles.wins[k].run.start(runner_argv(runner, p.plane.bundles.wins[k].info.path), true, mut why)
     if !why.is_empty() {
         p.plane.bundles.wins[k].why = why
         return
     }
     let state: str = ""
-    if bundle_state_file(p.plane.bundles.wins[k].info.id) is .Some(file) {
+    if bundle_state_file(p.plane.bundles.wins[k].kept) is .Some(file) {
         if said_in(file) is .Some(text) && text.len() <= BUNDLE_STATE { state = text }
     }
     let (decimal, group) = bundle_locale()
@@ -423,6 +451,7 @@ fn Page.bundle_stop(mut p: Page, k: u64, why: str) needs { desk.ffi.Proc, launch
     p.plane.bundles.wins[k].why = why.clone()
     p.plane.bundles.wins[k].canvas.held = 0
     p.bundle_canvas_lay(k, .None, .None)
+    p.file_drop_takes(p.plane.bundles.wins[k].id)
     std.sys.Stdio.eprintln("desk: app ${p.plane.bundles.wins[k].info.id} stopped: $why")
     p.settings_redraw()
 }
@@ -485,7 +514,7 @@ fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, laun
     if !said.wrong.is_empty() { std.sys.Stdio.eprintln("desk: app ${p.plane.bundles.wins[k].info.id}'s menus, left out: ${said.wrong[0]}") }
     if said.menus is .Some(menus) { p.plane.bundles.wins[k].menus = menus.clone() }
     if said.state is .Some(state) {
-        if bundle_state_file(p.plane.bundles.wins[k].info.id) is .Some(file) {
+        if bundle_state_file(p.plane.bundles.wins[k].kept) is .Some(file) {
             let why = write_whole(file, state)
             if !why.is_empty() { std.sys.Stdio.eprintln("desk: not kept: $why") }
         }

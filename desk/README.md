@@ -803,17 +803,26 @@ window. It is a first version.
     `{"focus":{"id"}}` (a field's id: it has the keys; the box's: the box), and `{"fonts":{"find"}}`, answered by
     `{"fonts":{"names"}}`: at most eight installed families (`fc-list`, scalable ones) with `find` in their name.
   - The text lies in `~/.local/state/omaplane/apps/ID.text`, written half a second after the last change, at the
-    latest after two, and when the window or the desk closes. Agents are not told it by `see`.
+    latest after two, and when the window or the desk closes. Agents are not told it by `see`. No copy is kept of a
+    file's text that has no changes.
+  - **Whose it is:** an id is the app's own claim, so what is kept under it (this text, `ID.state`) is tied to the
+    app's path too, noted in `apps/ID.home`. Another app with the id keeps its own (`ID@HASH`). An id noted for no one,
+    or for an app that is gone, is taken over by one in `~/Applications`, or by any while nothing is kept. Two apps
+    with one id are not open at once.
 - **An app's files** (`asks = ["files"]`). The app asks, the person chooses in omaplane's own chooser (the Files
   window in another dress), and that choice is the leave for that one file. The app is told a handle and the file's
   name, never a path, and reaches no other file or folder.
   - Asks: `{"file":{"do","handle","types","name"}}`, `do` one of `new`, `open` (`types`: the endings offered),
-    `save` (the file of `handle`, or with none the last one of this window; without a file it is `save_as`) and
+    `save` (the file of `handle`, or with none the one this window was given last; without a file it is `save_as`) and
     `save_as` (`name`: offered). `{"file":{"do":"edited","on":true}}` says there are unsaved changes (for an app
     with no box of text; the box knows of its own). Only an answer to a press, a key or a menu row may ask.
   - Events: `{"file":{"opened":{"id","handle","name","bytes"}}}`, `{"file":{"saved":{…}}}`, `{"file":{"new":{"id"}}}`,
     `{"file":{"cancelled":{}}}`, `{"file":{"failed":{"why"}}}`. A handle is the app's alone, made by the desk, and
-    dies with the window; none is kept over a restart of the desk.
+    dies with the window; none is kept over a restart of the desk. An app with no box also loses its handles when it
+    starts again. A window holds 16 at the most, and its oldest goes.
+  - While a window's chooser is up it takes no keys, paste or Edit rows, so nothing typed is lost under the file
+    chosen. The chooser has none of the Files window's menus, and changes nothing but by New Folder. A file opened or
+    dropped on a busy window waits for it.
   - **Text** goes straight into and out of the box of text: UTF-8 only (anything else is refused, never saved
     damaged), at most 2 MB, line ends and a byte order mark as they were.
   - **Bytes** (an app with no box) go to and from the app's memory through the runner, not as JSON, at most 16 MB.
@@ -823,8 +832,10 @@ window. It is a first version.
   - **Writing** is the desk's: a new file beside the old one, flushed, then put in its place with the old one's
     rights and tags. A full disk, a missing or read-only folder or a read-only file leaves the old one whole and says
     so. A file changed by another since it was read or written, and one in the way of a new name, is asked about.
-    Only regular files; through a link the file behind it is written only if the person chose that link. Putting a
-    new file in place ends hard links to the old one and may change its owner.
+    Only regular files; through a link the file behind it is written only if the person chose that link, and the
+    place is the one the name led to when it was chosen. Putting a new file in place ends hard links to the old one
+    and may change its owner. A new name is held only once it is written, and an app that stops while saving is said
+    to have saved nothing. On the question about a changed file `Enter` is Cancel.
   - **Closing** a window with unsaved changes of a file asks: Save, Don't Save, Cancel. Text with no file is kept as
     ever, and asked about only where it would be replaced.
   - **Open With** in the Files window and on the desktop offers the apps whose `opens` has the file's ending, and a
