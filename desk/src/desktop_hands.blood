@@ -10,6 +10,8 @@ const DESK_TEXT: f32 = 12.0
 const DESK_WIDTH: f32 = 100.0
 const DESK_HEIGHT: f32 = 110.0
 const DESK_GAP: f32 = 12.0
+/// The most lines a chosen icon's whole name takes.
+const DESK_NAME_MOST: u64 = 8
 /// How far a press has to go to be a drag.
 const DESK_DRAG_PX: f32 = 4.0
 /// The most places kept, those of files that are gone among them.
@@ -48,6 +50,8 @@ struct Desktop {
     /// The cells are to be worked out anew.
     stale: bool = false
     selected: Vec<str> = []
+    /// Where the chosen icons' names shown whole reach past their two lines, as last painted: pictures give way.
+    long: Vec<engine.geom.Rect> = []
     /// The file of the icon under the pointer, where the look shows that ("": none).
     hovered: str = ""
     held: Option<DeskHeld> = .None
@@ -309,6 +313,22 @@ fn Page.desktop_at(p: Page, at: [f32; 2]) -> Option<u64> {
 
 /// The two lines of a name, `room` px wide.
 fn Page.desktop_name(mut p: Page, name: str, room: f32) -> (str, str) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let (chars, wide, dots) = p.desktop_measured(name)
+    two_lines(chars.view_of(), wide.view_of(), room, dots)
+}
+
+/// A name under its icon: its lines as the look cuts them, the chosen one's whole where the look says so.
+fn Page.desktop_lines(mut p: Page, name: str, room: f32, chosen: bool) -> Vec<str> needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if !p.look.chrome.names.name_end {
+        let two = p.desktop_name(name, room)
+        return [two.0.clone(), two.1.clone()]
+    }
+    let (chars, wide, dots) = p.desktop_measured(name)
+    end_lines(chars.view_of(), wide.view_of(), room, dots, if chosen { DESK_NAME_MOST } else { 2u64 })
+}
+
+/// A name's characters, how wide each is, and how wide an ellipsis is.
+fn Page.desktop_measured(mut p: Page, name: str) -> (Vec<str>, Vec<f32>, f32) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let size = p.desktop_text()
     let style = p.text.style(500, false)
     let chars: Vec<str> = []
@@ -326,13 +346,15 @@ fn Page.desktop_name(mut p: Page, name: str, room: f32) -> (str, str) needs { en
     }
     let wide: Vec<f32> = []
     for c in chars { wide.push(p.text.run(style, c).width * size) }
-    two_lines(chars.view_of(), wide.view_of(), room, p.text.run(style, "…").width * size)
+    let dots = p.text.run(style, "…").width * size
+    (chars, wide, dots)
 }
 
 /// The names, plates and frame on the ground, into the ink of the view at hand.
 fn Page.desktop_paint(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     if !p.desktop_here() { return }
     let shown: Vec<desk.scene.DeskShown> = []
+    let long: Vec<engine.geom.Rect> = []
     for i in 0..p.desktop.listing.items.len() {
         let .Some(cell) = p.desktop_cell(i) else { continue }
         let picture = p.desktop_picture(cell)
@@ -340,10 +362,15 @@ fn Page.desktop_paint(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.
         let name: str = p.desktop.listing.items[i].name.clone()
         let icon: str = p.desktop.listing.items[i].icon.clone()
         let typed = p.desktop.files.renaming is .Some(r) && r.file == file
-        let lines: (str, str) = if typed { ("", "") } else { p.desktop_name(name, cell.w - 14.0) }
+        let chosen = p.desktop.selected.contains(file)
+        let lines: Vec<str> = if typed { [] } else { p.desktop_lines(name, cell.w - 14.0, chosen) }
+        let further: Vec<str> = []
+        for k in 2..lines.len() { further.push(lines[k].clone()) }
+        if !further.is_empty() { long.push(engine.geom.rect(cell.x, picture.y + picture.h + p.look.chrome.names.name_down, cell.w, desk.scene.desk_line(p.desktop_text()) * lines.len().to_f32())) }
         let letter = if p.icons.get(icon, picture.w) == 0 { desk.scene.first_letter(name) } else { "" }
-        shown.push(desk.scene.DeskShown { picture, first: lines.0.clone(), second: lines.1.clone(), letter, selected: p.desktop.selected.contains(file) && !(typed && p.look.chrome.names.field_line.is_some()), hovered: p.desktop.hovered == file })
+        shown.push(desk.scene.DeskShown { picture, first: if lines.len() > 0 { lines[0].clone() } else { "" }, second: if lines.len() > 1 { lines[1].clone() } else { "" }, letter, selected: chosen && !(typed && p.look.chrome.names.field_line.is_some()), hovered: p.desktop.hovered == file, more: further })
     }
+    p.desktop.long = move long
     let frame: Option<engine.geom.Rect> = .None
     if p.desktop.held is .Some(h) && h.frame && h.moved { frame = .Some(desk_frame(h.from, h.to)) }
     let size = p.desktop_text()
@@ -489,6 +516,7 @@ fn Page.desktop_badges(mut p: Page) -> Vec<engine.ffi.ShowVertex> {
         let icon: str = p.desktop.listing.items[i].icon.clone()
         let slot = p.icons.get(icon, picture.w)
         let cut: f32 = if typed is .Some(over) { covered_top(picture, over) } else { 0.0 }
+        for over in p.desktop.long { cut = std.f32.max(cut, covered_top(picture, over)) }
         if slot != 0 && cut < 1.0 { badge_cut(mut out, m, w, h, picture, slot - 1, 0.0, cut) }
     }
     out

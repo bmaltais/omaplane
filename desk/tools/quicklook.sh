@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Quick Look on the icons of a made-up desktop folder, in a hidden sway: Space, Esc, the arrows, the wheel, a text,
 # a large and a small picture, a folder, a PDF, a file that is none of them, a pipe, a link, a file that goes.
-#   tools/quicklook.sh [OUT]
+#   tools/quicklook.sh [OUT [keys]]
+# `keys`: only the keys of the chosen icons, as Skylight has them (Windows-like) and as Glass does (Mac-like).
 # And that the desk restarts and quits past a reader that hangs.
 # shellcheck disable=SC2329  # `stop` is run by the trap
 set -u
@@ -14,7 +15,7 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh
   clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer" || exit 1
-  exec nice tools/headless.sh timeout 100 "$PWD/tools/quicklook.sh" "$out"
+  exec nice tools/headless.sh timeout 130 "$PWD/tools/quicklook.sh" "$out" "${2:-}"
 fi
 out=$1
 S=$OMAPLANE_HEADLESS
@@ -63,8 +64,9 @@ stop() {
 trap stop EXIT
 failed=0
 fail() { echo "quicklook: FAILED: $*"; failed=1; }
+look=Glass
 start() {
-  build/desk --demo-sound --stats --check-views --app-wait 2 --preset Glass --do 'app.close console' "$@" >"$out/desk.log" 2>&1 &
+  build/desk --demo-sound --stats --check-views --app-wait 2 --preset "$look" --do 'app.close console' "$@" >"$out/desk.log" 2>&1 &
   desk=$!
   for _ in $(seq 200); do grep -q '^desktop: on true.*\[' "$out/desk.log" && break; sleep 0.1; done
   sleep 1
@@ -84,6 +86,84 @@ says() { # name, pattern
   fail "$1: wanted /$2/, got $(quick)"
 }
 shot() { sleep 0.5; grim "$out/$1.png"; }
+
+chosen() { # name, the files that are to be chosen and no other
+  local want=$2 got
+  for _ in $(seq 30); do
+    got=$(desktop | grep -o '\[[^]]*\* [0-9]*,[0-9]*\]' | sed 's/^\[//;s/\* [0-9,]*\]$//' | tr '\n' ' ')
+    [ "$got" = "$want " ] && { echo "  ok: $1: $want"; return; }
+    sleep 0.1
+  done
+  fail "$1: wanted $want chosen, got $got"
+}
+there() { # name, path
+  for _ in $(seq 40); do [ -e "$2" ] && { echo "  ok: $1"; return; }; sleep 0.1; done
+  fail "$1: no $2"
+}
+# the keys of the chosen icons: each look's own
+keys_part() {
+  look=Skylight
+  start
+  pick a-long.txt
+  key Down
+  chosen "Down moves the choice" b-script.sh
+  key Up
+  chosen "and Up back" a-long.txt
+  key F2
+  sleep 0.4
+  wtype zz
+  key Return
+  there "F2 renames" "$D/zz.txt"
+  sleep 0.8
+  pick zz.txt
+  sleep 0.7
+  key Return
+  # (what `xdg-open` then starts is the computer's own affair)
+  for _ in $(seq 40); do grep -q 'title=xdg-open' "$out/desk.log" && break; sleep 0.1; done
+  if grep -q 'title=xdg-open' "$out/desk.log"; then echo "  ok: Enter opens"; else fail "Enter opens: nothing was started"; fi
+  [ -e "$D/zz.txt" ] || fail "Enter renamed"
+  pick zz.txt
+  sleep 0.7
+  wtype -M alt -k Return -m alt
+  for _ in $(seq 40); do grep '^plane' "$out/desk.log" | tail -1 | grep -q 'omaplane.info' && break; sleep 0.1; done
+  if grep '^plane' "$out/desk.log" | tail -1 | grep -q 'omaplane.info'; then echo "  ok: Alt+Enter asks what it is"; else fail "Alt+Enter: $(grep '^plane' "$out/desk.log" | tail -1)"; fi
+  shot keys-info
+  kill "$desk"; wait "$desk" 2>/dev/null
+  start
+  pick b-script.sh
+  wtype -M ctrl a -m ctrl
+  sleep 0.5
+  if [ "$(desktop | grep -o '\* [0-9]*,' | wc -l)" = "$(desktop | grep -o ' [0-9]*,[0-9]*\]' | wc -l)" ]; then echo "  ok: Ctrl+A chooses all"; else fail "Ctrl+A: $(desktop)"; fi
+  pick zz.txt
+  sleep 0.7
+  key Delete
+  for _ in $(seq 40); do [ -e "$D/zz.txt" ] || break; sleep 0.1; done
+  if [ ! -e "$D/zz.txt" ]; then echo "  ok: Delete moves it away"; else fail "Delete left zz.txt"; fi
+  printf 'a long line\n' >"$D/a long name of a file with very many words in it indeed.txt"
+  sleep 1.2
+  shot keys-cut
+  pick "a long name of a file with very many words in it indeed.txt"
+  shot keys-whole
+  kill "$desk"; wait "$desk" 2>/dev/null
+  # Glass keeps the Mac's: Enter renames
+  look=Glass
+  start
+  pick b-script.sh
+  sleep 0.7
+  key Return
+  sleep 0.4
+  wtype yy
+  key Return
+  there "Glass: Enter renames" "$D/yy.sh"
+  kill "$desk"; wait "$desk" 2>/dev/null
+  desk=
+}
+if [ "${2:-}" = keys ]; then
+  keys_part
+  grep -iE 'panic|error' "$out/desk.log" | head -3
+  if [ "$failed" = 0 ]; then echo "quicklook: ok, pictures in $out"; else echo "quicklook: FAILED, pictures and log in $out"; fi
+  exit "$failed"
+fi
 
 start
 pick a-long.txt

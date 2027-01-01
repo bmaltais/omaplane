@@ -19,14 +19,20 @@ struct MonthStyle {
     size: f32 = 14.0
     padding: f32 = 4.0
     foot: f32 = 8.0
+    /// The weight of the head's words, and whether the ways to the months are filled triangles (1).
+    head_weight: f32 = 600.0
+    ways_filled: f32 = 0.0
+    /// A key in the head folds the month away, leaving the head (1).
+    fold: f32 = 0.0
 }
 
 /// What can be pressed, in this order: the month before, the next, and the title (today's month).
 const MONTH_BEFORE: u64 = 0
 const MONTH_AFTER: u64 = 1
 const MONTH_TODAY: u64 = 2
+const MONTH_FOLD: u64 = 3
 /// How many there are: the spots of what stands over the month come after them.
-const MONTH_SPOTS: u64 = 3
+const MONTH_SPOTS: u64 = 4
 
 /// Whether the open clock is this pane.
 fn Page.month_pane(p: Page) -> bool { p.settings.month is .Some && p.bar_has(desk.hud.CLOCK) }
@@ -42,31 +48,45 @@ fn Page.month_style(p: Page) -> MonthStyle {
         names: pane_number(b, "names_tall", around, (16.0, 96.0), d.names), row: pane_number(b, "row", around, (16.0, 96.0), d.row)
         mark: pane_number(b, "mark", around, (8.0, 96.0), d.mark), size: pane_number(b, "size", around, (6.0, 32.0), d.size)
         padding: pane_number(b, "padding", around, (0.0, 64.0), d.padding), foot: pane_number(b, "foot", around, (0.0, 128.0), d.foot)
+        head_weight: pane_number(b, "head_weight", around, (300.0, 700.0), d.head_weight), ways_filled: pane_number(b, "ways_filled", around, (0.0, 1.0), d.ways_filled)
+        fold: pane_number(b, "fold", around, (0.0, 1.0), d.fold)
     }
 }
 
 /// Where the pane lies: in from the right edge, over the bar of the whole width or under that of the top edge.
 fn Page.month_rect(p: Page) -> engine.geom.Rect {
     let s = p.month_style()
-    let tall = s.head + s.title + s.names + 6.0 * s.row + s.foot
+    let tall = if p.month_folded() { s.head } else { s.head + s.title + s.names + 6.0 * s.row + s.foot }
     let x = std.f32.floor(std.f32.max(p.v.w.to_f32() - s.inset - s.width, 0.0))
     let y = if p.top_has(desk.hud.CLOCK) { p.v.hud.bar.tall + s.drop } else { std.f32.max(p.v.h.to_f32() - p.full_tall() - s.drop - tall, 0.0) }
     engine.geom.rect(x, y, s.width, tall)
 }
 
+/// Whether the month is folded away under its head.
+fn Page.month_folded(p: Page) -> bool { p.v.hud.clock.folded && p.month_style().fold > 0.5 }
+
 fn Page.month_spots(p: Page) -> Vec<engine.geom.Rect> {
     let s = p.month_style()
     let r = p.month_rect()
     let y = r.y + s.head + 0.5 * s.title - 16.0
+    let none = engine.geom.rect(0.0, 0.0, 0.0, 0.0)
+    let fold = if s.fold > 0.5 { engine.geom.rect(r.x + r.w - 41.0, r.y + 0.5 * s.head - 16.0, 32.0, 32.0) } else { none }
+    // folded away, the month has no keys
+    if p.month_folded() { return [none, none, none, fold] }
     [
         engine.geom.rect(r.x + r.w - 81.0, y, 32.0, 32.0)
         engine.geom.rect(r.x + r.w - 41.0, y, 32.0, 32.0)
         engine.geom.rect(r.x + 8.0, y, std.f32.max(r.w - 97.0, 1.0), 32.0)
+        fold
     ]
 }
 
 /// What a press on spot `k` does: what the same does on the open clock.
 fn Page.month_take(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if k == MONTH_FOLD {
+        p.v.hud.clock.folded = !p.v.hud.clock.folded
+        return
+    }
     p.clock_take(if k == MONTH_BEFORE { desk.scene.PRESS_BEFORE } else if k == MONTH_AFTER { desk.scene.PRESS_AFTER } else { desk.scene.PRESS_TODAY })
 }
 
@@ -91,6 +111,16 @@ fn month_words(x: f32, y: f32, text: str, size: f32, weight: u32, colour: u32, m
     desk.scene.Part { text: text.clone(), size, weight, colour, at, item: if middle { 0u32 } else { 1u32 }, ..desk.scene.part(desk.scene.TEXT, "", none, 1) }
 }
 
+/// A filled triangle in a sign's box of 32, pointing up or down: lines side by side, 2 apart.
+fn month_triangle(up: bool) -> Vec<thing.kind.Stroke> {
+    let out: Vec<thing.kind.Stroke> = []
+    for n in 0..5u8 {
+        let y: u8 = if up { 12 + 2 * n } else { 20 - 2 * n }
+        out.push(thing.kind.Stroke { line: true, at: [15 - 2 * n, y, 17 + 2 * n, y] })
+    }
+    out
+}
+
 fn month_box(r: engine.geom.Rect, radius: f32, colour: u32) -> desk.scene.Part { desk.scene.Part { face: 1, ..control_box(r, radius, colour) } }
 
 /// The open pane's parts: its plate first.
@@ -102,16 +132,24 @@ fn Page.month_parts(p: Page) -> Vec<desk.scene.Part> {
 
     let say: str = "{day}"
     if p.settings.month is .Some(b) { say = b.pane.text("say") ?? say }
-    out.push(month_words(r.x + 16.0, r.y + 0.5 * s.head, p.bar_said(say), s.size, 600, engine.palette.INK, false))
+    out.push(month_words(r.x + 16.0, r.y + 0.5 * s.head, p.bar_said(say), s.size, s.head_weight.to_u32(), engine.palette.INK, false))
+    let spots = p.month_spots()
+    if s.fold > 0.5 {
+        // it points the way the month would go: down to fold it, up to bring it back
+        let (tip, ends): (u8, u8) = if p.month_folded() { (13, 19) } else { (19, 13) }
+        let chevron: Vec<thing.kind.Stroke> = [thing.kind.Stroke { line: true, at: [9, ends, 16, tip] }, thing.kind.Stroke { line: true, at: [16, tip, 23, ends] }]
+        out.push(desk.scene.Part { face: 1, ..control_sign((spots[MONTH_FOLD].cx(), spots[MONTH_FOLD].cy()), 16.0, 1.4, move chevron, engine.palette.INK) })
+    }
+    if p.month_folded() { return out }
     out.push(month_box(engine.geom.rect(r.x, r.y + s.head - 1.0, r.w, 1.0), 0.0, engine.palette.LINE))
 
-    let spots = p.month_spots()
     let title_y = spots[MONTH_TODAY].cy()
     out.push(month_words(r.x + 16.0, title_y, shown.month.title, s.size + 1.0, 600, engine.palette.INK, false))
     for k in [MONTH_BEFORE, MONTH_AFTER] {
         let tip: u8 = if k == MONTH_BEFORE { 12u8 } else { 20u8 }
         let ends: u8 = if k == MONTH_BEFORE { 20u8 } else { 12u8 }
         let chevron: Vec<thing.kind.Stroke> = [thing.kind.Stroke { line: true, at: [8, ends, 16, tip] }, thing.kind.Stroke { line: true, at: [16, tip, 24, ends] }]
+        if s.ways_filled > 0.5 { chevron = month_triangle(k == MONTH_BEFORE) }
         out.push(desk.scene.Part { face: 1, ..control_sign((spots[k].cx(), spots[k].cy()), 16.0, 1.6, move chevron, engine.palette.MUTE) })
     }
 
@@ -154,7 +192,7 @@ fn Page.month_line(p: Page, i: u64) -> str {
     let r = p.month_rect()
     let shown = p.clock_shown()
     let out = "shown ${t.shown} open ${t.unfold.open} far ${t.unfold.far} pane ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()} month [${shown.month.title}] today ${shown.today.day.to_u32()}"
-    let names: [str; 3] = ["before", "after", "today"]
+    let names: [str; 4] = ["before", "after", "today", "fold"]
     let spots = p.month_spots()
     for k in 0..spots.len() { out.push(" [${names[k]} ${spots[k].cx().to_i32()},${spots[k].cy().to_i32()}]") }
     out.push(p.beside_line(i))

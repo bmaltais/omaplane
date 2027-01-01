@@ -352,6 +352,8 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 | `rename_ring`, `rename_weight`, `rename_wide`, `rename_lines` | 0, 400, 134, 3 | with a ring, the box a name is typed in is square with a see-through ring, wraps at that width, is that many lines high and then scrolls |
 | `plate_wide`, `plate_high`, `plate_up` | 0, 0, 0 | over 0: a chosen icon stands on a plate of the names' ink (`chosen_share`) this wide and high, a line more for a name of two, so far over the picture; its name stays on the ground |
 | `band_share`, `band_line` | 0.2, 0 | the box of choice: the share of its colour that fills it, and its line's (0: as ever) |
+| `enter_opens`, `rename_f2`, `info_alt_enter`, `arrows_move`, `all_ctrl_a` | 0 | 1: `Enter` opens (else it renames), `F2` renames, `Alt+Enter` is Get Info, the arrows move the choice, `Ctrl+A` chooses all. Skylight has all five; `tools/quicklook.sh OUT keys` tries them, and that Glass's `Enter` renames |
+| `name_end` | 0 | 1: a name too long for two lines is cut at its end (else in its middle) and a chosen icon's is shown whole, over what is under it |
 | `hover_share` | 0 | over 0: the icon under the pointer stands on the chosen one's plate, this share of the names' ink; the pointer is followed only then, and the ink redrawn only when the icon under it changes |
 | `field_line`, `field_day`, `field_night`, `field_corner`, `field_high`, `field_pad` | none, white, `#2b2b2b`, 4, 0, 10 | with a line said (and no `rename_ring`), the box a name is typed in is a plain one: that line, its fill by day and at night, its corner, its height (0: a line of words) and its room beside the name; the chosen words lie on the solid colour of `band` |
 
@@ -1345,7 +1347,8 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
   app's key. Keys touch: each has half the gap beside it. `group_edge` shows a second edge on the plate of an app
   with several windows, in place of their number; `press_icon` is the share a held key's picture shrinks to;
   `mark_wide_asks` is the mark under an app that asks. `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
-  (each also `_night`) are colours of the bar's own; `keep` and `unkeep` are the words of the app menu's row.
+  (each also `_night`) are colours of the bar's own, and so are `mark_colour_active` (the mark under the app in use,
+  else the accent), `plate_line` (a line round the flat plate) and `plate_foot` (its darker foot); `keep` and `unkeep` are the words of the app menu's row.
 - `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
   let go on it, by `click` and `right`; `menu` is not opened there. A `key` with `only_pointed = 1` draws its sign
   only while the pointer is on it (the show-desktop line).
@@ -1420,7 +1423,7 @@ order they take the first free place.
 - `shows` is a word of ours, never a command: `wifi`, `bluetooth`, `dnd`, `nightlight`, `awake`, `night`, `mic`,
   `volume`, `power`, `output`, `media`.
 - `strokes` (and `strokes_on`, a slider's `strokes_high` and `strokes_more`) are its sign, `name` its words, `sign_on`
-  its colour when on, `page` the settings page a right click opens, `press = disc` switches by the disc alone,
+  its colour when on, `page` the settings page a right click opens, `press = disc` switches by the disc alone, `chevron = 1` gives a tile of a plate a right half with a chevron that opens that page,
   `more = output` gives a slider the list of outputs.
 
 A tile whose program or device is not there is left out and the rest close up. Omarchy's rows, and `nmcli` and
@@ -1450,7 +1453,9 @@ Where the key that opens it is on the bar over the whole width, the pane hangs o
 A look that names a file for it (`[bars] month`, Skylight: `looks/bars/skylight-month.toml`) has the clock's key on a
 bar open the month as a pane instead of the clock's tab: a head (`say`), the month's name with the two ways to the
 months beside it, the days' names and six weeks, today in a round mark (`width`, `head`, `title_tall`, `names_tall`,
-`row`, `mark`, `size`, `padding`, `foot`; `inset`, `drop`, `radius`). The keys, the wheel, the week numbers and the
+`row`, `mark`, `size`, `padding`, `foot`; `inset`, `drop`, `radius`; `head_weight`, the head's words' weight;
+`ways_filled = 1`, the two ways as filled triangles; `fold = 1`, a key in the head that folds the month away under
+it). The keys, the wheel, the week numbers and the
 first day of the week are the clock's. `tools/taskbar.sh` tries both panes.
 
 **The notices over it.** Where the month's file says `notices` (the head's words; Skylight: "Notifications"), a second
@@ -1523,7 +1528,13 @@ keeps `page_least`; under a head, narrower still, it has its signs alone (`side_
 `side_away` it is gone, with a key in the head that puts it where the page is (a page pressed, or something typed in
 the search, brings the page back); wide, the boxes go to `page_most` and stay in the middle.
 
-**The account block** (`[window] account`, under a head: Skylight) stands over the column: the person's name as the
+**Where the pages stand** is each look's: Glass has the Mac's column (Network, General with About, Software Update,
+Storage and Fonts, Accessibility, Lock Screen, Users & Groups, Keyboard, Mouse, Trackpad); Skylight has Windows'
+(Home, System, Bluetooth & devices with Printers, Mouse, Touchpad and Keyboard, Network & internet, Personalisation
+with Background, Colours, Themes, Lock screen, Taskbar and Fonts, Apps, Accounts, Time & language, Accessibility,
+Windows Update), with the desk's own settings on the page "omaplane".
+
+**The account block** (`[window] account`) stands at the column's top (Skylight, over it; Glass, under the search field): the person's name as the
 system has it (the full name in `/etc/passwd`, else the login name) with its first letter in a disc. Nothing else of
 the account is read. The hidden sessions say a made-up name (`OMAPLANE_PERSON`).
 
@@ -1613,7 +1624,7 @@ for On or Off; `switch_round = 1`: the knob is a disc, and off is an outline. Th
 What no box names is on a last page, "All settings", so a file can be short and cannot hide a setting. A row shows a
 setting: a file sets no value and names no action or command. An id there is none of is said and skipped; a wrong
 value or a broken line breaks the file, which is said with its line, and the last good one stays. A file may be
-64 KiB, with 32 pages, 32 boxes a page and 400 rows.
+64 KiB, with 64 pages, 32 boxes a page, 800 rows and 128 signs.
 
 ## Omarchy's settings
 
@@ -1628,7 +1639,32 @@ The window also holds some of Omarchy's own settings, on pages that stand where 
 | Energy | Stay awake | `omarchy-toggle-idle status` | `omarchy-toggle-idle stay-awake` or `allow-idle` |
 | Default Apps (Glass: Desktop & Dock) | Default web browser | `omarchy-default-browser` | `omarchy-default-browser NAME` |
 | Software Update | versions, what waits, **Update now** | `omarchy-version`, `omarchy-update-available` | `omarchy-update`, in a terminal |
+| Keyboard | Layouts, input methods, shortcuts | | keys for `omarchy-setup-keyboard`, `omarchy-setup-input`, `omarchy-menu-keybindings` |
+| Keyboard, Mouse, Touchpad | Speed, scrolling, repeat, clicking | | **Edit file**: `omarchy-launch-editor ~/.config/hypr/input.lua`, as Omarchy's menu does |
+| Mouse, Accessibility | Pointer style | `omarchy-cursors current`, `list` | `omarchy-cursors set NAME` |
+| Touchpad | On or off (turning it off asks) | `omarchy-toggle-enabled hypr/touchpad-disabled-name` | `omarchy-device-touchpad on` or `off` |
+| Network | Ethernet (turning it off asks) | `omarchy-network-ethernet status --json` | `omarchy-network-ethernet connect` or `disconnect` |
+| Network | DNS server: DHCP, Cloudflare, Google | `omarchy-dns` | `omarchy-dns NAME` |
+| Network | VPN (shown only) | `nmcli -t -f NAME,TYPE,DEVICE connection show` | |
+| Network | Computer name | | `omarchy-setup-hostname`, in a terminal |
+| Lock screen | Screen saver, and which | `omarchy-toggle-enabled screensaver-off`, `omarchy-screensaver-current`, `-list` | `omarchy-toggle-screensaver`, `omarchy-screensaver-set NAME` |
+| Lock screen | Start it, lock now | | `omarchy-launch-screensaver force`, `omarchy-system-lock` |
+| Energy | Sleep in the power menu | `omarchy-toggle-enabled suspend-off` | `omarchy-toggle-suspend` |
+| Energy | Battery, charge limit | `omarchy-battery-status`, `omarchy-battery-limit status` | `omarchy-battery-limit on` or `off` |
+| Users | Who; password, fingerprint, sign-in without one | | `omarchy-security-password`, `-fingerprint`, `-passwordless-login` |
+| Printers | Printers | | opens `system-config-printer` |
+| About | Name, processor, card, memory | `fastfetch --format json --structure Title:CPU:GPU:Memory` | |
+| Storage | Free room on each disk | `df -P -k -l` | |
+| General (Skylight: Time & language) | Time zone, formats | | `omarchy-menu-timezone`, `omarchy-menu-region-formats` |
+| Default Apps | Terminal, editor | `omarchy-default-terminal`, `-editor` | the same with a name |
+| Fonts | Font | `omarchy-font-current`, `omarchy-font-list` | `omarchy-font-set NAME` |
 | Software Update | Update channel: Stable, Release candidate, Edge, Dev | `omarchy-channel-current` | `omarchy-channel-set NAME`, in a terminal, after a question |
+
+A row that needs a thing the computer may lack (a touchpad, a battery, a fingerprint reader) is gone when
+`omarchy-hw-touchpad`, `omarchy-battery-present` or `omarchy-hw-fingerprint` says no. Keys that open a tool run one
+at a time each, and say under themselves when it ended with a code. Not here, as Omarchy has no command for them:
+pointer speed, key repeat, tap and natural scrolling one by one, the idle times before the screen saver and the lock,
+pointer size, contrast, a proxy.
 
 A row is read when its page is opened (and only then: nothing is asked at rest, so a change made elsewhere shows
 the next time), is dim until it has answered, is read back after it is set, and says under itself why it did not
@@ -1656,7 +1692,8 @@ knows of no window, so another pane can ask a row for its value and set it.
 
 `OMAPLANE_SYSTEM=/a/folder` takes the commands from that folder only, `OMAPLANE_SYSTEM=0` has none of these rows.
 The hidden sessions (`tools/headless.sh`) start with `0`, so a test cannot reach the computer's own commands;
-`tools/system-pages.sh` checks the pages against made-up ones (the channel's switch too, in a made-up terminal and in
+`tools/settings-pages.sh OUT glass` and `OUT sky` check the computer's pages in the two looks against made-up
+commands, and `tools/system-pages.sh` checks the other pages against made-up ones (the channel's switch too, in a made-up terminal and in
 a real window of a hidden session), and with `--outlives` that the update's terminal outlives the desk.
 
 ## Wi-Fi and Bluetooth
@@ -1797,6 +1834,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `[title_bar] down_after_ms`, `down_ms`, `down_black` | 0, 0, 0 | the bars brought down in full screen: the rest at the top edge before they come, how long they slide (0: the look's time for a change), 1: the top bar is solid black then |
 | `[title_bar] double_click` | 0 | what a double click on a title bar does: 0 fill the view, 1 minimise, 2 nothing |
 | `[title_bar] icon`, `x` | 16, 0 | the app's icon: its width, and how far in from the window's corner it starts (0: beside the keys); the name follows it |
+| `[title_bar] gap` | 8 | from the icon's tile, which begins 1 before the icon, to the name |
 | `one_name` | 0 | 1: the window's title alone, else the app's name, in place of both |
 | `ink_day`, `ink_night`, `pale_day`, `pale_night` | the look's ink and muted ink | the name of the window in use and of the others (their icons fade with it); said with `ink_day` |
 | `line_day`, `line_night` | none | a hairline under the bar, in place of the accent's line of the window in use; said with `line_day` |
