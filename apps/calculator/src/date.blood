@@ -1,0 +1,223 @@
+/// Date calculation: the time between two dates, or a date some years, months and days before or after one. Days are
+/// counted from 1970-01-01 in the calendar of today (no older calendar).
+namespace calculator
+
+/// `kind`: "diff" or "add"; a day of `.None` is today; `step` is the number typed into ("y", "m", "d" or "");
+/// `picking` the date whose calendar is open ("from", "to" or ""), at month `month` (years times 12 and the month).
+@derive(std.Json)
+pub struct Dates {
+    kind: str, from: Option<i64>, to: Option<i64>, years: i64, months: i64, days: i64, back: bool,
+    step: str, picking: str, month: i64,
+}
+
+fn Dates.fresh() -> Dates {
+    Dates { kind: "diff", from: .None, to: .None, years: 0, months: 0, days: 0, back: false, step: "", picking: "", month: 0 }
+}
+
+/// The year, month (1..12) and day of a day number.
+fn civil(day: i64) -> (i64, i64, i64) {
+    let z = day + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    (yoe + era * 400 + (if m <= 2 { 1 } else { 0 }), m, d)
+}
+
+/// The day number of a date, for years from 1.
+fn day_of(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = y / 400
+    let yoe = y - era * 400
+    let mp = (month + 9) % 12
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+fn month_length(month: i64) -> i64 { day_of(month / 12 + (month + 1) / 12 - month / 12, (month + 1) % 12 + 1, 1) - day_of(month / 12, month % 12 + 1, 1) }
+
+/// `day` moved by whole months; a day past the month's end is its last.
+fn add_months(day: i64, months: i64) -> i64 {
+    let (y, m, d) = civil(day)
+    let month = std.num.clamp(y * 12 + m - 1 + months, 12, 119999)
+    day_of(month / 12, month % 12 + 1, std.num.min(d, month_length(month)))
+}
+
+/// Whole years, months, weeks and days from the earlier of two days to the later.
+fn between(a: i64, b: i64) -> (i64, i64, i64, i64) {
+    let (from, to) = (std.num.min(a, b), std.num.max(a, b))
+    let (fy, fm, _) = civil(from)
+    let (ty, tm, _) = civil(to)
+    let months = (ty - fy) * 12 + tm - fm
+    if add_months(from, months) > to { months -= 1 }
+    let left = to - add_months(from, months)
+    (months / 12, months % 12, left / 7, left % 7)
+}
+
+fn counted(n: i64, one: str) -> str { if n == 1 { "1 $one" } else { "$n ${one}s" } }
+
+fn difference_words(a: i64, b: i64) -> str {
+    if a == b { return "Same dates" }
+    let (y, m, w, d) = between(a, b)
+    let parts: Vec<str> = []
+    for (n, one) in [(y, "year"), (m, "month"), (w, "week"), (d, "day")] { if n > 0 { parts.push(counted(n, one)) } }
+    std.text.join(parts, ", ")
+}
+
+fn month_names() -> [str; 12] { ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"] }
+
+fn month_name(m: i64) -> str { month_names()[std.num.clamp(m - 1, 0, 11).to_u64()].clone() }
+
+fn weekday(day: i64) -> str {
+    ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][(((day + 4) % 7 + 7) % 7).to_u64()].clone()
+}
+
+fn long_date(day: i64) -> str {
+    let (y, m, d) = civil(day)
+    "${weekday(day)}, $d ${month_name(m)} $y"
+}
+
+fn App.date_of(app: App, which: str) -> i64 {
+    let said: Option<i64> = if which == "from" { app.date.from } else { app.date.to }
+    said ?? app.today
+}
+
+fn App.dated(app: App) -> bool { app.kept.mode == "date" }
+
+fn App.moved_day(app: App) -> i64 {
+    let by = if app.date.back { -1 } else { 1 }
+    add_months(app.date_of("from"), by * (app.date.years * 12 + app.date.months)) + by * app.date.days
+}
+
+fn App.stepped(mut app: App, which: str, by: i64) {
+    let most: i64 = 999
+    if which == "y" { app.date.years = std.num.clamp(app.date.years + by, 0, most) }
+    else if which == "m" { app.date.months = std.num.clamp(app.date.months + by, 0, most) }
+    else { app.date.days = std.num.clamp(app.date.days + by, 0, 99999) }
+}
+
+fn App.step_value(app: App, which: str) -> i64 { if which == "y" { app.date.years } else if which == "m" { app.date.months } else { app.date.days } }
+
+/// Every press while the date calculation shows; false: the press is not about a date.
+fn App.date_press(mut app: App, id: str) -> bool {
+    if id.starts_with("mode") || id.starts_with("cat-") || id == "nav" { return false }
+    if id == "date-from" || id == "date-to" {
+        let which: str = id[5..id.len()].clone()
+        let (y, m, _) = civil(app.date_of(which))
+        app.date.month = y * 12 + m - 1
+        app.date.picking = which
+        app.date.step = ""
+    } else if id == "date-diff" { app.date.kind = "diff"; app.date.step = "" }
+    else if id == "date-add" { app.date.kind = "add" }
+    else if id == "date-plus" { app.date.back = false }
+    else if id == "date-minus" { app.date.back = true }
+    else if id == "cal-back" { app.date.picking = "" }
+    else if id == "cal-today" {
+        if app.date.picking == "from" { app.date.from = .None } else { app.date.to = .None }
+        app.date.picking = ""
+    } else if id == "cal-prev" || id == "cal-next" || id == "cal-prev-year" || id == "cal-next-year" {
+        let by = if id == "cal-prev" { -1i64 } else if id == "cal-next" { 1 } else if id == "cal-prev-year" { -12 } else { 12 }
+        app.date.month = std.num.clamp(app.date.month + by, 12, 119999)
+    } else if id.starts_with("cal-") && !app.date.picking.is_empty() {
+        let n = std.num.parse_u64(id[4..id.len()]) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+        if n >= 1 && n <= 31 {
+            let day = day_of(app.date.month / 12, app.date.month % 12 + 1, n.to_i64())
+            if app.date.picking == "from" { app.date.from = .Some(day) } else { app.date.to = .Some(day) }
+        }
+        app.date.picking = ""
+    } else if id.starts_with("step-") && id.len() == 7 {
+        // step-Xm, step-Xp: one less or more; step-Xv: type into it
+        let which: str = id[5..6].clone()
+        if id.ends_with("m") { app.stepped(which, -1) } else if id.ends_with("p") { app.stepped(which, 1) }
+        app.date.step = which
+    } else if !app.date.step.is_empty() {
+        let which: str = app.date.step.clone()
+        let v = app.step_value(which)
+        if id.len() == 2 && id.starts_with("d") {
+            let n = v * 10 + (id.byte(1) - 48u8).to_i64()
+            if n <= (if which == "d" { 99999 } else { 999 }) { app.stepped(which, n - v) }
+        } else if id == "back" { app.stepped(which, v / 10 - v) }
+        else if id.starts_with("clear") { app.stepped(which, -v) }
+    }
+    true
+}
+
+fn App.calendar(app: App, mut out: Vec<Part>) {
+    let month = app.date.month
+    out.push(box(.{ id: "cal-top", role: "bar", into: "date" }, "row"))
+    for (id, words) in [("cal-prev-year", "«"), ("cal-prev", "‹")] { out.push(part(.{ id: id.clone(), words: words.clone(), role: "memory", into: "cal-top" })) }
+    out.push(part(.{ id: "cal-month", kind: "words", words: "${month_name(month % 12 + 1)} ${month / 12}", role: "month", into: "cal-top" }))
+    for (id, words) in [("cal-next", "›"), ("cal-next-year", "»")] { out.push(part(.{ id: id.clone(), words: words.clone(), role: "memory", into: "cal-top" })) }
+    out.push(box(.{ id: "cal-days", role: "pad", into: "date" }, "grid"))
+    let names = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+    for i in 0..7 { out.push(at(part(.{ id: "cal-name$i", kind: "words", words: names[i].clone(), role: "weekday", into: "cal-days" }), i.to_u32(), 0u32, 1u32)) }
+    let first = day_of(month / 12, month % 12 + 1, 1)
+    let lead = ((first + 4) % 7 + 7) % 7
+    let chosen = app.date_of(app.date.picking)
+    for n in 0..month_length(month) {
+        let cell = lead + n
+        let p = at(part(.{ id: "cal-${n + 1}", words: "${n + 1}", role: if first + n == app.today { "today" } else { "calendar" }, into: "cal-days" }), (cell % 7).to_u32(), (cell / 7 + 1).to_u32(), 1u32)
+        if first + n == chosen { p.on = .Some(true) }
+        out.push(move p)
+    }
+    // the last row stands even in a short month, so the keys keep their size
+    out.push(at(part(.{ id: "cal-end", kind: "words", role: "weekday", into: "cal-days" }), 0u32, 6u32, 1u32))
+    out.push(box(.{ id: "date-rest", into: "date" }, "grid"))
+    out.push(box(.{ id: "cal-foot", role: "bar", into: "date" }, "row"))
+    for (id, words) in [("cal-today", "Today"), ("cal-back", "Cancel")] { out.push(part(.{ id: id.clone(), words: words.clone(), role: "function", into: "cal-foot" })) }
+}
+
+fn line_of(mut out: Vec<Part>, id: str, words: str, role: str) { out.push(part(.{ id: id.clone(), kind: "words", words: words.clone(), role: role.clone(), into: "date" })) }
+
+fn App.date_parts(app: App, mut out: Vec<Part>) {
+    out.push(box(.{ id: "date", into: "main" }, "column"))
+    if !app.date.picking.is_empty() {
+        app.calendar(mut out)
+        return
+    }
+    let diff = app.date.kind == "diff"
+    out.push(part(.{ id: "date-kind", kind: "menu", words: if diff { "Difference between dates" } else { "Add or subtract days" }, role: "memory", into: "date" }))
+    for (id, words, on) in [("date-diff", "Difference between dates", diff), ("date-add", "Add or subtract days", !diff)] {
+        let p = part(.{ id: id.clone(), kind: "row", words: words.clone(), role: "item", into: "date-kind" })
+        p.chosen = .Some(on)
+        out.push(move p)
+    }
+    line_of(mut out, "from-head", "From", "about")
+    out.push(part(.{ id: "date-from", words: long_date(app.date_of("from")), role: "date", into: "date" }))
+    if diff {
+        line_of(mut out, "to-head", "To", "about")
+        out.push(part(.{ id: "date-to", words: long_date(app.date_of("to")), role: "date", into: "date" }))
+        let (a, b) = (app.date_of("from"), app.date_of("to"))
+        line_of(mut out, "diff-head", "Difference", "about")
+        line_of(mut out, "diff", difference_words(a, b), "result")
+        let n = std.num.max(a - b, b - a)
+        line_of(mut out, "diff-days", if n >= 7 { counted(n, "day") } else { "" }, "about")
+    } else {
+        out.push(box(.{ id: "date-way", role: "bar", into: "date" }, "row"))
+        for (id, words, on) in [("date-plus", "Add", !app.date.back), ("date-minus", "Subtract", app.date.back)] {
+            let p = part(.{ id: id.clone(), words: words.clone(), role: "memory", into: "date-way" })
+            p.on = .Some(on)
+            out.push(move p)
+        }
+        out.push(box(.{ id: "steps", role: "pad", into: "date" }, "grid"))
+        let rows: [(str, str); 3] = [("y", "Years"), ("m", "Months"), ("d", "Days")]
+        for r in 0..3 {
+            let (which, name) = rows[r]
+            let row = r.to_u32()
+            out.push(at(part(.{ id: "step-$which", kind: "words", words: name.clone(), role: "step-name", into: "steps" }), 0u32, row, 1u32))
+            out.push(at(part(.{ id: "step-${which}m", words: "−", role: "function", into: "steps" }), 1u32, row, 1u32))
+            let v = at(part(.{ id: "step-${which}v", words: "${app.step_value(which)}", role: "digit", into: "steps" }), 2u32, row, 1u32)
+            v.on = .Some(app.date.step == which)
+            out.push(move v)
+            out.push(at(part(.{ id: "step-${which}p", words: "+", role: "function", into: "steps" }), 3u32, row, 1u32))
+        }
+        line_of(mut out, "sum-head", "Date", "about")
+        line_of(mut out, "sum", long_date(app.moved_day()), "result")
+    }
+    // takes the room left, so the rest stands at the top
+    out.push(box(.{ id: "date-rest", into: "date" }, "grid"))
+}

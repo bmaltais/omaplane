@@ -8,7 +8,8 @@ looks. What differs between looks is data: the **values** listed in `app.toml` a
 
 - `reckon/`: decimal reckoning (50 digits, 32 shown; no binary floats), with precedence or at once from left to
   right. Knows nothing of keys.
-- `src/`: the app. `act.blood` what keys do, `view.blood` what shows, `state.blood` what is held.
+- `src/`: the app. `act.blood` what keys do, `view.blood` what shows, `state.blood` what is held, `convert.blood` the
+  units and converters, `date.blood` the date calculation.
 - Tests: `blood test reckon`, `blood test calculator` (a few seconds).
 
 ## Values (`[app]` in a look file; `[values.*]` in `app.toml`)
@@ -31,6 +32,9 @@ looks. What differs between looks is data: the **values** listed in `app.toml` a
 | `basic_name` | `Basic`, `Standard` | the first mode's name |
 | `history` | `over`, `beside` | asked for, it takes the keys' place, or a column of its own |
 | `history_beside` | 600 (0: never) | from this width it stands beside, unasked |
+| `convert` | `one`, `pages` | one Convert mode with the category chosen in the unit list, or a page for each converter in a list of all modes (the mode's key opens it in the window) |
+| `date` | `on`, `off` | Date calculation: the time between two dates, or a date moved by years, months and days |
+| `convert_digits` | 16 (4..32) | significant digits of a converted number |
 
 ## A look file
 
@@ -40,13 +44,15 @@ Values only; what a file may say is in `desk/README.md` ("Apps in one file"). Be
 `history_days` (`off`, `on`: headed by day).
 
 Boxes: `main`, `top`, `screen`, `basic`, `scientific`, `programmer`, `memory-row`, `angle-row`, `word-row`,
-`radix-rows`, `radix-row`, `bits`, `side`. Roles: `digit`, `operator`, `equals`, `function`, `memory`, `edit`, `tool`,
+`radix-rows`, `radix-row`, `bits`, `side`, and `convert`, `convert-keys`, `unit-row`, `date`, `date-way`, `steps`,
+`cal-top`, `cal-days`, `cal-foot`. Roles: `digit`, `operator`, `equals`, `function`, `memory`, `edit`, `tool`,
 `item` (menu rows), `title`, `mark`, `display`, `expression`, `radix`, `bits`, `panel`, `tab`, `history`, `heading`,
-`context`.
+`context`, `amount`, `amount-on`, `unit`, `swap`, `about`, `nav`, `result`, `step-name`, `month`, `weekday`,
+`calendar`, `today`, `bit`.
 
 ## Not like the two calculators
 
-No Convert, RPN or graphs. No `Rand` (an app has no chance numbers); |x| stands there. No compact always-on-top
-window. Programmer: no bit keypad or clickable bits, no ASCII or Unicode view, no memory, no choice between
+No RPN or graphs; no currency among the converters (an app has no network). No `Rand` (an app has no chance numbers); |x| stands there. No compact always-on-top
+window. Programmer: the Mac's 64 bits are not clickable; no ASCII or Unicode view, no memory, no choice between
 arithmetic, logical and through-carry shifts, no hiding of the bits. Trigonometry has no hyperbolic sec, csc, cot.
 A line of history is one line. Factorial is of whole numbers only.
