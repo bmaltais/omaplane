@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Quick Look on the icons of a made-up desktop folder, in a hidden sway: Space, Esc, the arrows, the wheel, a text,
 # a large and a small picture, a folder, a PDF, a file that is none of them, a pipe, a link, a file that goes.
-#   tools/quicklook.sh [OUT [keys]]
+#   tools/quicklook.sh [OUT [keys|tags]]
 # `keys`: only the keys of the chosen icons, as Skylight has them (Windows-like) and as Glass does (Mac-like).
+# `tags`: only a file's tags in Glass: the dots of its menu, what they write, the dot beside the name, Get Info.
 # And that the desk restarts and quits past a reader that hangs.
 # shellcheck disable=SC2329  # `stop` is run by the trap
 set -u
@@ -159,6 +160,61 @@ keys_part() {
   kill "$desk"; wait "$desk" 2>/dev/null
   desk=
 }
+# a file's tags, on made-up files: another's tag stays through all of it
+tags_part() {
+  local f=$D/b-script.sh x y
+  command -v setfattr >/dev/null && setfattr -n user.xdg.tags -v Work "$f" 2>/dev/null || { echo "quicklook: no extended attributes here: tags not checked"; return; }
+  menu() { grep '^menu:' "$out/desk.log" | tail -1; }
+  ask() { read -r x y <<<"$(at b-script.sh)"; click 900 600; point "to $x $y"; point rdown; point rup; sleep 0.8; }
+  row() { # press the menu's row of this name
+    local x y
+    read -r x y <<<"$(menu | sed -n "s/.*\[row $1 \([0-9]*\),\([0-9]*\)\].*/\1 \2/p")"
+    [ -n "$x" ] || { fail "no '$1' in the menu: $(menu)"; return; }
+    click "$x" "$y"
+  }
+  holds() { # name, the attribute's value
+    for _ in $(seq 30); do [ "$(getfattr --only-values --absolute-names -n user.xdg.tags -- "$f" 2>/dev/null)" = "$2" ] && { echo "  ok: $1"; return; }; sleep 0.1; done
+    fail "$1: '$(getfattr --only-values --absolute-names -n user.xdg.tags -- "$f" 2>/dev/null)', not '$2'"
+  }
+  start
+  ask
+  shot tags-menu
+  row Red
+  holds "a dot puts its tag on, the other stays" Work,Red
+  ask
+  menu | grep -q 'marks\[[^]]*✓Red' && echo "  ok: its dot is marked" || fail "Red is not marked: $(menu)"
+  row Blue
+  holds "a second" Work,Red,Blue
+  pick a-long.txt
+  shot tags-names
+  ask
+  shot tags-marked
+  row Red
+  holds "and off again, the rest as it was" Work,Blue
+  ask
+  row 'Tags…'
+  sleep 1.2
+  shot tags-info
+  kill "$desk"; wait "$desk" 2>/dev/null
+  start --do night
+  ask
+  shot tags-night
+  key Escape
+  kill "$desk"; wait "$desk" 2>/dev/null
+  look=Skylight
+  start
+  ask
+  menu | grep -q '\[row Red ' && fail "Skylight has no row of tags: $(menu)" || echo "  ok: a look without tags has no dots"
+  kill "$desk"; wait "$desk" 2>/dev/null
+  look=Glass
+  desk=
+}
+if [ "${2:-}" = tags ]; then
+  tags_part
+  grep -iE 'panic|error' "$out/desk.log" | head -3
+  if [ "$failed" = 0 ]; then echo "quicklook: ok, pictures in $out"; else echo "quicklook: FAILED, pictures and log in $out"; fi
+  exit "$failed"
+fi
 if [ "${2:-}" = keys ]; then
   keys_part
   grep -iE 'panic|error' "$out/desk.log" | head -3

@@ -13,16 +13,20 @@ const DESK_CHANGES: u32 = LOOK_CHANGES | 4 | 64
 /// IN_CREATE and IN_MOVED_TO: what says that a folder that was not there has come.
 const DESK_COMES: u32 = 384
 
-/// The kernel's watch, for the reader's thread: it is safe from any.
+/// The kernel's watch and a file's extended attributes (tags.blood), for the reader's thread: safe from any.
 shareable extern service DeskWatch {
     fn add(fd: i32, @ptr path: [u8], mask: u32) -> i32 = "inotify_add_watch"
+    fn attr_get(@ptr path: [u8], @ptr name: [u8], @ptr mut to: [u8], n: u64) -> i64 = "lgetxattr"
+    fn attr_set(@ptr path: [u8], @ptr name: [u8], @ptr value: [u8], n: u64, flags: i32) -> i32 = "lsetxattr"
+    fn attr_remove(@ptr path: [u8], @ptr name: [u8]) -> i32 = "lremovexattr"
+    fn errno_at() -> u64 = "__errno_location"
 }
 
 /// One file or folder: its name on the disk, the name and the icon shown, and whether it is a desktop entry, which
 /// is started rather than opened. `changed`: when a picture that is shown as itself was written, ns (0: none is);
-/// `of`: for a stack, the file whose picture it shows.
+/// `of`: for a stack, the file whose picture it shows. `tags`: its tags (none: it cannot be tagged).
 @derive(std.Eq)
-struct DeskItem { file: str, name: str, icon: str, entry: bool = false, changed: i64 = 0, of: str = "" }
+struct DeskItem { file: str, name: str, icon: str, entry: bool = false, changed: i64 = 0, of: str = "", tags: Option<Vec<str>> = .None }
 
 /// What a reading found: the folder ("": none, or none there), what is to be shown, how many more it holds, and
 /// whether there is a program to open things with. A folder that is not there is waited for in the one over it: the
@@ -167,7 +171,7 @@ fn said_in(file: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 /// The reader's thread, until the jobs' channel is closed. A job is the watch to hear of changes by.
-fn read_desktops(jobs: std.sync.Channel<i32>, done: std.sync.Channel<DeskListing>, home: str, config: str, locales: Vec<str>, path: Vec<str>, installed: Vec<str>) needs { std.sys.Fs, DeskWatch } {
+fn read_desktops(jobs: std.sync.Channel<i32>, done: std.sync.Channel<DeskListing>, home: str, config: str, locales: Vec<str>, path: Vec<str>, installed: Vec<str>) needs { std.sys.Fs, DeskWatch, std.Unsafe } {
     while true {
         let watch: i32 = jobs.recv() catch { std.sync.ChannelClosed => { break } }
         let file = "$config/user-dirs.dirs"
@@ -183,6 +187,7 @@ fn read_desktops(jobs: std.sync.Channel<i32>, done: std.sync.Channel<DeskListing
             found.over = watched_path(watch, if cut == 0 { "/" } else { folder[0..cut].clone() }, DESK_COMES)
             found.missing = folder[cut + 1..folder.len()].clone()
         }
+        tags_read(mut found)
         let seen: Map<str, bool> = Map.new()
         found.opens = launch.program_found("xdg-open", path.view_of(), mut seen)
         let _ = done.try_send(move found)

@@ -1,0 +1,162 @@
+/// A file's tags, as other Linux file managers keep them: names parted by commas in the extended attribute
+/// `user.xdg.tags`. The look names the tags it offers and their colours (`[tags]` of its settings file): a row of
+/// dots in an icon's menu puts one on or takes it off, the dots show beside the name, Get Info lists them. A name
+/// the look does not offer is left as it is. Links are not tagged.
+namespace desk.app
+
+const TAGS_ATTR: str = "user.xdg.tags"
+/// The most of the attribute that is read: a longer one is left alone, never written over in part.
+const TAGS_MOST: u64 = 4096
+/// The most dots beside a name.
+const TAGS_DOTS: u64 = 3
+/// `errno` when there is no such attribute.
+const NO_ATTR: i32 = 61
+
+/// The attribute's bytes (none there: empty). `.None`: not to be tagged, as on a file system without extended
+/// attributes, or it cannot be read whole.
+fn tags_bytes(path: str) -> Option<Vec<u8>> needs { DeskWatch, std.Unsafe } {
+    let held: Vec<u8> = Vec.filled(TAGS_MOST, 0u8)
+    let n = DeskWatch.attr_get(c_path(path), c_path(TAGS_ATTR), mut held, TAGS_MOST)
+    if n >= 0 {
+        held.truncate(n.to_u64())
+        return .Some(move held)
+    }
+    let why: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(DeskWatch.errno_at())
+    if why.read() == NO_ATTR { .Some([]) } else { .None }
+}
+
+/// The names in the attribute's bytes, the spaces round each left off.
+fn tags_named(value: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in tags_parts(value) {
+        let said: str = std.text.from_utf8(part.clone()) ?? ""
+        let name: str = said.trim().clone()
+        if !name.is_empty() { out.push(name) }
+    }
+    out
+}
+
+fn tags_parts(value: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let part: Vec<u8> = []
+    for b in value {
+        if b == ',' {
+            out.push(std.mem.take(mut part))
+        } else {
+            part.push(b)
+        }
+    }
+    out.push(move part)
+    out
+}
+
+/// The attribute's bytes with the tag `name` put on or taken off. Every other tag's bytes stay as they were.
+fn tags_changed(value: [u8], name: str, on: bool) -> Vec<u8> {
+    let kept: Vec<Vec<u8>> = []
+    let had = false
+    for part in tags_parts(value) {
+        let said: str = std.text.from_utf8(part.clone()) ?? ""
+        if said.trim() == name {
+            had = true
+            if !on { continue }
+        }
+        kept.push(part.clone())
+    }
+    let out: Vec<u8> = []
+    if on && had { for b in value { out.push(b) } } else {
+        if on && value.is_empty() { kept = [] }
+        if on { kept.push(std.bytes.of_str(name)) }
+        for i in 0..kept.len() {
+            if i > 0 { out.push(',') }
+            for b in kept[i] { out.push(b) }
+        }
+    }
+    out
+}
+
+/// Puts the tag on the file at `path` or takes it off; false where that could not be done.
+fn tags_write(path: str, name: str, on: bool) -> bool needs { DeskWatch, std.Unsafe } {
+    let .Some(was) = tags_bytes(path) else { return false }
+    let now = tags_changed(was.view_of(), name, on)
+    if now == was { return true }
+    // with no tag left the attribute goes
+    if now.is_empty() { return DeskWatch.attr_remove(c_path(path), c_path(TAGS_ATTR)) == 0 }
+    DeskWatch.attr_set(c_path(path), c_path(TAGS_ATTR), now.view_of(), now.len(), 0) == 0
+}
+
+/// For the reader's thread: the tags of every file and folder listed.
+fn tags_read(mut listing: DeskListing) needs { DeskWatch, std.Unsafe, std.sys.Fs } {
+    for item in mut listing.items {
+        let path = "${listing.folder}/${item.file}"
+        let link = try { let _ = std.sys.Fs.read_link(path)?; true } catch { std.sys.IoError { .. } => false }
+        item.tags = if link { .None } else {
+            if tags_bytes(path) is .Some(value) { .Some(tags_named(value.view_of())) } else { .None }
+        }
+    }
+}
+
+/// The tags of the file `file` of the desktop, none where it has none or cannot.
+fn Page.tags_of(p: Page, file: str) -> Option<Vec<str>> {
+    for item in p.desktop.listing.items { if item.file == file { return item.tags.clone() } }
+    .None
+}
+
+/// The colours of the dots beside a name, in the look's order.
+fn Page.tag_dots(p: Page, file: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if p.tags_of(file) is .Some(on) {
+        for t in p.desktop.tag_look { if out.len() < TAGS_DOTS && on.contains(t.0) { out.push(t.1) } }
+    }
+    out
+}
+
+/// The rows of an icon's menu for tags: a dot for each the look offers, and "Tags…", which shows what is on. None
+/// where the look offers none or a chosen file cannot be tagged.
+fn Page.tag_rows(p: Page, chosen: [str], group: u32) -> Vec<desk.scene.MenuRow> {
+    let rows: Vec<desk.scene.MenuRow> = []
+    if p.desktop.tag_look.is_empty() || chosen.is_empty() { return rows }
+    let held: Vec<Vec<str>> = []
+    for file in chosen {
+        let .Some(tags) = p.tags_of(file) else { return rows }
+        held.push(move tags)
+    }
+    for t in p.desktop.tag_look {
+        let row = desk.scene.row(group, t.0, desk_file("tag").word("tag", t.0))
+        row.dot = .Some(t.1)
+        row.dot_on = held.all({ tags => tags.contains(t.0) })
+        rows.push(move row)
+    }
+    rows.push(desk.scene.row(group, "Tags…", desk_file("tags")))
+    rows
+}
+
+/// `desktop.file` "tag": on every chosen file that lacks it, else off them all. The loop writes it (it has the
+/// kernel's calls).
+fn Page.desktop_tag(mut p: Page, name: str) -> desk.act.Answer {
+    if !p.desktop.on || name.is_empty() || name.contains(",") { return desk.act.no("there is no such tag to put on an icon") }
+    let paths: Vec<str> = []
+    let all = true
+    for file in p.desktop_chosen() {
+        let .Some(tags) = p.tags_of(file) else { return desk.act.no("this file keeps no tags") }
+        if !tags.contains(name) { all = false }
+        paths.push(p.desktop_path(file))
+    }
+    if paths.is_empty() { return desk.act.no("no icon is chosen") }
+    p.desktop.files.tagging = .Some((name.clone(), !all, move paths))
+    desk.act.done()
+}
+
+/// Once a turn of the loop: writes a tag asked for, and reads the look's tags anew when its settings file changes.
+fn Page.desktop_tags_mind(mut p: Page) needs { DeskWatch, std.Unsafe, std.sys.Fs } {
+    let named: str = p.settings.kept.head.settings.clone()
+    if named != p.desktop.tag_file {
+        p.desktop.tag_file = named
+        let said: Vec<str> = []
+        p.desktop.tag_look = desk.settings_page.pages(p.settings, mut said).tags.clone()
+        p.desktop_redraw()
+    }
+    if p.desktop.files.tagging is .None { return }
+    let .Some(asked) = std.mem.replace(mut p.desktop.files.tagging, .None) else { return }
+    // (the folder's watch hears of each and has it read again)
+    for path in asked.2 { if !tags_write(path, asked.0, asked.1) { p.settings.note = "the tag could not be written" } }
+}
