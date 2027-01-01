@@ -313,7 +313,7 @@ part_icons-glass() {
   # shellcheck disable=SC2046
   rpress $(icon shore.png); grim "$dir/glass-picture-menu.png"; say "Glass picture: $(rows)"
   # (Open With is there where an app of this computer takes a picture)
-  [[ "$(rows)" == *"|Quick Look|Copy|Share|Quick Actions" ]] || fail "Glass's menu of a picture: $(rows)"
+  [[ "$(rows)" == *"|Quick Look|Copy|Share|Red|Orange|Yellow|Green|Blue|Purple|Grey|Tags…|Quick Actions" ]] || fail "Glass's menu of a picture: $(rows)"
   # shellcheck disable=SC2046
   point "to $(spot 'Quick Actions')"; sleep 0.8; grim "$dir/glass-quick-actions.png"
   # shellcheck disable=SC2046
