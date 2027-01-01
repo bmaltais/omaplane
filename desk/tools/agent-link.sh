@@ -144,6 +144,10 @@ done_ picture "$out/changed.png" >/dev/null
 done_ 'do' undo >/dev/null
 done_ settled >/dev/null
 is "undo" "$(field 'd["look"]' <<<"$before")" "$(done_ list | field 'd["look"]')"
+# the Files window comes a turn after it is asked for, and its folder is read after that: `settled` waits for both
+done_ 'do' 'files.open' >/dev/null
+done_ settled >/dev/null
+[ "$(done_ list | field 'sum("files" in a["app_id"] for a in d["apps"])')" = 1 ] || fail "no Files window once settled"
 differ=$(magick compare -metric AE "$out/before.png" "$out/changed.png" null: 2>&1 || true)
 [ "${differ%% *}" != 0 ] || fail "the pictures of two looks are the same"
 left() { ! ls "$sockets"/*.png >/dev/null 2>&1; }
