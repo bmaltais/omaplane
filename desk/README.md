@@ -655,13 +655,34 @@ folder). The dock's file key and the person's default file manager are as they w
   Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D` duplicate, `Ctrl+Shift+N` new folder, `Ctrl+A` all,
   `Ctrl+H` hidden files, `Ctrl+1` icons, `Ctrl+2` list, `Ctrl+I` or `Alt+Enter` Get Info, `Ctrl+N` another window,
   `Ctrl+Z` undo, `Ctrl+W` close. Typing goes to a name. `files.do what=…` does the same in the window last used.
+- **Size.** As any window: its edges, the maximise key (Glass's green one fills the room, not the screen), a double
+  click on its bar, `Super+F`, and snapping to the sides.
+- **Signs.** Desktop, Documents, Downloads, Pictures, Music and Videos carry the side column's sign on their folder.
+- **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
+  Trash too), a crumb of the path, another Files window or the desktop, and the desktop's icons onto a window. A drag
+  moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
+  another of the column's drives. What takes them is marked (`drop`) and the pointer says copy or no; `Esc` ends it.
+  It is one step of Undo. No picture of the files follows the pointer, and nothing is dragged to or from another app.
+- **Apps of one file** (`src/file_icons.blood`). A `Name.omaplane` shows the icon it carries, in Files and among the
+  desktop's icons; without one, or a broken one, the look's general app icon. Glass and Skylight show the name without
+  `.omaplane` (`hide_app_ending` of the look's file), and a rename keeps it. One lying outside `~/Applications` is read
+  by the same boxed child as the listing's, off the loop: the desk never opens the file.
+- **Search.** `Ctrl+F`, or `Search` in the toolbar, opens a field: what is typed is looked for in the names under the
+  window's folder, off the loop, the nearest first. Links and (unless shown) hidden folders are not gone into, and it
+  stops at 500 found, 40 000 looked at, 12 deep or 1.5 s. What is found is opened, dragged and trashed as listed files
+  are, but not renamed there. `Esc` gives the folder back.
+- **Pictures.** Among the icons a picture shows itself, as on the desktop ("Pictures as themselves" above, the same
+  thread and caches), 32 at once in a window.
+- **A long copy** says in every Files window what is copied, where to and how far (`du` beside the loop), with a key
+  that stops it (`files.do what=stop-copy`). What was copied whole stays and Undo takes it back; of the one under way
+  nothing is left under its name. A copy made with no Files window open shows nothing, as before.
 - **Files are safe.** Renaming, moving and copying never write over a file (a taken name gets another one), "Delete"
   goes to the Trash, and each step is undone as the desktop's own are. Inside the Trash nothing is changed.
 - **A slow drive.** Folders are read on three threads of the window's own, and rename, new folder, move and the
   Trash run on one more, so a folder that does not answer says "Still loading…" and can be left. Copies, undo, Get
   Info and Quick Look still ask a little of the drive on the desk's own loop, as the desktop's icons do.
-- **Not yet:** columns view, tabs, search in a folder, dragging files, thumbnails, maximise and snapping of the
-  window, more than one window from the search, Open and Save dialogs.
+- **Not yet:** columns view, tabs, full screen,
+  more than one window from the search, Open and Save dialogs.
 
 The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.
 
@@ -705,7 +726,7 @@ window. It is a first version.
   `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample; `apps/calculator` a larger one.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
-  `choose`, `paste`, `resize`, `values`, `tick`, `context`), and the whole window as JSON goes out (`parts`, `title`, `copy`, `state`;
+  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
@@ -732,6 +753,18 @@ window. It is a first version.
   Files, the first winning: `~/.config/omaplane/looks/apps/ID/LOOK.toml`, `looks/apps/ID/LOOK.toml` beside the
   shipped looks, the app's own `looks/LOOK.toml`; LOOK is `glass`, `skylight`, …, else `plain`. A wrong value is
   said on the terminal and left out. What a file places outside the window is cut at its edge.
+- **The app's own menus.** An answer may carry `menus`, a list that knows no look: `[{id, title, rows: [{id, words,
+  key, on, tick, group, rows}]}]`, given whole when it changed (left out: as they were; `[]`: none). `file`, `edit`,
+  `view` and `go` join the titles of those names (the desk's Close Window, Copy and Paste stay, the app's rows in groups
+  of their own); a menu of another id needs a `title` and stands before Window (`window` and `help` are not to be had).
+  `on` false: pale; `tick`: marked; a new `group`: a line; `rows`: one level under. `key` is only shown (the app hears
+  its keys itself): `Ctrl+`, `Alt+`, `Shift+` in this order, then `A`..`Z`, `0`..`9`, `+ - = , . / ?`, `F1`..`F12`,
+  `Enter`, `Esc`, `Del`, `Backspace`, `Space`, `Tab`, the arrows (`Left`, …), `Home`, `End`, `PageUp`, `PageDown`. At
+  most 8 menus, 32 rows in one list, 128 in all, 64 letters of words and 24 of a title; ids as part ids, no row's
+  twice. What is wrong is left out and said on the terminal. Choosing a row, or `app.menu_row id=ID`, sends
+  `{"menu_row":{"id":…}}`. Where they show is the look's: titles of its top bar (`window_menu`, "Menus"), and with
+  `[title_bar] menu_sign = 1` in its settings file a sign of three lines in the window's title bar that opens them in
+  one list, unless `app.toml` says `menus_shown = true` (the app shows their rows itself, as the calculator does).
 - **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
   a menu part of role `context` has it opened there. A words part's `hint` is drawn pale after its words. `start`
   says `locale.offset`, the minutes the clock is ahead of UTC.
@@ -1782,16 +1815,16 @@ A window may give menus of its own: a list of rows under a menu's name (`file`, 
 its words, action, key, whether it can be used and whether it is ticked (`src/window_menus.blood`). The list knows no
 look. A look's files say where it shows: in a top bar, a title with `window_menu = NAME` shows the rows of that name
 of the window in use, in place of its `menu`. Rows that cannot be used stay, pale; a title the window has no menu for
-is not there. A look that names none shows what it showed before. Glass names all four; no other look shows them yet.
+is not there. A title with `window_menu = others` stands for the window's other menus: one title each, by the menu's
+own. A look that names none shows what it showed before. Glass names all four and `others`; no other look's bar shows
+them (an app of one file then has a sign in its title bar, "Apps in one file").
 
 | Window | Gives |
 |---|---|
-| Files | File, Edit, View (icons or list, sort, hidden files), Go (back, forward, up, the places): `files.do` on that window |
+| Files | File (with Find, and Stop Copying while there is a copy), Edit, View (icons or list, sort, hidden files), Go (back, forward, up, the places): `files.do` on that window |
 | The viewer | File, Edit (turn), View (size), Go (previous, next, first, last): `viewer.do` |
 | Settings | File (close), Edit (Undo, Redo, Find), View (back, forward, the pages): `settings.do what=back\|forward\|find` |
-| An app of one file | File (close), Edit (Copy, Paste, while it runs): its keys `Ctrl+C` and `Ctrl+V` (`app.edit`) |
-
-An app of one file cannot give rows of its own yet.
+| An app of one file | File (close), Edit (Copy, Paste, while it runs): its keys `Ctrl+C` and `Ctrl+V` (`app.edit`), and the menus it says of itself ("Apps in one file", `app.menu_row`) |
 
 Other programs' menus over D-Bus are not read. Tried with Qt 6.12 and LibreOffice (gtk3): both hide their own menu
 bar as soon as anyone on the session bus owns `com.canonical.AppMenu.Registrar`, even under a compositor that takes

@@ -60,6 +60,14 @@ struct FilesWin {
     fresh: str = ""
     pressed: str = ""
     pressed_at: u64 = 0
+    /// The search field is open, and what is typed in it ("": the folder as it is).
+    seeking: bool = false
+    /// How often the list has been set, and which of those the parts were laid from.
+    listed: u64 = 0
+    drawn: u64 = 0
+    find: desk.scene.Editor = desk.scene.Editor { text: "", caret: 0, anchor: 0 }
+    /// Where it was before its maximise key filled the room (settings_size.blood).
+    filled: Option<SettingsFill> = .None
 }
 
 const MENU_FILE: u32 = 0
@@ -72,7 +80,7 @@ struct BrowseMenu { kind: u32, x: f32, y: f32 }
 
 /// The window without its listing, which is large: what draws and acts read this.
 fn FilesWin.brief(w: FilesWin) -> FilesWin {
-    FilesWin { id: w.id, folder: w.folder.clone(), serial: w.serial, got: w.got, late: w.late, failed: w.failed.clone(), more: w.more, view: w.view, by: w.by, turned: w.turned, hidden: w.hidden, picked: w.picked.clone(), cursor: w.cursor.clone(), seek: w.seek, scroll: w.scroll, past: w.past.clone(), ahead: w.ahead.clone(), renaming: w.renaming.clone() }
+    FilesWin { id: w.id, folder: w.folder.clone(), serial: w.serial, got: w.got, late: w.late, failed: w.failed.clone(), more: w.more, view: w.view, by: w.by, turned: w.turned, hidden: w.hidden, picked: w.picked.clone(), cursor: w.cursor.clone(), seek: w.seek, scroll: w.scroll, past: w.past.clone(), ahead: w.ahead.clone(), renaming: w.renaming.clone(), filled: w.filled, seeking: w.seeking, find: w.find.clone() }
 }
 
 /// The window takes a reading it waits for; a late or another one it leaves be.
@@ -106,6 +114,10 @@ struct Browsing {
     today: i64 = 0
     look: BrowseLook = BrowseLook {}
     of_look: str = ""
+    /// What is said of the copy under way, as last drawn.
+    copying: str = ""
+    /// What is dragged now (browse_drag.blood).
+    drag: Option<FilesDrag> = .None
 }
 
 fn Plane.is_browse(pl: Plane, id: u32) -> bool { id != 0 && pl.browse.wins.any({ w => w.id == id }) && pl.slab_index(id) is .Some(_) }
@@ -246,6 +258,8 @@ fn Page.browse_show(mut p: Page, k: u64, folder: str) {
     p.plane.browse.wins[k].typed = ""
     p.plane.browse.wins[k].fresh = ""
     p.plane.browse.wins[k].wd = -1
+    p.plane.browse.wins[k].seeking = false
+    p.plane.browse.wins[k].find = desk.scene.Editor { text: "", caret: 0, anchor: 0 }
     p.browse_read(k)
     p.browse_titled(k)
     p.settings_redraw()
@@ -266,6 +280,17 @@ fn Page.browse_read(mut p: Page, k: u64) {
     let folder: str = p.plane.browse.wins[k].folder.clone()
     p.plane.browse.wins[k].again = false
     p.plane.browse.wins[k].due = 0
+    let query: str = p.plane.browse.wins[k].find.text.clone()
+    if !query.is_empty() {
+        // a search is this window's own: no other takes its answer
+        p.plane.browse.serial += 1
+        let serial = p.plane.browse.serial
+        p.plane.browse.wins[k].serial = serial
+        p.plane.browse.wins[k].asked = std.perf.now_ns()
+        p.plane.browse.wins[k].late = false
+        p.plane.browse.jobs.push(BrowseJob { serial, folder, watch: p.plane.browse.watch, query, hidden: p.plane.browse.wins[k].hidden })
+        return
+    }
     // under way already: its answer is this window's too
     for a in p.plane.browse.asked {
         if a.1 == folder {
@@ -320,6 +345,15 @@ fn Page.browse_arrange(mut p: Page, k: u64) {
     if !w.all.is_empty() { p.plane.browse.wins[k].picked.retain { f => names.contains(f) || f == w.fresh } }
     if !w.renaming.is_empty() && !names.contains(w.renaming) { p.plane.browse.wins[k].renaming = "" }
     p.plane.browse.wins[k].shown = shown
+    p.plane.browse.wins[k].listed += 1
+}
+
+/// Whether the parts on screen number the list as it is now. False: a press on one of them means another file, so it
+/// is left, and they are laid again.
+fn Page.browse_current(mut p: Page, k: u64) -> bool {
+    if p.plane.browse.wins[k].drawn == p.plane.browse.wins[k].listed { return true }
+    p.settings_redraw()
+    false
 }
 
 fn Page.browse_entry(p: Page, k: u64, file: str) -> Option<u64> {
@@ -351,10 +385,14 @@ fn Page.browse_path(p: Page, k: u64, file: str) -> str {
 }
 
 fn Page.browse_rename(mut p: Page, k: u64, file: str) {
+    // what a search found is not renamed from its list
+    if !p.plane.browse.wins[k].find.text.is_empty() { return }
     let .Some(i) = p.browse_entry(k, file) else { return }
     let dir = p.plane.browse.wins[k].shown[i].dir
     p.plane.browse.wins[k].renaming = file.clone()
-    p.plane.browse.wins[k].edit = desk.scene.Editor { text: file.clone(), caret: ending_at(file, dir), anchor: 0, most: NAME_MOST }
+    let text: str = if dir { file.clone() } else { p.file_shown(file) }
+    let caret: u64 = if text == file { ending_at(file, dir) } else { text.len() }
+    p.plane.browse.wins[k].edit = desk.scene.Editor { text, caret, anchor: 0, most: NAME_MOST }
     p.plane.browse.wins[k].seek = true
     p.settings_redraw()
 }
@@ -363,7 +401,7 @@ fn Page.browse_rename(mut p: Page, k: u64, file: str) {
 fn Page.browse_rename_keep(mut p: Page, k: u64) {
     let was: str = p.plane.browse.wins[k].renaming.clone()
     if was.is_empty() { return }
-    let name: str = p.plane.browse.wins[k].edit.text.clone()
+    let name: str = p.file_meant(was, p.plane.browse.wins[k].edit.text)
     p.plane.browse.wins[k].renaming = ""
     p.settings_redraw()
     if name == was || name.is_empty() { return }
@@ -423,9 +461,11 @@ fn Page.browse_do(mut p: Page, what: str, app: str) -> desk.act.Answer needs { h
     let chosen = p.browse_chosen(k)
     let paths: Vec<str> = []
     for file in chosen { paths.push(p.browse_path(k, file)) }
+    let binned = paths.any({ path => p.browse_trashed(path) })
+    paths = outermost(paths.view_of())
     let writes = what == "new-folder" || what == "rename" || what == "trash" || what == "cut" || what == "paste" || what == "duplicate"
     if writes && (w.got != w.serial && p.plane.browse.wins[k].all.is_empty() || !w.failed.is_empty()) { return desk.act.no("the folder has not been read") }
-    if writes && p.browse_trashed(w.folder) { return desk.act.no("what is in the Trash is not changed here; Undo puts back what went there") }
+    if writes && (p.browse_trashed(w.folder) || binned && what != "rename" && what != "new-folder" && what != "paste") { return desk.act.no("what is in the Trash is not changed here; Undo puts back what went there") }
     let needs_one = what == "open" || what == "open-default" || what == "open-with" || what == "rename" || what == "trash" || what == "copy" || what == "cut" || what == "duplicate"
     if needs_one && chosen.is_empty() { return desk.act.no("nothing is chosen") }
     let why: str = ""
@@ -447,6 +487,8 @@ fn Page.browse_do(mut p: Page, what: str, app: str) -> desk.act.Answer needs { h
         if chosen.len() != 1 { return desk.act.no("one file at a time is renamed") }
         p.browse_rename(k, chosen[0])
     } else if what == "new-folder" {
+        // it is made in the folder, which is shown again to name it
+        if p.plane.browse.wins[k].seeking { p.browse_seek_end(k) }
         p.plane.browse.acts.push(BrowseAct { what: ACT_FOLDER, win: w.id, folder: w.folder.clone(), paths: [] })
     } else if what == "trash" {
         p.plane.browse.acts.push(BrowseAct { what: ACT_TRASH, win: w.id, folder: w.folder.clone(), paths: paths.clone(), trash: p.plane.browse.trash.clone(), zone: p.plane.browse.zone })
@@ -470,7 +512,7 @@ fn Page.browse_do(mut p: Page, what: str, app: str) -> desk.act.Answer needs { h
             p.desktop.files.paste = true
         }
     } else if what == "duplicate" {
-        for file in chosen { p.desktop.files.queue.push(CopyAsked { from: p.browse_path(k, file), into: w.folder.clone(), name: file.clone() }) }
+        for path in paths { p.desktop.files.queue.push(CopyAsked { from: path.clone(), into: folder_of(path), name: last_name(path) }) }
     } else if what == "info" {
         if chosen.is_empty() { why = p.info_open(last_name(w.folder), w.folder, true) }
         for file in chosen { if why.is_empty() { why = p.info_open(file, p.browse_path(k, file), true) } }
@@ -497,6 +539,10 @@ fn Page.browse_do(mut p: Page, what: str, app: str) -> desk.act.Answer needs { h
     } else if what == "select-all" {
         p.plane.browse.wins[k].picked = []
         for e in p.plane.browse.wins[k].shown { p.plane.browse.wins[k].picked.push(e.file.clone()) }
+    } else if what == "search" {
+        p.browse_seek(k)
+    } else if what == "stop-copy" {
+        p.copies_stop()
     } else if what == "refresh" {
         p.browse_read(k)
     } else if what == "new-window" {
@@ -576,6 +622,11 @@ fn Page.browse_turn(mut p: Page, jobs: std.sync.Channel<BrowseJob>, done: std.sy
                 at += 16 + word_at(events, at + 12).to_u64()
             }
         }
+    }
+    let (copying, _) = p.copy_said()
+    if copying != p.plane.browse.copying {
+        p.plane.browse.copying = copying
+        p.settings_redraw()
     }
     let now = std.perf.now_ns()
     for k in 0..p.plane.browse.wins.len() {

@@ -238,7 +238,23 @@ fn emptying(trash: str) -> Option<Vec<str>> {
 // Copying, beside the loop: into a hidden folder of our own, and from there to its name once all of it is there.
 
 /// `numbered`: a taken name gets a number ("x 2.zip"), not "copy".
-struct Copying { job: Job, scratch: str, part: str, folder: str, name: str, dir: bool, numbered: bool = false, clearing: bool = false, why: str = "" }
+/// `since`: when it began. `total` and `done`: the bytes of what is copied and of what there is of it, asked of `du`
+/// beside it (`sizing`; 0: not known). `stopped`: the person ended it.
+struct Copying { job: Job, scratch: str, part: str, folder: str, name: str, dir: bool, numbered: bool = false, clearing: bool = false, why: str = "", from: str = "", since: u64 = 0, asked: u64 = 0, sizing: Option<Job> = .None, total: u64 = 0, done: u64 = 0, stopped: bool = false }
+
+/// A copy that ends sooner says nothing of its progress, and how often what there is of it is measured, ns.
+const COPY_QUIET_NS: u64 = 300000000
+const COPY_ASK_NS: u64 = 250000000
+
+/// The bytes `du -sb` said (the last line that begins with a number).
+fn du_said(said: str) -> u64 {
+    let out: i64 = 0
+    for line in said.lines() {
+        let n = std.text.split(line, "\t")[0].parse_i64() ?? -1
+        if n >= 0 { out = n }
+    }
+    out.to_u64()
+}
 
 /// Starts the copy of `from` (a link as a link) into `folder`, to be called `name` or the next free name.
 fn copy_start(from: str, folder: str, name: str) -> Result<Copying, str> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
@@ -250,7 +266,7 @@ fn copy_start(from: str, folder: str, name: str) -> Result<Copying, str> needs {
     let part = "$scratch/part"
     let argv: Vec<str> = [COPIER.clone(), "-a", "--", from.clone(), part.clone()]
     match job_start(COPIER.clone(), move argv, [], 0u64, false) {
-        .Ok(job) => .Ok(Copying { job: move job, scratch, part, folder: folder.clone(), name: name.clone(), dir })
+        .Ok(job) => .Ok(Copying { job: move job, scratch, part, folder: folder.clone(), name: name.clone(), dir, from: from.clone(), since: std.perf.now_ns() })
         .Err(why) => {
             // empty as yet
             let _ = desk.ffi.Proc.rmdir(c_path(scratch))
@@ -261,7 +277,11 @@ fn copy_start(from: str, folder: str, name: str) -> Result<Copying, str> needs {
 
 /// The name a whole copy was given, or why there is none. None while it goes on. After an answer it is over.
 fn Copying.mind(mut c: Copying, now: u64, mut left: Vec<i32>) -> Option<Result<str, str>> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
-    let .Some(ended) = c.job.mind(now, mut left) else { return .None }
+    let .Some(ended) = c.job.mind(now, mut left) else {
+        c.measure(now, mut left)
+        return .None
+    }
+    c.unmeasured(mut left)
     if c.clearing {
         return .Some(.Err(c.why.clone()))
     }
@@ -281,16 +301,51 @@ fn Copying.mind(mut c: Copying, now: u64, mut left: Vec<i32>) -> Option<Result<s
         }
         if why.is_empty() { why = "there are too many of that name" }
     }
-    // what there is of it is ours alone, in a folder made for it; `rm` follows no link
+    c.cleared(why)
+}
+
+/// What there is of it is ours alone, in a folder made for it; `rm` follows no link. None while it is cleared.
+fn Copying.cleared(mut c: Copying, why: str) -> Option<Result<str, str>> needs { desk.ffi.Proc, launch.Posix } {
     let argv: Vec<str> = [CLEARER.clone(), "-rf", "--", c.scratch.clone()]
     match job_start(CLEARER.clone(), move argv, [], 0u64, false) {
         .Ok(job) => {
             c.job = move job
             c.clearing = true
-            c.why = why
+            c.why = why.clone()
             .None
         }
-        .Err(_) => .Some(.Err(why))
+        .Err(_) => .Some(.Err(why.clone()))
+    }
+}
+
+/// Ends it, and nothing of it is left under a name of the person's. False: there is nothing more to wait for.
+fn Copying.stop(mut c: Copying, mut left: Vec<i32>) -> bool needs { desk.ffi.Proc, launch.Posix } {
+    if c.clearing { return true }
+    c.unmeasured(mut left)
+    c.job.kill(mut left)
+    c.stopped = true
+    c.cleared("it was stopped").is_none()
+}
+
+/// How far it is: first what is copied is measured, then what there is of it, again and again.
+fn Copying.measure(mut c: Copying, now: u64, mut left: Vec<i32>) needs { desk.ffi.Proc, launch.Posix } {
+    if std.mem.take(mut c.sizing) is .Some(j) {
+        let job = j
+        match job.mind(now, mut left) {
+            .Some(ended) => { if c.total == 0 { c.total = du_said(ended.said) } else { c.done = du_said(ended.said) } }
+            .None => { c.sizing = .Some(move job) }
+        }
+    } else if !c.from.is_empty() && !c.clearing && now > c.since + COPY_QUIET_NS && now > c.asked + COPY_ASK_NS {
+        c.asked = now
+        let of: str = if c.total == 0 { c.from.clone() } else { c.part.clone() }
+        if job_start("/usr/bin/du", ["/usr/bin/du", "-sb", "--", of], [], 0u64, true) is .Ok(job) { c.sizing = .Some(job.clone()) }
+    }
+}
+
+fn Copying.unmeasured(mut c: Copying, mut left: Vec<i32>) needs { desk.ffi.Proc, launch.Posix } {
+    if std.mem.take(mut c.sizing) is .Some(j) {
+        let job = j
+        job.kill(mut left)
     }
 }
 
