@@ -16,12 +16,48 @@
 *The real desk, recorded live; the opening and the end are drawn by omaplane too. Written in [Blood](https://github.com/anomalyco/blood).*
 
 omaplane is a 3D desktop environment for people who use [Omarchy](https://omarchy.org): a graphical application that
-holds your everyday Linux apps, a dock, a search and small tools on one endless desk you fly over. Written wholly in
-Blood, drawn with Vulkan.
+holds your everyday Linux apps, a dock, a search and small tools on one endless desk you fly over. AI agents can use it
+too, [in words and with you in charge](#a-desktop-for-people-and-ai-agents). Written wholly in Blood, drawn with Vulkan.
 
 Under it is a real-time UI engine that draws interface elements as lit 3D objects made of a material, on an infinite plane seen through a movable camera. It runs as one window on Hyprland, holds native apps made for the engine, and hosts ordinary Linux apps on slabs.
 
 **Status: a working prototype, in daily trial.** It draws the plane, hosts Wayland apps (terminals, browsers, video) and things such as the glowing cube, finds and starts apps, and undoes what was done. The plan is the issue labelled `wayfinder:map`; its sub-issues are the open decisions. Terms are in [GLOSSARY.md](GLOSSARY.md).
+
+## A desktop for people and AI agents
+
+Many AI agents work a desktop by taking a picture of it, guessing where to click, and taking another picture. omaplane
+tells them in words instead. An agent asks what is on the screen and gets a few short lines; it presses a thing by its
+name; it waits for what it expects rather than for a few seconds.
+
+```sh
+omaplane steps 'press notes.txt' 'key F2' 'type ideas' 'key Enter' 'wait ideas'
+```
+
+That renames a file on the desktop, and says so if anything on the way was not as expected. Measured while building
+omaplane with it, against the first version of the same connection:
+
+| A task for an agent | First version | Now |
+|---|---|---|
+| open Files, rename a file, undo it | 10 calls, 12,838 bytes, a picture | **1 call, 127 bytes** |
+| find a setting and change it | 7 calls, 41,398 bytes | **1 call, 173 bytes** |
+| change the look, check the bar, change back | 8 calls, 3,567 bytes, 2 pictures | **1 call, 502 bytes** |
+
+Fewer words to read means a faster agent, a smaller bill, and work that a small model on your own computer may manage.
+
+**You stay in charge:**
+
+- It is **off** until you turn it on: **Let agents connect** in the search. It is off again after every restart.
+- A **violet dot** shows while it is on. Press it and every agent is out.
+- What you turn on there is the **safe** set: an agent can arrange windows, change the look and open installed apps. It
+  reads the names and titles of your windows, and cannot type, click, take pictures, touch files or close anything.
+- Typing and clicking need omaplane to be started with `--agents all`. Even then, while a password or a pairing code is
+  asked for, an agent can only press Escape.
+
+**It is open to any of them.** The connection is a command and lines of JSON on your own computer: no account, no cloud
+and no particular AI. omaplane is itself built and tested by an agent this way. [How to use it](desk/README.md#agents).
+
+**What it cannot do yet:** see inside other programs' windows except by a picture. That is being worked on. The
+connection comes with the release after v0.5.0; until then, [build omaplane yourself](#build-it) to try it.
 
 ## Install
 
@@ -222,8 +258,8 @@ What you change in one look stays in that look, and **Restore** in Settings brin
 in use, the keys `1` to `6` turn a part of the look on and off: see-through, shadows, raised, round corners, flat
 desktop, movement.
 
-Even a flat look is the 3D desk seen from straight above: **Look at the desk from the side** in the search leans it over,
-and you can go on working in it.
+Even a flat look is the 3D desk seen from straight above: type `flat` in the search and set **Flat desktop** to *Off*,
+and you can lean it over and go on working in it.
 
 **Glass:** the settings, and the same desktop leaned over.
 
@@ -318,6 +354,8 @@ it.** If your computer needs that, wait, or read the code first.
   Installed as a [system package](#install-by-hand), only root can.
 - Every key you type in an app inside omaplane passes through it, passwords too, as with any desktop. It does not record
   them.
+- It lets an AI agent see or steer the desktop [only if you turn that on](#a-desktop-for-people-and-ai-agents). What an
+  agent reads goes wherever that agent sends it, so choose one you trust.
 - It is not a sandbox. An app you open in it can do what the same app can do in Omarchy.
 - Apps in it cannot read each other's keys or take pictures of each other's windows through omaplane. They **can** read
   the clipboard at any time, because clipboard tools like `wl-paste` need that.
