@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# The menus a look says as a whole (`desktop_menu`, `icon_menu`, `title_menu` and the top bar's File), by a right
+# click on a flat desktop, day and night in the pictures.
+#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night]]     (no part: all of them)
+# WALL: a picture to stand behind, in place of a made one.
+# shellcheck disable=SC2329,SC2154
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=window.sh
+source "$(dirname "$0")/window.sh"
+export LOOK_OUTPUT=1920x1080
+keeper=("${no_keeper[@]}")
+
+entries() { :; }
+
+# desk_of LOOK NIGHT
+desk_of() {
+  mkdir -p "$HOME/.config/omaplane" "$dir/desktop/Delta" "$dir/state/omaplane" "$XDG_CONFIG_HOME/omaplane"
+  echo 'beans, then basil' >"$dir/desktop/beta.txt"
+  printf 'XDG_DESKTOP_DIR="%s/desktop"\n' "$dir" >"$HOME/.config/user-dirs.dirs"
+  if [ -n "${WALL:-}" ]; then magick "$WALL" -resize '1920x1080!' "$dir/wall.png"; else magick -size 1920x1080 gradient:'#b8c4d0-#5a6a80' "$dir/wall.png"; fi
+  printf 'look = %s\nwallpaper.show = Picture\nwallpaper.file = %s\napp.night = %s\n' "$1" "$dir/wall.png" "$2" >"$XDG_CONFIG_HOME/omaplane/settings.conf"
+  printf "printf '\\\\033[?25l'; sleep 600\n" >"$dir/idle.sh"
+  run --values ../looks --demo-sound --app-wait 2 --do 'app.close console' \
+    --do "app.start foot -a notes -T Notes -W 60x18 sh $dir/idle.sh" --do 'app.move slab.1 300 240'
+  await "the look is there" state "look $1 "
+  await "the app is there" plane "slab.1 running"
+  sleep 2
+}
+rpress() { point "to $1 $2"; point rdown; point rup; sleep 0.9; }
+esc() { press -k Escape; sleep 0.3; }
+# the rows of the menu open now, in their order, as |a|b|
+rows() { last menu | grep -oE '\[row [^]]*\]' | sed -E 's/^\[row (.*) -?[0-9]+,-?[0-9]+\]$/\1/' | paste -sd'|'; }
+# where the row or sub-row of the menu open now lies
+spot() { last menu | sed -n "s/.*\[\(row\|sub\) $1 \(-*[0-9]*\),\(-*[0-9]*\)\].*/\2 \3/p"; }
+is() { [ "$(rows)" = "$2" ] || fail "$1: '$(rows)' for '$2'"; }
+
+# the middle of the top bar's word $1
+bar_word() { grep "\[[a-z]* [0-9+ a-z]*'$1'\]" "$dir/desk.log" | tail -1 | sed -n "s/.*\[[a-z]* \([0-9]*\)+\([0-9]*\)[a-z ]*'$1'\].*/\1 \2/p" | awk '{ print $1 + int($2 / 2) }'; }
+
+# both looks: where the ground, an icon and the window's title bar are
+both() { # look night icon-x icon-y
+  local name=${1,,}
+  rpress 900 700; grim "$dir/$name-desk.png"; cp "$dir/desk.log" "$dir/$name-desk.log"; say "$1 desktop: $(rows)"
+}
+title_spot() { local at; at=$(place slab.1); echo "$(( $(of slab.1 1) + 150 )) $(( $(of slab.1 2) - 14 ))"; say "window at $at" >&2; }
+
+glass() { # night
+  desk_of Glass "$1"
+  both Glass "$1"
+  is "Glass's desktop menu" "New Folder|Get Info|Change Wallpaper…|Sort By|Clean Up|Clean Up By|Show View Options"
+  esc
+  rpress 1854 70; grim "$dir/glass-icon.png"; say "Glass icon: $(rows)"; esc
+  # shellcheck disable=SC2046
+  rpress $(title_spot); grim "$dir/glass-title.png"
+  [[ "$(last menu)" != *"open true"* ]] || fail "Glass: a menu on a title bar: $(rows)"
+  click 900 700; sleep 0.4
+  click "$(bar_word File)" 15; sleep 0.8; grim "$dir/glass-file.png"; say "Glass File: $(rows)"
+  has "Glass File greys" menu "dim:Open"
+  esc
+}
+skylight() { # night
+  desk_of Skylight "$1"
+  both Skylight "$1"
+  is "Skylight's desktop menu" "Sort by|Refresh|New|Display settings|Personalize|Open in Terminal|Show more options"
+  # the last row opens to the side
+  # shellcheck disable=SC2046
+  point "to $(spot 'Show more options')"; sleep 0.8; grim "$dir/skylight-more.png"; say "Skylight more: $(last menu | grep -oE '\[sub [^]]*\]' | paste -sd' ')"
+  esc; esc
+  rpress 40 40; grim "$dir/skylight-icon.png"; say "Skylight icon: $(rows)"; esc; esc
+  # shellcheck disable=SC2046
+  rpress $(title_spot); grim "$dir/skylight-title.png"
+  is "Skylight's window menu" "Restore|Minimize|Maximize|Close"
+  has "Restore with nothing to restore" menu "dim:Restore"
+  esc
+}
+part_glass() { glass Day; }
+part_glass-night() { glass Night; }
+part_skylight() { skylight Day; }
+part_skylight-night() { skylight Night; }
+
+checks menus "$@" -- glass skylight glass-night skylight-night
