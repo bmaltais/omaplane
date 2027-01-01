@@ -150,6 +150,8 @@ part_bar() {
   point "to 905 69"
   settle
   shot bar
+  # the window is a small picture under the bar: where it stood there is none of its dark content
+  [[ "$(magick "$out/bar.png" -crop 200x100+850+320 +repage -format '%[fx:int(255*mean)]' info:)" -gt 100 ]] || fail "the dragged window keeps its size over the bar"
   point up
   stands 2 "640,32 640x1000" "a third from the bar"
   ended "a third"

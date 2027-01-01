@@ -61,6 +61,9 @@ struct Tile {
     sign: Vec<thing.kind.Stroke> = []
     sign_on: Vec<thing.kind.Stroke> = []
     sign_more: Vec<thing.kind.Stroke> = []
+    /// The setting that leaves it out of the pane ("": it cannot be), and whether it is left out.
+    setting: str = ""
+    out: bool = false
     /// Which of the palette's places its own `sign_on` has.
     colour: u32 = 5
     /// What a key of the foot does.
@@ -116,6 +119,8 @@ struct Control {
     held: u64 = 0
     /// Of a list of networks or devices, the first row shown.
     first: u64 = 0
+    /// The pencil's way: every tile is there, and a press leaves one out or takes it back.
+    editing: bool = false
     /// It is on the screen: its media keys want the players (live.blood).
     up: bool = false
     /// What was last gathered, to tell when there is something new.
@@ -236,6 +241,9 @@ fn Page.control_value(p: Page, mut t: Tile) -> bool {
     true
 }
 
+/// Whether the setting `id` of a tile has it left out.
+fn Page.quick_left_out(p: Page, id: str) -> bool { p.settings.table.find(id) is .Some(i) && p.settings.value(i) < 0.5 }
+
 /// Takes the file and what the computer says into the tiles, the style and the colours.
 fn Page.control_gather(mut p: Page) {
     let .Some(b) = p.settings.control else {
@@ -294,6 +302,11 @@ fn Page.control_gather(mut p: Page) {
             sign_more: p.control_strokes(piece, "strokes_more"), colour: C_SIGN_ON
         }
         if t.shows.is_empty() || !p.control_value(mut t) { continue }
+        if kind != .Slider && p.settings.table.find("quick.${t.shows}").is_some() {
+            t.setting = "quick.${t.shows}"
+            t.out = p.quick_left_out(t.setting)
+            if t.out && !p.v.hud.control.editing { continue }
+        }
         if piece.value("sign_on") is .Some(_) && colours.len().to_u32() < C_END {
             let own = kit.colour.hex(control_number(b, piece, "sign_on", around, (0.0, WHITE), 0.0).to_u32())
             t.colour = colours.len().to_u32()
@@ -485,9 +498,10 @@ fn Page.control_spots(p: Page) -> Vec<(ControlSpot, engine.geom.Rect)> {
         } else if t.kind == .Media {
             for n in 0..3u32 { out.push((.Key(k, n), control_media_key(r, n))) }
         } else {
-            if t.disc_only { out.push((.Disc(k), control_disc(p.v.hud.control.style, r))) }
+            let editing = p.v.hud.control.editing
+            if t.disc_only && !editing { out.push((.Disc(k), control_disc(p.v.hud.control.style, r))) }
             // (before the tile, so that a press on the chevron's half is its own)
-            if t.split { out.push((.More(k), engine.geom.rect(r.cx() + 1.0, r.y, 0.5 * r.w - 1.0, r.h))) }
+            if t.split && !editing { out.push((.More(k), engine.geom.rect(r.cx() + 1.0, r.y, 0.5 * r.w - 1.0, r.h))) }
             out.push((.Tile(k), r))
         }
     }
@@ -576,7 +590,8 @@ fn Page.control_seconds(p: Page, open: bool) -> f32 {
 fn Page.control_said(p: Page) -> str {
     let c = p.v.hud.control
     let out: str = "list <${c.list}> keys ${c.keys} ${c.focus}"
-    for t in c.tiles { out.push(" {${t.shows} ${if t.on { "on" } else { "off" }}${if t.dim { " dim" } else { "" }} ${std.f32.round(t.value * 100.0).to_i32()} <${t.state}>}") }
+    if c.editing { out.push(" editing") }
+    for t in c.tiles { out.push(" {${t.shows} ${if t.out { "left-out " } else { "" }}${if t.on { "on" } else { "off" }}${if t.dim { " dim" } else { "" }} ${std.f32.round(t.value * 100.0).to_i32()} <${t.state}>}") }
     for r in p.control_choices() { out.push(" (${r.0}${if r.1 { " used" } else { "" }})") }
     // of a network or a device no name is said: its row's address, what stands under it, its keys
     for r in p.control_nets() { out.push(" (${r.id} <${r.under}> ${r.choices.len()})") }
@@ -649,15 +664,19 @@ fn control_point(x: f32, y: f32, wide: f32, tall: f32, back: bool, colour: u32) 
 fn Page.control_tile(p: Page, k: u64, r: engine.geom.Rect, hot: bool, mut out: Vec<desk.scene.Part>) {
     let s = p.v.hud.control.style
     let t = p.v.hud.control.tiles[k].clone()
-    let sign: Vec<thing.kind.Stroke> = if t.on && !t.sign_on.is_empty() { t.sign_on.clone() } else { t.sign.clone() }
-    let under: u32 = if t.dim { C_SECOND } else { C_SIGN }
+    let editing = p.v.hud.control.editing
+    let on = t.on && !t.out
+    let sign: Vec<thing.kind.Stroke> = if (on || t.out) && !t.sign_on.is_empty() { t.sign_on.clone() } else { t.sign.clone() }
+    let under: u32 = if t.dim || t.out { C_SECOND } else { C_SIGN }
     if t.kind == .Key {
-        out.push(control_sign((r.cx(), r.cy()), s.sign_size, s.line, move sign, C_SIGN))
+        // the pencil stands on a plate while its way is on
+        if editing && t.shows == "edit" { out.push(control_box(r, s.corner, C_DISC_ON)) }
+        out.push(control_sign((r.cx(), r.cy()), s.sign_size, s.line, move sign, if editing && t.shows == "edit" { C_SIGN_ON } else { C_SIGN }))
     } else if s.under > 0.0 && (t.kind == .Round || t.kind == .Wide || t.kind == .List) {
         let corner = if s.corner >= 0.0 { s.corner } else { 0.5 * r.h }
-        out.push(control_box(r, corner, if t.on { C_DISC_ON } else if hot { C_FOOT } else { C_DISC }))
-        if !t.on { out.push(control_line_round(r, corner)) }
-        let ink: u32 = if t.on { t.colour } else { under }
+        out.push(control_box(r, corner, if on { C_DISC_ON } else if hot { C_FOOT } else { C_DISC }))
+        if !on { out.push(control_line_round(r, corner)) }
+        let ink: u32 = if on { t.colour } else { under }
         let at = if t.split { r.x + 0.25 * r.w } else { r.cx() }
         out.push(control_sign((at, r.cy()), s.sign_size, s.line, move sign, ink))
         if t.split {
@@ -665,7 +684,15 @@ fn Page.control_tile(p: Page, k: u64, r: engine.geom.Rect, hot: bool, mut out: V
             let chevron: Vec<thing.kind.Stroke> = [thing.kind.Stroke { line: true, at: [13, 9, 20, 16] }, thing.kind.Stroke { line: true, at: [20, 16, 13, 23] }]
             out.push(control_sign((r.x + 0.75 * r.w, r.cy()), s.sign_size, s.line, move chevron, ink))
         }
-        out.push(control_name(r.cx(), r.y + r.h + 16.0, r.w + s.gap, t.name, s.word, s.word_weight, C_INK))
+        out.push(control_name(r.cx(), r.y + r.h + 16.0, r.w + s.gap, t.name, s.word, s.word_weight, if t.out { C_SECOND } else { C_INK }))
+        if editing && !t.setting.is_empty() {
+            // the badge at its corner: a line takes it out, a cross takes it back
+            let badge = engine.geom.round(r.x + r.w - 2.0, r.y + 2.0, 9.0)
+            out.push(control_box(badge, 9.0, C_FOOT))
+            out.push(control_line_round(badge, 9.0))
+            let mark: Vec<thing.kind.Stroke> = if t.out { [thing.kind.Stroke { line: true, at: [6, 16, 26, 16] }, thing.kind.Stroke { line: true, at: [16, 6, 16, 26] }] } else { [thing.kind.Stroke { line: true, at: [6, 16, 26, 16] }] }
+            out.push(control_sign((badge.cx(), badge.cy()), 12.0, 1.4, move mark, C_INK))
+        }
     } else if t.kind == .Slider && s.slider_tall > 0.0 {
         let track = control_track(s, r, t.more)
         out.push(control_sign((r.x + 8.0, r.cy()), 16.0, s.line, if t.on || t.value <= 0.0 { t.sign.clone() } else { t.sign_on.clone() }, C_SIGN))
@@ -846,6 +873,7 @@ fn Page.control_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft,
 
 fn Page.control_opened(mut p: Page) {
     p.v.hud.control.list = ""
+    p.v.hud.control.editing = false
     p.v.hud.control.keys = false
     p.v.hud.control.focus = 0
     p.v.hud.control.drag = false
@@ -862,8 +890,21 @@ fn Page.control_open_list(mut p: Page, i: u64, which: str) {
     p.v.hud.trays[i].old = true
 }
 
-/// Back from a list to the tiles: false when none was open.
+/// The pencil's way is taken up or left.
+fn Page.control_edit(mut p: Page, i: u64, on: bool) {
+    p.v.hud.control.editing = on
+    p.v.hud.control.focus = 0
+    p.v.hud.trays[i].hover = .None
+    p.v.hud.trays[i].old = true
+    p.control_gather()
+}
+
+/// Back from a list or from the pencil's way to the tiles: false when neither was on.
 fn Page.control_back(mut p: Page, i: u64) -> bool {
+    if p.v.hud.control.editing {
+        p.control_edit(i, false)
+        return true
+    }
     if p.v.hud.control.list.is_empty() { return false }
     p.control_open_list(i, "")
     true
@@ -929,7 +970,17 @@ fn Page.control_take(mut p: Page, i: u64, n: u64) needs { host.wire.Wire, host.w
     let spots = p.control_spots()
     if n >= spots.len() { return }
     match spots[n].0 {
-        .Tile(k) => if p.v.hud.control.tiles[k].kind == .Key {
+        .Tile(k) => if p.v.hud.control.tiles[k].shows == "edit" {
+            p.control_edit(i, !p.v.hud.control.editing)
+        } else if p.v.hud.control.editing && p.v.hud.control.tiles[k].kind != .Key {
+            // a tile that cannot be left out does nothing meanwhile
+            let id: str = p.v.hud.control.tiles[k].setting.clone()
+            if !id.is_empty() {
+                p.do_(desk.act.call("setting.set").word("id", id).num("value", if p.v.hud.control.tiles[k].out { 1.0 } else { 0.0 }))
+                p.control_gather()
+                p.v.hud.trays[i].old = true
+            }
+        } else if p.v.hud.control.tiles[k].kind == .Key {
             let line: str = p.v.hud.control.tiles[k].click.clone()
             p.fold_now()
             p.bar_do(line)
