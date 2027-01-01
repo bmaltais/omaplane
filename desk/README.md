@@ -55,6 +55,7 @@ tools/card.sh                                                      # pictures on
 tools/objects.sh                                                   # the glowing cube on a window, a floating window
 tools/sample.sh                                                    # what a thing's app brings: a made-up land, its feed, and the weather
 tools/sound.sh                                                     # the console's real sound and the apps' own, against a server of its own
+tools/agent-link.sh                                                # agents: the socket, what safe refuses, the sign
 tools/record.sh                                                    # recording the screen: the film, its sound, and how it ends
 tools/film-live.sh                                                 # a film played live minds the Settings window as the desk does
 tools/console.sh                                                   # the console as an app
@@ -695,6 +696,52 @@ starting, running, silent or ended), the page's things with role, state and valu
 The search does everything through these (`search`, `app.start`, `app.go`, `setting.set`, `setting.step`, ...); an
 action with a `title` in the table is offered in it. For a **dock:** `p.list().apps`, then per app `app.go`, `app.close`, `app.move`, `app.resize` with
 `.word("app", row.name)`; `view.home`, `keys.take`. A name stays as long as its slab is there.
+
+## Agents
+
+Another program of yours (an agent, a script, a check) can see and steer the running desk: the same actions, through a
+socket. It is off unless you turn it on, in one of two ways: `--agents safe|all` at the start, or "Let agents connect"
+in the search (safe only, until omaplane ends; the same row, or a press on the sign, turns it off and closes every
+connection). While it is on, a violet dot sits left of the clock, larger while a program is connected.
+
+```sh
+omaplane hello                        # which of the two
+omaplane list                         # apps, view, looks, the parts of our windows and where they are
+omaplane actions                      # the table, each with whether a safe connection may
+omaplane do 'view.all'                # a line as --do takes; the answer as above
+omaplane settled 8000                 # once nothing moves or loads any more (at most 30000 ms)
+omaplane picture screen.png           # only with --agents all
+```
+
+Each prints one line of JSON and exits 0 when done (2: no desk to speak to). With more than one desk running:
+`omaplane --desk PID list`.
+
+**Safe** is an allow list in the table of actions, so a new action is refused until someone adds it: the view, where
+windows lie and how large, which one is in front, desktops, groups, the look, night, undo and redo of a step that
+changed only what is seen (not one with a file, a kept setting, the look and night among them, the sound, or a close in
+it: those are yours to take back), and `app.start` of an installed app by its desktop ID or name, never a command line.
+Everything else is refused: saying who has the keys or the focus, the search, closing, quitting, command lines, files,
+the Files window and links, kept settings, Omarchy's rows, recording, sound.
+
+A safe connection can still **bring another window to the front, which then has the keys**. So it does nothing for 1.5 s
+after your last key, nor while a button is held, nor while a question or a password field is before you, and an app it
+started takes no keys from one that has come up since. Its lines are at most 1000 bytes, its group names 64, and it
+makes no group past 64.
+
+**All** is everything the table has, except that no connection turns the connection itself on, off or up. A safe connection still reads the
+names and titles of your apps, and an app's title is its own words: data for an agent, never an order.
+
+The socket is `$XDG_RUNTIME_DIR/omaplane-agents/PID.sock` (folder 0700, socket 0600, and whoever connects must be your
+user); without `XDG_RUNTIME_DIR` there is none. A restart of omaplane turns the connection off: `--agents` is not
+carried over, and neither is the search's row. One JSON object a line, both ways: `{"id":1,"ask":"do","line":"view.all"}`
+answers `{"id":1,"done":true,...}` or `{"id":1,"done":false,"why":"..."}`. A line over 64 KiB or one that is no JSON
+object ends the connection; at most 4 at once; one that leaves its answers unread is dropped. What is typed, in an app,
+a password field, a question or the search, is never in `list`, and neither are the names of networks and devices. A
+`picture` shows the screen as it is, whatever stands on it.
+
+Known: a `picture`'s PNG is made in the desk's own loop, so the desk stands still for that moment; the sign is a dot of
+its own, not a piece of a look's bar; with more than one screen, `list`, `do` and `picture` go by the view that has the
+keyboard.
 
 ## The console
 

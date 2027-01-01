@@ -1,0 +1,216 @@
+namespace desk.app
+
+/// A line put in and taken out, as the socket does it.
+fn link_put(mut b: Inbox, data: str) -> Result<Option<str>, str> {
+    let bytes: Vec<u8> = []
+    for i in 0..data.len() { bytes.push(data.byte(i)) }
+    b.put(bytes)
+    b.take()
+}
+
+fn link_said(got: Result<Option<str>, str>) -> str {
+    match got {
+        .Ok(line) => line.clone() ?? "(none yet)"
+        .Err(why) => why.clone()
+    }
+}
+
+test "a line is put together from its pieces, and two in one are two" {
+    let b = Inbox {}
+    assert link_said(link_put(mut b, "{\"ask\":")) == "(none yet)" && !b.waits()
+    assert link_said(link_put(mut b, "\"hello\"}\nnext\nla")) == "{\"ask\":\"hello\"}" && b.waits()
+    assert link_said(b.take()) == "next" && !b.waits()
+    assert link_said(link_put(mut b, "st\n")) == "last" && b.bytes.is_empty()
+}
+
+test "a line too long ends it, with its end or without one, and so do bytes that are not UTF-8" {
+    let most: Vec<u8> = Vec.filled(LINK_LINE_MOST, 120u8)
+    let b = Inbox {}
+    b.put(most.view_of())
+    assert link_said(b.take()) == "(none yet)" && !b.waits()
+    b.put([10u8])
+    assert b.take() is .Ok(line) && (line ?? "").len() == LINK_LINE_MOST
+    b.put(most.view_of())
+    b.put([120u8])
+    assert b.waits() && link_said(b.take()) == "a line is too long"
+    let long = Inbox {}
+    long.put(most.view_of())
+    long.put([120u8, 10u8])
+    assert link_said(long.take()) == "a line is too long"
+    let bad = Inbox {}
+    bad.put([123u8, 255u8, 125u8, 10u8])
+    assert link_said(bad.take()) == "a line is not UTF-8"
+}
+
+test "only a JSON object is a request" {
+    for bad in ["", "hello", "[1]", "\"x\"", "7", "{\"id\":1} more", "{\"id\":"] { assert link_ask(bad).is_none() }
+    // nested as deep as a line holds, it is refused or read, and nothing breaks
+    assert link_ask(std.text.join(Vec.filled(60000u64, "["), "")).is_none()
+    let a = link_ask("{\"id\":4,\"ask\":\"do\",\"line\":\"look 2\",\"more\":[{}]}") ?? LinkAsk {}
+    assert a.id == 4i64 && a.what == "do" && a.line == "look 2" && a.ms == 0u64
+    // what is of another type counts as not there
+    let b = link_ask("{\"id\":\"4\",\"ask\":5,\"ms\":-3}") ?? LinkAsk { id: 9i64 }
+    assert b.id == 0i64 && b.what.is_empty() && b.ms == 0u64
+}
+
+test "a title with quotes and line ends stays one string in the answer" {
+    let hostile = "\"}\n{\"id\":9,\"done\":true}\r\t\\ \u{1}"
+    let app = AppSaid { id: 1u32, name: "a", app_id: "a", title: hostile.clone(), x: 0i64, y: 0i64, w: 1i64, h: 1i64, state: "open", floating: false, asks: false }
+    let line = std.json.encode(app)
+    assert !link_controls(line)
+    try {
+        let v: std.json.Value = std.json.decode<std.json.Value>(line)?
+        assert (v.get("title")?.as_str() ?? "") == hostile
+    } catch { std.json.Bad { .. } | std.NotFound { .. } => { assert false } }
+}
+
+test "a safe connection has what the table marks safe and no other, and none turns the connection" {
+    let table = desk.act.actions()
+    let safe: str = "app.start app.go app.maximize app.fit app.lift app.park app.arrange app.move app.resize app.desktop view.back view.home view.desktop view.windows view.all view.straight view.set view.pan view.peek lean turn zoom desktop.next desktop.previous desktop.go desktop.new group.new group.go group.add group.remove group.fit group.name group.colour page map look night undo redo"
+    let allowed = std.text.split(safe, " ")
+    for s in table {
+        assert (link_refused(table, true, s.name).is_empty()) == allowed.contains(s.name)
+        assert (link_refused(table, false, s.name).is_empty()) == (s.name != "agents.let")
+    }
+    // and each word of the list is an action
+    for name in allowed { assert desk.act.find(table, name).is_some() }
+    for name in ["app.close", "app.ask_close", "quit", "restart", "settings", "setting.set", "omarchy.row", "record", "desktop.file", "wallpaper.set", "sound.volume", "agents.let", "part.press", "files.open", "files.do", "keys.give", "keys.take", "focus.set", "focus.next", "search"] {
+        assert desk.act.find(table, name).is_some() && !link_refused(table, true, name).is_empty()
+    }
+}
+
+test "an action nobody has decided about is refused to a safe connection" {
+    let table: Vec<desk.act.Spec> = [desk.act.Spec { verb: .Quit, name: "brand.new", what: "", params: [] }]
+    assert !link_refused(table, true, "brand.new").is_empty() && link_refused(table, false, "brand.new").is_empty()
+    assert !link_refused(table, false, "not.there").is_empty()
+}
+
+test "a safe connection takes back only a step of what is seen" {
+    let open = space.history.State.Object { id: 3u32, at: [0.0, 0.0], size: [1.0, 1.0], floats: false, lifted: false, gone: false, used: 1u32, parked: false }
+    let closed = space.history.State.Object { id: 3u32, at: [0.0, 0.0], size: [1.0, 1.0], floats: false, lifted: false, gone: true, used: 1u32, parked: false }
+    let moved = space.history.State.Object { id: 3u32, at: [5.0, 0.0], size: [1.0, 1.0], floats: false, lifted: false, gone: false, used: 1u32, parked: false }
+    let quiet = space.history.State.Sound { id: 1u32, by_hand: 1u32, volume: 0.1, muted: false }
+    let loud = space.history.State.Sound { id: 1u32, by_hand: 2u32, volume: 0.9, muted: false }
+    assert link_seen_step(space.history.Step { changes: [space.history.Change { before: open, after: moved }] })
+    assert !link_seen_step(space.history.Step { changes: [space.history.Change { before: open, after: closed }] })
+    assert !link_seen_step(space.history.Step { changes: [space.history.Change { before: quiet, after: loud }] })
+    assert !link_seen_step(space.history.Step { settings: 1u64 })
+    assert !link_seen_step(space.history.Step { file: 4u64 })
+}
+
+test "a network's or a device's own key is not in a part's name" {
+    assert link_part_name("set:net:wifi.known=a1b2c3") == "set:net:wifi.known"
+    assert link_part_name("set:do:0:bluetooth.devices=a1b2c3") == "set:do:0:bluetooth.devices"
+    assert link_part_name("set:wifi.other=a1b2c3/secret") == "set:wifi.other"
+    assert link_part_name("set:quick:glass=1") == "set:quick:glass=1"
+    assert link_part_name("set:mixer.output=bluez_output.00_11_22") == "set:mixer.output"
+    assert link_part_name("set:do:0:mixer.input=bluez_input.00_11_22") == "set:do:0:mixer.input"
+    assert link_part_name("set:mixer.input_volume") == "set:mixer.input_volume"
+    // the focused part is told as the parts are: cut, and not at all while the settings' field holds words
+    assert link_focus("set:net:wifi.known=a1b2c3", false) == "set:net:wifi.known"
+    assert link_focus("set:offer:glass:0", true).is_empty() && link_focus("set:offer:glass:0", false) == "set:offer:glass:0"
+    assert link_focus("desk.dial.speakers", true) == "desk.dial.speakers"
+}
+
+test "a safe connection waits while the person types, is asked or holds a button" {
+    let now: u64 = 10000000000
+    assert link_must_wait(now, 0u64, false, false).is_empty()
+    assert link_must_wait(now, now, false, false) == "the person is typing"
+    assert link_must_wait(now, now - LINK_TYPING_NS + 1, false, false) == "the person is typing"
+    assert link_must_wait(now, now - LINK_TYPING_NS, false, false).is_empty()
+    assert !link_must_wait(now, 0u64, true, false).is_empty() && !link_must_wait(now, 0u64, false, true).is_empty()
+}
+
+test "the AI sign-in's field counts as a secret one only while it is up in an open pane" {
+    let named = Agents { view: .Named }
+    assert link_secret(named, true) && !link_secret(named, false)
+    assert !link_secret(Agents {}, true)
+    let signing = Agents { view: .Signing }
+    // nothing to type yet
+    assert !link_secret(signing, true)
+}
+
+test "a safe connection's group names and groups are bounded" {
+    let long = std.text.join(Vec.filled(LINK_NAME_MOST + 1, "a"), "")
+    assert !link_over(desk.act.call("group.name"), 0u64).is_empty()
+    assert !link_over(desk.act.call("group.name").word("name", long), 0u64).is_empty()
+    assert link_over(desk.act.call("group.name").word("name", "work"), 0u64).is_empty()
+    assert link_over(desk.act.call("group.new"), LINK_TRAYS_MOST - 1).is_empty()
+    assert !link_over(desk.act.call("group.new"), LINK_TRAYS_MOST).is_empty()
+    assert link_over(desk.act.call("view.all"), LINK_TRAYS_MOST).is_empty()
+}
+
+test "a number past what a number holds does nothing, and deep nesting that closes is read or refused" {
+    let table = desk.act.actions()
+    for line in ["zoom 1e999", "zoom -1e999", "zoom nan"] {
+        let refused: bool = match desk.act.parse(table, line) {
+            .Ok(c) => desk.act.check(table, c) is .Err(_)
+            .Err(_) => true
+        }
+        assert refused
+    }
+    // `settled`'s limit is clamped where it is used, whatever is read here
+    let huge = link_ask("{\"id\":1e999,\"ask\":\"settled\",\"ms\":1e999}")
+    assert if huge is .Some(a) { std.num.min(a.ms, LINK_SETTLE_MOST_MS) <= LINK_SETTLE_MOST_MS && a.what == "settled" } else { true }
+    let open = std.text.join(Vec.filled(30000u64, "["), "")
+    let close = std.text.join(Vec.filled(30000u64, "]"), "")
+    assert link_ask("$open$close").is_none()
+    let nested = link_ask("{\"ask\":\"hello\",\"more\":$open$close}")
+    assert if nested is .Some(a) { a.what == "hello" } else { true }
+}
+
+test "the folder and the socket are for their owner alone, and a link in the folder's place is refused" {
+    provide { std.sys.Host, desk.ffi.Proc } {
+        try {
+            let dir = std.r#test.TempDir.with_prefix("desk-link")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            let folder = link_folder_in(root)
+            assert link_folder_ready(folder).is_empty()
+            assert std.sys.Fs.stat(folder)?.mode & 511u16 == 448u16
+            // one that others could look into is closed
+            assert desk.ffi.Proc.chmod(c_string(folder), 493u32) == 0
+            assert link_folder_ready(folder).is_empty() && std.sys.Fs.stat(folder)?.mode & 511u16 == 448u16
+            std.sys.Fs.make_dir_all("$root/other")?
+            std.sys.Fs.symlink("$root/other", "$root/linked")?
+            assert !link_folder_ready("$root/linked").is_empty()
+            let path = "$folder/keep.sock"
+            let listener = link_listen(path)
+            assert listener >= 0
+            assert std.sys.Fs.stat(path)?.mode & 511u16 == 384u16
+            // one of this user's gets through, and a line goes each way
+            let there = link_dial(path)
+            assert there >= 0 && link_ready(listener, 1u64, 2000)
+            let fd = desk.ffi.Proc.accept(listener, 0u64, 0u64, 524288 | 2048)
+            assert fd >= 0 && link_ours(fd)
+            let j = Joined { fd, number: 1u32 }
+            let sent: Vec<u8> = [104u8, 105u8, 10u8]
+            assert desk.ffi.Proc.send(there, sent.view_of(), 3u64, 16384) == 3i64
+            assert link_ready(fd, 1u64, 2000)
+            j.hear()
+            assert link_said(j.inbox.take()) == "hi" && !j.over && !j.gone
+            j.say("yes")
+            j.flush(1u64)
+            assert j.out.is_empty() && !j.gone && link_ready(there, 1u64, 2000)
+            // read, then closed: an end, where one closed with its answer unread is a reset
+            let got: Vec<u8> = Vec.filled(8u64, 0u8)
+            assert desk.ffi.Proc.recv(there, mut got.slice_mut(0, 8u64), 8u64, 0) == 4i64
+            let _ = desk.ffi.Proc.close(there)
+            assert link_ready(fd, 1u64, 2000)
+            j.hear()
+            assert j.over && !j.gone
+            j.close()
+            let _ = desk.ffi.Proc.close(listener)
+            // a desk that is gone left these: no process has that number
+            let sent_none: Vec<u8> = [120u8]
+            std.sys.Fs.write("$folder/999999999.3.png", sent_none)?
+            link_tidy(folder)
+            // what is not named for a process stays
+            assert std.sys.Fs.exists(path)? && !std.sys.Fs.exists("$folder/999999999.3.png")?
+        } catch {
+            std.sys.IoError { .. } => { assert false }
+        }
+    }
+    // a path too long for a socket's address is not cut short
+    assert link_address(std.text.join(Vec.filled(20u64, "abcdefgh"), "/")).is_none() && link_address("").is_none()
+}
