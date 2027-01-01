@@ -1,0 +1,119 @@
+/// The desktops of a flat desk: each another piece of the same plane, `stride` to the right of the one before.
+/// The screens' pieces of desktop `n` are the first one's moved n strides, so which desktop a window is on follows
+/// from its place and nothing is kept about it. With one desktop all of this is nothing: no offset, no line in the
+/// file.
+namespace space
+
+/// How many there can be at most.
+const DESKS_MOST: u32 = 10
+/// The least of the plane between two desktops' pieces, past the width of the widest screen.
+const DESK_GAP: f32 = 200.0
+
+/// `left` and `span`: where the screens of the first desktop begin and how wide all of them are together (0: not
+/// said yet).
+@derive(Copy, std.Eq)
+struct Desks { count: u32 = 1, at: u32 = 0, stride: f32 = 0.0, left: f32 = 0.0, span: f32 = 0.0 }
+
+/// The same desktops over other screens' pieces. The stride is their width and the widest of them again, so that a
+/// window hanging over the last screen's edge, kept by its title bar, is still its own desktop's and is not seen on
+/// the next.
+fn Desks.over(d: Desks, screens: [engine.geom.Rect]) -> Desks {
+    if screens.is_empty() { return d }
+    let left = screens[0].x
+    let right = screens[0].x + screens[0].w
+    let widest = screens[0].w
+    for s in screens {
+        left = std.f32.min(left, s.x)
+        right = std.f32.max(right, s.x + s.w)
+        widest = std.f32.max(widest, s.w)
+    }
+    Desks { left, span: right - left, stride: right - left + widest + DESK_GAP, ..d }
+}
+
+/// The desktop the place `x` is on.
+fn Desks.of(d: Desks, x: f32) -> u32 {
+    if d.count <= 1 || d.stride <= 0.0 { return 0 }
+    let n = std.f32.floor((x - d.left + 0.5 * (d.stride - d.span)) / d.stride)
+    std.f32.clamp(n, 0.0, (d.count - 1).to_f32()).to_u32()
+}
+
+/// How far to the right of the first desktop's pieces those of desktop `n` lie.
+fn Desks.offset(d: Desks, n: u32) -> f32 { n.to_f32() * d.stride }
+
+/// How far from the desk anything may be taken with this many desktops.
+fn Desks.reach(d: Desks) -> f32 { FAR.to_f32() + d.offset(d.count - 1) }
+
+/// What bounds the part of the plane that is the desktop of the place `x`, for laying things out on it: none with
+/// one desktop, and none past the first and the last.
+fn Desks.walls(d: Desks, x: f32) -> Vec<engine.geom.Rect> {
+    let out: Vec<engine.geom.Rect> = []
+    if d.count <= 1 || d.stride <= 0.0 { return out }
+    let n = d.of(x)
+    let from = d.left + d.offset(n) - 0.5 * (d.stride - d.span)
+    let far: f32 = 1000000.0
+    if n > 0 { out.push(engine.geom.rect(from - far, -far, far, 2.0 * far)) }
+    if n + 1 < d.count { out.push(engine.geom.rect(from + d.stride, -far, far, 2.0 * far)) }
+    out
+}
+
+/// `screens`, those of the desktop in use, moved to desktop `n`.
+fn Desks.pieces(d: Desks, screens: [engine.geom.Rect], n: u32) -> Vec<engine.geom.Rect> {
+    let by = d.offset(n) - d.offset(d.at)
+    let out: Vec<engine.geom.Rect> = []
+    for s in screens { out.push(if by == 0.0 { s } else { s.moved(by, 0.0) }) }
+    out
+}
+
+/// How far the middle `x` of an object moves when the screens become others: its desktop's number of the difference
+/// of the strides, and into its desktop's pieces should that not keep it on it.
+fn Desks.restride(d: Desks, now: Desks, x: f32) -> f32 {
+    let n = d.of(x)
+    let to = x + n.to_f32() * (now.stride - d.stride)
+    if now.of(to) == n { return to - x }
+    let first = now.left + now.offset(n)
+    std.f32.round(std.f32.clamp(to, first, first + now.span - 1.0)) - x
+}
+
+/// One more desktop, and the one in use; none past the most.
+fn Desks.more(d: Desks) -> Desks { if d.count >= DESKS_MOST { d } else { Desks { count: d.count + 1, at: d.count, ..d } } }
+
+/// Without desktop `n` (there are two at least): the one in use stays the same, or is the one its windows went to.
+fn Desks.less(d: Desks, n: u32) -> Desks {
+    if d.count <= 1 || n >= d.count { return d }
+    let at = if d.at > n || (d.at == n && d.at > 0) { d.at - 1 } else { d.at }
+    Desks { count: d.count - 1, at, ..d }
+}
+
+/// How many strides an object of desktop `of` moves when desktop `n` is closed: its windows go to the one on its
+/// left (those of the first stay, and are joined by the next one's), and those to its right move one back.
+fn closed_by(of: u32, n: u32) -> i32 { if of > n || (of == n && n > 0) { -1 } else { 0 } }
+
+/// The desktops' line of the plane's file, `@desktops count N at K stride S left X span W`; "" with one desktop.
+/// An omaplane from before them passes it over, as it is no object of its plane.
+fn desks_written(d: Desks) -> str {
+    if d.count <= 1 { return "" }
+    "@desktops count ${d.count} at ${d.at} stride ${d.stride} left ${d.left} span ${d.span}\n"
+}
+
+/// The desktops a plane's file says. A number that is not one leaves what it would be without it.
+fn desks_in(text: str) -> Desks {
+    let d = Desks {}
+    for line in std.text.split(text, "\n") {
+        let words = std.text.split(line, " ")
+        if words.len() < 2 || words[0] != "@desktops" { continue }
+        let k: u64 = 1
+        while k + 1 < words.len() {
+            let key: str = words[k].clone()
+            let v = std.num.parse_f32(words[k + 1]) catch { std.Malformed { .. } => { std.f32.NAN } }
+            k += 2
+            if !std.f32.is_finite(v) { continue }
+            if key == "count" { d.count = std.f32.clamp(v, 1.0, DESKS_MOST.to_f32()).to_u32() }
+            if key == "at" { d.at = std.f32.clamp(v, 0.0, (DESKS_MOST - 1).to_f32()).to_u32() }
+            if key == "stride" { d.stride = std.f32.clamp(v, 0.0, 100000.0) }
+            if key == "left" { d.left = std.f32.clamp(v, -100000.0, 100000.0) }
+            if key == "span" { d.span = std.f32.clamp(v, 0.0, 100000.0) }
+        }
+        d.at = std.num.min(d.at, d.count - 1)
+    }
+    d
+}

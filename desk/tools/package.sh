@@ -19,6 +19,8 @@ install -m644 build/omarchy-menu.js "$lib/"
 cp -R ../looks/sets ../looks/materials ../looks/colours ../looks/bars ../looks/settings ../looks/wallpapers ../looks/icons ../looks/fonts ../looks/pictures ../looks/wash*.toml "$lib/looks/"
 # loaded by the person's own key bindings, if they want it
 install -Dm644 hypr/omaplane.lua -t "$OMAPLANE_STAGE/usr/share/omaplane/hypr"
+# put in ~/.local/bin by the person's switch or install.sh keys
+install -Dm644 hypr/open-inside.sh -t "$OMAPLANE_STAGE/usr/share/omaplane/hypr"
 install -Dm755 tools/package/omaplane "$OMAPLANE_STAGE/usr/bin/omaplane"
 install -Dm644 tools/package/omaplane.desktop -t "$OMAPLANE_STAGE/usr/share/applications"
 install -Dm644 tools/package/omaplane.svg -t "$OMAPLANE_STAGE/usr/share/icons/hicolor/scalable/apps"

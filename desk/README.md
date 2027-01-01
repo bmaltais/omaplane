@@ -173,6 +173,25 @@ omaplane_elsewhere = { ["SUPER + D"] = "my-show-desktop" }
 Inside omaplane the browser and editor are the ones Omarchy starts (`omarchy-launch-browser` and so on). One that
 hands new windows to a copy of itself that already runs opens its window there, outside.
 
+### Links from programs that started elsewhere
+
+A herdr or tmux server started on Omarchy's desktop gives its shells that desktop's display, also when its window is
+inside omaplane. **Open links here while omaplane is in front** (`app.open_inside`, `src/open_inside.blood`) has what
+they open come in here, by the one rule the keys have: whether the active window is omaplane.
+
+- A desk with a window writes `$XDG_RUNTIME_DIR/omaplane/PID.env` (folder 0700, file 0600): its process and when that
+  started, its display, its stand-ins' folder and its browsers' folder. It is removed as the desk ends; one of a desk
+  that crashed is not taken for another's, by the start time.
+- `hypr/open-inside.sh` is copied to `~/.local/bin` as `omarchy-launch-browser`, `omarchy-launch-webapp`,
+  `omarchy-launch-files`, `omarchy-launch-editor` and `xdg-terminal-exec`. With omaplane in front it reads that file
+  (as `NAME=value`, known names only; never sourced) and runs the real command, found on `PATH` without its own
+  folder, with that environment. In every other case and on any doubt the environment is untouched. It marks its
+  environment (`OMAPLANE_OPEN_VIA`), so that a command that calls the name again is not sent round for ever.
+- The switch, and `../install.sh keys` and `no-keys`, put the script there and take it away. A file or a link of the
+  person's by one of the names is never written or removed. Delete the five files to be rid of it by hand.
+
+`tools/open-inside.sh` holds it: the script among made-up commands, then a hidden session.
+
 ## A flat desktop
 
 The setting "Flat desktop" (`/`, then "flat"; or `--change app.flat=2`): As the look, Off, On. On, it is the same
@@ -343,10 +362,8 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 | `hover_share` | 0 | over 0: the icon under the pointer stands on the chosen one's plate, this share of the names' ink; the pointer is followed only then, and the ink redrawn only when the icon under it changes |
 | `field_line`, `field_day`, `field_night`, `field_corner`, `field_high`, `field_pad` | none, white, `#2b2b2b`, 4, 0, 10 | with a line said (and no `rename_ring`), the box a name is typed in is a plain one: that line, its fill by day and at night, its corner, its height (0: a line of words) and its room beside the name; the chosen words lie on the solid colour of `band` |
 
-The ground's menu is the look's to order, under `[desk]`: `ground_new_folder`, `ground_paste`, `ground_info`,
-`ground_wallpaper`, `ground_sort`, `ground_clean_up`, each a number that is the row's place (the tens part the groups;
-0 or unsaid: left out). What such a menu leaves out must be in a bar's menu, as Glass has it at the sign. In a bar's
-menu some rows are the desk's own ("Menus"), for what a theme cannot name. A look's `[search] esc_clears = 1` makes `Esc`
+The ground's menu is the look's to say whole (`desktop_menu`, "The right-click menu"). What it leaves out must be in a
+bar's menu, as Glass has it at the sign. A look's `[search] esc_clears = 1` makes `Esc`
 empty the field first.
 
 ### Quick Look
@@ -443,6 +460,39 @@ windows and `margin` to the screen's edges (16, 24); `names = 1`, every window n
 desktop's icons stay; `head`, a card's head this high over each window with its sign and name, in place of the pill
 (Skylight: 40); `pill`, `ring`, `ring_out` and `dock` as under "Drawn back". The arranging is a pure function
 (`src/spread.blood`, `spread_tests.blood`), the view `src/spread_view.blood`, the window check `tools/windows.sh`.
+
+### Desktops
+
+A flat desktop can have up to ten. A desktop is another piece of the same plane: the screens' pieces of desktop *n*
+are the first one's moved *n* strides to the right (`space/src/desktops.blood`), so which desktop a window, thing or
+the console is on follows from its place, and nothing more is kept about it. The stride is the screens' width, the
+widest screen again and 200; when a screen comes or goes, everything moves by the difference with its desktop.
+
+- `desktop.new` ("New desktop" in the search, `Super+Ctrl+D` where nothing else has it), `desktop.go N`,
+  `desktop.next`, `.previous`, `desktop.close [N]` (its windows go to the one on its left) and `app.desktop [APP] N`.
+- Keys: `Super+Ctrl+F4` closes the one in use; `Ctrl+Left` and `Ctrl+Right` go across while no app has the keys.
+  `Super+Ctrl+Left`, `Right` and `D` are Omarchy's and stay Omarchy's; omaplane has them only where they are not bound.
+- Going to a window (its icon, the search, a window that asks) goes to its desktop. All screens change together.
+  The slide is the look's `[desktops]` (`ms`, `x1 y1 x2 y2`); none with reduced motion.
+- The plane's file has one more line, `@desktops count N at K stride S left X span W`, which an older omaplane
+  passes over. With one desktop there is no line and nothing is other than without desktops.
+- **The strip** (`src/strip.blood`, `strip_draw.blood`): All windows shows the desktops, with one too, each a small
+  live picture (the wallpaper and the windows there) and its name. A press goes there and leaves the view; a window's
+  card dragged onto one moves the window there, onto the one more makes a desktop for it; the key for one more makes
+  an empty one and the view stays; the close key of the one pointed at closes it and the view stays. Digits `1` to
+  `9` and `Ctrl+Left`, `Right` go to a desktop from there. A card is now chosen as the press is let go of. A move is
+  a step that undo takes back; closing a desktop is none.
+- The look's `[desktops]` says the strip: `high` (0: none), `rest` (its height with names only until pointed at; 0:
+  always grown), `pad` (the pictures' top below the strip's), `tile` (the pictures' height), `gap`, `inset`,
+  `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
+  at the end), `mark` (a bar under the one in use, else a ring), `shut_left`. `bar_here = 1`: the bar's apps are the
+  windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac).
+- A new window opens on the desktop in use, also when its start was asked on another. The desktop's icons are on
+  every desktop. A switch lets a window in the hand lie down first.
+- Not yet: "Move to" in a window's menu, names of one's own, 3D things and icons in the strip's pictures. The pictures
+  of a desktop not in use are its windows' last frames.
+- Checked by `tools/desktops.sh` (with `OMAPLANE_BEFORE=/path/to/an/older/build/desk`, one desktop is compared
+  with it to the pixel).
 
 ## Drawing: Everyday or Movie
 
@@ -850,6 +900,20 @@ typed, a click takes a row, the wheel scrolls. `Ctrl+W` or `Ctrl+Backspace` empt
 The field copies and pastes with the same clipboard as the apps and the desktop ("Copy and paste"), and a copied
 file pastes as its path.
 
+**Files** are found by their names (two letters or more) in your Documents, Downloads, Pictures, Music, Videos and
+Desktop (`user-dirs.dirs`; one set to the home itself is left out), by `fd`, which Omarchy's base brings. Hidden
+files and what a `.gitignore` leaves out are not looked at, nothing is indexed or kept, each letter ends the run
+before it, and a run has 2 s and 60 results. A row opens the file with the program that takes its kind, `Shift+Enter`
+(or "Show in folder") its folder; the name is only ever an argument. They stand under what else the words find.
+`OMAPLANE_FILES=0` leaves them out, as the checks do (`tools/flyout.sh` brings a made-up home).
+
+**A flyout of the search's own.** A look that names `[bars] finder` (Skylight: `looks/bars/skylight-find.toml`)
+opens it from its bar's box (`open finder`) and by `Super+Space`, over the box, which holds the words typed (a field
+of its own where the bar shows no box). At rest it has Suggested apps, Quick searches (pills, the file's) and Top
+apps; with words typed, tabs, the best match over groups, and what can be done with it at the right: Open, pin to
+Start or the taskbar, Open file location, Uninstall (Omarchy's own Remove row, which asks first). Words typed in
+Start's field go on there. Its place, size, tabs, words and signs are the file's.
+
 **Omarchy's menu** (on Omarchy, in every look). Every action of `Super+Space`'s menu there is found here too, your
 own entries with it (`~/.config/omarchy/extensions/omarchy-menu.jsonc`). There is no list of ours:
 `omarchy-menu.js`, beside the program, reads the menu with Omarchy's own `MenuModel.js` (it needs Node.js), again
@@ -889,8 +953,8 @@ when a file of the menu has changed, so what Omarchy adds or changes is here the
 
 A look's files say where it stands (`../looks/bars/glass-top.toml`, `skylight-start.toml`, `skylight-dock.toml`):
 the action `omarchy.menu` is the whole menu as a submenu under the file's words, `omarchy.row id=system.suspend` one
-entry by Omarchy's id, not listed when it is gone or hidden. A file names an entry, never a command line. A ground
-menu of listed rows asks for it with `ground_omarchy = N`.
+entry by Omarchy's id, not listed when it is gone or hidden. A file names an entry, never a command line. A look's
+`desktop_menu` asks for the whole menu with a line of its own (`Omarchy > omarchy.menu`).
 
 **A video:** start the player with the desk: `./start.sh --app 'mpv FILE'`. The search has no row for mpv on
 Omarchy, whose launcher hides it.
@@ -1307,7 +1371,7 @@ from the right; the first stays. With a menu open, the pointer on another title 
 
 A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
 in use), `{windows}` (its app's windows, the one in use ticked), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
-`{sort}`, `{clean_up}` (the desktop folder). There is no row that copies or pastes inside an app: the desk sends
+`{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
 
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
@@ -2205,6 +2269,26 @@ slices over the rim.
 is an action, so `Ctrl+Z` takes back what it did. A new action needs one row in `src/menu_rows.blood`.
 
 `tools/front.sh` checks it (part `menu`, needs foot); its rows, keys and place are unit tests.
+
+**Menus a look says whole.** A look's bar may give, in `[bar]`, `desktop_menu` (a flat desktop's ground),
+`icon_menu` (the chosen icons) and `title_menu` (a window's title bar on a flat desktop; `-`: no menu, as on the
+Mac), written as a top bar's menus are ("Bars"). `{file:WHAT}` places the desk's own row for `desktop.file WHAT`,
+left out where it cannot be done; a file action itself a look cannot name. `Head / {…}` puts it in a submenu.
+`[row_words]` of the look's settings file renames a row by what it does (`desktop.file:trash = Delete`),
+`[row_signs]` gives its drawing (an empty one: none). Without these keys the menus are the desk's.
+
+- **Glass:** the Mac's desktop menu; an icon's is the desk's; a title bar has none. Look, Night, Undo, Redo, the
+  search, the HUD, full screen and Settings are under the sign at the top bar's left, with "About This Computer".
+  The top bar's File on the desktop has Finder's rows, grey while they can do nothing (`greys = yes` of the piece).
+- **Skylight:** Windows' desktop menu (what it has not is under "Show more options"), file menu (Copy, Rename,
+  Delete as keys) and window menu (Restore, Minimize, Maximize, Close).
+
+How wide a list is: `[menu_row] end` of the look's set is the room after its longest name (0: the desk's own), and
+`least` the least it is wide (0: the desk's 190), `strip_least` that of a list with a row of keys.
+
+`Home` and `End` light the first and last row. While a submenu is open, a pointer going slantwise towards it
+crosses other rows without choosing them; one it stays on is taken after 0.3 s. `tools/menus.sh` checks the looks'
+menus.
 
 ## Close, asked first
 

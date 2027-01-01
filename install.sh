@@ -4,8 +4,9 @@
 #   curl -fsSL https://raw.githubusercontent.com/bmaltais/omaplane/main/install.sh | bash
 #   ... | bash -s remove     takes omaplane, its keys and its start at login away; your settings stay
 #   ... | bash -s doctor     looks for what usually goes wrong, mends what can be mended and says the rest
-#   ... | bash -s keys       only hands Omarchy's Super keys to omaplane while it has the focus
-#   ... | bash -s no-keys    only gives them back
+#   ... | bash -s keys       only hands Omarchy's Super keys to omaplane while it has the focus, and has links from
+#                            outside (a herdr or tmux shell) open in omaplane while it is in front
+#   ... | bash -s no-keys    only ends both
 #   ... | bash -s no-login   ends its start at login (which is off until you turn it on in omaplane)
 # A first install does `keys` too; an update leaves them as you have them. omaplane never starts by itself unless asked.
 #   install.sh file PACKAGE  the same install from a package that is here, such as one of your own build
@@ -24,6 +25,9 @@ bindings=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua
 # our line there, whichever copy of the file it names
 line='^pcall(dofile, .*/hypr/omaplane\.lua")'
 unit=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/omaplane.service
+# the launchers our stand-in answers for, in ~/.local/bin (desk/src/open_inside.blood has the same names)
+bin=$HOME/.local/bin
+stand_ins="omarchy-launch-browser omarchy-launch-webapp omarchy-launch-files omarchy-launch-editor xdg-terminal-exec"
 
 packaged() { pacman -Q omaplane >/dev/null 2>&1; }
 
@@ -55,6 +59,49 @@ keys() {
 no_keys() {
   [ ! -e "$bindings" ] || sed -i --follow-symlinks "\\|$line|d" "$bindings"
   echo "Omarchy's Super keys are as they were."
+}
+
+# whether the file `$1` is a stand-in of ours: a file, not a link, with our line
+stand_ours() { [ -f "$1" ] && [ ! -L "$1" ] && grep -q '^# omaplane-stand-in:' "$1"; }
+
+# the stand-in's own file, beside the keys' one ("": this omaplane has none)
+stand_file() {
+  local lua
+  lua=$(keys_file)
+  [ -z "$lua" ] || [ ! -f "${lua%/*}/open-inside.sh" ] || echo "${lua%/*}/open-inside.sh"
+}
+
+# puts the stand-ins in; a file of the person's stays. With `ours`: only brings those that are there up to date
+links() {
+  local script name file
+  script=$(stand_file)
+  [ -n "$script" ] || { [ "${1-}" = ours ] || echo "This omaplane cannot open links from outside yet."; return; }
+  for name in $stand_ins; do
+    file=$bin/$name
+    if stand_ours "$file"; then
+      install -m755 "$script" "$file"
+    elif [ "${1-}" = ours ]; then
+      continue
+    elif [ -e "$file" ] || [ -L "$file" ]; then
+      echo "$file is yours and stays as it is: what $name opens, it opens as before."
+    else
+      install -Dm755 "$script" "$file"
+    fi
+  done
+  [ "${1-}" = ours ] || echo "Links from outside open in omaplane while it is in front."
+}
+
+no_links() {
+  local name file
+  for name in $stand_ins; do
+    file=$bin/$name
+    if stand_ours "$file"; then
+      rm -f "$file"
+    elif [ -e "$file" ] || [ -L "$file" ]; then
+      echo "$file is not omaplane's and stays."
+    fi
+  done
+  echo "Links from outside open as ever."
 }
 
 no_login() {
@@ -126,7 +173,7 @@ install_newest() {
   else
     settle "$dir/$file" "$version" "$dir"
   fi
-  [ -n "$now" ] || keys
+  if [ -n "$now" ]; then links ours; else keys; links; fi
   say "omaplane $version is installed. Start it from the app menu, or type: omaplane"
   echo "It does not start by itself, and Omarchy is as it was: quit it (Q) and you are back."
 }
@@ -140,13 +187,14 @@ install_file() {
   dir=$(mktemp -d)
   trap 'rm -rf "$dir"' EXIT
   settle "$1" "${version%%-*}" "$dir"
-  [ "$first" = no ] || keys
+  if [ "$first" = no ]; then links ours; else keys; links; fi
   say "omaplane ${version%%-*} is installed from $1"
 }
 
 remove() {
   no_login >/dev/null
   no_keys
+  no_links
   # shellcheck disable=SC2024
   if packaged; then sudo pacman -R omaplane </dev/tty; fi
   if [ -e "$app/version" ]; then
@@ -167,6 +215,33 @@ wrong() { printf '  \033[31mwrong\033[0m  %s\n' "$*"; bad=$((bad + 1)); }
 named_there() {
   local file
   while read -r file; do [ -e "$file" ] || return 1; done < <(sed -n 's/^pcall(dofile, "\(.*\/hypr\/omaplane\.lua\)").*/\1/p' "$bindings")
+}
+
+doctor_links() {
+  local name file found script ours=0 before=$bad
+  script=$(stand_file)
+  for name in $stand_ins; do
+    file=$bin/$name
+    if ! stand_ours "$file"; then
+      [ ! -e "$file" ] && [ ! -L "$file" ] || echo "  $file is yours: what $name opens, it opens as before."
+      continue
+    fi
+    ours=$((ours + 1))
+    if [ -n "$script" ] && ! cmp -s "$script" "$file"; then
+      install -m755 "$script" "$file"
+      mended "$file was an older omaplane's"
+    fi
+    found=$(command -v "$name" || true)
+    [ -x "$file" ] && [ "$found" -ef "$file" ] ||
+      wrong "in this shell $name is ${found:-not found}, not $file: what it opens is not brought into omaplane (put $bin first on PATH)"
+  done
+  if [ "$ours" = 0 ]; then
+    good "links from outside open as ever (to have them open in omaplane: the same command with keys)"
+  elif ! command -v jq >/dev/null || ! command -v hyprctl >/dev/null; then
+    wrong "links from outside open as ever: jq or hyprctl is missing"
+  elif [ "$bad" = "$before" ]; then
+    good "links from outside open in omaplane while it is in front"
+  fi
 }
 
 doctor() {
@@ -223,6 +298,8 @@ doctor() {
     good "Omarchy's Super keys are left to Omarchy (to change that: the same command with keys)"
   fi
 
+  doctor_links
+
   if systemctl --user is-failed --quiet omaplane.service 2>/dev/null; then
     systemctl --user reset-failed omaplane.service
     mended "it had given up starting at login after three crashes; it will try again"
@@ -242,8 +319,8 @@ case ${1-install} in
   file) install_file "${2-}" ;;
   remove) remove ;;
   doctor) doctor ;;
-  keys) keys ;;
-  no-keys) no_keys ;;
+  keys) keys; links ;;
+  no-keys) no_keys; no_links ;;
   no-login) no_login ;;
   *) fail "not known: $1 (install, file, remove, doctor, keys, no-keys, no-login)" ;;
 esac

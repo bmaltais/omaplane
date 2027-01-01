@@ -33,10 +33,10 @@ struct PaneApp { at: u64, id: str, name: str, icon: str }
 struct PaneKey { r: engine.geom.Rect, sign: Vec<thing.kind.Stroke> = [], stroke: f32 = 1.5, icon: f32 = 16.0, click: str = "", menu: str = "" }
 
 /// What a row of the small menu does.
-enum PaneDo { Start(u64), Pin(str), Unpin(str), Taskbar(str, bool), View(u64), Take(u64, bool), Restart, Quit, Call(desk.act.Call) }
+enum PaneDo { Start(u64), Pin(str), Unpin(str), Taskbar(str, bool), View(u64), Take(u64, bool), Restart, Quit, Call(desk.act.Call), Folder(str), Uninstall(str) }
 
-/// `marked`: the one in use of rows that are choices.
-struct PaneRow { words: str, does: PaneDo, marked: bool = false }
+/// `marked`: the one in use of rows that are choices. `sign`: the key of its sign in the pane's file.
+struct PaneRow { words: str, does: PaneDo, marked: bool = false, sign: str = "" }
 
 /// The small menu over the pane; `r` from the pane's corner.
 struct PaneMenu { r: engine.geom.Rect, rows: Vec<PaneRow>, row: f32, pad: f32, lit: Option<u64> = .None }
@@ -48,6 +48,8 @@ enum PaneSpot { Cell(u64), Key(u64), Line(u64), Found(u64), Tab(u64), Act(u64) }
 struct Launcher {
     /// The front layer's page is this pane.
     up: bool = false
+    /// It is the search's own flyout (find_view.blood), of its own file.
+    finder: bool = false
     /// Where the bar begins, from behind which it rises.
     floor: f32 = 0.0
     /// The body, from the pane's top to its own, and how high it is seen.
@@ -102,15 +104,20 @@ fn launcher_number(b: kit.bars.Bar, piece: kit.bars.Piece, key: str, around: kit
 
 fn Page.launcher_around(p: Page) -> kit.bars.Around { kit.bars.Around.of(p.look, p.v.w.to_f32(), p.v.h.to_f32()) }
 
+/// The file of the pane that is up: the apps', or the search's own.
+fn Page.pane_bar(p: Page) -> Option<kit.bars.Bar> {
+    if p.v.front.start.finder { p.settings.finder.clone() } else { p.settings.launcher.clone() }
+}
+
 /// A number of the file's `[bar]`.
 fn Page.launcher_value(p: Page, key: str, range: (f32, f32), other: f32) -> f32 {
-    let .Some(b) = p.settings.launcher else { return other }
+    let .Some(b) = p.pane_bar() else { return other }
     launcher_number(b, b.pane, key, p.launcher_around(), range, other)
 }
 
 /// Which of the look's frosted panes it is of, as its file says (`glass`).
 fn Page.launcher_glass(p: Page) -> u64 {
-    let name: str = if p.settings.launcher is .Some(b) { b.pane.text("glass") ?? "" } else { "" }
+    let name: str = if p.pane_bar() is .Some(b) { b.pane.text("glass") ?? "" } else { "" }
     if name == "menus" { kit.glass.MENUS } else if name == "dialogs" { kit.glass.DIALOGS } else if name == "notices" { kit.glass.NOTICES } else { kit.glass.SEARCH }
 }
 
@@ -125,7 +132,7 @@ fn Page.launcher_sizes(p: Page) -> desk.launcher.Sizes {
         over: p.launcher_value("over", (0.0, 256.0), d.over), heading: p.launcher_value("heading", (0.0, 128.0), d.heading)
         under: p.launcher_value("under", (0.0, 128.0), d.under), between: p.launcher_value("between", (0.0, 256.0), d.between)
     }
-    let .Some(b) = p.settings.launcher else { return s }
+    let .Some(b) = p.pane_bar() else { return s }
     let around = p.launcher_around()
     if b.first(.Grid) is .Some(g) {
         s.cell = launcher_number(b, g, "cell", around, (32.0, 256.0), d.cell)
@@ -153,7 +160,7 @@ fn Page.launcher_side(p: Page) -> u32 {
 /// Whether the window position is on the bar's piece that opens it.
 fn Page.launcher_key_at(p: Page, x: f32, y: f32) -> bool {
     let .Some(k) = p.full_hit(x, y) else { return false }
-    p.v.dock.pieces[k].click.starts_with("open $LAUNCHER")
+    p.v.dock.pieces[k].click.starts_with(if p.v.front.start.finder { "open finder" } else { "open $LAUNCHER" })
 }
 
 // ---- coming and going ----
@@ -183,6 +190,8 @@ fn Page.launcher_show(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
         p.v.front.old = true
     }
     p.v.front.start.up = true
+    // the apps' pane, whatever the search would have opened
+    p.v.front.start.finder = false
     p.v.front.start.way = p.launcher_way()
     p.launcher_key_old()
 }
@@ -229,6 +238,12 @@ fn Page.launcher_drop(p: Page) -> f32 {
     let m = p.look.chrome.moves[if coming { kit.look.SEARCH_IN } else { kit.look.SEARCH_OUT }]
     let left = if coming { 1.0 - m.way(t) } else { m.way(1.0 - t) }
     std.f32.round(left * (p.v.front.start.floor - p.v.front.layout.panel.y))
+}
+
+/// `open finder`: the search's flyout comes, or goes.
+fn Page.finder_toggle(mut p: Page) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    if p.v.front.shown && p.launcher_up() && p.v.front.start.finder { p.search_hide() } else { p.search_show() }
+    desk.act.done()
 }
 
 // ---- what is in it ----
@@ -382,7 +397,12 @@ fn Page.launcher_body(mut p: Page, sizes: desk.launcher.Sizes, mut out: Vec<desk
                 let lines: [Vec<(f32, f32)>] = [[(19.0, 8.0), (11.0, 16.0), (19.0, 24.0)]]
                 parts.push(pane_sign(r.cx(), r.cy(), 16.0, 1.4, bar_strokes(lines)))
             }
-            .Extra(k) => p.launcher_line_row(p.v.front.start.extras[k], r, i, sizes, mut parts)
+            .Extra(k) => {
+                p.launcher_line_row(p.v.front.start.extras[k], r, i, sizes, mut parts)
+                // Omarchy's menu has a sign of the file's own drawing, where an app has its picture
+                let sign = p.pane_strokes("sign_omarchy")
+                if !sign.is_empty() && !p.v.front.start.extras[k].mark { parts.push(pane_sign(r.x + 32.0 + 0.5 * sizes.row_icon, r.cy(), sizes.row_icon, 1.4, sign)) }
+            }
             .Row(k) => if p.launcher_paged() is .Some(page) && k < page.rows.len() { p.launcher_line_row(page.rows[k], r, i, sizes, mut parts) }
             .PageName => if p.launcher_paged() is .Some(page) { parts.push(pane_words(r.x, r.cy(), r.w, page.title, 14.0, 600, engine.palette.INK, 0.0)) }
             .View => {
@@ -543,12 +563,19 @@ fn Page.launcher_rows(mut p: Page, mut out: Vec<desk.scene.Part>) {
 
 /// The pane's parts and places (front.blood builds the page from them).
 fn Page.launcher_build(mut p: Page, w: f32, h: f32) {
+    p.finder_takes_over()
     p.launcher_gather()
     p.launcher_colours()
     p.v.front.start.extras = p.launcher_extras()
     let sizes = p.launcher_sizes()
     let floor = p.launcher_floor()
     let panel = desk.launcher.pane(w, floor, sizes, p.launcher_side())
+    // the search's flyout stands over its box, which holds the words where the box is shown
+    let box: Option<(engine.geom.Rect, bool)> = if p.v.front.start.finder { p.finder_box() } else { Option.None }
+    let in_box = box is .Some(b) && b.1 && p.launcher_value("words_in_box", (0.0, 1.0), 0.0) > 0.5
+    if box is .Some(b) && p.launcher_value("over_key", (0.0, 1.0), 0.0) > 0.5 {
+        panel = engine.geom.rect(std.f32.clamp(std.f32.floor(b.0.x), sizes.margin, std.f32.max(w - panel.w - sizes.margin, sizes.margin)), panel.y, panel.w, panel.h)
+    }
     let radius = p.launcher_value("radius", (0.0, 64.0), 8.0)
     let found = p.launcher_found()
     p.v.front.start.floor = floor
@@ -578,22 +605,29 @@ fn Page.launcher_build(mut p: Page, w: f32, h: f32) {
     // the head's band and the field's box come first in the ink: the field's words are painted over them
     let round = p.launcher_value("field_radius", (0.0, 48.0), 4.0)
     out.push(desk.scene.Part { cut: [panel.y, body_top], ..pane_box(panel, radius, L_BAND) })
-    out.push(pane_box(field, round, L_PLATE))
-    out.push(pane_ring(field, round, L_EDGE))
+    // with the words in the bar's box the field is there for the keys only: cut away
+    let hidden: [f32; 2] = if in_box { [0.0, 0.5] } else { [0.0, 0.0] }
+    out.push(desk.scene.Part { cut: hidden, ..pane_box(field, round, L_PLATE) })
+    out.push(desk.scene.Part { cut: hidden, ..pane_ring(field, round, L_EDGE) })
     // words on the pane (`item` 1: no face and no ring of its own, the caret says where the keys are); it is part
     // `L_FIELD`
     let search = desk.scene.part(desk.scene.FIELD, "front.field", field, 1)
-    out.push(desk.scene.Part { other: "Search apps, settings, actions", at: [44.0, 0.0], size: seek.text, glyph: desk.scene.SEARCH, item: 1, ..search })
+    let hint: str = if p.pane_bar() is .Some(b) { b.pane.text("field_words") ?? "Search" } else { "Search" }
+    out.push(desk.scene.Part { other: hint, at: [44.0, 0.0], size: seek.text, glyph: desk.scene.SEARCH, item: 1, cut: hidden, ..search })
     out.push(desk.scene.Part { cut: [body_top, foot_top], ..pane_box(panel, radius, L_BODY) })
     if !detail { out.push(desk.scene.Part { cut: [foot_top, panel.y + panel.h], ..pane_box(panel, radius, L_BAND) }) }
-    out.push(pane_box(engine.geom.rect(panel.x, body_top - 1.0, panel.w, 1.0), 0.0, L_EDGE))
-    if !detail { out.push(pane_box(engine.geom.rect(panel.x, foot_top, panel.w, 1.0), 0.0, L_EDGE)) }
+    if !p.v.front.start.finder { out.push(pane_box(engine.geom.rect(panel.x, body_top - 1.0, panel.w, 1.0), 0.0, L_EDGE)) }
+    if !detail && !p.v.front.start.finder { out.push(pane_box(engine.geom.rect(panel.x, foot_top, panel.w, 1.0), 0.0, L_EDGE)) }
 
     p.v.front.start.tabs = []
     p.v.front.start.rows = []
     p.v.front.start.acts = []
+    // without a box on the bar the flyout's own field is in its head, and what is under it comes lower
+    let under = if p.v.front.start.finder && !in_box { body_top + std.f32.max(field.h + 16.0 - sizes.head * 0.5, 0.0) } else { body_top }
     if detail {
-        p.launcher_found_build(panel, body_top, mut out)
+        p.launcher_found_build(panel, under, mut out)
+    } else if p.v.front.start.finder && !found {
+        p.finder_rest(panel, under, mut out)
     } else if found {
         p.launcher_rows(mut out)
         if count == 0 { out.push(pane_words(panel.cx(), body_top + 40.0, panel.w - 64.0, "Nothing found", 13.0, 400, engine.palette.MUTE, 1.0)) }
@@ -617,11 +651,19 @@ fn Page.launcher_build(mut p: Page, w: f32, h: f32) {
         p.launcher_body(sizes, mut out)
     }
 
-    let keys: Vec<PaneKey> = if detail { [] } else { p.launcher_keys(panel, sizes) }
+    let keys: Vec<PaneKey> = if detail || p.v.front.start.finder { [] } else { p.launcher_keys(panel, sizes) }
     for k in 0..keys.len() {
         let r = keys[k].r
         if p.v.front.start.hover == .Some(PaneSpot.Key(k)) { out.push(pane_box(r, 4.0, L_PLATE)) }
         out.push(pane_sign(r.cx(), r.cy(), keys[k].icon, keys[k].stroke, keys[k].sign.clone()))
+    }
+    // the account's name at the foot's left, with its first letter on a round plate; no picture of it is read
+    let person: str = p.plane.settings_win.person.clone()
+    if !detail && !p.v.front.start.finder && !person.is_empty() && p.launcher_value("account", (0.0, 1.0), 0.0) > 0.5 {
+        let face = engine.geom.rect(panel.x + p.launcher_value("foot_side", (0.0, 120.0), sizes.side), std.f32.floor(foot_top + 0.5 * sizes.foot - 14.0), 28.0, 28.0)
+        out.push(pane_box(face, 14.0, engine.palette.FILL))
+        out.push(pane_words(face.cx(), face.cy(), face.w, desk.launcher.letter_of(person), 13.0, 700, engine.palette.ON_FILL, 1.0))
+        out.push(pane_words(face.x + 40.0, face.cy(), 260.0, person, 13.0, 400, engine.palette.INK, 0.0))
     }
     p.v.front.start.keys = keys
 
@@ -675,7 +717,7 @@ fn Page.launcher_spot(p: Page, x: f32, y: f32) -> Option<PaneSpot> {
     for k in 0..p.v.front.start.keys.len() { if p.v.front.start.keys[k].r.has(x, y) { return .Some(PaneSpot.Key(k)) } }
     let top = panel.y + p.v.front.start.top
     if !panel.has(x, y) || y < top || y >= top + p.v.front.start.view { return .None }
-    if p.launcher_found() && p.launcher_detail() {
+    if p.v.front.start.finder || (p.launcher_found() && p.launcher_detail()) {
         for k in 0..p.v.front.start.tabs.len() { if p.v.front.start.tabs[k].has(x, y) { return .Some(PaneSpot.Tab(k)) } }
         for k in 0..p.v.front.start.acts.len() { if p.v.front.start.acts[k].1.has(x, y) { return .Some(PaneSpot.Act(k)) } }
         for row in p.v.front.start.rows { if row.1.has(x, y) { return .Some(PaneSpot.Found(row.0)) } }
@@ -728,8 +770,8 @@ fn Page.launcher_app_menu(mut p: Page, i: u64, x: f32, y: f32) {
 fn Page.launcher_pin_rows(p: Page, id: str, title: str, mut rows: Vec<PaneRow>) {
     let pinned = p.launcher_list().any({ k => k.key == id })
     let kept = p.pins.order.kept.any({ k => k.key == id })
-    rows.push(if pinned { PaneRow { words: "Unpin from $title", does: .Unpin(id.clone()) } } else { PaneRow { words: "Pin to $title", does: .Pin(id.clone()) } })
-    if p.settings.dock is .Some(_) { rows.push(PaneRow { words: if kept { "Unpin from taskbar" } else { "Pin to taskbar" }, does: .Taskbar(id.clone(), !kept) }) }
+    rows.push(if pinned { PaneRow { words: "Unpin from $title", does: .Unpin(id.clone()), sign: "sign_pin" } } else { PaneRow { words: "Pin to $title", does: .Pin(id.clone()), sign: "sign_pin" } })
+    if p.settings.dock is .Some(_) { rows.push(PaneRow { words: if kept { "Unpin from taskbar" } else { "Pin to taskbar" }, does: .Taskbar(id.clone(), !kept), sign: "sign_pin" }) }
 }
 
 /// The person's list is changed; it is written at the end of the turn (`launcher_keep`).
@@ -774,6 +816,14 @@ fn Page.launcher_run(mut p: Page, does: PaneDo) needs { host.wire.Wire, host.wir
         .Call(call) => {
             p.search_hide()
             p.by_hand(call.clone())
+        }
+        .Folder(path) => p.file_open(path, true)
+        .Uninstall(row) => {
+            for i in 0..p.omenu.rows.len() {
+                if p.omenu.rows[i].id != row { continue }
+                p.omenu.take = .Some(i)
+                p.search_hide()
+            }
         }
         .Restart => {
             p.search_hide()
@@ -916,6 +966,7 @@ fn Page.launcher_key(mut p: Page, key: u32, mods: u32) -> Option<bool> needs { h
         return .Some(true)
     }
     if p.launcher_found() && p.launcher_detail() { return p.launcher_found_key(key, mods) }
+    if p.v.front.start.finder { return p.finder_rest_key(key, mods) }
     if !p.v.front.query.text.is_empty() { return .None }
     if p.launcher_page_key(key, again) is .Some(taken) { return .Some(taken) }
     if key == outside.XK_ESCAPE && p.v.front.start.opened is .Some(_) {
@@ -990,6 +1041,11 @@ fn Page.launcher_event(mut p: Page, ev: outside.Event) -> Option<bool> needs { h
             return .Some(true)
         }
         if !inside {
+            // a press in the box that holds the words leaves it up
+            if p.v.front.start.finder && p.launcher_key_at(at[0], at[1]) {
+                if right { p.v.front.eats_right_up = true } else { p.v.front.eats_up = true }
+                return .Some(true)
+            }
             // on its own key it goes, and the press does not bring it back
             if p.v.front.shown && p.launcher_key_at(at[0], at[1]) {
                 p.search_hide()
@@ -1078,13 +1134,15 @@ fn Page.launcher_keep(mut p: Page) -> str needs { std.sys.Env, std.os.Libc } {
 
 /// The pane on one line, for the checks: the cells seen with their middles, the foot's keys, the small menu.
 fn Page.launcher_line(p: Page) -> str {
-    if !p.v.front.used || p.settings.launcher is .None { return "" }
+    if !p.v.front.used || (p.settings.launcher is .None && p.settings.finder is .None) { return "" }
     if !p.v.front.start.up { return "shown false" }
     let f = p.v.front.layout.panel
     let mode: str = if p.launcher_found() { "found ${p.v.front.entries.len()}" } else { "home" }
-    let out = "shown ${p.launcher_up() && p.v.front.shown} $mode pane ${f.x.to_i32()},${f.y.to_i32()},${f.w.to_i32()},${f.h.to_i32()} drop ${p.front_place().1.to_i32()} scroll ${p.v.front.start.scroll.to_i32()}"
+    let kind: str = if p.v.front.start.finder { " finder" } else { "" }
+    let out = "shown ${p.launcher_up() && p.v.front.shown} $mode$kind pane ${f.x.to_i32()},${f.y.to_i32()},${f.w.to_i32()},${f.h.to_i32()} drop ${p.front_place().1.to_i32()} scroll ${p.v.front.start.scroll.to_i32()}"
     let top = f.y + p.v.front.start.top
-    if !p.launcher_found() {
+    if p.v.front.start.finder && !p.launcher_found() { out.push(p.finder_rest_line()) }
+    if !p.launcher_found() && !p.v.front.start.finder {
         let pins: Vec<str> = p.v.front.start.pins.map { a => a.name.clone() }
         out.push(" pins(${std.text.join(pins, "|")})")
         if p.v.front.start.chosen is .Some(i) && p.launcher_at(i) is .Some(a) { out.push(" chosen ${a.name}") }
