@@ -144,6 +144,13 @@ done_ picture "$out/changed.png" >/dev/null
 done_ 'do' undo >/dev/null
 done_ settled >/dev/null
 is "undo" "$(field 'd["look"]' <<<"$before")" "$(done_ list | field 'd["look"]')"
+# the screen in words, and the hand: a page of Settings pressed by its name
+said=$(ask see set:page)
+[[ $said == *'set:page:light "Light"'* ]] || fail "see has no Settings pages: $said"
+ask steps 'press set:page:light' 'wait set:page:light 5000' >"$out/steps.log" 2>&1 || fail "steps: $(head -3 "$out/steps.log")"
+grep -q '^ok: part set:page:light' "$out/steps.log" || fail "no press by name: $(head -3 "$out/steps.log")"
+said=$(ask press no.such.thing) && fail "a thing that is not there was pressed"
+[[ $said == 'no: there is no'*'there is: '* ]] || fail "a missing thing is not said with what is there: $said"
 # the Files window comes a turn after it is asked for, and its folder is read after that: `settled` waits for both
 done_ 'do' 'files.open' >/dev/null
 done_ settled >/dev/null
@@ -181,6 +188,14 @@ typing_over() { ask 'do' 'view.straight'; }
 until_ typing_over || fail "still refused long after the last key"
 refused 'do' 'keys.give'
 refused 'do' 'search'
+# no hand, and in words only what `list` tells
+for hand in 'key Enter' 'type hello' 'press console' 'point console' 'drag console console' 'scroll console 1'; do
+  # shellcheck disable=SC2086 # words of a command
+  said=$(ask $hand) && fail "a safe connection's hand: $hand: $said"
+  [[ $said == *'has no hand'* ]] || fail "$hand: $said"
+done
+said=$(ask see)
+[[ $said == 'see '*'screen '* && $said != *' "Mute"'* && $said != *'result:'* && $said != *'bar top'* ]] || fail "a safe see tells too much: $said"
 refused 'do' 'files.open'
 # a step of what is seen it may take back; one of a setting is left for the person
 done_ 'do' 'view.all' >/dev/null

@@ -742,15 +742,46 @@ connection). While it is on, a violet dot sits left of the clock, larger while a
 
 ```sh
 omaplane hello                        # which of the two
-omaplane list                         # apps, view, looks, the parts of our windows and where they are
+omaplane see                          # all that is on the screen, a short line a thing; `see bar`, `see set:`
+omaplane see --since 3                # only what came (+), changed (~) or went (-) after answer `see 3`
+omaplane do 'look Glass'              # a line as --do takes
+omaplane wait bar top 3000            # until a thing or words are there; `... gone` until they are not
+omaplane list                         # apps, view, looks, parts, as JSON
 omaplane actions                      # the table, each with whether a safe connection may
-omaplane do 'view.all'                # a line as --do takes; the answer as above
 omaplane settled 8000                 # once nothing moves or loads any more (at most 30000 ms)
-omaplane picture screen.png           # only with --agents all
 ```
 
-Each prints one line of JSON and exits 0 when done (2: no desk to speak to). With more than one desk running:
-`omaplane --desk PID list`.
+With `--agents all` also a hand, by the same road as your pointer and keys, and pictures:
+
+```sh
+omaplane press notes.txt              # a thing by its name or its words; `press NAME right|double`, `point NAME`
+omaplane drag set:wall:1 dock         # one thing to another; `scroll NAME -3`
+omaplane key Ctrl+Z                   # `Enter`, `Escape`, `F2`, `a`; `type some words`
+omaplane picture bar.png --of top --scale 0.5
+omaplane steps 'press notes.txt' 'key F2' 'type ideas' 'key Enter' 'wait ideas' 'key Ctrl+Z' 'wait notes.txt'
+omaplane steps --file my.steps        # a step a line
+```
+
+`steps` uses one connection, lets each thing settle, and stops at the first that fails with `see` and a picture of that
+moment (`omaplane-failed.png`). The hand refuses a thing that is not there (saying what is) or is covered, and while
+a password, a pairing or a question of Omarchy's is up it can only press Escape. Lines of `see` read `kind name "words" [state] x,y WxH`:
+
+```
+bar top 0,0 1440x30
+key bar:window "Window" 213,0 51x30
+bar top [absent]                      # the look shows no top bar
+part fw:1:item:0 "notes.txt" 466,223 104x100
+```
+
+`see`, `wait`, the hand and `steps` print words and `--json` gives `see` as data; `hello`, `do`, `list`, `actions`,
+`settled` and `picture` print one line of JSON. All exit 0 when done (2: no desk to speak to). With more than one desk
+running: `omaplane --desk PID see`.
+
+To try the desk out without your own screen, settings or files, `tools/scene.sh` plays a steps file on a hidden one:
+
+```sh
+tools/scene.sh --look Glass tools/scenes/glass-bar.steps /tmp/out   # also --size 1440x900@2, --settings FILE
+```
 
 **Safe** is an allow list in the table of actions, so a new action is refused until someone adds it: the view, where
 windows lie and how large, which one is in front, desktops, groups, the look, night, undo and redo of a step that
@@ -770,13 +801,15 @@ names and titles of your apps, and an app's title is its own words: data for an 
 The socket is `$XDG_RUNTIME_DIR/omaplane-agents/PID.sock` (folder 0700, socket 0600, and whoever connects must be your
 user); without `XDG_RUNTIME_DIR` there is none. A restart of omaplane turns the connection off: `--agents` is not
 carried over, and neither is the search's row. One JSON object a line, both ways: `{"id":1,"ask":"do","line":"view.all"}`
-answers `{"id":1,"done":true,...}` or `{"id":1,"done":false,"why":"..."}`. A line over 64 KiB or one that is no JSON
+answers `{"id":1,"done":true,...}` or `{"id":1,"done":false,"why":"..."}`. A safe connection has no hand, and its `see` tells only what `list` does.
+A line over 64 KiB or one that is no JSON
 object ends the connection; at most 4 at once; one that leaves its answers unread is dropped. What is typed, in an app,
 a password field, a question or the search, is never in `list`, and neither are the names of networks and devices. A
-`picture` shows the screen as it is, whatever stands on it.
+`picture` shows the screen as it is, whatever stands on it. With `all`, `see` tells the words on the screen, typed
+ones and file names among them, but none while a password, a code, a sign-in or a question of Omarchy's is up.
 
 Known: a `picture`'s PNG is made in the desk's own loop, so the desk stands still for that moment; the sign is a dot of
-its own, not a piece of a look's bar; with more than one screen, `list`, `do` and `picture` go by the view that has the
+its own, not a piece of a look's bar; with more than one screen, `see`, the hand, `list`, `do` and `picture` go by the view that has the
 keyboard.
 
 ## The console
