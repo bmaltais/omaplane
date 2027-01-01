@@ -1,14 +1,23 @@
-/// `omaplane do 'LINE'`, `omaplane list` and `omaplane actions`: speaks to the running desk over its agent
-/// connection and prints its answer. Exits 0 when done, 1 when not, 2 when there is no desk to speak to.
+/// `omaplane do 'LINE'`, `list`, `actions`, `settled [MS]` and `picture FILE`: speaks to the running desk over its
+/// agent connection and prints its answer. `picture` writes the desk's PNG to FILE, for the desk takes its own away
+/// when the connection ends. Exits 0 when done, 1 when not, 2 when there is no desk to speak to.
 namespace desk.app
 
-const LINK_ASKS: str = "do list actions"
-const LINK_USAGE: str = "omaplane [--desk PID] do 'ACTION VALUES' | list | actions"
+const LINK_ASKS: str = "do list actions settled picture"
+const LINK_USAGE: str = "omaplane [--desk PID] do 'ACTION VALUES' | list | actions | settled [MS] | picture FILE"
 /// How long an answer is waited for, ms.
 const LINK_ANSWER_MS: i32 = 40000
 
 @derive(std.Json)
 struct LinkSent { id: i64, ask: str, line: str, ms: u64 }
+
+/// Copies the picture the answer names to `to`; "" or why not.
+fn link_keep(answer: str, to: str) -> str needs { std.sys.Fs } {
+    let v: std.json.Value = try { std.json.decode<std.json.Value>(answer)? } catch { std.json.Bad { .. } => { return "the answer is not JSON" } }
+    let path: str = json_member(v, "path").as_str() ?? ""
+    try { std.sys.Fs.write(to, std.sys.Fs.read(path)?)? } catch { std.sys.IoError { .. } => { return "$to cannot be written" } }
+    ""
+}
 
 /// The words after the program's own `--values DIR` when they ask for the client, else none.
 fn link_words(args: [str]) -> Option<Vec<str>> {
@@ -109,11 +118,14 @@ fn link_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdi
     }
     let ask: str = words[from].clone()
     let rest: u64 = words.len() - from - 1
-    if rest != (if ask == "do" { 1u64 } else { 0u64 }) {
+    let value: str = if rest > 0 { words[from + 1].clone() } else { "" }
+    let fits = if ask == "do" || ask == "picture" { rest == 1 } else if ask == "settled" { rest <= 1 } else { rest == 0 }
+    let ms = if ask == "settled" && rest == 1 { std.num.parse_u64_radix(value, 10) catch { std.Malformed { .. } | std.Overflow => { 0u64 } } } else { 0u64 }
+    if !fits || (ask == "settled" && rest == 1 && ms == 0) {
         std.sys.Stdio.eprintln(LINK_USAGE)
         return 2
     }
-    let line: str = if ask == "do" { words[from + 1].clone() } else { "" }
+    let line: str = if ask == "do" { value.clone() } else { "" }
     let fd = match link_reach(pid) {
         .Ok(fd) => fd
         .Err(why) => {
@@ -121,10 +133,13 @@ fn link_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdi
             return 2
         }
     }
-    let code: u8 = match link_exchange(fd, std.json.encode(LinkSent { id: 1i64, ask, line, ms: 0u64 })) {
+    let code: u8 = match link_exchange(fd, std.json.encode(LinkSent { id: 1i64, ask: ask.clone(), line, ms })) {
         .Ok(answer) => {
             try { std.sys.Stdio.write_out("$answer\n")? } catch { std.sys.IoError { .. } => {} }
-            if link_is_done(answer) { 0u8 } else { 1u8 }
+            // while the connection is open, and so the picture there
+            let lost: str = if ask == "picture" && link_is_done(answer) { link_keep(answer, value) } else { "" }
+            if !lost.is_empty() { std.sys.Stdio.eprintln("omaplane: $lost") }
+            if link_is_done(answer) && lost.is_empty() { 0u8 } else { 1u8 }
         }
         .Err(why) => {
             std.sys.Stdio.eprintln("omaplane: $why")

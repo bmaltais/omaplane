@@ -13,6 +13,16 @@ const LINK_OTHER: u32 = 5
 
 /// Requests answered in one turn of the loop, so that a flood does not hold the desk.
 const LINK_A_TURN: u64 = 8
+/// How long a picture is waited for, ns.
+const LINK_SHOT_NS: u64 = 3000000000
+/// `settled`: how long nothing may move or load before it is answered, and how long it is waited for, ns and ms.
+const LINK_QUIET_NS: u64 = 150000000
+const LINK_SETTLE_MS: u64 = 5000
+const LINK_SETTLE_MOST_MS: u64 = 30000
+
+/// A picture asked for: by which connection and request, and until when; once `open`, where the card writes it.
+@derive(Copy)
+struct LinkShot { number: u32, id: i64, until: u64, open: bool = false, at: u64 = 0, bgra: bool = false, w: u32 = 0, h: u32 = 0 }
 
 struct AgentLink {
     /// What is asked for and not done yet (0: nothing).
@@ -26,6 +36,10 @@ struct AgentLink {
     made: u32 = 0
     /// Not listened to until then: one could not be taken in.
     deaf: u64 = 0
+    /// Since when nothing has moved or loaded, while a `settled` waits (std.perf ns; 0: something does).
+    still: u64 = 0
+    /// The picture being taken, one at a time.
+    shot: Option<LinkShot> = .None
 }
 
 /// `--agents`' word.
@@ -49,9 +63,11 @@ fn Page.link_on(mut p: Page, mode: u32) -> str needs { std.sys.Env, std.sys.Fs, 
     ""
 }
 
-/// The socket and every connection go, at once.
-fn Page.link_off(mut p: Page) needs { desk.ffi.Proc } {
+/// The socket and every connection go, at once. `g`: the card (0: gone).
+fn Page.link_off(mut p: Page, g: u64) needs { desk.ffi.Proc, engine.ffi.Takes } {
     if p.agent_link.mode == 0 { return }
+    if p.agent_link.shot is .Some(s) && s.open && g != 0 && !p.rec.on { engine.ffi.Takes.close(g) }
+    p.agent_link.shot = .None
     for j in p.agent_link.joined { j.close() }
     p.agent_link.joined = []
     let _ = desk.ffi.Proc.close(p.agent_link.listener)
@@ -61,13 +77,13 @@ fn Page.link_off(mut p: Page) needs { desk.ffi.Proc } {
 }
 
 /// Does what was asked of the connection itself.
-fn Page.link_switch(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, launch.Posix } {
+fn Page.link_switch(mut p: Page, g: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, launch.Posix, engine.ffi.Takes } {
     let asked = std.mem.replace(mut p.agent_link.asked, 0u32)
     if asked == 0 { return }
     let on = p.agent_link.mode != 0
     if asked == LINK_OFF || (asked == LINK_OTHER && on) {
         if !on { return }
-        p.link_off()
+        p.link_off(g)
         p.say_words("Agents can no longer connect")
     } else if !on {
         let why = p.link_on(if asked == LINK_ALL { LINK_ALL } else { LINK_SAFE })
@@ -108,9 +124,136 @@ fn Page.link_accept(mut p: Page, now: u64) needs { desk.ffi.Proc } {
     }
 }
 
+/// Something moves or is still being loaded. What moves by itself for ever (a thing) does not count.
+fn Page.link_busy(mut p: Page) -> bool {
+    if p.icons.waiting != 0 || p.wall.loading || p.sharp.due != 0 || !p.plane.coming.is_empty() { return true }
+    for s in p.plane.slabs { if s.phase == .Starting { return true } }
+    let moving = false
+    let running = false
+    let behind = false
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        if p.moving() { moving = true }
+        if p.things_running() { running = true }
+        if p.stale() || (p.views[i].dirty && !p.views[i].unseen) { behind = true }
+    }
+    p.turn_to(p.keys_at)
+    // a thing that runs asks for one picture after another
+    moving || (behind && !running)
+}
+
+/// Answers every `settled` that is due.
+fn Page.link_settle(mut p: Page, now: u64) {
+    if !p.agent_link.joined.any({ j => j.waits.is_some() }) {
+        p.agent_link.still = 0
+        return
+    }
+    if p.link_busy() { p.agent_link.still = 0 } else if p.agent_link.still == 0 { p.agent_link.still = now }
+    let still = p.agent_link.still
+    for k in 0..p.agent_link.joined.len() {
+        let .Some(w) = p.agent_link.joined[k].waits else { continue }
+        // quiet for long enough since it was asked: what was asked before it has shown
+        let quiet = still != 0 && now - std.num.max(still, w.1) >= LINK_QUIET_NS
+        if !quiet && now < w.2 { continue }
+        p.agent_link.joined[k].say(link_plain(w.0, if quiet { "" } else { "something still moves or loads" }))
+        p.agent_link.joined[k].waits = .None
+    }
+}
+
+/// The socket's name without `.sock`: this desk's process.
+fn AgentLink.path_stem(a: AgentLink) -> str {
+    let parts = std.text.split(a.path, "/")
+    std.text.split(parts[parts.len() - 1], ".")[0].clone()
+}
+
+/// Whether the picture being taken is connection number `number`'s.
+fn AgentLink.shooting_for(a: AgentLink, number: u32) -> bool {
+    if a.shot is .Some(s) { s.number == number } else { false }
+}
+
+/// Connection number `number`, while it is open.
+fn AgentLink.index_of(a: AgentLink, number: u32) -> Option<u64> {
+    for k in 0..a.joined.len() { if a.joined[k].number == number { return .Some(k) } }
+    .None
+}
+
+/// A picture asked for ends: its buffers on the card go, and `why` is said ("": the answer is `line`).
+fn Page.link_shot_done(mut p: Page, g: u64, shot: LinkShot, why: str, line: str) needs { engine.ffi.Takes } {
+    if shot.open { engine.ffi.Takes.close(g) }
+    p.agent_link.shot = .None
+    if p.agent_link.index_of(shot.number) is .Some(k) { p.agent_link.joined[k].say(if why.is_empty() { line.clone() } else { link_plain(shot.id, why) }) }
+}
+
+/// The picture being taken: what the screen shows of the view with the keyboard, copied on the card as a film's
+/// pictures are (engine/src/gpu_take.blood), so that the sign and a film's dot are not in it.
+fn Page.link_shooting(mut p: Page, g: u64, now: u64) needs { std.sys.Fs, desk.ffi.Proc, engine.ffi.Gpu, engine.ffi.Takes, std.Unsafe } {
+    let .Some(shot) = p.agent_link.shot else { return }
+    // the card's buffers for pictures are one film's at a time
+    if p.rec.on || p.rec.asked {
+        // (a film that has begun has them now: they are not ours to close)
+        p.link_shot_done(g, LinkShot { open: shot.open && !p.rec.on, ..shot }, "a film is being recorded", "")
+        return
+    }
+    if p.agent_link.index_of(shot.number).is_none() {
+        p.link_shot_done(g, shot, "", "")
+        return
+    }
+    if now >= shot.until {
+        p.link_shot_done(g, shot, "no picture came: is omaplane on the screen?", "")
+        return
+    }
+    if !shot.open {
+        p.turn_to(p.keys_at)
+        if g == 0 || p.views.is_empty() || !engine.ffi.Gpu.choose(g, p.views[p.keys_at].target) {
+            p.link_shot_done(g, shot, "there is no window to take a picture of", "")
+            return
+        }
+        let .Some(taken) = engine.ffi.Takes.open(g) else {
+            p.link_shot_done(g, shot, "the graphics card does not give the picture", "")
+            return
+        }
+        engine.ffi.Takes.arm(g, 0u32)
+        p.views[p.keys_at].dirty = true
+        p.agent_link.shot = .Some(LinkShot { open: true, at: taken.0[0], bgra: taken.1, w: taken.2[0], h: taken.2[1], ..shot })
+        return
+    }
+    if engine.ffi.Takes.arrived(g) < 0 { return }
+    let path = "${p.agent_link.folder}/${p.agent_link.path_stem()}.${shot.number}.png"
+    let why = link_write_picture(path, shot)
+    if why.is_empty() && p.agent_link.index_of(shot.number) is .Some(k) { p.agent_link.joined[k].picture = path.clone() }
+    p.link_shot_done(g, shot, why, std.json.encode(PictureSaid { id: shot.id, done: true, path, width: shot.w, height: shot.h }))
+}
+
+/// The pixels the card wrote at `shot.at` as a PNG at `path`, for its owner alone; "" or why not.
+fn link_write_picture(path: str, shot: LinkShot) -> str needs { std.sys.Fs, desk.ffi.Proc, std.Unsafe } {
+    let from: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(shot.at)
+    let count = shot.w.to_u64() * shot.h.to_u64()
+    let rgba: Vec<u8> = Vec.filled(count * 4, 255u8)
+    for i in 0..count {
+        let px = from.add(i).read()
+        let low = (px & 255u32).to_u8()
+        let high = ((px >> 16u32) & 255u32).to_u8()
+        rgba[4 * i] = if shot.bgra { high } else { low }
+        rgba[4 * i + 1] = ((px >> 8u32) & 255u32).to_u8()
+        rgba[4 * i + 2] = if shot.bgra { low } else { high }
+    }
+    let picture = image.Image { w: shot.w, h: shot.h, pixels: rgba }
+    try {
+        std.sys.Fs.write(path, image.png.encode(picture)?)?
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return "the picture could not be made into a PNG" }
+        std.sys.IoError { .. } => { return "$path cannot be written" }
+    }
+    if desk.ffi.Proc.chmod(c_string(path), 384u32) != 0 {
+        let _ = desk.ffi.Proc.unlink(c_string(path))
+        return "$path cannot be closed to others"
+    }
+    ""
+}
+
 /// The loop's turn for the connection: who comes, what is asked, what is answered.
-fn Page.link_turn(mut p: Page, g: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } fails { std.sys.IoError } {
-    p.link_switch()
+fn Page.link_turn(mut p: Page, g: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Gpu, engine.ffi.Takes, std.Unsafe } fails { std.sys.IoError } {
+    p.link_switch(g)
     if p.agent_link.mode == 0 { return }
     let now = std.perf.now_ns()
     p.link_accept(now)
@@ -137,6 +280,8 @@ fn Page.link_turn(mut p: Page, g: u64) needs { std.sys.Env, std.sys.Fs, std.sys.
             if !answer.is_empty() { p.agent_link.joined[k].say(answer) }
         }
     }
+    p.link_shooting(g, now)
+    p.link_settle(now)
     p.link_send(now)
 }
 
@@ -145,7 +290,7 @@ fn Page.link_send(mut p: Page, now: u64) needs { desk.ffi.Proc } {
     let k: u64 = 0
     while k < p.agent_link.joined.len() {
         p.agent_link.joined[k].flush(now)
-        let done = p.agent_link.joined[k].gone || (p.agent_link.joined[k].over && p.agent_link.joined[k].out.is_empty() && !p.agent_link.joined[k].inbox.waits() && p.agent_link.joined[k].waits.is_none())
+        let done = p.agent_link.joined[k].gone || (p.agent_link.joined[k].over && p.agent_link.joined[k].out.is_empty() && !p.agent_link.joined[k].inbox.waits() && p.agent_link.joined[k].waits.is_none() && !p.agent_link.shooting_for(p.agent_link.joined[k].number))
         if !done {
             k += 1
             continue
@@ -167,8 +312,25 @@ fn Page.link_answer(mut p: Page, k: u64, ask: LinkAsk) -> str needs { std.sys.En
         link_actions(ask.id, p.actions)
     } else if what == "do" {
         link_done(ask.id, p.link_do(ask.line)?)
+    } else if what == "settled" {
+        if p.agent_link.joined[k].waits is .Some(w) { p.agent_link.joined[k].say(link_plain(w.0, "asked again")) }
+        let now = std.perf.now_ns()
+        let ms = if ask.ms == 0 { LINK_SETTLE_MS } else { std.num.min(ask.ms, LINK_SETTLE_MOST_MS) }
+        p.agent_link.joined[k].waits = .Some((ask.id, now, now + ms * 1000000))
+        // answered by `link_settle`
+        ""
+    } else if what == "picture" {
+        if p.agent_link.mode != LINK_ALL {
+            link_plain(ask.id, "a safe connection gets no picture (--agents all allows it)")
+        } else if p.agent_link.shot is .Some(_) {
+            link_plain(ask.id, "another picture is being taken")
+        } else {
+            p.agent_link.shot = .Some(LinkShot { number: p.agent_link.joined[k].number, id: ask.id, until: std.perf.now_ns() + LINK_SHOT_NS })
+            // answered by `link_shooting`
+            ""
+        }
     } else {
-        link_plain(ask.id, "there is no request called '$what' (hello, list, actions, do)")
+        link_plain(ask.id, "there is no request called '$what' (hello, list, actions, do, settled, picture)")
     }
 }
 
@@ -292,8 +454,11 @@ fn Page.link_due(p: Page) -> u64 {
     if p.agent_link.asked != 0 { return std.perf.now_ns() }
     let due: u64 = 0
     let now = std.perf.now_ns()
+    // the card says nothing when a picture is done: it is asked
+    if p.agent_link.shot is .Some(_) { due = now + 5000000 }
     if p.agent_link.deaf > now { due = p.agent_link.deaf }
     for j in p.agent_link.joined {
+        if j.waits is .Some(w) { due = sooner(due, std.num.min(w.2, now + 30000000)) }
         if j.inbox.waits() || j.gone { due = sooner(due, now) }
         if !j.out.is_empty() { due = sooner(due, now + 10000000) }
     }
