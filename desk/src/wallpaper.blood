@@ -3,8 +3,9 @@
 /// of the desk: who holds it says what is wanted and for how large a window (wallpaper_here.blood).
 namespace desk.app
 
-/// What the loader is asked: the picture at `path` for screens that need `w` by `h`.
-struct WallJob { path: str, w: u32, h: u32 }
+/// What the loader is asked: the picture at `path` for screens that need `w` by `h`, laid the `way` of
+/// `engine.wallpaper`.
+struct WallJob { path: str, w: u32, h: u32, way: u32 }
 
 /// Its answer.
 struct Walled { job: WallJob, picture: engine.wallpaper.Picture }
@@ -14,6 +15,8 @@ struct Wall {
     wants: kit.wallpaper.Source = .None
     box: [u32; 2] = [0, 0]
     night: bool = false
+    /// How a picture is laid on the windows (engine.wallpaper), the person's choice.
+    way: u32 = 0
     /// The path of the picture asked for.
     file: str = ""
     /// What is shown: 0 the plain ground, 1 the wash, 2 the card's picture.
@@ -38,14 +41,16 @@ struct WallNews { changed: bool = false, say: str = "", read: Option<WallJob> = 
 fn load_walls(jobs: std.sync.Channel<WallJob>, done: std.sync.Channel<Walled>) needs { std.sys.Fs } {
     while true {
         let job: WallJob = jobs.recv() catch { std.sync.ChannelClosed => { break } }
-        let picture = engine.wallpaper.load(job.path, job.w, job.h)
+        let picture = engine.wallpaper.load(job.path, job.w, job.h, job.way)
         let _ = done.try_send(Walled { job: move job, picture: move picture })
     }
 }
 
 /// Whether there is something to do for what is wanted now, and a window of `box`.
-fn Wall.due(w: Wall, wants: kit.wallpaper.Source, box: [u32; 2], night: bool) -> bool {
+fn Wall.due(w: Wall, wants: kit.wallpaper.Source, box: [u32; 2], night: bool, way: u32) -> bool {
     if w.stale || wants != w.wants { return true }
+    // another way of laying a picture keeps another part of it
+    if wants is .Picture(_) && way != w.way { return true }
     // a picture chosen by name may be another file at night
     if night != w.night && wants is .Picture(kept) && kit.wallpaper.is_named(kept) { return true }
     // a picture was read for a smaller screen than there is now
@@ -68,11 +73,12 @@ fn Wall.fails_with(mut w: Wall, g: u64, what: str) -> WallNews needs { engine.ff
 /// Takes up what is wanted. A wash is read at once; for a picture the answer says what to have read, and the
 /// ground stays until `came` is given it. `roots`: the folders that may have a `wash.toml` and wallpapers by name,
 /// the person's own first, the shipped one last.
-fn Wall.ask(mut w: Wall, g: u64, move wants: kit.wallpaper.Source, box: [u32; 2], night: bool, roots: [str]) -> WallNews needs { std.sys.Fs, engine.ffi.Wallpaper } {
+fn Wall.ask(mut w: Wall, g: u64, move wants: kit.wallpaper.Source, box: [u32; 2], night: bool, roots: [str], way: u32) -> WallNews needs { std.sys.Fs, engine.ffi.Wallpaper } {
     let same = wants == w.wants
     w.wants = wants.clone()
     w.box = box
     w.night = night
+    w.way = way
     w.stale = false
     w.loading = false
     match wants {
@@ -116,14 +122,14 @@ fn Wall.ask(mut w: Wall, g: u64, move wants: kit.wallpaper.Source, box: [u32; 2]
         .Picture(kept) => {
             w.loading = true
             w.file = if kit.wallpaper.is_named(kept) { kit.wallpaper.located(kept, kit.wallpaper.folders(roots), night) } else { kept.clone() }
-            WallNews { read: .Some(WallJob { path: w.file.clone(), w: box[0], h: box[1] }) }
+            WallNews { read: .Some(WallJob { path: w.file.clone(), w: box[0], h: box[1], way }) }
         }
     }
 }
 
 /// A picture the loader has read, if it is still the one wanted.
 fn Wall.came(mut w: Wall, g: u64, move loaded: Walled) -> WallNews needs { engine.ffi.Wallpaper } {
-    if !w.loading || loaded.job.path != w.file || w.box != [loaded.job.w, loaded.job.h] { return WallNews {} }
+    if !w.loading || loaded.job.path != w.file || w.box != [loaded.job.w, loaded.job.h] || w.way != loaded.job.way { return WallNews {} }
     w.loading = false
     let p = loaded.picture
     if p.pixels.is_empty() { return w.fails_with(g, "${loaded.job.path}: ${p.why}") }
@@ -134,6 +140,7 @@ fn Wall.came(mut w: Wall, g: u64, move loaded: Walled) -> WallNews needs { engin
     w.kind = 2
     w.said = ""
     w.thumb = kit.behind.Thumb.of(p.pixels.view_of(), p.w, p.h)
+    w.thumb.way = loaded.job.way
     w.taken += 1
     WallNews { changed: true }
 }
@@ -144,5 +151,5 @@ const WALLED: engine.geom.Rect = engine.geom.Rect { x: -60000.0, y: -60000.0, w:
 /// The shaders' numbers for it, into a window's block.
 fn Wall.write(w: Wall, mut globals: Vec<f32>, night: bool) {
     let areas: [[f32; 8]] = if w.kind != 1 { [] } else if night { w.wash.night.view_of() } else { w.wash.day.view_of() }
-    engine.palette.wallpaper(mut globals, w.kind, areas)
+    engine.palette.wallpaper(mut globals, w.kind, areas, w.way)
 }

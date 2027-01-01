@@ -295,6 +295,20 @@ case "${PAGES_PART:-}" in
     until_ "the printers' tool" 1 asked system-config-printer
     go access
     shot glass-access
+    # the Control Centre's tiles are chosen on the menu bar's page, and the search has a page of its own
+    go menubar
+    until_ "the night's tile as it comes" 0 changed quick.night
+    press set:quick.night
+    until_ "the night's tile left out" 1 changed quick.night
+    shot glass-menubar
+    press set:quick.night
+    until_ "and taken back" 0 changed quick.night
+    go search
+    press set:app.recent
+    until_ "recent items switched off" 1 changed app.recent
+    shot glass-find
+    press set:app.recent
+    until_ "and on again" 0 changed app.recent
     go appearance
     pick app.tinted Tinted
     until_ "the glass is tinted" 1 changed app.tinted
