@@ -1,0 +1,162 @@
+/// What the app holds: the values of the look, what is typed, and what is kept between two runs.
+namespace calculator
+
+pub const MOST_HISTORY: u64 = 100
+const MOST_MEMORY: u64 = 20
+/// The expression's tokens and the text of one history line, bounded so the state stays under 64 KB.
+const MOST_TYPED: u64 = 100
+const MOST_LINE: u64 = 160
+
+@derive(std.Json)
+pub struct Values {
+    basic_order: str = "precedence", scientific_order: str = "precedence", clear: str = "two",
+    basic_digits: i64 = 16, scientific_digits: i64 = 32, decimals: i64 = 32,
+    memory: str = "one", functions: str = "written", expression: str = "tight", errors: str = "sentences",
+    exponent: str = "plain", angles: str = "two", angle_key: str = "now", second: str = "logs",
+    trig: str = "keys", basic_name: str = "Basic", history: str = "over", history_beside: i64 = 600,
+}
+
+/// One piece of the expression. `k`: "n" a typed number (`s` its characters), "v" a value (`v`; `s` how it was come
+/// by, "" to show the value), "o" an operator, "(" , ")", "f" a function before its operand, "p" one after it.
+@derive(std.Json)
+pub struct Tok { k: str, s: str, v: str }
+
+fn Tok.of(k: str, s: str) -> Tok { Tok { k: k.clone(), s: s.clone(), v: "" } }
+
+/// A line of the history: the expression as shown and the value.
+@derive(std.Json)
+pub struct Entry { n: u64, line: str, value: str }
+
+/// What is kept between two runs.
+@derive(std.Json)
+pub struct Kept { mode: str, angle: str, memory: Vec<str>, history: Vec<Entry>, next: u64 }
+
+@derive(std.Json)
+pub struct App {
+    set: Values,
+    decimal: str,
+    group: str,
+    width: i64,
+    kept: Kept,
+    typed: Vec<Tok>,
+    /// After `=`: the expression line and the value. `done` false while typing.
+    done: bool,
+    line: str,
+    result: str,
+    /// The operator and operand `=` does again.
+    again: Vec<Tok>,
+    /// The words of what went wrong; "" when nothing did.
+    wrong: str,
+    second: bool,
+    /// The history or memory is open.
+    open: bool,
+    /// Which of the two the side shows: "history" or "memory".
+    tab: str,
+}
+
+pub fn App.fresh() -> App {
+    App {
+        set: Values {}, decimal: ".", group: ",", width: 0,
+        kept: Kept { mode: "basic", angle: "deg", memory: [], history: [], next: 0u64 },
+        typed: [], done: false, line: "", result: "", again: [], wrong: "", second: false, open: false, tab: "history",
+    }
+}
+
+fn either(given: Option<str>, a: str, b: str, start: str) -> str {
+    match given {
+        .Some(v) => if v == a || v == b { v.clone() } else { start.clone() },
+        .None => start.clone(),
+    }
+}
+
+fn within(given: Option<i64>, low: i64, high: i64, start: i64) -> i64 {
+    match given {
+        .Some(v) => std.num.clamp(v, low, high),
+        .None => start,
+    }
+}
+
+/// The look's values; anything unknown keeps the app's start.
+pub fn Values.from_given(g: Given) -> Values {
+    let d = Values {}
+    Values {
+        basic_order: either(g.basic_order, "precedence", "at-once", d.basic_order),
+        scientific_order: either(g.scientific_order, "precedence", "at-once", d.scientific_order),
+        clear: either(g.clear, "one", "two", d.clear),
+        basic_digits: within(g.basic_digits, 6, 32, d.basic_digits),
+        scientific_digits: within(g.scientific_digits, 6, 32, d.scientific_digits),
+        decimals: within(g.decimals, 0, 32, d.decimals),
+        memory: either(g.memory, "one", "list", d.memory),
+        functions: either(g.functions, "written", "at-once", d.functions),
+        expression: either(g.expression, "tight", "spaced", d.expression),
+        errors: either(g.errors, "short", "sentences", d.errors),
+        exponent: either(g.exponent, "plain", "signed", d.exponent),
+        angles: either(g.angles, "two", "three", d.angles),
+        angle_key: either(g.angle_key, "next", "now", d.angle_key),
+        second: either(g.second, "logs", "powers", d.second),
+        trig: either(g.trig, "keys", "menu", d.trig),
+        basic_name: either(g.basic_name, "Basic", "Standard", d.basic_name),
+        history: either(g.history, "over", "beside", d.history),
+        history_beside: within(g.history_beside, 0, 100000, d.history_beside),
+    }
+}
+
+/// A saved state, checked: anything not as this app writes it is left out.
+fn checked(k: Kept) -> Kept {
+    let mode: str = if k.mode == "scientific" { "scientific" } else { "basic" }
+    let angle: str = if k.angle == "rad" || k.angle == "grad" { k.angle.clone() } else { "deg" }
+    let memory: Vec<str> = []
+    for m in k.memory { if memory.len() < MOST_MEMORY && number(m).is_some() { memory.push(m.clone()) } }
+    let history: Vec<Entry> = []
+    let next: u64 = 0
+    for e in k.history {
+        if history.len() >= MOST_HISTORY { break }
+        if e.line.len() > MOST_LINE + 8 || number(e.value).is_none() { continue }
+        history.push(Entry { n: next, line: e.line.clone(), value: e.value.clone() })
+        next += 1
+    }
+    // newest first, so the newest takes the highest number
+    let n = next
+    for e in mut history { n -= 1; e.n = n }
+    Kept { mode, angle, memory, history, next }
+}
+
+pub fn App.begin(mut app: App, given: Start) {
+    if given.locale is .Some(l) {
+        if l.decimal is .Some(d) { if d.len() <= 4 && !d.is_empty() { app.decimal = d.clone() } }
+        if l.group is .Some(g) { if g.len() <= 4 && g != app.decimal { app.group = g.clone() } }
+    }
+    if given.view is .Some(v) { app.width = v.w.unwrap_or(0) }
+    if given.values is .Some(g) { app.set = Values.from_given(g) }
+    if given.state is .Some(text) {
+        if text.len() <= 65536 {
+            let read: Option<Kept> = match try std.json.decode<Kept>(text) { .Ok(k) => .Some(k.clone()), .Err(_) => .None }
+            if read is .Some(k) { app.kept = checked(k) }
+        }
+    }
+    if app.set.angles == "two" && app.kept.angle == "grad" { app.kept.angle = "deg" }
+}
+
+/// A kept or computed value; `.None` when the text is none.
+fn number(text: str) -> Option<reckon.Num> {
+    match try reckon.Num.parse(text) { .Ok(n) => .Some(n.clone()), .Err(_) => .None }
+}
+
+fn num(text: str) -> reckon.Num { number(text).unwrap_or(reckon.Num.zero()) }
+
+fn App.scientific(app: App) -> bool { app.kept.mode == "scientific" }
+fn App.applied(app: App) -> bool { app.set.functions == "at-once" }
+fn App.spaced(app: App) -> bool { app.set.expression == "spaced" }
+fn App.digits(app: App) -> i64 { if app.scientific() { app.set.scientific_digits } else { app.set.basic_digits } }
+
+fn App.order(app: App) -> reckon.Order {
+    let v = if app.scientific() { app.set.scientific_order.clone() } else { app.set.basic_order.clone() }
+    if v == "at-once" { .AtOnce } else { .Precedence }
+}
+
+fn App.angle(app: App) -> reckon.Angle {
+    if app.kept.angle == "rad" { .Radians } else if app.kept.angle == "grad" { .Grads } else { .Degrees }
+}
+
+/// History beside the keys whether asked for or not: the window is wide enough.
+fn App.wide(app: App) -> bool { app.set.history_beside > 0 && app.width >= app.set.history_beside }
