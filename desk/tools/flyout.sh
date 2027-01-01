@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Skylight's search flyout (looks/bars/skylight-find.toml) and the files found by name, by a real pointer and keys in
+# one hidden session with a made-up home: the box opens it over itself; at rest suggested apps, quick searches and top
+# apps; words typed show in the bar's box, the best match and its actions; Start's field hands over to it; files of
+# the made-up folders are found (and no hidden one), a press on one opens it with the program that takes its kind,
+# the name one argument; by night. About 30 s.
+#   tools/flyout.sh [OUT]
+# shellcheck disable=SC2329,SC2016
+set -euo pipefail
+# shellcheck source=window.sh
+source "$(dirname "$0")/window.sh"
+keeper=("${no_keeper[@]}")
+
+names=(Alpha Amber Bravo Charlie Delta Echo Foxtrot Golf)
+
+entries() {
+  local n
+  mkdir -p "$out/share" "$out/icons" "$out/bin"
+  cp -r /usr/share/vulkan "$out/share/vulkan"
+  mkdir -p "$out/share/mime"
+  printf '50:text/plain:*.txt\n' >"$out/share/mime/globs2"
+  local i=0 colours=(2f7fd8 d8682f 3aa65c 8a52c8 c83c5a 2aa3a3 b89a2a 5c6bc0)
+  for n in "${names[@]}"; do
+    printf '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect x="4" y="4" width="56" height="56" rx="12" fill="#%s"/></svg>\n' "${colours[$i]}" >"$out/icons/$n.svg"
+    entry "test-${n,,}" "$n" "foot -o csd.preferred=none -a test-${n,,} -T $n sleep 600"
+    printf 'Icon=%s\nCategories=Utility;\n' "$out/icons/$n.svg" >>"$out/data/applications/test-${n,,}.desktop"
+    i=$((i + 1))
+  done
+  # the program that takes text: it writes down what it was given
+  printf '#!/bin/sh\nprintf "[%%s]\\n" "$@" >>"%s/opened"\nexec sleep 600\n' "$out" >"$out/bin/reader"
+  chmod +x "$out/bin/reader"
+  entry test-reader Reader "$out/bin/reader %f"
+  printf 'MimeType=text/plain;\n' >>"$out/data/applications/test-reader.desktop"
+}
+
+# the made-up home: a few files by name and 5000 more to search among
+home_made() {
+  local d
+  mkdir -p "$HOME"/{Documents,Downloads,Pictures,Music,Videos,Desktop} "$HOME/Documents/Zebra plans" "$HOME/Documents/.hidden" "$HOME/Elsewhere"
+  printf 'x\n' >"$HOME/Documents/zebra notes; touch oops.txt"
+  printf 'x\n' >"$HOME/Pictures/zebra.png"
+  printf 'x\n' >"$HOME/Documents/.hidden/zebra secret.txt"
+  printf 'x\n' >"$HOME/Elsewhere/zebra elsewhere.txt"
+  for d in $(seq 50); do
+    mkdir -p "$HOME/Downloads/pile $d"
+    (cd "$HOME/Downloads/pile $d" && touch made-up-{1..100}.dat)
+  done
+}
+
+piece() { last dock | grep -o "{$1 [0-9]*,[0-9]*" | grep -o '[0-9]*,[0-9]*' | tr ',' ' '; }
+cell() { last launcher | grep -o "\[$1 $2 [0-9]*,[0-9]*\]" | grep -o '[0-9]*,[0-9]*' | tr ',' ' '; }
+# shellcheck disable=SC2046
+press_on() { click $("$@"); settle; }
+shot() { grim "$dir/$1.png"; }
+aside() { point "to 1700 300"; settle; }
+open_box() {
+  press_on piece search
+  await "the flyout" launcher "shown true home finder"
+}
+
+part_flyout() {
+  export XDG_DATA_DIRS=$out/share OMAPLANE_FILES=1
+  export XDG_CACHE_HOME=$OMAPLANE_HEADLESS/cache
+  home_made
+  local trial=(--do 'app.close console' --do 'look Skylight')
+  run "${trial[@]}"
+  await "the bar" dock "{search "
+  settle
+  open_box
+  # before a letter is typed: every folder searched is of the made-up home
+  await "the folders" search "files("
+  local roots r
+  roots=$(last search | sed -n 's/.* files(\([^)]*\)).*/\1/p')
+  [ -n "$roots" ] || { fail "no folders said"; return 0; }
+  case $HOME in "$dir"/*) ;; *) fail "HOME is not the made-up one: $HOME" && return 0 ;; esac
+  IFS=: read -ra r <<<"$roots"
+  for at in "${r[@]}"; do case $at in "$HOME"/*) ;; *) fail "a folder outside the made-up home: $at" && return 0 ;; esac; done
+  say "searches ${#r[@]} made-up folders"
+  has "where it stands, over the box" launcher ",832,864 drop 0"
+  has "a suggested app" launcher "[item Alpha "
+  has "a quick search" launcher "[item Sound settings "
+  say "$(last launcher | grep -o 'pane [0-9,]*') box $(piece search)"
+  aside
+  shot day-rest
+  # words typed: in the bar's box; best match and actions
+  wtype -s 100 -d 20 br
+  await "the best match" launcher "detail(Bravo: App)"
+  has "pin to Start" launcher "[act Pin to Start "
+  has "pin to the taskbar" launcher "[act Pin to taskbar "
+  has "the file's location" launcher "[act Open file location "
+  has "the six tabs" launcher "[tab Photos "
+  settle
+  aside
+  shot day-typed
+  wtype -s 100 -k Escape
+  await "Esc closes it" launcher "shown false"
+  open_box
+  # files: by name, under the apps; none hidden or from elsewhere
+  wtype -s 100 -d 20 zebra
+  await "a document" launcher "[row zebra notes; touch oops.txt "
+  has "a folder" launcher "[row Zebra plans "
+  has "a photo" launcher "[row zebra.png "
+  has "their groups" launcher "Documents"
+  [[ "$(last launcher)" != *secret* && "$(last launcher)" != *elsewhere* ]] || fail "a hidden file or one outside: $(last launcher)"
+  say "$(last search | grep -o '[0-9]* in [0-9]* ms')"
+  settle
+  aside
+  shot day-files
+  press_on cell tab Photos
+  await "the Photos tab" launcher "detail(zebra.png: File)"
+  has "show in folder" launcher "[act Show in folder "
+  press_on cell tab All
+  wtype -s 100 -k Escape
+  await "closed" launcher "shown false"
+  open_box
+  wtype -s 100 -d 20 made-up-7
+  await "many" search " 60 in "
+  say "among 5000 made-up files: $(last search | grep -o '[0-9]* in [0-9]* ms')"
+  wtype -s 100 -k Escape
+  await "closed" launcher "shown false"
+  open_box
+  wtype -s 100 -d 20 zebra
+  await "the document again" launcher "[row zebra notes; touch oops.txt "
+  press_on cell row "zebra notes; touch oops.txt"
+  for _ in $(seq 50); do [ -s "$out/opened" ] && break; sleep 0.1; done
+  [ "$(cat "$out/opened" 2>/dev/null)" = "[$HOME/Documents/zebra notes; touch oops.txt]" ] || fail "opened with: $(cat "$out/opened" 2>/dev/null)"
+  [ -z "$(find "$HOME" -name oops.txt -newer "$out/opened")" ] && [ ! -e oops.txt ] || fail "the name was run as a line"
+  settle
+  # Start's own field hands over to it
+  press_on piece start
+  await "Start" launcher "shown true home pane"
+  wtype -s 100 -d 20 brav
+  await "the flyout takes over" launcher "finder pane"
+  has "with the words" launcher "shown true found "
+  settle
+  wtype -s 100 -k Escape
+  await "closed" launcher "shown false"
+  alive
+  run --change app.night=1 "${trial[@]}"
+  await "the bar" dock "{search "
+  settle
+  open_box
+  aside
+  shot night-rest
+  wtype -s 100 -d 20 br
+  await "by night" launcher "detail(Bravo: App)"
+  settle
+  aside
+  shot night-typed
+  alive
+}
+
+checks flyout "$@" -- flyout

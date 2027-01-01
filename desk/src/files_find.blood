@@ -1,0 +1,195 @@
+/// Files in the search, by name: Omarchy's `fd` (a base package) over the person's Documents, Downloads, Pictures,
+/// Music, Videos and Desktop, beside the loop. Nothing is indexed or kept; hidden ones are not looked at; each
+/// letter ends the run of the one before. A file is only ever an argument: no shell line, and none is run.
+namespace desk.app
+
+/// The most files a run brings, how long it may take, and the fewest letters that start one.
+const FILES_MOST: str = "60"
+const FILES_NS: u64 = 2000000000
+const FILES_FROM: u64 = 2
+
+/// The folders searched: their key in `user-dirs.dirs`, and their name under the home where it says none.
+const FILE_ROOTS: [(str, str); 6] = [
+    ("XDG_DOCUMENTS_DIR", "Documents"), ("XDG_DOWNLOAD_DIR", "Downloads"), ("XDG_PICTURES_DIR", "Pictures")
+    ("XDG_MUSIC_DIR", "Music"), ("XDG_VIDEOS_DIR", "Videos"), ("XDG_DESKTOP_DIR", "Desktop")
+]
+
+struct FoundFile { path: str, folder: bool = false }
+
+struct Finds {
+    job: Option<Job> = .None
+    /// The words the last run was started for ("": none).
+    asked: str = ""
+    /// What the last run that ended brought, and how long it took.
+    found: Vec<FoundFile> = []
+    took: u64 = 0
+    /// The folders searched, read as the search comes: said in its line for the checks.
+    roots: Vec<str> = []
+    up: bool = false
+    /// The person's home, said as `~` under a file, and the system's opener ("": none).
+    home: str = ""
+    opener: str = ""
+}
+
+/// The folders to search, by the text of `user-dirs.dirs`. One set to the home itself is switched off.
+fn file_roots(dirs: str, home: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (key, name) in FILE_ROOTS {
+        let at = file_root(dirs, key, name, home)
+        if at.starts_with("/") && at != "/" && at != home && !out.contains(at) { out.push(at) }
+    }
+    out
+}
+
+/// One folder: as the last line for `key` says it, else `name` under the home; no slash at its end.
+fn file_root(dirs: str, key: str, name: str, home: str) -> str {
+    let at: str = "$home/$name"
+    for line in dirs.split("\n") {
+        let parts = line.split("\"")
+        if parts.len() < 2 || !parts[0].trim().starts_with("$key=") { continue }
+        let said: str = parts[1].clone()
+        at = if said.starts_with("$$HOME") { "$home${said[5..said.len()]}" } else { said }
+    }
+    while at.len() > 1 && at.ends_with("/") { at = "${at[0..at.len() - 1]}" }
+    at
+}
+
+/// `fd`'s arguments for `words` in `roots`. Each word is inside an option or behind `--`, so none is read as one.
+fn files_argv(words: [str], roots: [str]) -> Vec<str> {
+    let argv: Vec<str> = ["fd", "--ignore-case", "--fixed-strings", "--absolute-path", "--print0", "--color=never"]
+    argv.push("--max-results=$FILES_MOST")
+    argv.push("--type=file")
+    argv.push("--type=directory")
+    for k in 1..words.len() { argv.push("--and=${words[k]}") }
+    argv.push("--")
+    argv.push(words[0].clone())
+    for r in roots { argv.push(r.clone()) }
+    argv
+}
+
+/// What `fd` said: paths between noughts, a folder with a slash at its end. Entries for apps are left out: they
+/// are found as apps, and a file of one is not to be started from here.
+fn files_read(said: str) -> Vec<FoundFile> {
+    let out: Vec<FoundFile> = []
+    for one in said.split("\0") {
+        if !one.starts_with("/") || one.ends_with(".desktop") { continue }
+        let folder = one.ends_with("/")
+        out.push(FoundFile { path: one[0..one.len() - if folder { 1u64 } else { 0u64 }].clone(), folder })
+    }
+    out
+}
+
+fn file_name(path: str) -> str {
+    let cut: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { cut = i + 1 } }
+    path[cut..path.len()].clone()
+}
+
+fn file_parent(path: str) -> str {
+    let cut: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { cut = i } }
+    if cut == 0 { "/" } else { path[0..cut].clone() }
+}
+
+/// Documents, Folders or Photos: which of the search's groups a file is in.
+fn file_group(f: FoundFile) -> str {
+    if f.folder { return "Folders" }
+    let low = std.text.ascii_lower_str(f.path)
+    for end in [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".heic", ".avif", ".tif", ".tiff"] {
+        if low.ends_with(end) { return "Photos" }
+    }
+    "Documents"
+}
+
+/// The words a file is looked for by now: those of the search that is up.
+fn Page.files_wanted(p: Page) -> str {
+    if !p.omenu_search_up() { return "" }
+    let words: str = p.v.front.query.text.trim().clone()
+    // a path typed is the wallpaper's (searching.blood)
+    if words.len() < FILES_FROM || words.contains("/") || words.contains("\0") { "" } else { words }
+}
+
+fn Page.file_search_roots(p: Page) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    // the checks' hidden sessions set 0, so that no folder of the person's is read there (tools/headless.sh)
+    if std.sys.Env.var("OMAPLANE_FILES") == .Some("0") { return [] }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    if !home.starts_with("/") { return [] }
+    let config: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"
+    let roots: Vec<str> = []
+    for r in file_roots(said_in("$config/user-dirs.dirs") ?? "", home) { if there(r) { roots.push(r.clone()) } }
+    roots
+}
+
+/// Once a turn: the run for the words typed is started, the one for others ended, and what has come is shown.
+fn Page.files_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs } {
+    let up = p.omenu_search_up()
+    if up != p.search.files.up {
+        p.search.files.up = up
+        p.search.files.roots = if up { p.file_search_roots() } else { [] }
+        p.search.files.home = std.sys.Env.var("HOME") ?? ""
+        p.search.files.opener = path_of("xdg-open")
+    }
+    let wanted = p.files_wanted()
+    if wanted != p.search.files.asked {
+        if std.mem.replace(mut p.search.files.job, .None) is .Some(j) { j.kill(mut p.plane.uncollected) }
+        p.search.files.asked = wanted.clone()
+        if wanted.is_empty() {
+            p.search.files.found = []
+            return
+        }
+        let words: Vec<str> = []
+        for w in wanted.split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+        let roots = p.search.files.roots.clone()
+        let fd = path_of("fd")
+        if roots.is_empty() || fd.is_empty() || words.is_empty() { return }
+        if job_start(fd, files_argv(words.view_of(), roots.view_of()), Page.agents_env(), FILES_NS, true) is .Ok(job) { p.search.files.job = .Some(move job) }
+        return
+    }
+    let .Some(j) = std.mem.replace(mut p.search.files.job, .None) else { return }
+    match j.mind(std.perf.now_ns(), mut p.plane.uncollected) {
+        .None => { p.search.files.job = .Some(move j) }
+        .Some(ended) => {
+            p.search.files.found = files_read(ended.said)
+            p.search.files.took = (std.perf.now_ns() - j.since) / 1000000
+            let keep: Option<desk.find.What> = if p.v.front.chosen < p.v.front.rows.len() && p.v.front.chosen > 0 { .Some(p.v.front.rows[p.v.front.chosen]) } else { .None }
+            p.search_rows(keep)
+        }
+    }
+}
+
+fn Page.files_files(p: Page, mut files: Vec<i32>) { if p.search.files.job is .Some(j) { j.files(mut files) } }
+
+fn Page.files_due(p: Page) -> u64 {
+    if p.files_wanted() != p.search.files.asked { return 1 }
+    if p.search.files.job is .Some(j) { j.due() } else { 0 }
+}
+
+/// Opens `path` with the program that takes its kind, as Open With does: the file is one argument of the app's own
+/// `Exec` line. Where no installed app says it takes the kind, `xdg-open` with the path as its one argument.
+fn Page.file_open(mut p: Page, path: str, folder: bool) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc, host.wire.Wire, host.wire.Server } {
+    if !there(path) {
+        p.v.front.say("It is no longer there")
+        return
+    }
+    let known = p.desktop_known_openers()
+    let kind: str = if folder { "inode/directory" } else { mime_of(file_name(path), known.globs) }
+    let ids = openers_of(kind, known.apps.view_of(), known.lists.view_of())
+    if !ids.is_empty() {
+        let answer = p.plane.launch_with(ids[0].clone(), [path.clone()], p.middle())
+        if !answer.done {
+            p.v.front.say(answer.why)
+            return
+        }
+        p.search_leave()
+        p.want(p.plane.space.last_id, .Seen)
+        return
+    }
+    let opener: str = p.search.files.opener.clone()
+    let env: Vec<str> = if p.plane.launchers.is_empty() { [] } else { p.plane.launchers[0].environment().map { v => v.clone() } }
+    if !opener.is_empty() && !env.is_empty() && job_start(opener, ["xdg-open", path.clone()], env, 0, false) is .Ok(job) {
+        p.plane.uncollected.push(job.pid)
+        p.search_leave()
+    } else {
+        p.v.front.say("Nothing here opens it")
+    }
+}

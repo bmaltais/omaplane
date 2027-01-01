@@ -1,0 +1,165 @@
+/// The search's own flyout over its box on a bar (a look's `[bars] finder`): a pane as the pane of apps is
+/// (start_view.blood), with what is found drawn as there (start_found.blood). Here: how it comes, where its box is
+/// and what the box says, and what it holds at rest (suggested apps, quick searches, top apps).
+namespace desk.app
+
+/// `open finder` (no `on`: the other), and `search` where the look has such a flyout; without one, the search.
+fn Page.finder_toggle(mut p: Page, on: Option<bool>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    let up = p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.notice == 0 && p.v.front.closing.of == 0
+    let mine = up && (p.settings.finder is .None || p.v.front.start.finder)
+    if !(on ?? !mine) {
+        p.search_hide()
+    } else if p.settings.finder is .None {
+        p.search_show()
+    } else if !mine {
+        p.launcher_show()
+        p.v.front.start.finder = true
+    }
+    desk.act.done()
+}
+
+/// Words typed in the pane of apps go on in the flyout, as in the system it is like.
+fn Page.finder_takes_over(mut p: Page) {
+    if p.settings.finder is .None || !p.v.front.start.up || p.v.front.start.finder || p.v.front.query.text.trim().is_empty() { return }
+    p.v.front.start = Launcher { up: true, finder: true, way: p.v.front.start.way }
+    p.v.front.old = true
+    p.launcher_key_old()
+}
+
+/// The bar's key that opens it, as it lies, and whether it shows a field.
+fn Page.finder_box(p: Page) -> Option<(engine.geom.Rect, bool)> {
+    for k in 0..std.num.min(p.v.dock.pieces.len(), p.v.dock.piece_spots.len()) {
+        if !p.v.dock.pieces[k].click.starts_with("open finder") { continue }
+        return .Some((p.v.dock.piece_spots[k].ink, !(p.v.dock.pieces[k].field is .None)))
+    }
+    .None
+}
+
+/// The most letters of the words the box shows: the last ones.
+const BOX_LETTERS: u64 = 20
+
+/// While the flyout is up its box says the words typed.
+fn Page.finder_says(p: Page, mut keys: Vec<BarKey>) {
+    if !p.v.front.start.finder || !p.v.front.shown || p.v.front.query.text.is_empty() { return }
+    let text: str = p.v.front.query.text.clone()
+    let from = if text.len() > BOX_LETTERS { text.len() - BOX_LETTERS } else { 0u64 }
+    // not in the middle of a letter
+    while from < text.len() && text.byte(from).to_u32() & 192 == 128 { from += 1 }
+    let words: str = text[from..text.len()].clone()
+    for key in mut keys {
+        if !key.click.starts_with("open finder") { continue }
+        if key.field is .Some(f) { key.field = .Some(BarField { high: f.high, hint: "$words|", fill: f.fill, line: f.line, foot: f.foot }) }
+    }
+}
+
+/// The installed apps as suggested: the most used first, then the pinned, then the rest by name; as places in the
+/// pane's list of all.
+fn Page.finder_apps(p: Page) -> Vec<u64> {
+    if p.plane.launchers.is_empty() { return [] }
+    let now = p.plane.now()
+    let ranked: Vec<(u64, u64)> = []
+    for k in 0..p.v.front.start.all.len() {
+        let id: str = p.v.front.start.all[k].id.clone()
+        let pinned = p.v.front.start.pins.any({ a => a.id == id })
+        let score = p.plane.launchers[0].history.boost(id, now) * 2 + if pinned { 1u64 } else { 0u64 }
+        ranked.push((score, k))
+    }
+    ranked.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
+    ranked.map { r => r.1 }
+}
+
+/// At rest: Suggested at the left, Quick searches and Top apps at the right, under `top`. Each thing pressable is
+/// an action of the pane (`acts`).
+fn Page.finder_rest(mut p: Page, panel: engine.geom.Rect, top: f32, mut out: Vec<desk.scene.Part>) {
+    let pictures: Vec<(u32, engine.geom.Rect)> = []
+    let words: [str; 3] = ["suggested_words", "quick_words", "top_words"]
+    let said: Vec<str> = []
+    for w in words { said.push(if p.pane_bar() is .Some(b) { b.pane.text(w) ?? "" } else { "" }) }
+    let head = top - p.v.front.start.top
+    let left = panel.x + 25.0
+    let right = panel.x + 354.0
+    let wide = std.f32.max(panel.x + panel.w - 25.0 - right, 1.0)
+    let apps = p.finder_apps()
+    let acts: Vec<(PaneRow, engine.geom.Rect)> = []
+    let at = p.v.front.start.act
+    let hover = p.v.front.start.hover
+
+    out.push(pane_words(left, head + 39.0, 300.0, said[0], 14.0, 600, engine.palette.INK, 0.0))
+    let most = p.launcher_value("suggested", (0.0, 20.0), 12.0).to_u32().to_u64()
+    for n in 0..std.num.min(apps.len(), most) {
+        let r = engine.geom.rect(left - 1.0, head + 60.0 + n.to_f32() * 46.0, 310.0, 42.0)
+        if r.y + r.h > panel.y + panel.h { break }
+        let app = p.v.front.start.all[apps[n]].clone()
+        if at == .Some(acts.len()) || hover == .Some(PaneSpot.Act(acts.len())) { out.push(pane_box(r, 4.0, L_PLATE)) }
+        let room = engine.geom.rect(left + 10.0, r.cy() - 12.0, 24.0, 24.0)
+        p.launcher_picture(app.icon, app.name, room, mut out, mut pictures)
+        out.push(pane_words(left + 44.0, r.cy(), 250.0, app.name, 13.0, 400, engine.palette.INK, 0.0))
+        acts.push((PaneRow { words: app.name.clone(), does: .Start(app.at) }, r))
+    }
+
+    out.push(pane_words(right, head + 39.0, wide, said[1], 14.0, 600, engine.palette.INK, 0.0))
+    let quick: str = if p.pane_bar() is .Some(b) { b.pane.text("quick") ?? "" } else { "" }
+    let card = engine.geom.rect(right, head + 61.0, wide, 106.0)
+    out.push(pane_box(card, 8.0, L_PLATE))
+    out.push(pane_ring(card, 8.0, L_EDGE))
+    let x = card.x + 12.0
+    let y = card.y + 14.0
+    for line in try { kit.bars.menu(quick, "")? } catch { kit.sets.Bad { .. } => [] } {
+        let one = p.bar_rows("${line.words} > ${line.line}")
+        if one.is_empty() || !one[0].on { continue }
+        let w = line.words.len().to_f32() * 7.0 + 24.0
+        if x + w > card.x + card.w - 8.0 {
+            x = card.x + 12.0
+            y += 42.0
+        }
+        if y + 32.0 > card.y + card.h { break }
+        let r = engine.geom.rect(x, y, w, 32.0)
+        let lit = at == .Some(acts.len()) || hover == .Some(PaneSpot.Act(acts.len()))
+        out.push(pane_box(r, 16.0, if lit { L_BODY } else { L_PLATE }))
+        out.push(pane_ring(r, 16.0, if at == .Some(acts.len()) { engine.palette.INK } else { L_EDGE }))
+        out.push(pane_words(r.cx(), r.cy(), r.w - 8.0, line.words, 13.0, 400, engine.palette.INK, 1.0))
+        acts.push((PaneRow { words: line.words.clone(), does: .Call(one[0].call.clone()) }, r))
+        x += w + 8.0
+    }
+
+    out.push(pane_words(right, head + 197.0, wide, said[2], 14.0, 600, engine.palette.INK, 0.0))
+    let tile = std.f32.floor((wide - 14.0) / 3.0)
+    for n in 0..std.num.min(apps.len(), 6u64) {
+        let r = engine.geom.rect(right + (n % 3).to_f32() * (tile + 7.0), head + 219.0 + (n / 3).to_f32() * 100.0, tile, 93.0)
+        let app = p.v.front.start.all[apps[n]].clone()
+        let lit = at == .Some(acts.len()) || hover == .Some(PaneSpot.Act(acts.len()))
+        out.push(pane_box(r, 4.0, if lit { L_BODY } else { L_PLATE }))
+        out.push(pane_ring(r, 4.0, if at == .Some(acts.len()) { engine.palette.INK } else { L_EDGE }))
+        let room = engine.geom.rect(std.f32.round(r.cx() - 16.0), r.y + 20.0, 32.0, 32.0)
+        p.launcher_picture(app.icon, app.name, room, mut out, mut pictures)
+        out.push(pane_words(r.cx(), r.y + 69.0, r.w - 8.0, app.name, 12.0, 400, engine.palette.INK, 1.0))
+        acts.push((PaneRow { words: app.name.clone(), does: .Start(app.at) }, r))
+    }
+    p.v.front.start.acts = acts
+    p.v.front.start.icons = pictures
+}
+
+/// The arrows go over what can be pressed at rest, Enter does it. None: the key is the field's.
+fn Page.finder_rest_key(mut p: Page, key: u32, mods: u32) -> Option<bool> needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
+    let n = p.v.front.start.acts.len()
+    if n == 0 || !p.v.front.query.text.is_empty() { return .None }
+    let at = p.v.front.start.act
+    if key == outside.XK_DOWN || key == outside.XK_RIGHT || (key == outside.XK_TAB && mods & outside.SHIFT == 0) {
+        p.v.front.start.act = .Some(if at is .Some(a) { (a + 1) % n } else { 0u64 })
+    } else if key == outside.XK_UP || key == outside.XK_LEFT || key == outside.XK_LEFT_TAB || key == outside.XK_TAB {
+        p.v.front.start.act = .Some(if at is .Some(a) { (a + n - 1) % n } else { n - 1 })
+    } else if (key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER) && at is .Some(a) && a < n {
+        if mods & outside.REPEAT == 0 { p.launcher_run(p.v.front.start.acts[a].0.does.clone()) }
+    } else {
+        return .None
+    }
+    p.v.front.old = true
+    .Some(true)
+}
+
+/// What is pressable at rest, with their middles, for the checks.
+fn Page.finder_rest_line(p: Page) -> str {
+    let out = ""
+    for a in p.v.front.start.acts { out.push(" [item ${a.0.words} ${a.1.cx().to_i32()},${a.1.cy().to_i32()}]") }
+    out
+}
