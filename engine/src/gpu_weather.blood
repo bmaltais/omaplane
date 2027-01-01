@@ -1,0 +1,102 @@
+/// Weather over the ground (../shaders/weather.wgsl; who says what falls: the desk, sky.blood). It is drawn over
+/// the kept solid layer and under the ink, so a picture in which only the weather moved draws no solid anew, and
+/// what bends reads that layer: no picture of its own. Nothing of it is made until there is weather.
+namespace engine.ffi
+
+/// One draw of it: how many squares, and the numbers the shader is told (weather.wgsl: `Push`).
+@derive(Copy)
+pub struct WeatherDraw { count: u32, v: [f32; 16] }
+
+const WEATHER_BYTES: u32 = 64
+
+/// The card's: the set that reads the ground, and the pipeline.
+@derive(Copy)
+struct WeatherKit { set_layout: u64, layout: u64, pipe: u64 }
+
+/// A target's: what falls in its view, whether that is other than last drawn, whether the ground's light is
+/// among it (the see-through panes are then made anew), and the set reading its solid layer.
+struct Weathered { draws: Vec<WeatherDraw> = [], new: bool = false, glass: bool = false, pool: u64 = 0, set: u64 = 0, reads: u64 = 0 }
+
+fn Card.weather_kit(mut c: Card) -> WeatherKit needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    reset(c.pad)
+    let binding = keep(c.pad, SetLayoutBinding { binding: 0, descriptorType: 2, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 })
+    let info = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 1, pBindings: binding })
+    let set_layout: u64 = 0
+    check(Vk.create_set_layout(c.device, info, 0, mut set_layout), "vkCreateDescriptorSetLayout")
+    reset(c.pad)
+    // the desk's own set first, then the ground's picture
+    let layouts = keep(c.pad, [c.set_layout, set_layout])
+    // to the vertex (1) and fragment (16) shaders
+    let pushed = keep(c.pad, PushConstantRange { stageFlags: 17, offset: 0, size: WEATHER_BYTES })
+    let whole = keep(c.pad, PipelineLayoutCreateInfo { sType: 30, pNext: 0, flags: 0, setLayoutCount: 2, pSetLayouts: layouts, pushConstantRangeCount: 1, pPushConstantRanges: pushed })
+    let layout: u64 = 0
+    check(Vk.create_pipeline_layout(c.device, whole, 0, mut layout), "vkCreatePipelineLayout")
+    let module = c.shader(WEATHER_SPV)
+    let pipe = c.pipeline(Shape { module, vs: c"vs_weather".as_ptr(), fs: c"fs_weather".as_ptr(), layout, n: 0, attributes: solid_attributes(), blend: 1, write_depth: false, compare: 6, cover: false })
+    Vk.destroy_shader(c.device, module, 0)
+    if pipe == 0 { c.full_at_start(()) }
+    WeatherKit { set_layout, layout, pipe }
+}
+
+fn same_draws(a: [WeatherDraw], b: [WeatherDraw]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].count != b[i].count { return false }
+        for k in 0..16u64 { if a[i].v[k] != b[i].v[k] { return false } }
+    }
+    true
+}
+
+/// What falls in the view of the chosen target from now on; `glass`: the light of the ground is not as it was.
+fn Card.set_weather(mut c: Card, draws: [WeatherDraw], glass: bool) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if same_draws(draws, c.t.weather.draws.view_of()) { return }
+    if !draws.is_empty() && c.weather.is_none() { c.weather = .Some(c.weather_kit()) }
+    let kept: Vec<WeatherDraw> = []
+    for d in draws { kept.push(d) }
+    c.t.weather.draws = move kept
+    c.t.weather.new = true
+    if glass { c.t.weather.glass = true }
+}
+
+/// Inside the pass that draws the ink over the kept solid layer, before the ink.
+fn Card.draw_weather(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let .Some(kit) = c.weather else { return }
+    if c.t.weather.draws.is_empty() { return }
+    if c.t.weather.pool == 0 {
+        reset(c.pad)
+        let size = keep(c.pad, DescriptorPoolSize { r#type: 2, descriptorCount: 1 })
+        let pooled = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 1, pPoolSizes: size })
+        let pool: u64 = 0
+        if !c.made(c.vk_pool(pooled, mut pool), "vkCreateDescriptorPool") { return }
+        c.t.weather.pool = pool
+        c.t.weather.set = c.new_set(pool, kit.set_layout)
+        c.t.weather.reads = 0
+    }
+    if c.t.weather.set == 0 { return }
+    // (the card is done with the last picture of this target: the set may be pointed anew)
+    if c.t.weather.reads != c.t.still.view {
+        c.point_image(c.t.weather.set, 0, c.t.still.view)
+        c.t.weather.reads = c.t.still.view
+    }
+    reset(c.pad)
+    let sets = keep(c.pad, [c.t.set, c.t.weather.set])
+    Vk.bind_sets(c.t.cb, 0, kit.layout, 0, 2, sets, 0, 0)
+    Vk.bind_pipeline(c.t.cb, 0, kit.pipe)
+    for d in c.t.weather.draws {
+        reset(c.pad)
+        let values = keep(c.pad, d.v)
+        Vk.push_constants(c.t.cb, kit.layout, 17, 0, WEATHER_BYTES, values)
+        Vk.draw_instances(c.t.cb, 6, d.count, 0, 0)
+    }
+    // what follows is drawn with the desk's own set again
+    reset(c.pad)
+    let desk = keep(c.pad, [c.t.set])
+    Vk.bind_sets(c.t.cb, 0, c.layout, 0, 1, desk, 0, 0)
+}
+
+fn Card.drop_weather(c: Card) needs { Vk } {
+    let .Some(kit) = c.weather else { return }
+    Vk.destroy_pipeline(c.device, kit.pipe, 0)
+    Vk.destroy_pipeline_layout(c.device, kit.layout, 0)
+    Vk.destroy_set_layout(c.device, kit.set_layout, 0)
+}
