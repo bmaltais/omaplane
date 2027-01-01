@@ -7,7 +7,7 @@
 #   tools/flyout.sh [OUT]
 # shellcheck disable=SC2329,SC2016
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 keeper=("${no_keeper[@]}")
 
@@ -16,7 +16,7 @@ names=(Alpha Amber Bravo Charlie Delta Echo Foxtrot Golf)
 entries() {
   local n
   mkdir -p "$out/share" "$out/icons" "$out/bin"
-  cp -r /usr/share/vulkan "$out/share/vulkan"
+  cp -R /usr/share/vulkan "$out/share/vulkan"
   mkdir -p "$out/share/mime"
   printf '50:text/plain:*.txt\n' >"$out/share/mime/globs2"
   local i=0 colours=(2f7fd8 d8682f 3aa65c 8a52c8 c83c5a 2aa3a3 b89a2a 5c6bc0)
@@ -219,7 +219,7 @@ dock_keeps_its_blur() {
   shot dock-menu
   local off
   off=$(magick compare -metric MAE <(magick "$dir/dock-alone.png" -crop 150x80+885+991 +repage png:-) <(magick "$dir/dock-menu.png" -crop 150x80+885+991 +repage png:-) null: 2>&1) || true
-  off=$(sed 's/.*(\(.*\))/\1/' <<<"$off")
+  off=${off##*(} off=${off%)*}
   say "the dock's glass with a menu open is $off off"
   awk -v off="$off" 'BEGIN { exit !(off + 0 < 0.02) }' || fail "the dock's blur changes with a menu open: $off"
 }
@@ -254,7 +254,7 @@ glass_scopes() {
   printf '<xbel version="1.0">\n <bookmark href="file://%s/Documents/Budget.ods" modified="2026-12-30T10:00:00Z"/>\n <bookmark href="file://%s/Documents/Holiday.jpg" modified="2026-12-29T10:00:00Z"/>\n</xbel>\n' "$HOME" "$HOME" >"$XDG_DATA_HOME/recently-used.xbel"
   local night
   for night in 0 1; do
-    run --change app.night=$night --do 'app.close console' --do 'look Glass'
+    run --change app.night="$night" --do 'app.close console' --do 'look Glass'
     await "Glass's dock" dock "[Trash"
     settle
     wtype -s 100 /

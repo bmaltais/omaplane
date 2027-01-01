@@ -164,13 +164,11 @@ fn Page.notice_machine(mut p: Page) needs { std.sys.Fs } {
     }
 }
 
-/// The look's file, as it is now.
-fn Page.notice_gather(mut p: Page) {
-    let .Some(b) = p.settings.notices else { return }
-    let around = kit.bars.Around.of(p.look, p.v.w.to_f32(), p.v.h.to_f32())
+/// A card's sizes as a bar's file says them.
+fn notice_style(b: kit.bars.Bar, around: kit.bars.Around) -> NoticeStyle {
     let d = NoticeStyle {}
     let px: (f32, f32) = (0.0, 1024.0)
-    let style = NoticeStyle {
+    NoticeStyle {
         width: pane_number(b, "width", around, (200.0, 1024.0), d.width), right: pane_number(b, "inset", around, px, d.right)
         top: pane_number(b, "top", around, px, d.top), gap: pane_number(b, "gap", around, (0.0, 64.0), d.gap)
         radius: pane_number(b, "radius", around, px, d.radius), icon: pane_number(b, "icon", around, (0.0, 96.0), d.icon)
@@ -182,7 +180,10 @@ fn Page.notice_gather(mut p: Page) {
         cell: pane_number(b, "cell", around, (64.0, 512.0), d.cell), cell_gap: pane_number(b, "cell_gap", around, (0.0, 64.0), d.cell_gap)
         widget_radius: pane_number(b, "widget_radius", around, px, d.widget_radius)
     }
-    let night = p.night
+}
+
+/// The colours its words and marks are drawn in, by day or at night, in the palette's places (`N_INK` first).
+fn notice_colours(b: kit.bars.Bar, around: kit.bars.Around, night: bool) -> Vec<[f32; 4]> {
     let ink = kit.colour.hex(pane_number(b, if night { "ink_night" } else { "ink" }, around, (0.0, WHITE), if night { WHITE } else { 0.0 }).to_u32())
     let second = pane_number(b, "second_share", around, (0.0, 1.0), 0.62)
     let heading = kit.colour.hex(pane_number(b, "heading", around, (0.0, WHITE), WHITE).to_u32())
@@ -196,6 +197,37 @@ fn Page.notice_gather(mut p: Page) {
     colours.push([1.0, 1.0, 1.0, 1.0])
     colours.push([ink[0], ink[1], ink[2], 0.16])
     colours.push([0.0, 0.0, 0.0, 0.3])
+    colours
+}
+
+/// Without see-through glass each plate the cuts would be is a solid one under `parts`, which lie on it; and the
+/// plates are given back, for each throws its own shadow.
+fn notice_solid(cuts: [kit.glass.Cut], move parts: Vec<desk.scene.Part>, mut plates: Vec<engine.geom.Rect>) -> Vec<desk.scene.Part> {
+    let out: Vec<desk.scene.Part> = []
+    for cut in cuts {
+        let .Plate(r, round) = cut else { continue }
+        out.push(desk.scene.Part { extra: round, ..desk.scene.part(desk.scene.SLAB, "", r, 0) })
+        plates.push(r)
+    }
+    for part in parts { out.push(desk.scene.Part { face: 1, ..part.clone() }) }
+    out
+}
+
+/// Those colours, on the page of `t`.
+fn notice_paint(mut t: Tray, colours: [[f32; 4]]) {
+    for k in 0..colours.len() {
+        let c = colours[k]
+        engine.palette.set4(mut t.globals, engine.palette.PALETTE + k, [c[0], c[1], c[2]], c[3])
+        if k == N_SECOND.to_u64() { engine.palette.set4(mut t.globals, engine.palette.PALETTE + engine.palette.SHADE_MUTE.to_u64(), [c[0], c[1], c[2]], c[3]) }
+    }
+}
+
+/// The look's file, as it is now.
+fn Page.notice_gather(mut p: Page) {
+    let .Some(b) = p.settings.notices else { return }
+    let around = kit.bars.Around.of(p.look, p.v.w.to_f32(), p.v.h.to_f32())
+    let style = notice_style(b, around)
+    let colours = notice_colours(b, around, p.night)
     let widgets: Vec<Widget> = []
     for piece in b.pieces {
         if piece_number(b, piece, "shown", around, 1.0) == 0.0 { continue }
@@ -351,14 +383,22 @@ fn notice_chip(mut d: NoticeDraw, mut ty: engine.text.Type, r: engine.geom.Rect,
     }
 }
 
+/// A body's words in lines `room` wide.
+fn notice_lines(s: NoticeStyle, mut ty: engine.text.Type, body: str, room: f32) -> Vec<str> needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if body.is_empty() { [] } else { desk.scene.wrapped(mut ty, body, s.size, 400, room) }
+}
+
+/// A card's height with a title and `lines` of body.
+fn notice_tall(s: NoticeStyle, lines: u64) -> f32 { std.f32.max((1u64 + lines).to_f32() * s.line + 2.0 * s.pad, s.icon + 2.0 * s.pad) }
+
 /// One card at `y`: its height. `behind` says how many cards of its stack show behind it.
 fn notice_card(s: NoticeStyle, mut ty: engine.text.Type, mut d: NoticeDraw, over: Option<engine.geom.Rect>, x: f32, y: f32, n: desk.notices.Notice, when: str, face: u32, behind: u64, show: str) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let title: str = if n.summary.is_empty() { n.app.clone() } else { n.summary.clone() }
     let room = s.width - s.words_x - 10.0
-    let lines: Vec<str> = if n.body.is_empty() { [] } else { desk.scene.wrapped(mut ty, n.body, s.size, 400, room) }
+    let lines = notice_lines(s, mut ty, n.body, room)
     let shown = std.num.min(lines.len(), s.lines)
     let words = (1u64 + shown).to_f32() * s.line
-    let h = std.f32.max(words + 2.0 * s.pad, s.icon + 2.0 * s.pad)
+    let h = notice_tall(s, shown)
     let r = engine.geom.rect(x, y, s.width, h)
     // the cards behind first, the furthest first: the front one lies on them
     let back = std.num.min(behind, 2u64)
@@ -570,16 +610,18 @@ fn Page.notice_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, 
         p.v.hud.notices.spots = d.spots.clone()
         p.v.hud.notices.rects = d.rects.clone()
     }
+    let plates: Vec<engine.geom.Rect> = []
+    // (a pane that is not glass: its page's `of` is 0)
+    let solid = p.v.hud.trays[i].of == 0 && !parts.is_empty()
+    if solid { parts = notice_solid(cuts.view_of(), move parts, mut plates) }
+    p.v.hud.trays[i].unshadowed = solid
+    p.v.hud.trays[i].also = move plates
     p.v.hud.trays[i].cuts = move cuts
     p.v.hud.trays[i].icons = move icons
     p.v.hud.trays[i].corner = p.v.hud.notices.style.radius
     let how = p.tray_look()
     if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, 0, 1, .None, .None, .None) { p.atlas_old() }
-    for k in 0..p.v.hud.notices.colours.len() {
-        let c = p.v.hud.notices.colours[k]
-        engine.palette.set4(mut p.v.hud.trays[i].globals, engine.palette.PALETTE + k, [c[0], c[1], c[2]], c[3])
-        if k == N_SECOND.to_u64() { engine.palette.set4(mut p.v.hud.trays[i].globals, engine.palette.PALETTE + engine.palette.SHADE_MUTE.to_u64(), [c[0], c[1], c[2]], c[3]) }
-    }
+    notice_paint(mut p.v.hud.trays[i], p.v.hud.notices.colours.view_of())
 }
 
 /// The apps' pictures by their places on the card, asked for by the size seen; the letter stands until one is there.

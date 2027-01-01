@@ -174,6 +174,7 @@ until_() { # what, wanted, command...
 }
 # whether a row of the desk's own is changed from how it starts: its turning-back key is there
 changed() { system | grep -cF "[set:undo:$1 " || true; }
+offered() { system | grep -c "set:offer:[a-z_-]*:0 " || true; }
 asked() { grep -c -- "^$1" "$state/calls" || true; }
 value_of() { cat "$state/$1" 2>/dev/null || echo none; }
 shot() { point "to 1900 1060"; sleep 0.4; grim "$out/$1.png"; }
@@ -293,6 +294,9 @@ case "${PAGES_PART:-}" in
     shot glass-search
     ;;
   sky)
+    # an app of its own, first by name, which says that it was started
+    mkdir -p "$XDG_DATA_HOME/applications"
+    printf '[Desktop Entry]\nType=Application\nName=Aaa made-up app\nExec=sh -c "echo opened >%s/opened"\n' "$state" >"$XDG_DATA_HOME/applications/aaa-made-up.desktop"
     start sky Skylight home
     until_ "Home" home page_of
     sleep 1
@@ -334,6 +338,29 @@ case "${PAGES_PART:-}" in
     link focus
     until_ "do not disturb is off" 1 shows omarchy.dnd 'switch value 0 '
     shot sky-focus
+    # snapping is one switch, and its parts say nothing while it is off
+    go system
+    link multitasking
+    sleep 0.6
+    shot sky-multitasking
+    press set:app.tile
+    until_ "snapping switched off" 1 changed app.tile
+    shot sky-multitasking-off
+    press set:app.tile
+    press set:app.snap_offer
+    until_ "a part of it off" 1 changed app.snap_offer
+    press set:app.snap_offer
+    until_ "and on again" 0 changed app.snap_offer
+    go time
+    shot sky-time
+    # what is typed is suggested under the box, the page staying; one is pressed and gone to
+    press set:search
+    key 'snap'
+    until_ "suggestions under the box" 1 offered
+    shot sky-search
+    press "$(system | grep -o 'set:offer:[a-z_-]*:0' | head -1)"
+    until_ "the suggestion is gone to" 0 offered
+    shot sky-offered
     go wifi
     until_ "the VPN among the network's rows" 1 shows omarchy.vpn 'says <Not connected>'
     go update
@@ -342,6 +369,12 @@ case "${PAGES_PART:-}" in
     go desktop
     until_ "the editor" 1 shows omarchy.editor 'says <Neovim>'
     shot sky-apps
+    link installed
+    until_ "the installed apps" installed page_of
+    sleep 0.6
+    shot sky-installed
+    press "set:key:apps.installed=aaa-made-up.desktop"
+    until_ "its key opens the app" opened value_of opened
     go users
     shot sky-accounts
     go access
