@@ -61,6 +61,7 @@ tools/film-live.sh                                                 # a film play
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
+tools/open-beside.sh                               # an app opened on one screen while a program is maximised on another
 tools/views.sh                                     # a window on each of three screens: the setting on and off, a camera each, keys, undo, a screen goes, a restart
 tools/reach.sh                                     # a shadow and a lamp that reach into a view from outside, and a far view that draws nothing
 tools/looks.sh                                     # looks and materials edited, broken and mended while the desk runs
@@ -648,13 +649,31 @@ omaplane has a file window of its own: `files.open`, or "Files" in the search (`
 folder). The dock's file key and the person's default file manager are as they were. It is a first version.
 
 - **Looks.** `../looks/files/NAME.toml` lays it out, NAME as the look names its settings pages, `plain` otherwise:
-  the column and its sections, the toolbar's keys, the views, the list's columns, sizes, colours, whether the window
-  has a title bar, what `Enter` does. Glass is laid out as a Mac user expects, Skylight as a Windows user does.
+  the column and its sections (`column_signs`: line signs in the accent; `pinned`), the toolbar's keys and which are
+  drawn as signs (`signs`, `labelled`, `search_wide`), the views (`icons`, `list`, `columns`, `col_wide`), the
+  list's columns and what they say (`head_modified`, `head_kind`, `dates_short`, `sizes_kb`, `folder_kind`), where
+  the tabs stand (`tabs_title`, `tab_row`, `tab_here`), sizes, colours, whether the window has a title bar, what
+  `Enter` does. Glass is laid out as a Mac user expects, Skylight as a Windows user does. The line signs are the
+  desk's own (`src/browse_glyphs.blood`).
+- **Tabs** (`src/browse_tabs.blood`). `Ctrl+T` or the `+` opens one (on the home), "Open in New Tab" one on a
+  folder, `Ctrl+Tab` and `Ctrl+Shift+Tab` go round, `Ctrl+W` or its `✕` closes one (the last closes the window).
+  Each keeps its folder, history, view, order and choice. Skylight's stand in the title bar, Glass's under the
+  toolbar from two on. Up to 12; none is dragged out or reordered.
+- **Columns** (`src/browse_cols.blood`, Glass: `Ctrl+3`). A column for each folder from the home (or the top) down,
+  and beside the last what the chosen file is. A press on a folder shows it in the next column; the arrows walk
+  them. A folder is not dragged from a column view (the press goes into it), and a wheel moves the last column only.
 - **Keys.** Arrows (`Shift` extends), `Enter` (opens; in Glass renames), `Ctrl+O` or `Ctrl+Down` opens,
-  `Backspace`, `Alt+Up` up, `Alt+Left` and `Alt+Right` back and forward, `F2` rename, `Del` to the Trash, `Space`
-  Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D` duplicate, `Ctrl+Shift+N` new folder, `Ctrl+A` all,
-  `Ctrl+H` hidden files, `Ctrl+1` icons, `Ctrl+2` list, `Ctrl+I` or `Alt+Enter` Get Info, `Ctrl+N` another window,
-  `Ctrl+Z` undo, `Ctrl+W` close. Typing goes to a name. `files.do what=…` does the same in the window last used.
+  `Backspace`, `Alt+Up` up, `Alt+Left` and `Alt+Right` (or `Ctrl+[` and `Ctrl+]`) back and forward, `F2` rename,
+  `Del` (Glass also `Ctrl+Backspace`) to the Trash, `Space` Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D`
+  duplicate, `Ctrl+Shift+C` copy the path, `Ctrl+Shift+N` new folder, `Ctrl+A` all, `Ctrl+H` or `Ctrl+Shift+.`
+  hidden files, `Ctrl+1` icons, `Ctrl+2` list, `Ctrl+I` or `Alt+Enter` Get Info, `Ctrl+N` another window,
+  `Ctrl+Z` undo, `F5` read again. `Ctrl+Shift+H D O` go to the home, Desktop and Documents. `Ctrl+Shift+G` (Skylight
+  also `Ctrl+L`, `Alt+D`, or a press on the path's bed) takes a typed path. `Ctrl+F` (Skylight also `F3`, `Ctrl+E`)
+  searches. Typing goes to a name. `files.do what=…` does the same in the window last used.
+- **The pointer.** A box drawn over bare ground chooses what it touches (with `Ctrl` or `Shift`, adds). A list
+  heading's press sorts; its left edge dragged shares the room with the column beside it (for that window, until
+  it is closed). A file's menu has Open With, Open in New Tab (a folder), Compress, an alias, its path and Share
+  (with `omarchy-menu-share`).
 - **Size.** As any window: its edges, the maximise key (Glass's green one fills the room, not the screen), a double
   click on its bar, `Super+F`, and snapping to the sides.
 - **Signs.** Desktop, Documents, Downloads, Pictures, Music and Videos carry the side column's sign on their folder.
@@ -681,8 +700,8 @@ folder). The dock's file key and the person's default file manager are as they w
 - **A slow drive.** Folders are read on three threads of the window's own, and rename, new folder, move and the
   Trash run on one more, so a folder that does not answer says "Still loading…" and can be left. Copies, undo, Get
   Info and Quick Look still ask a little of the drive on the desk's own loop, as the desktop's icons do.
-- **Not yet:** columns view, tabs, full screen,
-  more than one window from the search, Open and Save dialogs.
+- **Not yet:** a gallery view, a preview pane in the list, folders opened in place in the list, Recents in the
+  column, grouping, other icon sizes, full screen, more than one window from the search, Open and Save dialogs.
 
 The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.
 
@@ -723,10 +742,10 @@ window. It is a first version.
 - **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
-  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample; `apps/calculator` and `apps/text-editor` larger ones.
+  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas; `apps/calculator` and `apps/text-editor` larger ones.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
-  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
+  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
@@ -781,6 +800,27 @@ window. It is a first version.
     `{"focus":{"id"}}` (a field's id: it has the keys; the box's: the box).
   - The text lies in `~/.local/state/omaplane/apps/ID.text`, written half a second after the last change, at the
     latest after two, and when the window or the desk closes. Agents are not told it by `see`.
+- **A canvas** (`"kind":"canvas"`, one in a window; `apps/scribble`): pixels the app drew itself, and the pointer in
+  them.
+  - The part: `id`, `w` and `h` (1 to 4096 each), `zoom` (screen pixels to one of the canvas, 1), `x`, `y` (the canvas
+    place at the part's upper left corner, 0). It takes the room left, as a list does. A canvas smaller than that lies
+    in its middle; a larger one shows from `x`, `y`. At 2, 3, 4… times its pixels stay sharp.
+  - Painting: an answer says `"paint":{"id","w","h","rect":[x,y,w,h]}`, and the runner then calls the optional export
+    `oa_paint(state, x, y, w, h, out)` (in Blood `mut out: [u8]`), in bands of about 1 MB, before the answer goes on.
+    `out` takes the band's rows as RGBA, alpha not multiplied in. Only what was said painted is read, so a canvas
+    new or of a new size is painted whole.
+  - The pointer: `{"stroke":{"id","phase":"down|move|up|cancel","points":[[x,y,pressure],…],"button":"left|right",
+    "mods"}}`, in canvas places, which may lie outside the canvas. One message is under way at a time and the points
+    that come meanwhile go in the next. Every `down` is followed by one `up` or `cancel` (`Escape`): `up` also when
+    the window loses the pointer, the canvas goes or changes size, or the window closes (the app then has 2 s to
+    answer and have its `state` kept; not when omaplane ends).
+  - A rectangle outside, a size past the limits or a `paint` with no `oa_paint` stops the app. The pixels go through a
+    sealed file in memory that the desk makes; the runner has it as descriptor 3, the desk reads it and never maps it.
+
+```
+{"parts":[{"id":"c","kind":"canvas","w":320,"h":200,"zoom":2}],"paint":{"id":"c","w":320,"h":200,"rect":[0,0,320,200]}}
+```
+
 - **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
   opens that menu, the desk's rows in it; a window with such words has no menu sign.
 - **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
@@ -790,7 +830,8 @@ window. It is a first version.
   "Start again".
 - **Not yet:** app windows are not pinned, docked or brought back after a restart, and no compiled copy is kept.
 
-The check: `tools/omaplane-app.sh OUT [glass|sky|plain]`, in a hidden session.
+The checks: `tools/omaplane-app.sh OUT [glass|sky|plain]`, and `tools/canvas-window.sh` (the canvas in a window) and
+`tools/canvas-runner.sh` (the runner against apps that paint wrongly), the windows in hidden sessions.
 
 ### A terminal
 

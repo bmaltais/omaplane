@@ -550,6 +550,7 @@ Earlier trials (light, text, navigation, menus, materials, hosting) stay on thei
 The text engine of the text editor (`text/`: its buffer, undo and redo, caret and word moves, finding, typing and
 row widths) is taken from [Scarlet](https://github.com/parthchilwerwar/Scarlet) by parthchilwerwar, under the MIT
 licence (the notice in [text/LICENSE](text/LICENSE), where each file comes from in [text/README.md](text/README.md)).
+`desk/tools/upstream.sh` says what is new in code taken from others, and merges it in.
 
 The terminal's screen (`vt`) and shell (`pty`) are [Blood](https://github.com/anomalyco/blood)'s own packages, by
 anomalyco, under the MIT licence. The compiler carries them (`source: .Blood` in [term/package.blood](term/package.blood));
