@@ -130,7 +130,7 @@ dx=$((x3 - cx)); dy=$((y3 - cy))
 [ "${dx#-}" -ge 164 ] || [ "${dy#-}" -ge 164 ] || fail "the clock lies on the calendar: $x3 $y3 on $cx $cy"
 drag "$x3" "$y3" 700 400
 sleep 0.5
-press done
+press "done"
 until_ "Done ends it" 0 editing
 until_ "three stay" 3 bash -c "grep '^widgets: ' '$log' | tail -1 | grep -o '\[[a-z]* ' | wc -l"
 after=$(icon_at)
@@ -147,7 +147,7 @@ read -r x2 y2 <<<"$(at clock)"
 drag "$x2" "$y2" "$x" "$y"
 sleep 0.8
 [ "$(icon_at)" = "$before" ] || fail "the icon did not come back: '$(icon_at)' for '$before'"
-press done
+press "done"
 # outside editing nothing is dragged
 read -r x y <<<"$(at clock)"
 drag "$x" "$y" 1100 500
@@ -197,7 +197,7 @@ if [ -n "${ey:-}" ]; then
   click "$ex" "$ey"
   until_ "editing from Notification Center" 1 editing
   shot night-editing
-  press done
+  press "done"
   until_ "Done" 0 editing
 else
   fail "no Edit Widgets key: $(grep '^notices: ' "$log" | tail -1)"
