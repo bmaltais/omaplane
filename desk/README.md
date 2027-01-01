@@ -762,7 +762,7 @@ An app of omaplane's own is one file, `Name.omaplane`, in `~/Applications`. It i
 and icon (other files there are left alone), and opens with `omaplane.app file=…` or a double click in the Files
 window. It is a first version.
 
-- **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []` or `["files"]`, `opens`, `[window]`, `[window.BOX]`,
+- **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []` or `["files"]`, `opens`, `page = true` for an app that shows a page, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
   `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/markdown` one with a page; `apps/calculator` and `apps/text-editor` larger ones.
@@ -775,7 +775,11 @@ window. It is a first version.
   `../runner/fetch.sh` fetches, pinned by SHA-256, into `~/.cache/omaplane-wasmtime`. `tools/build.sh` builds it; a
   desk without it starts as ever and says of an app that it cannot be run here. It adds about 14 MB.
 - **The box.** An app is a stranger's code. Each window has a runner of its own in `bwrap`: no network, no home, no
-  environment; memory 64 MB, fuel for each call, answers of at most 3 MB and 256 parts, 10 s to answer. Every
+  environment; memory 64 MB, fuel for each call, answers of at most 400 KB (3 MB of an app with `page = true`; the
+  runner is told with a second argument) and 256 parts, 10 s to answer. An app answers only what it is sent, one
+  answer to each event (a `timer` it asks for brings a `tick` at the soonest 0.1 s later; `text` and `fonts` asks bring
+  an event at once). An answer that takes the desk over 15 ms to read is followed by a rest of four times that in
+  which the app is not read, so no app holds the desk more than a fifth of the time. Every
   answer is read strictly, nothing in it becomes an action, a path, a command or markup, and `copy` counts only in
   the answer to a press or a key. Safe connections are refused `omaplane.app`, and a look's file may not name it.
 - **Looks.** With no file at all an app is drawn with the look's own keys, colours and type, by day and night. A
@@ -835,8 +839,10 @@ window. It is a first version.
   window in another dress), and that choice is the leave for that one file. The app is told a handle and the file's
   name, never a path, and reaches no other file or folder.
   - Asks: `{"file":{"do","handle","types","name"}}`, `do` one of `new`, `open` (`types`: the endings offered),
-    `save` (the file of `handle`, or with none the one this window was given last; without a file it is `save_as`) and
-    `save_as` (`name`: offered). `{"file":{"do":"edited","on":true}}` says there are unsaved changes (for an app
+    `save` (the file of `handle`, or with none the one this window was given last; without a file it is `save_as`),
+    `save_as` (`name`: offered) and `reload` (an app with no box: the file of `handle` is read again, with no chooser;
+    it is heard of as `opened` with the same handle; not when its name leads elsewhere by now). Files are not
+    watched, so an app that reads one offers this itself. `{"file":{"do":"edited","on":true}}` says there are unsaved changes (for an app
     with no box of text; the box knows of its own). Only an answer to a press, a key or a menu row may ask.
   - Events: `{"file":{"opened":{"id","handle","name","bytes"}}}`, `{"file":{"saved":{…}}}`, `{"file":{"new":{"id"}}}`,
     `{"file":{"cancelled":{}}}`, `{"file":{"failed":{"why"}}}`. A handle is the app's alone, made by the desk, and
@@ -862,6 +868,10 @@ window. It is a first version.
     ever, and asked about only where it would be replaced.
   - **Open With** in the Files window and on the desktop offers the apps whose `opens` has the file's ending, and a
     file dragged onto such an app's window is given to it. The person's default apps are not changed.
+  - **A double click** in the Files window on a `.md` or `.markdown` file gives it to the first app in the person's
+    Applications that says `page = true` and opens that ending: the Markdown viewer. The text editor has it under Open
+    With. To have the default program on a double click again, take the viewer out of `~/Applications`; for one file,
+    "Open in default program". Other files, and icons on the desktop, open as ever.
   - **Agents:** a `safe` connection has no hand and is refused `app.menu_row`, `files.do` and `desktop.file`, so it
     cannot answer the chooser or a question, nor hand a file to an app; `see` shows no file's content.
   - The checks: `tools/files-app.sh [OUT [glass|sky|plain]]`. The full disk is tried by a unit test that needs a
@@ -893,7 +903,8 @@ window. It is a first version.
   `Home`, `End`), chooses (a drag; twice a word, three times the block, or a line of code or of a table; `Ctrl+A`) and
   copies (`Ctrl+C`, the Edit menu, the right button). Help pages and documents are meant for it.
   - The part: `id`, `role`, and `blocks`, a flat list. Blocks given replace the page's; the part given without them
-    keeps it.
+    keeps it. New blocks are shown from the place the old ones were: an app with another text asks to `show` its first
+    block (which then needs an `id`).
   - A block: `{"runs":…}` is a paragraph; `h` 1 to 6 makes it a heading. `list` 1 to 8 sets it in so far, with
     `mark` before it (`•`, `3.`; `☐` and `☑` are drawn as boxes); `quote` 1 to 4 gives it bars. `id` is a name to
     be shown by. `{"k":"code","text":…}` keeps its lines, `{"k":"rule"}` is a line across, `{"k":"table",
@@ -901,6 +912,7 @@ window. It is a first version.
   - Runs (a cell too) are words, or a list of words and `{"t","b","i","s","c","a"}`: bold, italic, struck, code, and
     a link's id. A link pressed sends `{"link":{"id":…,"link":…}}`; the desk opens nothing by itself.
   - `asks`: `{"show":{"id":…,"block":…}}` puts that block at the top.
+  - The app says `page = true` in `app.toml`, else its answers stop at 400 KB.
   - At most 20000 blocks, 100000 runs, 1.5 MB of letters and 64 KB in one block; a table 24 columns and 2000 cells.
     More, or anything else that is wrong, stops the app. Control letters and those that turn a line are left out.
   - Only what is seen is laid out, so a long page opens as a short one does; the bar counts blocks, not pixels.
@@ -921,7 +933,7 @@ window. It is a first version.
 
 The checks: `tools/omaplane-app.sh OUT [glass|sky|plain]`, and `tools/canvas-window.sh` (the canvas in a window) and
 `tools/canvas-runner.sh` (the runner against apps that paint wrongly), and `tools/page-app.sh [OUT [glass|sky|plain]]`
-(a page, on the Markdown viewer), the windows in hidden sessions.
+(a page and a file opened, on the Markdown viewer), the windows in hidden sessions.
 
 ### A terminal
 

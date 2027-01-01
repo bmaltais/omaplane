@@ -45,6 +45,8 @@ struct BundleWin {
     scrolls: Vec<(str, f32)> = []
     /// The field to tick at (0: none).
     timer: u64 = 0
+    /// Not read before this time, after an answer that was long in the reading (0: none).
+    rest: u64 = 0
     view: [u32; 2] = [0; 2]
     theme: BundleTheme = BundleTheme {}
     of_look: str = ""
@@ -628,10 +630,19 @@ fn Page.bundle_turn(mut p: Page) needs { DeskWatch, host.wire.Wire, host.wire.Se
             continue
         }
         p.plane.bundles.wins[k].run.flush()
-        let over = p.plane.bundles.wins[k].run.listen(p.bundle_files_most(k))
-        while p.plane.bundles.wins[k].why.is_empty() {
+        if std.perf.now_ns() >= p.plane.bundles.wins[k].rest { p.plane.bundles.wins[k].rest = 0 }
+        let resting = p.plane.bundles.wins[k].rest != 0
+        let over = !resting && p.plane.bundles.wins[k].run.listen(p.bundle_files_most(k))
+        while !resting && p.plane.bundles.wins[k].why.is_empty() {
             let .Some(line) = p.bundle_files_line(k) else { break }
+            let from = std.perf.now_ns()
             p.bundle_heard(k, line)
+            // an app cannot hold the loop with one long answer after another (a tick or an ask brings them)
+            let to = std.perf.now_ns()
+            if to - from > ANSWER_SLOW_NS {
+                p.plane.bundles.wins[k].rest = to + 4 * (to - from)
+                break
+            }
         }
         if !p.plane.bundles.wins[k].why.is_empty() { continue }
         p.bundle_size(k)
@@ -656,6 +667,10 @@ fn Page.bundle_turn(mut p: Page) needs { DeskWatch, host.wire.Wire, host.wire.Se
     }
 }
 
+/// An answer longer in the reading is followed by a rest of four times as long: the app then holds the loop a fifth
+/// of the time at most.
+const ANSWER_SLOW_NS: u64 = 15000000
+
 /// An app without an answer has its window after this long.
 const APP_SHOW_NS: u64 = 1500000000
 
@@ -673,7 +688,7 @@ fn Page.bundle_wait(p: Page, ms: i32) -> i32 {
     let now = std.perf.now_ns()
     for k in 0..p.plane.bundles.wins.len() {
         let w = p.plane.bundles.wins[k]
-        for due in [w.timer, w.flashed, p.bundle_edit_due(k), p.term_due(k)] {
+        for due in [w.timer, w.rest, w.flashed, p.bundle_edit_due(k), p.term_due(k)] {
             if due == 0 { continue }
             let left: i64 = if due <= now { 0 } else { ((due - now) / 1000000 + 1).to_i64() }
             if most < 0 || left < most { most = left }
@@ -689,7 +704,7 @@ fn Page.bundle_files(p: Page, mut files: Vec<i32>) {
     if p.plane.bundles.watch >= 0 { files.push(p.plane.bundles.watch) }
     for s in p.plane.bundles.scans { files.push(s.run.from) }
     for w in p.plane.bundles.wins {
-        if w.run.from >= 0 { files.push(w.run.from) }
+        if w.run.from >= 0 && w.rest == 0 { files.push(w.run.from) }
         // one that is not allowed yet is not read, which would wake the loop for ever
         if w.allowed && !w.term.is_empty() && w.term[0].fd >= 0 { files.push(w.term[0].fd) }
     }
