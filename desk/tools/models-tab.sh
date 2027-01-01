@@ -8,7 +8,8 @@
 # it opens, a start that goes from Starting to Running, a stop, a stop on another host, a start that fails, the
 # keys, the subscriptions' lines and their update, Esc, that nothing is asked and no picture drawn once all is
 # still, a long list that keeps its height, the setting that hides it, and in Skylight the chip on the taskbar and
-# the pane it opens over it. Pictures by day and by night.
+# the pane it opens over it. With a look with keys, Glass and Skylight: what a running model offers, each by the
+# exact command it runs, and no agent on a computer that is not paired. Pictures by day and by night.
 #   tools/models-tab.sh [OUT]
 # shellcheck disable=SC2329
 set -euo pipefail
@@ -103,8 +104,11 @@ me=$(basename "$0")
 echo "$me $*" >>"$state/../calls"
 unit() { cat "$state/$1" 2>/dev/null || echo inactive; }
 model() { # recipe name kind fits reason
-  printf '"%s": {"recipe": "%s", "name": "%s", "kind": "%s", "unit": "%s", "fits": %s, "fit_reason": "%s", "error": ""}' \
-    "$1" "$1" "$2" "$3" "$(unit "$1")" "$4" "$5"
+  local shared=false update=null
+  if [ -e "$state/shared-$1" ]; then shared=true; fi
+  if [ -e "$state/update-$1" ]; then update='{"image": true, "download_bytes": null}'; fi
+  printf '"%s": {"recipe": "%s", "name": "%s", "kind": "%s", "unit": "%s", "fits": %s, "fit_reason": "%s", "error": "", "shared": %s, "update": %s}' \
+    "$1" "$1" "$2" "$3" "$(unit "$1")" "$4" "$5" "$shared" "$update"
 }
 change() { # recipe verb
   if [ "$1" = picture-maker ]; then
@@ -132,6 +136,11 @@ case "$me $1" in
       "$(model tiny-voice 'Tiny Voice' voice true '')"
     ;;
   "omarchy models") change "$3" "$2" ;;
+  "omarchy-models share")
+    if [ "${3:-}" = --off ]; then rm -f "$state/shared-$2"; else : >"$state/shared-$2"; fi
+    ;;
+  "omarchy-models update") rm -f "$state/update-$3" ;;
+  "omarchy-models logs") echo "a made-up log" ;;
   "startdgx hosts") echo '{"someone@crunchbox": {}, "someone@sleepybox": {}}' ;;
   "startdgx status")
     host=${*: -1}
@@ -149,7 +158,7 @@ case "$me $1" in
 esac
 STAND
   chmod +x "$dir/bin/stand-in"
-  for name in omarchy-local-ai omarchy startdgx; do ln -s stand-in "$dir/bin/$name"; done
+  for name in omarchy-local-ai omarchy omarchy-models startdgx; do ln -s stand-in "$dir/bin/$name"; done
   for name in "${agents[@]}"; do cp "$here/tools/agents-standins.sh" "$dir/bin/$name"; done
   echo claude >"$dir/state/default"
   echo active >"$dir/state/far-seer"
@@ -157,7 +166,7 @@ STAND
   export HOME=$dir/home XDG_STATE_HOME=$dir/xdg PATH="$dir/bin:$PATH" MODELS_STATE=$dir/state
   case "$HOME:$XDG_STATE_HOME" in "$dir"/*:"$dir"/*) ;; *) echo "models tab: the home or state folder is not a scratch one"; exit 1 ;; esac
   # proof that only the stand-ins can be reached
-  for name in omarchy-local-ai omarchy startdgx omarchy-agent-usage-update "${agents[@]:0:6}"; do
+  for name in omarchy-local-ai omarchy omarchy-models startdgx omarchy-agent-usage-update "${agents[@]:0:6}"; do
     [ "$(command -v "$name")" = "$dir/bin/$name" ] || { echo "models tab: $name is not the stand-in"; exit 1; }
     for at in $(type -ap "$name" | tail -n +2); do
       if [ -s "$at" ] && [ -x "$at" ]; then echo "models tab: the real $at can be run"; exit 1; fi
@@ -687,6 +696,177 @@ for look in Skylight Glass; do
     cp "$dir/calls" "$out/calls-$look-$n"
   done
 done
+
+# what a running model offers (models.blood), in a look with keys (the session's own) and in Glass and Skylight,
+# which have switches: each action by the exact command it runs
+called() { grep -cxF -- "$1" "$dir/calls" || true; }
+survey=$dir/home/.local/state/omarchy/agent-local/network.json
+case "$survey" in "$dir"/*) ;; *) echo "models tab: the survey is not in a scratch home"; exit 1 ;; esac
+mkdir -p "${survey%/*}"
+# this computer can share; of the two models of the other one it is paired with one
+surveyed() { # paired
+  printf '{"schema": 1, "can_share": true, "models": {"crunchbox/far-seer": {"host": "crunchbox", "recipe": "far-seer", "paired": %s, "unit": "active"}, "crunchbox/giant-coder": {"host": "crunchbox", "recipe": "giant-coder", "paired": false, "unit": "active"}}}\n' "$1" >"$survey"
+}
+# the card of the model whose name starts so has a second key, which unfolds its line
+unfold() {
+  tap "\[more $1"
+  until_ "$look: $1 unfolds" 1 has "$2"
+}
+reopen() {
+  until_ "$look: the pane is gone for the window" 0 has 'open true'
+  sleep 1
+  point "to $bx $by"
+  click "$bx" "$by"
+  until_ "$look: open again" 1 has 'open true far 1.0 '
+  still
+}
+# a start that fails, then its line pressed beside its key unfolds the key that shows its log
+logged() {
+  press_key 'Picture Maker XL; Image'
+  until_ "$look: the failure" 1 has 'Failed: the image is missing'
+  read -r kx ky <<<"$(keyed 'Picture Maker XL; Image')"
+  click "$((kx - 150))" "$ky"
+  still
+  until_ "$look: its log is offered" 1 has '[Show the log; key '
+  point "to 700 600"
+  shot "actions-$look-$n-5-log"
+  [ "$(asked 'omarchy-models logs')" = 0 ] || fail "$look: the log was asked unasked"
+  # no `tap`: the pane closes for the window
+  read -r ax ay <<<"$(spot '\[Show the log; key')"
+  click "${ax:-0}" "${ay:-0}"
+  until_ "$look: the log" 1 called 'omarchy-models logs picture-maker'
+}
+for run in 'keys off' 'Glass off' 'Glass on' 'Skylight off' 'Skylight on'; do
+  read -r look n <<<"$run"
+  kill "$desk" && wait "$desk" 2>/dev/null || true
+  log=$out/desk-actions-$look-$n.log
+  surveyed true
+  echo claude >"$dir/state/default"
+  rm -f "$dir/home/.config/omarchy/defaults/local-model" "$dir/state"/shared-* "$dir/state/picture-maker"
+  echo inactive >"$dir/state/tiny-voice"
+  for m in small-talker far-seer giant-coder; do echo active >"$dir/state/$m"; done
+  : >"$dir/state/update-small-talker"
+  : >"$dir/calls"
+  if [ "$look" = keys ]; then
+    # the look is remembered from the run before: one with keys is named
+    build/desk --stats --check-views --do 'app.close console' --do 'look Moulded' --do "night $n" >"$log" 2>&1 &
+    desk=$!
+    until_ "the closed tab" 1 has 'shown true t 1.0 '
+    bx=$x by=12
+  else
+    build/desk --stats --check-views --do 'app.close console' --do "look $look" --do "night $n" >"$log" 2>&1 &
+    desk=$!
+    if [ "$look" = Skylight ]; then
+      until_ "Skylight's key on the bar" 1 has_key
+      read -r bx by <<<"$(piece models)"
+    else
+      until_ "Glass's key on the top bar" 1 topped
+      bx=$(($(grep "^top:" "$log" | tail -1 | grep -o '\[models [0-9]*' | grep -o '[0-9]*$') + 7)) by=15
+    fi
+  fi
+  click "$bx" "$by"
+  until_ "$look: it opens" 1 has 'open true far 1.0 '
+  # on the card here, and under it where the card's key stops
+  if [ "$look" = keys ]; then
+    first='[Small Talker 4B; This computer · Running; Stop '
+  else
+    first='[Small Talker 4B; This computer · Running; Open in Pi '
+  fi
+  until_ "$look: the running model's card" 1 has "$first"
+  until_ "$look: and the other computer's" 1 has '[more Giant Coder'
+  still
+  point "to 700 600"
+  shot "actions-$look-$n-1-cards"
+  if [ "$look" = keys ]; then
+    # the keys: a card, then its second key, which Enter unfolds and shuts
+    key -k Down -k Down -k Return
+    until_ "$look: Enter on a card's second key unfolds it" 1 has '[Open in Pi; key '
+    key -k Return
+    until_ "$look: and shuts it" 0 has '[Open in Pi; key '
+  fi
+  unfold 'Small Talker' '[Update; key '
+  [ "$(has '[Make default; key ')" = 1 ] && [ "$(has '[Share; key ')" = 1 ] || fail "$look: what a model here offers: $(tab)"
+  shot "actions-$look-$n-2-unfolded"
+  unfold 'Giant Coder' '{Pair this computer in Omarchy to open an agent}'
+  # one line at a time, and nothing an unpaired computer cannot do
+  [ "$(has '[Share; key ')" = 0 ] && [ "$(has '[Make default; key ')" = 0 ] && [ "$(has '[Open in Pi; key ')" = 0 ] || fail "$look: offered on an unpaired computer: $(tab)"
+  [ "$(has '[Giant Coder 120B with a name lon…; crunchbox · Running; Open in Pi ')" = 0 ] || fail "$look: an agent's key on an unpaired computer: $(tab)"
+  shot "actions-$look-$n-3-unpaired"
+  tap '\[more Giant Coder'
+  [ "$n" = off ] || continue
+  # an agent on the model: here by its recipe, there by Omarchy's host and recipe
+  for who in 'Small Talker 4B;This computer;small-talker' 'Far Seer 27B;crunchbox;crunchbox/far-seer'; do
+    IFS=';' read -r name host target <<<"$who"
+    if [ "$look" = keys ]; then
+      unfold "$name" '[Open in Pi; key '
+      read -r ax ay <<<"$(spot '\[Open in Pi; key')"
+    else
+      read -r ax ay <<<"$(spot "\[$name; $host · Running; Open in Pi")"
+    fi
+    # no `tap`: the pane closes for the window
+    click "${ax:-0}" "${ay:-0}"
+    until_ "$look: an agent on $target" 1 called "omarchy-agent --inline --local-model $target --cli"
+    reopen
+  done
+  # the other keys are the same on their line in every look: Glass and Skylight press them all
+  if [ "$look" = keys ]; then
+    logged
+    reopen
+    # on a failed model's line Right unfolds its log's key, Left shuts it
+    for _ in $(seq 30); do
+      [ "$(has 'Failed: the image is missing; Start keys ')" = 1 ] && break
+      key -k Down
+      sleep 0.2
+    done
+    key -k Right
+    until_ "$look: Right unfolds the log" 1 has '[Show the log; key '
+    key -k Left
+    until_ "$look: Left shuts it" 0 has '[Show the log; key '
+    cp "$dir/calls" "$out/calls-actions-$look"
+    continue
+  fi
+  unfold 'Small Talker' '[Make default; key '
+  tap '\[Make default; key'
+  until_ "$look: the default" 1 called 'omarchy-default-agent --select local small-talker'
+  sleep 0.5
+  unfold 'Small Talker' '[Default; rests key '
+  shot "actions-$look-$n-4-default"
+  tap '\[Default; rests key'
+  [ "$(asked 'omarchy-default-agent --select')" = 1 ] || fail "$look: the resting Default was pressed"
+  tap '\[Share; key'
+  until_ "$look: shared" 1 called 'omarchy-models share small-talker'
+  sleep 0.5
+  unfold 'Small Talker' '[Stop sharing; key '
+  tap '\[Stop sharing; key'
+  until_ "$look: and no more" 1 called 'omarchy-models share small-talker --off'
+  sleep 0.5
+  unfold 'Small Talker' '[Update; key '
+  tap '\[Update; key'
+  until_ "$look: updated" 1 called 'omarchy-models update --detach small-talker'
+  sleep 0.5
+  unfold 'Small Talker' '[Share; key '
+  [ "$(has '[Update; key ')" = 0 ] || fail "$look: updated, and still offered: $(tab)"
+  logged
+  [ "$(grep -c '^omarchy-models ' "$dir/calls")" = 4 ] || fail "$look: other commands ran: $(grep '^omarchy-models ' "$dir/calls")"
+  cp "$dir/calls" "$out/calls-actions-$look"
+done
+# paired no longer: no agent on that computer, by its card or under it
+kill "$desk" && wait "$desk" 2>/dev/null || true
+log=$out/desk-actions-unpaired.log
+surveyed false
+: >"$dir/calls"
+echo active >"$dir/state/far-seer"
+build/desk --stats --check-views --do 'app.close console' --do 'look Glass' >"$log" 2>&1 &
+desk=$!
+look=unpaired
+until_ "Glass's key on the top bar" 1 topped
+click "$(($(grep "^top:" "$log" | tail -1 | grep -o '\[models [0-9]*' | grep -o '[0-9]*$') + 7))" 15
+until_ "it opens" 1 has 'open true far 1.0 '
+until_ "the card of a computer no longer paired" 1 has '[more Far Seer'
+still
+[ "$(has 'crunchbox · Running; Open in Pi')" = 0 ] || fail "an agent offered unpaired: $(tab)"
+unfold 'Far Seer' '{Pair this computer in Omarchy to open an agent}'
+[ "$(asked omarchy-agent)" = "$(asked omarchy-agent-)" ] || fail "an agent was opened unpaired"
 
 # nobody signed in: it opens on the models
 kill "$desk" && wait "$desk" 2>/dev/null || true
