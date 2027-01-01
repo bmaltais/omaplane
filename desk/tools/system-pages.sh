@@ -301,7 +301,7 @@ quiet
 shot update-asking
 until_ "the version" 1 shows omarchy.version 'says <4.1.0-1>'
 until_ "what waits" 1 shows omarchy.updates 'says <4.2.0-1 waits>'
-until_ "omaplane's own" 1 shows omaplane.version 'says <No newer one is installed>'
+until_ "omaplane's own, of a build" 1 shows omaplane.version 'says <Development build>'
 [ "$(asked omarchy-update-available)" = 1 ] || fail "asked what waits $(asked omarchy-update-available) times"
 [ "$(asked 'omarchy-update ')" = 0 ] && [ "$(asked omarchy-launch)" = 0 ] || fail "an update without being told"
 quiet

@@ -1,0 +1,186 @@
+/// omaplane's own releases as plain data: how a version is read and compared, what kind of copy this one is, when
+/// the daily look is due and what the settings say of it. Nothing here goes online, reads a file or runs anything
+/// (release_run.blood does). A version from the net is data: digits, dots and a plain pre-release ending, or it is
+/// not read at all.
+namespace desk.release
+
+/// Where GitHub leads from here names the newest release, as install.sh asks it.
+pub const LATEST: str = "https://github.com/bmaltais/omaplane/releases/latest"
+const TAG: str = "https://github.com/bmaltais/omaplane/releases/tag/v"
+
+/// How often the daily look is, and how soon after one that failed it is tried again, s.
+pub const DAY_S: u64 = 86400
+pub const AGAIN_S: u64 = 3600
+
+/// The most a version is long, and one of its numbers.
+const VERSION_MOST: u64 = 32
+const NUMBER_MOST: u64 = 9
+
+/// `pre`: the pre-release ending without its "-" ("": none).
+pub struct Version { numbers: Vec<u32>, pre: str = "" }
+
+fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn letter(c: u8) -> bool { c >= 'a' && c <= 'z' }
+
+/// `1.2.3`, or with an ending such as `-rc1` or `-beta.2`.
+pub fn version(text: str) -> Option<Version> {
+    if text.is_empty() || text.len() > VERSION_MOST { return .None }
+    let dash = for i in 0..text.len() { if text.byte(i) == '-' { break i } } else { text.len() }
+    let head: str = text[0..dash].clone()
+    let out = Version { numbers: [] }
+    for part in std.text.split(head, ".") {
+        if part.is_empty() || part.len() > NUMBER_MOST { return .None }
+        for i in 0..part.len() { if !digit(part.byte(i)) { return .None } }
+        let n = std.num.parse_u32(part) catch { std.Malformed { .. } | std.Overflow => { return .None } }
+        out.numbers.push(n)
+    }
+    if dash < text.len() {
+        let pre: str = text[dash + 1..text.len()].clone()
+        if pre.is_empty() || !letter(pre.byte(0)) { return .None }
+        for i in 0..pre.len() { if !letter(pre.byte(i)) && !digit(pre.byte(i)) && pre.byte(i) != '.' { return .None } }
+        out.pre = pre
+    }
+    .Some(move out)
+}
+
+/// The word of a pre-release ending and the number after it: `rc10` comes after `rc2`.
+fn ending(pre: str) -> (str, u64) {
+    let word: Vec<u8> = []
+    let n: u64 = 0
+    for i in 0..pre.len() {
+        let c = pre.byte(i)
+        if letter(c) { word.push(c) } else if digit(c) && n < 1000000000 { n = n * 10 + (c - '0').to_u64() }
+    }
+    (std.text.from_utf8_lossy(word), n)
+}
+
+/// -1, 0 or 1: `a` is older than `b`, the same, or newer. Numbers a version has not are 0; a pre-release comes
+/// before the release of its numbers.
+pub fn compare(a: Version, b: Version) -> i32 {
+    for i in 0..std.num.max(a.numbers.len(), b.numbers.len()) {
+        let x: u32 = if i < a.numbers.len() { a.numbers[i] } else { 0u32 }
+        let y: u32 = if i < b.numbers.len() { b.numbers[i] } else { 0u32 }
+        if x != y { return if x < y { -1 } else { 1 } }
+    }
+    if a.pre == b.pre { return 0 }
+    if a.pre.is_empty() { return 1 }
+    if b.pre.is_empty() { return -1 }
+    let (aw, an) = ending(a.pre)
+    let (bw, bn) = ending(b.pre)
+    if aw != bw { return if aw < bw { -1 } else { 1 } }
+    if an < bn { -1 } else if an > bn { 1 } else { 0 }
+}
+
+/// Whether `a` is a version newer than the version `b`; false where either is none.
+pub fn newer(a: str, b: str) -> bool { version(a) is .Some(x) && version(b) is .Some(y) && compare(x, y) > 0 }
+
+/// The newest release's version, from where `LATEST` led.
+pub fn led_to(url: str) -> Option<str> {
+    let at = std.text.trim(url)
+    if !at.starts_with(TAG) { return .None }
+    let text: str = at[TAG.len()..at.len()].clone()
+    if version(text).is_none() { return .None }
+    .Some(text)
+}
+
+/// The release's page, with what is new in it (`found` "": the newest one's).
+pub fn page_of(found: str) -> str { if version(found).is_some() { "$TAG$found" } else { LATEST.clone() } }
+
+/// `Home`: install.sh's, or the same files put there by hand. `Package`: pacman's. `Published`: a development copy
+/// fetched from another computer (tools/publish.sh). `Build`: built in its source folder.
+@derive(Copy, std.Eq)
+pub enum Copy { Home, Package, Published, Build, Other }
+
+/// What lies by the program. `shipped`: its version and install.sh, beside it; `published`: what publish.sh puts
+/// beside a copy's folder.
+@derive(Copy)
+pub struct Beside { shipped: bool = false, published: bool = false }
+
+/// `folder` of the program that runs; `home` where install.sh puts it.
+pub fn copy_of(folder: str, home: str, beside: Beside) -> Copy {
+    if beside.shipped && folder == "/usr/lib/omaplane" { return .Package }
+    if beside.shipped && folder == home { return .Home }
+    if beside.published && folder.ends_with("/blood") { return .Published }
+    if folder.ends_with("/desk/build") { return .Build }
+    .Other
+}
+
+/// Whether releases are for this copy: else no look and no update is offered.
+pub fn released(kind: Copy) -> bool { kind == .Home || kind == .Package }
+
+/// Where the version would be, for a copy that has none.
+pub fn copy_name(kind: Copy) -> str {
+    match kind {
+        .Home | .Package => "Unknown"
+        .Published => "Development copy"
+        .Build => "Development build"
+        .Other => "Unknown version"
+    }
+}
+
+/// What is known of it. `runs`: the version of the program that runs; `installed`: the one whose files lie there
+/// now; `found`: the newest release as last heard ("": never); `trouble`: why the last look failed; `published`:
+/// what a published copy says of itself.
+pub struct Known {
+    runs: str = ""
+    installed: str = ""
+    found: str = ""
+    trouble: str = ""
+    published: str = ""
+    looking: bool = false
+    /// The program file has changed since the start.
+    replaced: bool = false
+}
+
+/// Whether *Update* is offered: a release newer than what is installed. One with a pre-release ending is not:
+/// install.sh does not take it.
+pub fn updatable(kind: Copy, k: Known) -> bool {
+    released(kind) && newer(k.found, k.installed) && version(k.found) is .Some(v) && v.pre.is_empty()
+}
+
+/// What stands under the version.
+pub fn stands(kind: Copy, k: Known) -> str {
+    let restart = if k.installed != k.runs { "${k.installed} is installed: restart omaplane to run it" } else { "A newer one is installed: Restart omaplane" }
+    if k.replaced || (released(kind) && k.installed != k.runs) { return restart }
+    if kind == .Published { return if k.published.is_empty() { "Published from another computer: it updates itself when started" } else { "${k.published}, published from another computer: it updates itself when started" } }
+    if kind == .Build { return "Built from its source folder: update it there; no update is offered here" }
+    if kind == .Other { return "Not installed by install.sh or as a package: no update is offered" }
+    if k.looking { return "Looking for a newer one…" }
+    if !k.trouble.is_empty() { return k.trouble.clone() }
+    if k.found.is_empty() { return "Not looked for a newer one yet" }
+    if updatable(kind, k) { return "A new version: ${k.found}" }
+    if newer(k.found, k.installed) { return "${k.found} is out, a pre-release: install.sh does not take it" }
+    if newer(k.installed, k.found) { return "Newer than the newest release, ${k.found}" }
+    "This is the newest release"
+}
+
+/// How long until the daily look is due, s; 0: now. `checked`: when one last got its answer, `failed`: when one
+/// last did not (0: never). A time ahead of `now` is a clock that was set back: it counts for nothing.
+pub fn wait(now: u64, checked: u64, failed: u64) -> u64 {
+    if failed != 0 && failed <= now && failed > checked && now < failed + AGAIN_S { return failed + AGAIN_S - now }
+    if checked != 0 && checked <= now && now < checked + DAY_S { return checked + DAY_S - now }
+    0
+}
+
+/// What is kept from one start to the next: when a look last got its answer, what it found and the version already
+/// told of.
+pub struct Kept { checked: u64 = 0, found: str = "", told: str = "" }
+
+pub fn kept_text(k: Kept) -> str { "checked ${k.checked}\nfound ${k.found}\ntold ${k.told}\n" }
+
+pub fn kept_read(text: str) -> Kept {
+    let out = Kept {}
+    for line in std.text.split(text, "\n") {
+        let words = std.text.split(line, " ")
+        if words.len() != 2 { continue }
+        if words[0] == "checked" {
+            out.checked = std.num.parse_u64(words[1]) catch { std.Malformed { .. } | std.Overflow => { 0u64 } }
+        } else if version(words[1]).is_some() {
+            if words[0] == "found" { out.found = words[1].clone() } else if words[0] == "told" { out.told = words[1].clone() }
+        }
+    }
+    out
+}
+
+/// Whether the command line `line` is this copy's update (reopen.blood runs none again by itself).
+pub fn is_update(line: str) -> bool { line.contains("omaplane-app/program/install.sh") || line.contains("/usr/lib/omaplane/install.sh") }

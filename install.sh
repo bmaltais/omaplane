@@ -157,7 +157,8 @@ install_newest() {
   latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$repo/releases/latest") || fail "GitHub could not be reached"
   version=${latest##*/v}
   [[ $version =~ ^[0-9]+(\.[0-9]+)*$ ]] || fail "the newest release was not found"
-  if packaged; then now=$(pacman -Q omaplane) now=${now#omaplane } now=${now%-*}; elif [ -e "$app/version" ]; then now=$(<"$app/version"); fi
+  # (a copy put there by hand has its version beside the program only; updated, its keys too stay as they are)
+  if packaged; then now=$(pacman -Q omaplane) now=${now#omaplane } now=${now%-*}; elif [ -e "$app/version" ]; then now=$(<"$app/version"); elif [ -e "$app/program/version" ]; then now=$(<"$app/program/version"); fi
   [ "${1-}" = again ] || [ "$now" != "$version" ] || { say "omaplane $version is the newest and is installed."; return; }
   dir=$(mktemp -d)
   trap 'rm -rf "$dir"' EXIT

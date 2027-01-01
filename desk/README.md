@@ -2087,7 +2087,7 @@ The window also holds some of Omarchy's own settings, on pages that stand where 
 | Energy | Power mode | `omarchy-powerprofiles-list --active-state` | `omarchy-powerprofiles-set autodetect NAME` |
 | Energy | Stay awake | `omarchy-toggle-idle status` | `omarchy-toggle-idle stay-awake` or `allow-idle` |
 | Default Apps (Glass: Desktop & Dock) | Default web browser | `omarchy-default-browser` | `omarchy-default-browser NAME` |
-| Software Update | versions, what waits, **Update now** | `omarchy-version`, `omarchy-update-available` | `omarchy-update`, in a terminal |
+| Software Update | Omarchy's version, what waits, **Update now** (omaplane's own box: below) | `omarchy-version`, `omarchy-update-available` | `omarchy-update`, in a terminal |
 | Keyboard | Layouts, input methods, shortcuts | | keys for `omarchy-setup-keyboard`, `omarchy-setup-input`, `omarchy-menu-keybindings` |
 | Keyboard, Mouse, Touchpad | Speed, scrolling, repeat, clicking | | **Edit file**: `omarchy-launch-editor ~/.config/hypr/input.lua`, as Omarchy's menu does |
 | Mouse, Accessibility | Pointer style | `omarchy-cursors current`, `list` | `omarchy-cursors set NAME` |
@@ -2144,6 +2144,27 @@ The hidden sessions (`tools/headless.sh`) start with `0`, so a test cannot reach
 `tools/settings-pages.sh OUT glass` and `OUT sky` check the computer's pages in the two looks against made-up
 commands, and `tools/system-pages.sh` checks the other pages against made-up ones (the channel's switch too, in a made-up terminal and in
 a real window of a hidden session), and with `--outlives` that the update's terminal outlives the desk.
+
+## omaplane's own releases
+
+The update page of Settings has a box for omaplane itself, in every look, and the search has **Check for a new
+omaplane**, **What is new in omaplane** and, when there is one, **Update omaplane** (`omaplane.check`, `.news`,
+`.update`; neither a theme nor a safe agent connection may name them).
+
+- **Which copy runs** is told from the program's folder: install.sh's in the home folder (its files put there by hand
+  too), the pacman package, a published development copy (`tools/publish.sh`) or a build. Only the first two are
+  offered a look and an update. The package holds `version` and `install.sh` beside the program, so they end up in
+  `~/.local/share/omaplane-app/program/` or `/usr/lib/omaplane/`.
+- **A look** is one `curl` for where GitHub's `/releases/latest` leads, with a time limit of 10 s, off the loop. The
+  number must be digits and dots, with at most a plain pre-release ending; anything else "could not be read". **Check
+  now** looks; so does **Look for new versions once a day** (`app.update_check`, off as shipped; a failed look is
+  tried again after an hour). What was found is kept in `~/.local/state/omaplane/release`.
+- **Update** runs `bash <that folder>/install.sh` in Omarchy's floating terminal, as the system's update is run, and
+  that window is not opened again after a restart of the computer. The restart notice does the rest.
+- The rows are there under Omarchy's rows' guard: with `OMAPLANE_SYSTEM`, `curl` and the terminal are that folder's.
+  `tools/self-update.sh` checks it all against a made-up GitHub and installer.
+
+`src/release_list.blood` is the versions, the kinds of copy and the words; `src/release_run.blood` is the rest.
 
 ## Wi-Fi and Bluetooth
 
