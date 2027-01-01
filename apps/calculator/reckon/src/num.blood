@@ -1,0 +1,197 @@
+/// Decimal numbers: `m × 10^e`, at most `PRECISION` digits, exponent bounded. Never a binary float.
+namespace reckon
+
+/// Digits every result is rounded to; what is shown is at most 32, the rest guard them.
+pub const PRECISION: i64 = 50
+/// A number of 10^(MOST_ADJ+1) or more is too large; below 10^-MOST_ADJ it is 0.
+pub const MOST_ADJ: i64 = 9999
+
+@derive(Copy, Eq, Show)
+pub enum Wrong { ByZero, Domain, TooLarge, TooLong, Syntax }
+
+pub struct Num { m: std.bigint.BigInt, e: i64 }
+
+fn big(n: u64) -> std.bigint.BigInt { std.bigint.BigInt.from_u64(n) }
+
+fn pow10(n: i64) -> std.bigint.BigInt { big(10u64).pow(n.to_u32()) }
+
+/// Decimal digits of |m|; 1 for zero.
+fn count_digits(m: std.bigint.BigInt) -> i64 {
+    if m.is_zero() { return 1 }
+    let a = m.abs()
+    let d: i64 = ((a.bit_len() - 1) * 30103 / 100000).to_i64()
+    while a >= pow10(d) { d += 1 }
+    d
+}
+
+/// `m × 10^e` rounded to `keep` digits (half to even), trailing zeros dropped.
+fn rounded(m: std.bigint.BigInt, e: i64, keep: i64) -> Num {
+    if m.is_zero() { return Num.zero() }
+    let q = m.abs()
+    let exp = e
+    let nd = count_digits(q)
+    if nd > keep {
+        let drop = nd - keep
+        let unit = pow10(drop)
+        let (kept, rest) = q.div_rem(unit) catch { std.DivByZero { .. } => { return Num.zero() } }
+        let twice = rest.add(rest)
+        let odd = !kept.bit_and(big(1u64)).is_zero()
+        q = if twice > unit || (twice == unit && odd) { kept.add(big(1u64)) } else { kept }
+        exp += drop
+    }
+    let ten = big(10u64)
+    while true {
+        let (kept, rest) = q.div_rem(ten) catch { std.DivByZero { .. } => break }
+        if !rest.is_zero() { break }
+        q = kept
+        exp += 1
+    }
+    Num { m: if m.is_neg() { q.neg() } else { q }, e: exp }
+}
+
+/// The one way a result is made: rounded and inside the range.
+fn make(m: std.bigint.BigInt, e: i64) -> Num fails { Wrong } {
+    let n = rounded(m, e, PRECISION)
+    if n.is_zero() { return n }
+    let adj = n.adjusted()
+    if adj > MOST_ADJ { fail .TooLarge }
+    if adj < -MOST_ADJ { return Num.zero() }
+    n
+}
+
+pub fn Num.zero() -> Num { Num { m: std.bigint.BigInt.zero(), e: 0 } }
+
+pub fn Num.int(n: i64) -> Num { rounded(std.bigint.BigInt.from_i64(n), 0, PRECISION) }
+
+pub fn Num.is_zero(x: Num) -> bool { x.m.is_zero() }
+pub fn Num.is_neg(x: Num) -> bool { x.m.is_neg() }
+
+/// The power of ten of the first digit: 0 for 1..9.
+pub fn Num.adjusted(x: Num) -> i64 { x.e + count_digits(x.m) - 1 }
+
+pub fn Num.is_int(x: Num) -> bool { x.e >= 0 }
+pub fn Num.is_odd(x: Num) -> bool { x.e == 0 && !x.m.abs().bit_and(big(1u64)).is_zero() }
+
+/// A whole number of at most 12 digits; `.None` for any other.
+pub fn Num.small(x: Num) -> Option<i64> {
+    if x.is_zero() { return .Some(0) }
+    if x.e < 0 || x.adjusted() > 11 { return .None }
+    let whole = x.m.mul(pow10(x.e))
+    .Some(whole.to_i64_checked() catch { std.Overflow { .. } => { return .None } })
+}
+
+/// The nearest whole number, as an i64; for numbers known to be small.
+fn Num.nearest(x: Num) -> i64 {
+    if x.e >= 0 { return x.small().unwrap_or(0) }
+    if x.adjusted() < -1 { return 0 }
+    let unit = pow10(-x.e)
+    let (kept, rest) = x.m.abs().div_rem(unit) catch { std.DivByZero { .. } => { return 0 } }
+    let up = rest.add(rest) >= unit
+    let whole = (if up { kept.add(big(1u64)) } else { kept }).to_i64_wrapping()
+    if x.is_neg() { -whole } else { whole }
+}
+
+pub fn Num.neg(x: Num) -> Num { Num { m: x.m.neg(), e: x.e } }
+pub fn Num.abs(x: Num) -> Num { Num { m: x.m.abs(), e: x.e } }
+
+pub fn Num.add(a: Num, b: Num) -> Num fails { Wrong } {
+    if a.is_zero() { return b.clone() }
+    if b.is_zero() { return a.clone() }
+    // one so far below the other that it cannot change any kept digit
+    let gap = a.adjusted() - b.adjusted()
+    if gap > PRECISION + 2 { return a.clone() }
+    if gap < -(PRECISION + 2) { return b.clone() }
+    let e = std.num.min(a.e, b.e)
+    make(a.m.mul(pow10(a.e - e)).add(b.m.mul(pow10(b.e - e))), e)?
+}
+
+pub fn Num.sub(a: Num, b: Num) -> Num fails { Wrong } { a.add(b.neg())? }
+
+pub fn Num.mul(a: Num, b: Num) -> Num fails { Wrong } { make(a.m.mul(b.m), a.e + b.e)? }
+
+pub fn Num.div(a: Num, b: Num) -> Num fails { Wrong } {
+    if b.is_zero() { fail .ByZero }
+    if a.is_zero() { return Num.zero() }
+    let shift = std.num.max(PRECISION + 2 + count_digits(b.m) - count_digits(a.m), 0)
+    let (q, rest) = a.m.abs().mul(pow10(shift)).div_rem(b.m.abs()) catch { std.DivByZero { .. } => { fail .ByZero } }
+    // a last 1 for "there is more", so that halves round the right way
+    let q2 = if rest.is_zero() { q } else { q.mul(big(10u64)).add(big(1u64)) }
+    let more: i64 = if rest.is_zero() { 0 } else { 1 }
+    let signed = if a.is_neg() == b.is_neg() { q2 } else { q2.neg() }
+    make(signed, a.e - b.e - shift - more)?
+}
+
+/// -1, 0 or 1.
+pub fn Num.compare(a: Num, b: Num) -> i64 {
+    match try a.sub(b) {
+        .Ok(x) => if x.is_zero() { 0 } else if x.is_neg() { -1 } else { 1 },
+        // only too large can happen here, between two of opposite signs
+        .Err(_) => if a.is_neg() { -1 } else { 1 },
+    }
+}
+
+/// `x` rounded to `digits` significant digits.
+pub fn Num.to_digits(x: Num, digits: i64) -> Num { rounded(x.m.clone(), x.e, digits) }
+
+/// `x` rounded to `places` after the point.
+pub fn Num.to_places(x: Num, places: i64) -> Num {
+    if x.e >= -places { return x.clone() }
+    let keep = x.adjusted() + 1 + places
+    if keep > 0 { return x.to_digits(keep) }
+    // all of it lies below the last place shown: 0, or one unit of that place
+    if keep == 0 && x.m.abs().add(x.m.abs()) > pow10(-places - x.e) {
+        return Num { m: if x.is_neg() { big(1u64).neg() } else { big(1u64) }, e: -places }
+    }
+    Num.zero()
+}
+
+/// The digits of |x| without the point or zeros at the end; "0" for zero.
+pub fn Num.figures(x: Num) -> str { x.m.abs().to_str() }
+
+/// `-1.5`, `2e40`, `.5`: digits, one point, an exponent. Spaces and group marks are the caller's to take out.
+pub fn Num.parse(text: str) -> Num fails { Wrong } {
+    if text.len() > 200 { fail .TooLong }
+    let figures = std.bytes.Bytes.new()
+    let neg = false
+    let point = false
+    let seen = false
+    let places: i64 = 0
+    let i: u64 = 0
+    if i < text.len() && text.byte(i) == 45u8 { neg = true; i += 1 }
+    while i < text.len() {
+        let c = text.byte(i)
+        if c >= 48u8 && c <= 57u8 {
+            figures.push_byte(c)
+            seen = true
+            if point { places += 1 }
+        } else if c == 46u8 && !point { point = true }
+        else { break }
+        i += 1
+    }
+    if !seen { fail .Syntax }
+    let exp: i64 = 0
+    if i < text.len() {
+        if text.byte(i) != 101u8 && text.byte(i) != 69u8 { fail .Syntax }
+        i += 1
+        let down = false
+        if i < text.len() && (text.byte(i) == 43u8 || text.byte(i) == 45u8) { down = text.byte(i) == 45u8; i += 1 }
+        if i >= text.len() { fail .Syntax }
+        while i < text.len() {
+            let c = text.byte(i)
+            if c < 48u8 || c > 57u8 { fail .Syntax }
+            if exp < 100000 { exp = exp * 10 + (c - 48u8).to_i64() }
+            i += 1
+        }
+        if down { exp = -exp }
+    }
+    let digits: str = figures.to_str() catch { std.Malformed { .. } => { fail .Syntax } }
+    let m = std.bigint.BigInt.parse(digits) catch { std.Malformed { .. } => { fail .Syntax } }
+    make(if neg { m.neg() } else { m }, exp - places)?
+}
+
+/// The whole value in one short form `Num.parse` reads back: for keeping.
+pub fn Num.keep(x: Num) -> str {
+    let s = x.m.to_str()
+    if x.e != 0 { s.push("e${x.e}") }
+    s
+}
