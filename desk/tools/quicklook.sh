@@ -185,7 +185,7 @@ tags_part() {
   row Red
   holds "a dot puts its tag on, the other stays" Work,Red
   ask
-  menu | grep -q 'marks\[[^]]*✓Red' && echo "  ok: its dot is marked" || fail "Red is not marked: $(menu)"
+  if menu | grep -q 'marks\[[^]]*✓Red'; then echo "  ok: its dot is marked"; else fail "Red is not marked: $(menu)"; fi
   row Blue
   holds "a second" Work,Red,Blue
   pick a-long.txt
