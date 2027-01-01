@@ -1,0 +1,369 @@
+/// Banners (banners.blood): a notice that arrives while a window is full screen is shown by nobody, for Omarchy's
+/// shell keeps it off the screen and writes it to history.json. It is shown here, where the look names a file for
+/// that (`[bars] banner`): cards that come in from the right edge, at most three, each for a few seconds, longer
+/// while pointed at. The file is only read, as for Notification Center (notices_view.blood), and its folder is
+/// watched (inotify): nothing wakes while nothing is written. A banner never takes the keyboard; a press on it does
+/// what a press on a card of Notification Center does, and nothing of its words is run.
+namespace desk.app
+
+/// IN_CLOSE_WRITE and IN_MOVED_TO: the shell writes a file whole.
+const BANNER_CHANGES: u32 = 136
+/// history.json is looked at no sooner than this after the last time, ns.
+const BANNER_LOOK_NS: u64 = 500000000
+
+struct BannerStyle {
+    card: NoticeStyle = NoticeStyle {}
+    /// From the bottom up, not from the top down; the app's sign and name over the title.
+    bottom: bool = false
+    lined: bool = false
+    open_ms: f32 = 400.0, stay_ms: f32 = 4800.0, close_ms: f32 = 200.0, ease: f32 = 4.0
+    show: str = ""
+}
+
+/// What there is of banners, over all views. `view`: the number of the window they are on.
+struct BannerState {
+    queue: desk.notices.Banners = desk.notices.Banners {}
+    /// The watch on Omarchy's folder, whether it holds, when the file is to be looked at (0: nothing was written),
+    /// when it last was and its time then.
+    fd: i32 = -1
+    watched: bool = false
+    due: u64 = 0
+    looked: u64 = 0
+    written: i64 = 0
+    view: u32 = 0
+    /// As last built: what can be pressed, the cards and their keys, and where on the screen.
+    spots: Vec<NoticeSpot> = []
+    rects: Vec<engine.geom.Rect> = []
+    /// The spot the pointer is on, the one a button is down on, and whether it is on a card at all.
+    hover: Option<u64> = .None
+    pressed: Option<u64> = .None
+    over: bool = false
+}
+
+/// Once, at the start: what is in the history now is no news.
+fn Page.banners_start(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, desk.ffi.Proc } {
+    p.banners.queue.after = std.sys.Clock.wall().ns.to_f64() / 1000000000.0
+    p.banners.written = notice_written("${notice_state_folder()}/history.json")
+    p.banners.fd = desk.ffi.Proc.inotify_init(LOOK_WATCH_FLAGS)
+    p.banners_watch()
+}
+
+fn Page.banners_watch(mut p: Page) needs { std.sys.Env, desk.ffi.Proc } {
+    if p.banners.fd < 0 || p.banners.watched { return }
+    let bytes = std.bytes.of_str(notice_state_folder())
+    bytes.push(0u8)
+    p.banners.watched = desk.ffi.Proc.inotify_add(p.banners.fd, bytes, BANNER_CHANGES) >= 0
+}
+
+/// Whether banners are shown: the look has them and the person has not switched them off.
+fn Page.banners_wanted(p: Page) -> bool { p.settings.banner is .Some(_) && p.settings.habit.banners }
+
+fn Page.banner_style(p: Page) -> BannerStyle {
+    let .Some(b) = p.settings.banner else { return BannerStyle {} }
+    let around = kit.bars.Around.of(p.look, p.v.w.to_f32(), p.v.h.to_f32())
+    let d = BannerStyle {}
+    let time: (f32, f32) = (0.0, 2000.0)
+    BannerStyle {
+        card: notice_style(b, around)
+        bottom: pane_number(b, "bottom", around, (0.0, 1.0), 0.0) > 0.0, lined: pane_number(b, "app_line", around, (0.0, 1.0), 0.0) > 0.0
+        open_ms: pane_number(b, "open_ms", around, time, d.open_ms), close_ms: pane_number(b, "close_ms", around, time, d.close_ms)
+        stay_ms: pane_number(b, "stay_ms", around, (1000.0, 60000.0), d.stay_ms), ease: pane_number(b, "ease", around, (1.0, 8.0), d.ease)
+        show: b.pane.text("card_key") ?? ""
+    }
+}
+
+fn banner_ns(ms: f32) -> u64 { (ms * 1000000.0).to_u64() }
+
+/// Once a turn of the loop: hears the kernel, reads the history when it was written, and lets time pass.
+fn Page.banners_turn(mut p: Page) needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc } {
+    if p.banners.fd < 0 { return }
+    let heard: Vec<u8> = Vec.filled(4096, 0u8)
+    let wrote = false
+    while desk.ffi.Proc.read(p.banners.fd, mut heard, 4096) > 0 { wrote = true }
+    let now = std.perf.now_ns()
+    // a folder made since the start, or made anew
+    if wrote || !p.banners.watched {
+        p.banners.watched = false
+        p.banners_watch()
+    }
+    if wrote && p.banners.due == 0 { p.banners.due = std.num.max(now, p.banners.looked + BANNER_LOOK_NS) }
+    if p.banners.due != 0 && now >= p.banners.due {
+        p.banners.due = 0
+        p.banners.looked = now
+        let history = "${notice_state_folder()}/history.json"
+        let written = notice_written(history)
+        if written != p.banners.written {
+            p.banners.written = written
+            // an empty screen gets them where the person is
+            if p.banners.queue.shown() == 0 && !p.views.is_empty() { p.banners.view = p.views[p.keys_at].n }
+            p.banners.queue.arrived(notice_file(history), p.banners_wanted())
+        }
+    }
+    // none there, and none to come: the turns of an idle desk end here
+    if p.banners.queue.list.is_empty() { return }
+    if !p.banners_wanted() { p.banners.queue.list.clear() }
+    let s = p.banner_style()
+    p.banners.queue.turn(now, banner_ns(s.stay_ms), banner_ns(s.close_ms), p.banners.over)
+    // none left for the pointer to be on
+    if p.banners.queue.shown() == 0 {
+        p.banners.over = false
+        p.banners.hover = .None
+        p.banners.pressed = .None
+    }
+    // its screen has gone
+    if !p.views.is_empty() && !p.views.any({ v => v.n == p.banners.view }) { p.banners.view = p.views[p.keys_at].n }
+}
+
+/// When the loop is to turn for them (ns; 0: not).
+fn Page.banners_due(p: Page) -> u64 {
+    if p.banners.queue.list.is_empty() { return p.banners.due }
+    let s = p.banner_style()
+    let next = p.banners.queue.due(banner_ns(s.close_ms))
+    if next == 0 || (p.banners.due != 0 && p.banners.due < next) { p.banners.due } else { next }
+}
+
+/// Whether they are on this view.
+fn Page.banners_here(p: Page) -> bool { p.banners.queue.shown() > 0 && (p.views.is_empty() || p.views[p.at].n == p.banners.view) }
+
+/// How far along a way that takes `ms` one that began at `from` is, 0 to 1.
+fn banner_far(p: Page, now: u64, from: u64, ms: f32) -> f32 {
+    if p.v.anim.reduced || ms <= 0.0 { return 1.0 }
+    std.f32.clamp((now - from).to_f32() / 1000000.0 / ms * std.f32.max(p.look.motion.speed, 0.1), 0.0, 1.0)
+}
+
+/// How far right of its place each one shown is, in their order.
+fn Page.banner_offs(p: Page, s: BannerStyle) -> Vec<f32> {
+    let now = std.perf.now_ns()
+    let way = s.card.width + s.card.right + 12.0
+    let out: Vec<f32> = []
+    for b in p.banners.queue.list {
+        if b.born == 0 { continue }
+        // going it gathers speed; coming it is fast, then slowing
+        let off: f32 = if b.left != 0 {
+            let gone = banner_far(p, now, b.left, s.close_ms)
+            way * gone * gone
+        } else {
+            way * std.f32.pow(1.0 - banner_far(p, now, b.born, s.open_ms), s.ease)
+        }
+        out.push(std.f32.round(off))
+    }
+    out
+}
+
+/// Whether one is on its way in or out: a picture a frame.
+fn Page.banners_moving(p: Page) -> bool {
+    if !p.banners_here() || p.v.anim.reduced { return false }
+    let s = p.banner_style()
+    let now = std.perf.now_ns()
+    p.banners.queue.list.any({ b => b.born != 0 && (b.left != 0 || banner_far(p, now, b.born, s.open_ms) < 1.0) })
+}
+
+/// This view's: up while there are some, and a new picture when any of it changed.
+fn Page.banner_mind(mut p: Page) {
+    let up = p.banners_here()
+    if p.v.hud.banner.show(up) && !up {
+        p.v.hud.banner.t = 0.0
+        p.v.hud.banner_said = ""
+    }
+    if !up { return }
+    p.v.hud.banner.still = true
+    p.v.hud.banner.t = 1.0
+    let s = p.banner_style()
+    let said: str = "${p.v.w} ${p.v.h} ${p.night} ${p.banners.hover ?? 99u64} ${p.banners.queue.list.len()} ${p.settings.habit.banners}"
+    let offs = p.banner_offs(s)
+    let k: u64 = 0
+    for b in p.banners.queue.list {
+        if b.born == 0 { continue }
+        said.push(" ${b.born} ${b.notice.key} ${b.notice.summary.len()} ${b.notice.body.len()} ${offs[k].to_i32()}")
+        k += 1
+    }
+    if said != p.v.hud.banner_said {
+        p.v.hud.banner_said = move said
+        p.v.hud.banner.old = true
+        p.v.hud.banner.moved = true
+    }
+}
+
+/// A card with the app's sign and name over the title (Windows' way): its height.
+fn banner_lined(s: BannerStyle, mut ty: engine.text.Type, mut d: NoticeDraw, over: Option<engine.geom.Rect>, x: f32, y: f32, n: desk.notices.Notice, face: u32, lines: [str]) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let c = s.card
+    let room = c.width - 2.0 * c.pad
+    let shown = std.num.min(lines.len(), c.lines)
+    let h = banner_tall(s, n, shown)
+    let r = engine.geom.rect(x, y, c.width, h)
+    d.cuts.push(.Plate(r, c.radius))
+    let tile = engine.geom.rect(x + c.pad, y + c.pad, c.icon, c.icon)
+    if face != 0 {
+        d.icons.push((face, tile))
+    } else {
+        d.parts.push(control_box(tile, 0.24 * c.icon, N_CHIP))
+        d.parts.push(notice_middle(mut ty, tile.cx(), tile.cy(), desk.scene.initial(n.app), c.icon - 5.0, 600, N_INK))
+    }
+    let name_x = tile.x + c.icon + 8.0
+    d.parts.push(control_words(name_x, tile.cy(), c.width - c.pad - 28.0 - (name_x - x), desk.scene.cut_to(mut ty, n.app, c.size - 2.0, 400, c.width - c.pad - 28.0 - (name_x - x)), c.size - 2.0, 400, N_INK, false))
+    let at = y + c.pad + c.icon + 8.0 + 0.5 * c.line
+    let title: str = if n.summary.is_empty() { n.app.clone() } else { n.summary.clone() }
+    d.parts.push(control_words(x + c.pad, at, room, desk.scene.cut_to(mut ty, title, c.size, 600, room), c.size, 600, N_INK, false))
+    for k in 0..shown {
+        let whole: str = if k + 1 == shown && lines.len() > shown { "${lines[k]} ${lines[k + 1]}" } else { lines[k].clone() }
+        d.parts.push(control_words(x + c.pad, at + (1 + k).to_f32() * c.line, room, desk.scene.cut_to(mut ty, whole, c.size, 400, room), c.size, 400, N_SECOND, false))
+    }
+    let close = engine.geom.rect(x + c.width - c.pad - 18.0, tile.cy() - 12.0, 24.0, 24.0)
+    d.spot(DO_CLOSE, n.app, n.key, close)
+    d.spot(DO_CARD, n.app, n.key, r)
+    if notice_over(over, r) {
+        if notice_over(over, close) { d.parts.push(control_box(close, 4.0, N_CHIP)) }
+        d.parts.push(notice_cross((close.cx(), close.cy()), 14.0, N_INK))
+    }
+    h
+}
+
+fn banner_tall(s: BannerStyle, n: desk.notices.Notice, lines: u64) -> f32 {
+    let c = s.card
+    if s.lined { 2.0 * c.pad + c.icon + 8.0 + (1 + lines).to_f32() * c.line } else { notice_tall(c, lines) }
+}
+
+fn Page.banner_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let s = p.banner_style()
+    let c = s.card
+    let offs = p.banner_offs(s)
+    let over: Option<engine.geom.Rect> = if p.banners.hover is .Some(h) && h < p.banners.rects.len() { .Some(p.banners.rects[h]) } else { .None }
+    // the apps that are installed ones have their own icons, as in Notification Center
+    let notices: Vec<desk.notices.Notice> = []
+    for b in p.banners.queue.list { if b.born != 0 { notices.push(desk.notices.Notice { key: b.notice.key.clone(), app: b.notice.app.clone(), summary: b.notice.summary.clone(), body: b.notice.body.clone(), ts: b.notice.ts }) } }
+    let found = p.notice_faces(notices.view_of())
+    let faces: Vec<(str, u32)> = []
+    for f in found {
+        let name: str = f.1.clone()
+        faces.push((f.0.clone(), p.icons.get(name, c.icon)))
+    }
+    let d = NoticeDraw {}
+    let w = p.v.w.to_f32()
+    let x = w - c.right - c.width
+    // over the dock that takes the foot for good
+    let y: f32 = if s.bottom { p.v.h.to_f32() - p.full_depth(p.v) - c.right } else { c.top }
+    let pane: Option<engine.geom.Rect> = .None
+    for k in 0..notices.len() {
+        let n = desk.notices.Notice { key: notices[k].key.clone(), app: notices[k].app.clone(), summary: notices[k].summary.clone(), body: notices[k].body.clone(), ts: notices[k].ts }
+        let room = if s.lined { c.width - 2.0 * c.pad } else { c.width - c.words_x - 10.0 }
+        let lines = notice_lines(c, mut p.text, n.body, room)
+        let tall = banner_tall(s, n, std.num.min(lines.len(), c.lines))
+        let top = if s.bottom { y - tall } else { y }
+        let at = x + offs[k]
+        if s.lined {
+            let _ = banner_lined(s, mut p.text, mut d, over, at, top, n, notice_face(faces.view_of(), n.app), lines.view_of())
+        } else {
+            let _ = notice_card(c, mut p.text, mut d, over, at, top, n, "now", notice_face(faces.view_of(), n.app), 0, s.show)
+        }
+        y = if s.bottom { top - c.gap } else { top + tall + c.gap }
+        // its room where it comes to rest, and the key that stands out over its corner
+        let rest = engine.geom.rect(x - 12.0, top - 12.0, w - x + 12.0, tall + 24.0)
+        pane = .Some(if pane is .Some(r) { union(r, rest) } else { rest })
+    }
+    let of = p.look.panes[kit.glass.NOTICES]
+    let cards: Vec<engine.geom.Rect> = []
+    for cut in d.cuts { cards.push(cut.bounds()) }
+    let parts = d.parts.clone()
+    if of == 0 {
+        let plates: Vec<engine.geom.Rect> = []
+        parts = notice_solid(d.cuts.view_of(), move parts, mut plates)
+    }
+    p.banners.spots = d.spots.clone()
+    p.banners.rects = d.rects.clone()
+    p.v.hud.banner.panel = pane ?? engine.geom.rect(x, y, 0.0, 0.0)
+    p.v.hud.banner.cuts = d.cuts.clone()
+    p.v.hud.banner.icons = d.icons.clone()
+    p.v.hud.banner.corner = c.radius
+    p.v.hud.banner.of = of
+    let how = p.tray_look()
+    if p.v.hud.banner.build(p.look, p.plane.model, mut p.text, how, move parts, 0, 1, .None, .None, .None) { p.atlas_old() }
+    // a shadow for each card, never one for the column they stand in: the glass's own where it casts by its plates
+    let own = of != 0 && kit.glass.cast(p.v.hud.banner.pane_numbers) is .Some(cast) && cast.plates
+    p.v.hud.banner.unshadowed = !own
+    p.v.hud.banner.also.clear()
+    if !own { for r in cards { p.v.hud.banner.also.push(r) } }
+    let .Some(b) = p.settings.banner else { return }
+    let colours = notice_colours(b, kit.bars.Around.of(p.look, w, p.v.h.to_f32()), p.night)
+    notice_paint(mut p.v.hud.banner, colours.view_of())
+}
+
+/// Its page, over all the components'.
+fn Page.banner_send(mut p: Page, g: u64, page: u32, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ffi.FrontPage needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    engine.ffi.Front.words_page(g, page)
+    if p.v.hud.banner.there() && p.v.hud.banner.old { p.banner_build() }
+    if p.v.hud.banner.unsent { p.text.upload(g) }
+    p.v.hud.banner.send(g, page, mut quads, p.tray_look(), p.look.motion.curve, p.banner_style().card.radius, [])
+}
+
+// ---- the hand ----
+
+/// The spot under `x y`, a card's key before the card.
+fn Page.banner_spot(p: Page, x: f32, y: f32) -> Option<u64> {
+    if !p.banners_here() { return .None }
+    for k in 0..p.banners.rects.len() { if p.banners.rects[k].has(x, y) { return .Some(k) } }
+    .None
+}
+
+/// Whether `x y` is on a banner, as something in front of what is there.
+fn Page.banner_under(p: Page, x: f32, y: f32) -> bool { !(p.v.front.shown && p.front_covers(x, y)) && p.banner_spot(x, y) is .Some(_) }
+
+/// An event of the window: true when it was a banner's and nothing else is to see it. Never a key's.
+fn Page.banner_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let kind = ev.kind
+    if kind == outside.LEAVE {
+        p.banners.over = false
+        p.banners.hover = .None
+        p.banners.pressed = .None
+        return false
+    }
+    let pointer = kind == outside.MOTION || kind == outside.DOWN || kind == outside.RIGHT_DOWN || kind == outside.BUTTON_DOWN || kind == outside.UP || kind == outside.RIGHT_UP || kind == outside.BUTTON_UP
+    let wheel = kind == outside.WHEEL || kind == outside.HWHEEL
+    if (!pointer && !wheel) || !p.banners_here() { return false }
+    let (x, y) = if wheel { (p.v.at[0], p.v.at[1]) } else { (ev.x, ev.y) }
+    // a drag or a press that began elsewhere goes on where it is
+    let spot: Option<u64> = if p.banner_under(x, y) && !(p.plane_holds() && p.banners.pressed is .None) { p.banner_spot(x, y) } else { .None }
+    if kind == outside.MOTION {
+        p.banners.over = spot is .Some(_)
+        p.banners.hover = spot
+        if spot is .Some(_) { p.v.at = [x, y] }
+        return spot is .Some(_)
+    }
+    if kind == outside.UP && p.banners.pressed is .Some(k) {
+        p.banners.pressed = .None
+        if spot == .Some(k) { p.banner_take(k) }
+        return true
+    }
+    if spot is .None { return false }
+    if kind == outside.DOWN { p.banners.pressed = spot }
+    if kind == outside.RIGHT_DOWN { p.v.front.eats_right_up = true }
+    // an up whose button went down elsewhere is that one's
+    kind != outside.UP
+}
+
+/// A press on spot `k`: the key takes the banner away (it stays in Notification Center); the card does what a card
+/// there does.
+fn Page.banner_take(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if k >= p.banners.spots.len() { return }
+    let what = p.banners.spots[k].what
+    let app: str = p.banners.spots[k].app.clone()
+    let key: str = p.banners.spots[k].key.clone()
+    p.banners.queue.close(key, std.perf.now_ns())
+    p.banners.over = false
+    p.banners.hover = .None
+    if what == DO_CARD { p.notice_go(app) }
+}
+
+/// For the checks: how many are on the screen and wait, and what can be pressed. Never a notice's words.
+fn Page.banner_line(p: Page) -> str {
+    if !p.v.hud.banner.used { return "" }
+    if !p.banners_here() { return "shown 0 waiting ${p.banners.queue.list.len()}" }
+    let s = p.banner_style()
+    let shown = p.banners.queue.shown()
+    let out: str = "shown $shown waiting ${p.banners.queue.list.len() - shown} icons ${p.v.hud.banner.icons.len()} over ${p.banners.over} off"
+    for off in p.banner_offs(s) { out.push(" ${off.to_i32()}") }
+    for k in 0..std.num.min(p.banners.spots.len(), p.banners.rects.len()) {
+        let r = p.banners.rects[k]
+        out.push(" [${if p.banners.spots[k].what == DO_CLOSE { "close" } else { "card" }} ${r.cx().to_i32()},${r.cy().to_i32()} ${r.w.to_i32()}x${r.h.to_i32()}]")
+    }
+    out
+}

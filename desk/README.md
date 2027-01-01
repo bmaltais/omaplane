@@ -1724,11 +1724,31 @@ card's corner and the header's keys clear them **here only**, until omaplane is 
 way to clear its history. A press on a card brings forward the windows of the app it is named after, if that app is
 open (a pointed card says so on a key at its foot, where `[bar] card_key` has a word); nothing else of a notice is run, shown as markup, written to disk or said in the log. A new one shows at the
 next turn of the desk (at the latest when the minute turns). With `[bar] none_plate = 0` the words
-of an empty pane stand alone over the wallpaper.
+of an empty pane stand alone over the wallpaper. Where the panes are not
+see-through glass, each card and widget has a solid plate of its own.
 
 `[bar]` holds its sizes, words, colours and the time it takes; `[calendar]`, `[clock]`, `[load]` and `[battery]` are
 the widgets (`piece = round`: small, two beside each other; `wide`: a row, `tall` high), in that order.
 `tools/notices.sh` tries it, and the pane over Skylight's month, with a made-up home and made-up notices.
+
+### Banners
+
+Omarchy's shell keeps an ordinary notice off a full screen: it writes it to `history.json` with
+`closed_reason = fullscreen` and shows nothing. With omaplane full screen that notice would be seen by nobody, so
+omaplane shows it, where the look names a file for that (`[bars] banner`: Glass `looks/bars/glass-banner.toml`, after
+the Mac's, top right; Skylight `looks/bars/skylight-banner.toml`, as Windows' toast, bottom right over the taskbar;
+the other looks have none). Only a row written since omaplane started, with that reason: never one kept off by do not
+disturb (`silenced`), one that was on a screen, or one from before. A code stays as hidden as the file has it. What
+the shell does not write at all (transient ones, `notify-send` with no app name) cannot be shown.
+
+A card comes in from the right edge (`open_ms`, `ease`: how sharply it slows), leaves after `stay_ms` (`close_ms`),
+and stays while the pointer is on one; at most three are seen, the others wait (twelve at most). The key on its
+corner takes the banner away (the notice stays in Notification Center); a press on a card does what it does there. It
+never takes the keyboard. They are on the screen in use when the first comes. `[bar]`: `bottom = 1` from the bottom
+up, `app_line = 1` the app's sign and name over the title; the other sizes, words and colours are Notification
+Center's. The shell's folder is watched (inotify) and the file looked at no more than twice a second; nothing wakes
+while nothing is written. The switch "Banners over full screen" (`notices.banner`, on) is on Settings' Notifications
+page. `tools/notices.sh OUT banners` tries it.
 
 **Day and night by the hour** (`app.night = Auto`, the third choice beside light and dark): light from `app.day_from`
 (7:00) and dark from `app.night_from` (19:00), both the person's to set; Omarchy gives no sunrise or sunset to go by.
