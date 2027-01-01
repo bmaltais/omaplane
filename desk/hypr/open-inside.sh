@@ -41,7 +41,7 @@ if ! find_real; then
   echo "omaplane: $name: there is no such command beside omaplane's stand-in $self" >&2
   exit 127
 fi
-if [[ (-n $again && $passed -ge 2) || $passed -ge 16 ]]; then
+if [[ (-n $again && $passed -ge 2) || $passed -ge 32 ]]; then
   echo "omaplane: $name keeps calling itself ($real)" >&2
   exit 127
 fi

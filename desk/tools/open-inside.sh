@@ -45,12 +45,13 @@ exit 7
 REAL
   chmod +x "$1/$2"
 }
-# runs `$@` as a shell outside would, under a limit of processes, traced; its exit code in $code, what it said in $said
+# runs `$@` as a shell outside would, traced, with room for only a few processes more than run now ($more), so that
+# one that went round would stop there; its exit code in $code, what it said in $said
 outer() { # PATH, command...
   local path=$1 room
   shift
   rm -f "$w/runs" "$w/args" "$w/env" "$w/trace"
-  room=$(($(ps -L -u "$(id -u)" --no-headers | wc -l) + 60))
+  room=$(($(ps -L -u "$(id -u)" --no-headers | wc -l) + ${more:-25}))
   code=0
   (ulimit -u "$room" && exec timeout 10 strace -f -qq -e trace=execve -o "$w/trace" env -i HOME="$w/home" \
     XDG_RUNTIME_DIR="$w/run" WAYLAND_DISPLAY=wayland-1 DISPLAY=:0 HYPRLAND_INSTANCE_SIGNATURE=made PATH="$path" \
@@ -133,9 +134,10 @@ alone() {
   mkdir "$w/wrap"
   printf '#!/bin/sh\necho run >>"%s/runs"\nsh -c "omarchy-launch-browser; exit \\$?"\nexit $?\n' "$w" >"$w/wrap/$n"
   chmod +x "$w/wrap/$n"
-  outer "$b:$w/wrap:$w/tools" "$b/$n" url
+  # two processes stay for each pass
+  more=120 outer "$b:$w/wrap:$w/tools" "$b/$n" url
   is "calls itself through shells: exit" "$code" 127
-  is "calls itself through shells: runs" "$(wc -l <"$w/runs")" 16
+  is "calls itself through shells: runs" "$(wc -l <"$w/runs")" 32
 
   # omaplane in front: its environment; a shell whose mark another process left is served as any
   world
