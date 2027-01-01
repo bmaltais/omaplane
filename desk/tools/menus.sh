@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The menus a look says as a whole (`desktop_menu`, `icon_menu`, `title_menu` and the top bar's File), by a right
 # click on a flat desktop, day and night in the pictures.
-#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night] [acts]]     (no part: all of them)
+#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night] [acts] [icons] [icons-glass]]     (no part: all of them)
 # WALL: a picture to stand behind, in place of a made one.
 # shellcheck disable=SC2329,SC2154
 set -euo pipefail
@@ -50,7 +50,7 @@ title_spot() { local at; at=$(place slab.1); echo "$(( $(of slab.1 1) + 150 )) $
 glass() { # night
   desk_of Glass "$1"
   both Glass "$1"
-  is "Glass's desktop menu" "New Folder|Get Info|Change Wallpaper…|Sort By|Clean Up|Clean Up By|Show View Options"
+  is "Glass's desktop menu" "New Folder|Get Info|Change Wallpaper…|Use Stacks|Sort By|Clean Up|Clean Up By|Show View Options"
   esc
   # shellcheck disable=SC2046
   rpress $(dock_key); grim "$dir/glass-dock.png"; say "Glass dock: $(rows)"; esc
@@ -75,14 +75,14 @@ glass() { # night
 skylight() { # night
   desk_of Skylight "$1"
   both Skylight "$1"
-  is "Skylight's desktop menu" "Sort by|Refresh|New|Display settings|Personalize|Open in Terminal|Show more options"
+  is "Skylight's desktop menu" "View|Sort by|Refresh|New|Display settings|Personalize|Open in Terminal|Show more options"
   # the last row opens to the side
   # shellcheck disable=SC2046
   point "to $(spot 'Show more options')"; sleep 0.8; grim "$dir/skylight-more.png"; say "Skylight more: $(last menu | grep -oE '\[sub [^]]*\]' | paste -sd' ')"
   esc; esc
   # shellcheck disable=SC2046
   rpress $(dock_key); grim "$dir/skylight-dock.png"; say "Skylight taskbar: $(rows)"; esc
-  rpress 40 40; grim "$dir/skylight-icon.png"; say "Skylight icon: $(rows)"; esc; esc
+  rpress 40 140; grim "$dir/skylight-icon.png"; say "Skylight icon: $(rows)"; esc; esc
   # shellcheck disable=SC2046
   rpress $(title_spot); grim "$dir/skylight-title.png"
   is "Skylight's window menu" "Restore|Minimize|Maximize|Move to|Close"
@@ -130,9 +130,163 @@ part_acts() {
   click $(spot 'Copy as path'); sleep 0.6
   [[ "$(timeout 5 wl-paste -n)" = *"$dir/$folder/beta.txt"* ]] || fail "the path copied: $(timeout 5 wl-paste -n)"
 }
+# The desktop's icons: pictures as themselves, View's sizes and auto arrange, stacks, a cut and its paste, a drag
+# onto a folder, and each move taken back. ICONS_NIGHT=Night: by night.
+icons_desk() { # look
+  folder="a desk's own"
+  mkdir -p "$dir/$folder/Delta" "$dir/system"
+  printf '#!/bin/sh\nprintf "%%s|" "$@" >>"%s/shared"\n' "$dir" >"$dir/system/omarchy-menu-share"; chmod +x "$dir/system/omarchy-menu-share"
+  export OMAPLANE_SYSTEM="$dir/system"
+  mkdir -p "$dir/bin"
+  printf '#!/bin/sh\nprintf "xdg-open|%%s|" "$@" >>"%s/opened"\n' "$dir" >"$dir/bin/xdg-open"; chmod +x "$dir/bin/xdg-open"
+  export PATH="$dir/bin:$PATH"
+  magick -size 640x420 gradient:'#f0b060-#304880' "$dir/$folder/shore.png"
+  magick -size 300x520 gradient:'#80c080-#203020' "$dir/$folder/tower.jpg"
+  echo 'not a picture' >"$dir/$folder/broken.png"
+  printf '%%PDF-1.4\n' >"$dir/$folder/paper.pdf"
+  desk_of "$1" "${ICONS_NIGHT:-Day}"
+  sleep 1.5
+}
+# where the icon named $1 is
+icon() { last desktop | sed -n "s/.*\[$1\*\? \([0-9]*\),\([0-9]*\)\].*/\1 \2/p"; }
+# a row of the ground's menu: the row $1, or $2 under it
+ground() {
+  rpress 900 700
+  # shellcheck disable=SC2046
+  if [ -n "${2:-}" ]; then point "to $(spot "$1")"; sleep 0.6; click $(spot "$2"); else click $(spot "$1"); fi
+  sleep 1
+}
+
+part_icons() {
+  local was before
+  icons_desk Skylight
+  grim "$dir/skylight-thumbs.png"
+  [ -n "$(find "$XDG_CACHE_HOME/omaplane/thumbnails" -name '*.png' 2>/dev/null)" ] || fail "no thumbnail was kept"
+  [ -d "$XDG_CACHE_HOME/thumbnails" ] && fail "the shared cache was written to"
+  [ "$(stat -c %a "$XDG_CACHE_HOME/omaplane/thumbnails")" = 700 ] || fail "the kept thumbnails are open to others"
+  was=$(icon shore.png)
+  rpress 900 700
+  # shellcheck disable=SC2046
+  point "to $(spot View)"; sleep 0.7; grim "$dir/skylight-view.png"; esc; esc
+  ground View 'Large icons'
+  grim "$dir/skylight-large.png"
+  [ "$(icon shore.png)" != "$was" ] || fail "Large icons: nothing moved ($was)"
+  ground View 'Medium icons'
+  [ "$(icon shore.png)" = "$was" ] || fail "Medium icons: $(icon shore.png) for $was"
+  # shellcheck disable=SC2046
+  drag $(icon shore.png) 900 500; sleep 0.8
+  before=$(icon shore.png)
+  ground View 'Auto arrange icons'
+  [ "$(icon shore.png)" != "$before" ] || fail "auto arrange left it at $before"
+  ground View 'Auto arrange icons'
+  [ "$(icon shore.png)" = "$before" ] || fail "by hand again: $(icon shore.png) for $before"
+  # a cut fades, and a paste on a folder moves
+  # shellcheck disable=SC2046
+  click $(icon beta.txt); sleep 0.6
+  press -M ctrl -k x -m ctrl; sleep 0.8; grim "$dir/skylight-cut.png"
+  [[ "$(timeout 5 wl-paste -t x-special/gnome-copied-files -n)" = cut* ]] || fail "not offered as a cut"
+  # shellcheck disable=SC2046
+  rpress $(icon Delta); grim "$dir/skylight-folder-menu.png"; say "folder: $(rows)"
+  # shellcheck disable=SC2046
+  click $(spot Paste); sleep 1.5
+  [ -f "$dir/$folder/Delta/beta.txt" ] && [ ! -e "$dir/$folder/beta.txt" ] || fail "cut and paste did not move it"
+  click 900 700; sleep 0.4
+  press -M ctrl -k z -m ctrl; sleep 1.5
+  [ -f "$dir/$folder/beta.txt" ] || fail "undo did not bring the pasted file back"
+  # a drag onto a folder moves, over nothing
+  echo 'kept' >"$dir/$folder/Delta/paper.pdf"
+  # shellcheck disable=SC2046
+  drag $(icon paper.pdf) $(icon Delta); sleep 1.5
+  [ "$(cat "$dir/$folder/Delta/paper.pdf")" = kept ] && [ -f "$dir/$folder/Delta/paper copy.pdf" ] || fail "the drop: $(ls "$dir/$folder/Delta")"
+  click 900 700; sleep 0.4
+  press -M ctrl -k z -m ctrl; sleep 1.5
+  [ -f "$dir/$folder/paper.pdf" ] || fail "undo did not bring the dropped file back"
+  # shellcheck disable=SC2046
+  rpress $(icon shore.png); grim "$dir/skylight-picture-menu.png"
+  # shellcheck disable=SC2046
+  click $(spot Share); sleep 1.2
+  grep -qF "file|$dir/$folder/shore.png|" "$dir/shared" || fail "share: $(cat "$dir/shared" 2>&1)"
+  # the arrows move the choice and F2 opens the name
+  # shellcheck disable=SC2046
+  click $(icon beta.txt); sleep 0.8
+  press -k Down; sleep 0.6
+  has "Down moves the choice" desktop "[broken.png* "
+  press -k F2; sleep 0.8; grim "$dir/skylight-rename.png"; press -k Escape; sleep 0.5
+  click 900 700; sleep 0.4
+  # shellcheck disable=SC2046
+  click $(icon beta.txt); sleep 0.8
+  press -k Return; sleep 0.8
+  grep -qF "xdg-open|$dir/$folder/beta.txt|" "$dir/opened" || fail "Enter: $(cat "$dir/opened" 2>&1)"
+  press -M ctrl -k a -m ctrl; sleep 0.8
+  has "Ctrl+A chooses all" desktop "[tower.jpg* "
+  click 900 700; sleep 0.4
+  # a long name: cut at its end, whole while chosen
+  echo x >"$dir/$folder/zz a rather long name for a file that goes on and on.txt"; sleep 1.5
+  grim "$dir/skylight-long.png"
+  # shellcheck disable=SC2046
+  click $(icon 'zz a rather long name for a file that goes on and on.txt'); sleep 0.9; grim "$dir/skylight-long-chosen.png"
+  click 900 700; sleep 0.4
+  # the bin: first, and a drag onto it trashes, to be taken back
+  has "the bin is there" desktop "[Recycle Bin "
+  # shellcheck disable=SC2046
+  drag $(icon tower.jpg) $(icon 'Recycle Bin'); sleep 1.5
+  [ ! -e "$dir/$folder/tower.jpg" ] && [ -f "$XDG_DATA_HOME/Trash/files/tower.jpg" ] || fail "the drop on the bin: $(ls "$dir/$folder")"
+  click 900 700; sleep 0.4
+  press -M ctrl -k z -m ctrl; sleep 1.5
+  [ -f "$dir/$folder/tower.jpg" ] || fail "undo did not bring it out of the bin"
+  grim "$dir/skylight-end.png"
+  ground View 'Show desktop icons'
+  [[ "$(last desktop)" == *"on false"* ]] || fail "icons still shown: $(last desktop)"
+}
+
+part_icons-glass() {
+  local before
+  icons_desk Glass
+  grim "$dir/glass-thumbs.png"
+  before=$(icon shore.png)
+  ground 'Use Stacks'
+  grim "$dir/glass-stacks.png"
+  has "the pictures are piled" desktop "[Images "
+  has "the folder stays" desktop "[Delta "
+  [ -z "$(icon shore.png)" ] || fail "shore.png is not in its pile"
+  # shellcheck disable=SC2046
+  click $(icon Images); sleep 1.2; grim "$dir/glass-stacks-open.png"
+  [ -n "$(icon shore.png)" ] || fail "the pile did not open"
+  # shellcheck disable=SC2046
+  click $(icon Images); sleep 1.2
+  [ -z "$(icon shore.png)" ] || fail "the pile did not close"
+  ground 'Use Stacks'
+  [ "$(icon shore.png)" = "$before" ] || fail "after stacks: $(icon shore.png) for $before"
+  # by hand: a drag puts one elsewhere, Clean Up closes the gap, Ctrl adds to the choice, a click on the chosen
+  # one's name opens it for typing, a double click opens
+  # shellcheck disable=SC2046
+  drag $(icon shore.png) 900 500; sleep 0.8
+  [ "$(icon shore.png)" != "$before" ] || fail "a drag left it"
+  ground 'Clean Up'
+  [[ "$(icon shore.png)" == "${before% *} "* ]] || fail "clean up: $(icon shore.png)"
+  # shellcheck disable=SC2046
+  drag $(icon beta.txt) 900 500; sleep 0.8
+  ground 'Sort By' 'Name'; grim "$dir/glass-sorted.png"
+  [[ "$(icon beta.txt)" == "${before% *} "* ]] || fail "sort by name: $(icon beta.txt)"
+  # shellcheck disable=SC2046
+  click $(icon beta.txt); sleep 0.6
+  wtype -M ctrl -s 900 -m ctrl & sleep 0.3
+  # shellcheck disable=SC2046
+  click $(icon Delta); wait $!; sleep 0.5
+  has "Ctrl adds" desktop "[beta.txt* "
+  has "Ctrl adds the second" desktop "[Delta* "
+  click 900 700; sleep 0.4
+  local x y
+  read -r x y <<<"$(icon beta.txt)"
+  click "$x" "$y"; sleep 0.8; click "$x" $((y + 46)); sleep 1.4; grim "$dir/glass-rename.png"
+  press -k Escape; click 900 700; sleep 0.8
+  # shellcheck disable=SC2046
+  double $(icon beta.txt); sleep 1.5
+  grep -qF "xdg-open|$dir/$folder/beta.txt|" "$dir/opened" || fail "a double click: $(cat "$dir/opened" 2>&1)"
+}
 part_glass() { glass Day; }
 part_glass-night() { glass Night; }
 part_skylight() { skylight Day; }
 part_skylight-night() { skylight Night; }
 
-checks menus "$@" -- glass skylight glass-night skylight-night acts
+checks menus "$@" -- glass skylight glass-night skylight-night acts icons icons-glass
