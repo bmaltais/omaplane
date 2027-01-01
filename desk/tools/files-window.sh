@@ -197,6 +197,8 @@ sleep 0.6
 point "to $bx $by"; point down; point up; point down; point up; sleep 0.6
 says "and another puts it back" "$was}"
 sleep 0.6
+# snapping to a side, and dragging between two windows it puts side by side: the plain look has no such snapping
+if [ "$name" != plain ]; then
 read -r bx by <<<"$(bar)"
 point "to $bx $by"; point down; point "to 600 500"; point "to 1 500"; sleep 0.5; point up; sleep 0.8
 says "dragged to the side it takes that half" 'size 9[0-9][0-9]x[0-9]+ at [0-9],'
@@ -223,7 +225,7 @@ drag 0 "file:Report 2.txt" 0 "side:downloads"; point up
 there "onto a place of the column" "$H/Downloads/Report 2.txt"
 ctrl z; there "undone too" "$H/Documents/Report 2.txt"
 drag 0 "file:Report 2.txt" 0 "file:Projects"; key Escape; point up; sleep 0.6
-[ -e "$H/Documents/Report 2.txt" ] && [ ! -e "$H/Documents/Projects/Report 2.txt" ] && echo "  ok: Esc ends a drag" || fail "Esc did not end the drag"
+if [ -e "$H/Documents/Report 2.txt" ] && [ ! -e "$H/Documents/Projects/Report 2.txt" ]; then echo "  ok: Esc ends a drag"; else fail "Esc did not end the drag"; fi
 wtype -M "$copying" -s 5000 -m "$copying" & held=$!
 sleep 0.2
 drag 0 "file:Report 2.txt" 0 "side:downloads"; shot day-drag-copy; point up
@@ -255,6 +257,7 @@ fi
 read -r u v <<<"$(atw 0 ground-hit)"
 grab "${icon%,*}" "${icon#*,}" "$u" "$v"; shot day-drag-from-desktop; point up
 there "the desktop's icon into the window" "$H/Documents/archive.zip"
+fi
 kill "$desk"; wait "$desk" 2>/dev/null; desk=
 
 folder=$H/Documents
@@ -268,6 +271,7 @@ ctrl 1
 
 # search: names under the folder, typed into the field Ctrl+F opens; Esc gives the folder back
 echo found >"$H/Documents/Projects/sought-thing.txt"
+kill "$desk"; wait "$desk" 2>/dev/null; desk=
 folder=$H/Documents
 start search.log
 ctrl f; says "Ctrl+F opens the search field" 'search <>'
@@ -284,7 +288,10 @@ cp "$out/apps/Counter.omaplane" "$S/desktop/"
 printf 'not an app' >"$H/Apps/broken.omaplane"
 folder=$H/Apps
 start apps.log
-says "the icons of apps lying elsewhere are read" "app-icons 2[^0-9]"
+# (the plain look has no icons on its desktop: only the one in the window)
+apps=2
+[ "$name" != plain ] || apps=1
+says "the icons of apps lying elsewhere are read" "app-icons $apps[^0-9]"
 sleep 0.5; shot apps
 ctrl 2; says "and in the list" ' view list '
 shot apps-list
@@ -293,9 +300,7 @@ key F2
 says "F2 renames an app" 'renaming <Counter.omaplane>'
 wtype "Tally"; key Return
 there "its ending is kept" "$H/Apps/Tally.omaplane"
-shown="Counter"
-[ "$name" != plain ] || shown="Counter.omaplane"
-grep -q "^desktop:.*\[$shown " "$now" || fail "the desktop says no $shown: $(grep '^desktop:' "$now" | tail -1 | cut -c1-300)"
+[ "$name" = plain ] || grep -q "^desktop:.*\\[Counter " "$now" || fail "the desktop says no Counter: $(grep '^desktop:' "$now" | tail -1 | cut -c1-300)"
 ctrl 1
 
 grep -E 'panic|refused|error:' "$out/desk.log" "$out/night.log" "$out/search.log" "$out/apps.log" | head -5
