@@ -106,6 +106,8 @@ struct Control {
     focus: u64 = 0
     keys: bool = false
     drag: bool = false
+    /// The tile whose slider that is.
+    held: u64 = 0
     /// It is on the screen: its media keys want the players (live.blood).
     up: bool = false
     /// What was last gathered, to tell when there is something new.
@@ -178,6 +180,11 @@ fn Page.control_value(p: Page, mut t: Tile) -> bool {
         t.on = c.muted
         t.value = std.f32.clamp(c.volume / 100.0, 0.0, 1.0)
         if shows == "volume" { t.state = p.loud_side(0).name }
+        return true
+    }
+    if shows == "brightness" {
+        let .Some(percent) = p.displays_glowing() else { return false }
+        t.value = percent.to_f32() / 100.0
         return true
     }
     if shows == "output" {
@@ -421,9 +428,17 @@ fn Page.control_focused(p: Page) -> Vec<u64> {
 
 // ---- what it keeps up ----
 
+/// Whether the pane's file has a tile of the screen's light.
+fn Page.control_glows(p: Page) -> bool {
+    let .Some(b) = p.settings.control else { return false }
+    b.pieces.any({ piece => (piece.text("shows") ?? "") == "brightness" })
+}
+
 /// Open, its rows are read and its picture follows what they say and where its opening has it.
 fn Page.control_mind(mut p: Page, i: u64) {
     let open = p.v.hud.open == .Some(i)
+    // a tile of the screen's light has the screens read while the pane is open
+    p.displays_glance(open && p.control_glows())
     if open {
         p.system_shows("control", "control", p.control_rows())
     } else {
@@ -761,8 +776,20 @@ fn Page.control_act(mut p: Page, i: u64, k: u64) needs { host.wire.Wire, host.wi
 fn Page.control_slide(mut p: Page, k: u64, x: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     for spot in p.control_spots() {
         if spot.0 != .Slide(k) { continue }
-        p.loud_volume(0, 100.0 * (x - spot.1.x - 8.0) / std.f32.max(spot.1.w - 16.0, 1.0))
+        p.control_slid(k, 100.0 * (x - spot.1.x - 8.0) / std.f32.max(spot.1.w - 16.0, 1.0))
     }
+}
+
+/// The slider of the tile `k` is set: the screen's light, or the volume.
+fn Page.control_slid(mut p: Page, k: u64, percent: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.v.hud.control.tiles[k].shows == "brightness" { p.displays_glow(percent) } else { p.loud_volume(0, percent) }
+}
+
+/// A notch or an arrow on the slider of the tile `k`: a twentieth of the light, or the volume's own step.
+fn Page.control_step(mut p: Page, k: u64, by: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let light = p.v.hud.control.tiles[k].shows == "brightness"
+    let now = if light { 100.0 * p.v.hud.control.tiles[k].value } else { p.loud_column(0).volume }
+    p.control_slid(k, if light { now + 5.0 * by } else { desk.loud.stepped(now, by) })
 }
 
 /// A button went down on spot `n`: a slider follows the pointer until it is let go.
@@ -771,6 +798,7 @@ fn Page.control_down(mut p: Page, n: u64, x: f32) needs { host.wire.Wire, host.w
     if n >= spots.len() { return }
     if spots[n].0 is .Slide(k) {
         p.v.hud.control.drag = true
+        p.v.hud.control.held = k
         p.hold(LEFT_HELD)
         p.control_slide(k, x)
     }
@@ -778,12 +806,7 @@ fn Page.control_down(mut p: Page, n: u64, x: f32) needs { host.wire.Wire, host.w
 
 /// The pointer moved with a slider held.
 fn Page.control_drag(mut p: Page, x: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    for spot in p.control_spots() {
-        if spot.0 is .Slide(k) {
-            p.control_slide(k, x)
-            return
-        }
-    }
+    p.control_slide(p.v.hud.control.held, x)
 }
 
 /// What a press on spot `n` does.
@@ -846,7 +869,7 @@ fn Page.control_wheel(mut p: Page, i: u64, notches: f32) needs { host.wire.Wire,
     for k in 0..rects.len() {
         if p.v.hud.control.tiles[k].kind != .Slider || !rects[k].has(p.v.at[0] - pane.x, p.v.at[1] - pane.y) { continue }
         let by = p.loud_notches(notches)
-        if by != 0.0 { p.loud_volume(0, desk.loud.stepped(p.loud_column(0).volume, by)) }
+        if by != 0.0 { p.control_step(k, by) }
     }
 }
 
@@ -863,7 +886,7 @@ fn Page.control_key(mut p: Page, i: u64, key: u32) -> bool needs { host.wire.Wir
     if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER || key == 32 {
         p.control_take(i, focused[at])
     } else if sideways && p.v.hud.control.keys && spots[focused[at]].0 is .Slide(_) {
-        p.loud_volume(0, desk.loud.stepped(p.loud_column(0).volume, if key == outside.XK_LEFT { -1.0 } else { 1.0 }))
+        if spots[focused[at]].0 is .Slide(k) { p.control_step(k, if key == outside.XK_LEFT { -1.0 } else { 1.0 }) }
     } else if sideways || key == outside.XK_UP || key == outside.XK_DOWN {
         // the first only shows where the keys are
         if p.v.hud.control.keys { p.v.hud.control.focus = if forward { std.num.min(at + 1, last) } else { std.num.max(at, 1u64) - 1 } }

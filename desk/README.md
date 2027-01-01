@@ -1410,7 +1410,9 @@ order they take the first free place.
 - `piece = round` (one cell), `wide` (two, a disc with a name and its state), `list` (the same, opening its choices in
   the pane), `slider` (a row), `media` (two by two, previous, play and next).
 - `shows` is a word of ours, never a command: `wifi`, `bluetooth`, `dnd`, `nightlight`, `awake`, `night`, `mic`,
-  `volume`, `power`, `output`, `media`.
+  `volume`, `brightness`, `power`, `output`, `media`. `brightness` (a slider) is the light of the screen with the
+  focus, by the screens' commands of the Displays page and `omarchy-brightness-display`; left out where that cannot
+  be set, and the screens are read only while the pane is open.
 - `strokes` (and `strokes_on`, a slider's `strokes_high` and `strokes_more`) are its sign, `name` its words, `sign_on`
   its colour when on, `page` the settings page a right click opens, `press = disc` switches by the disc alone, `chevron = 1` gives a tile of a plate a right half with a chevron that opens that page,
   `more = output` gives a slider the list of outputs.
