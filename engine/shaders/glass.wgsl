@@ -131,7 +131,7 @@ fn nearer(deep: vec3f, at: vec2f, depth: f32) -> vec3f {
     let line = 1.0 - smoothstep(0.6 * wide, 2.0 * wide, abs(f.depth - 0.8 * wide));
     let glow = m.glow * t * t * (0.35 + lit + 0.6 * far);
     let shine = saturate(line * (m.line_all + m.line_lit * lit + m.line_far * far) + glow) * select(1.0, m.night_shine, night);
-    c = select(mix(c, vec3f(1.0), shine), saturate(c + shine), night && m.night_add > 0.5);
+    c = mix(mix(c, vec3f(1.0), shine), saturate(c + vec3f(shine)), select(0.0, m.night_add, night));
     // thickness: a faint shade just inside the bright line on the side away from the light
     c *= 1.0 - m.shade * far * smoothstep(1.5, 3.0, f.depth) * (1.0 - smoothstep(3.0, rim, f.depth));
     let d = (fract(52.9829189 * fract(dot(f.clip.xy, vec2f(0.06711056, 0.00583715)))) - 0.5) / 255.0;

@@ -1920,7 +1920,7 @@ pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by
 one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
 inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
 plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), `colour_past` (1: the colour behind, made stronger, is cut only after the tint
-is over it), `night_add` (1: the rim's light adds at night), `outline_day` and `outline_night` (a 1 px dark line just
+is over it), `night_add` (0 to 1: how far the rim's light adds at night instead of mixing toward white), `outline_day` and `outline_night` (a 1 px dark line just
 outside menus and the search), each explained in
 `glass-pane.toml`. A glass may also give the panels of components (Control Centre, Notification Center and the
 like; and menus and the search, unless it is one a plate) a shade of their own in place of that shadow: `cast_ink` (the share of black; 0: none),
