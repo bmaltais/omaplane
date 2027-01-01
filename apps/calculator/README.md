@@ -34,26 +34,19 @@ looks. What differs between looks is data: the **values** listed in `app.toml` a
 
 ## A look file
 
-Values only. Besides `[app]`:
+Values only; what a file may say is in `desk/README.md` ("Apps in one file"). Besides those in the table:
+`programmer` (`rows`: signed words of 8 to 64 bits, four radices; `toggles`: 64 bits with no sign, one radix),
+`header` (`words`; `signs`: a sign each for mode and history; `named`: menu sign, mode name, history sign) and
+`history_days` (`off`, `on`: headed by day).
 
-- `[window]` `resizable`, `width`, `height`, `min_width`, `min_height`, `radius`, `title` (`merged`: no bar, no name;
-  `bar`). `[window.BOX]` `width`, `height`: the window's size while box BOX is shown; `add_width`: what it adds.
-- `[box.BOX]` `gap`, `margin` `[left, top, right, bottom]`, `row_height`, `stretch`, `width`, `max_width`,
-  `width_share` (of the window), `radius`.
-- `[place.BOX]` `ID = [col, row, wide, high]`, `hide = [IDs]`. `root` is the window itself. What is not named keeps
-  the app's place.
-- `[type]` `family`. `[role.NAME]` `shape` (`capsule`, `round`, `rect`, `plain`), `radius`, `size`, `weight`,
-  `align`, `inset`.
-- `[day]`, `[night]` `ground`; `[day.role.NAME]` `fill`, `hover`, `pressed`, `on`, `chosen`, `words`, `border`,
-  `border_bottom`, `border_top`. A look with one appearance says the same twice.
-
-Boxes: `main`, `top`, `screen`, `basic`, `scientific`, `memory-row`, `angle-row`, `side`. Roles: `digit`,
-`operator`, `equals`, `function`, `memory`, `edit` (clear, delete back, %), `tool`, `mark`, `display`, `expression`,
-`history`.
+Boxes: `main`, `top`, `screen`, `basic`, `scientific`, `programmer`, `memory-row`, `angle-row`, `word-row`,
+`radix-rows`, `radix-row`, `bits`, `side`. Roles: `digit`, `operator`, `equals`, `function`, `memory`, `edit`, `tool`,
+`item` (menu rows), `title`, `mark`, `display`, `expression`, `radix`, `bits`, `panel`, `tab`, `history`, `heading`,
+`context`.
 
 ## Not like the two calculators
 
-No Programmer mode, Convert, RPN or graphs. No `Rand` (an app has no chance numbers); |x| stands there. No raised
-powers or the pale closing bracket. Of Windows' menus only Trigonometry (no sec, csc, cot), no F-E key, no
-compact always-on-top window. History is not grouped by day and has no menu of its own. Factorial is of whole
-numbers only.
+No Convert, RPN or graphs. No `Rand` (an app has no chance numbers); |x| stands there. No compact always-on-top
+window. Programmer: no bit keypad or clickable bits, no ASCII or Unicode view, no memory, no choice between
+arithmetic, logical and through-carry shifts, no hiding of the bits. Trigonometry has no hyperbolic sec, csc, cot.
+A line of history is one line. Factorial is of whole numbers only.

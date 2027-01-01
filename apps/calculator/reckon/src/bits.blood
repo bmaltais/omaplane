@@ -1,0 +1,163 @@
+/// Programmer reckoning: whole numbers in a word of 8, 16, 32 or 64 bits. All wrap; division is signed or not as the
+/// word is. A value is held in the low bits of a u64.
+namespace reckon
+
+@derive(Copy, Eq, Show)
+pub enum BitOp { Or, Nor, Xor, And, Nand, Shl, Shr, Rol, Ror, Add, Sub, Mul, Div, Mod }
+
+@derive(Copy)
+pub enum BitToken { Value(u64), Binary(BitOp), Open, Close }
+
+@derive(Copy, Eq, Show)
+pub struct Word { bits: u32, signed: bool }
+
+pub fn Word.mask(w: Word) -> u64 { if w.bits >= 64 { std.u64.MAX } else { (1u64 << w.bits) - 1 } }
+
+fn Word.cut(w: Word, v: u64) -> u64 { v & w.mask() }
+
+/// Whether `v` reads as below zero.
+pub fn Word.below(w: Word, v: u64) -> bool { w.signed && (v >> (w.bits - 1)) & 1 == 1 }
+
+pub fn Word.neg(w: Word, v: u64) -> u64 { w.cut((0u64).wrapping_sub(v)) }
+
+pub fn Word.not(w: Word, v: u64) -> u64 { w.cut(v ^ std.u64.MAX) }
+
+fn Word.size(w: Word, v: u64) -> u64 { if w.below(v) { w.neg(v) } else { v } }
+
+/// `a` moved up `by` places; those that leave the word are gone.
+fn Word.up(w: Word, a: u64, by: u64) -> u64 { if by >= w.bits.to_u64() { 0 } else { w.cut(a << by.to_u32()) } }
+
+/// `a` moved down `by` places; a signed word keeps its sign.
+fn Word.down(w: Word, a: u64, by: u64) -> u64 {
+    let fill = w.below(a)
+    if by >= w.bits.to_u64() { return if fill { w.mask() } else { 0 } }
+    let out = a >> by.to_u32()
+    if fill && by > 0 { out | (w.mask() ^ (w.mask() >> by.to_u32())) } else { out }
+}
+
+fn Word.round(w: Word, a: u64, by: u64) -> u64 {
+    let n = by % w.bits.to_u64()
+    if n == 0 { return a }
+    w.cut((a << n.to_u32()) | (a >> (w.bits - n.to_u32())))
+}
+
+pub fn Word.apply(w: Word, op: BitOp, a: u64, b: u64) -> u64 fails { Wrong } {
+    match op {
+        .Or => a | b,
+        .Nor => w.not(a | b),
+        .Xor => a ^ b,
+        .And => a & b,
+        .Nand => w.not(a & b),
+        .Shl => w.up(a, b),
+        .Shr => w.down(a, b),
+        .Rol => w.round(a, b),
+        .Ror => w.round(a, w.bits.to_u64() - b % w.bits.to_u64()),
+        .Add => w.cut(a.wrapping_add(b)),
+        .Sub => w.cut(a.wrapping_sub(b)),
+        .Mul => w.cut(a.wrapping_mul(b)),
+        .Div => {
+            if b == 0 { fail .ByZero }
+            let q = w.size(a) / w.size(b)
+            if w.below(a) != w.below(b) { w.neg(q) } else { w.cut(q) }
+        },
+        .Mod => {
+            if b == 0 { fail .ByZero }
+            let r = w.size(a) % w.size(b)
+            if w.below(a) { w.neg(r) } else { r }
+        },
+    }
+}
+
+/// The bytes (`unit` 8) or pairs of bytes (16) of the word in the other order.
+pub fn Word.flip(w: Word, v: u64, unit: u32) -> u64 {
+    if unit >= w.bits { return v }
+    let part = (1u64 << unit) - 1
+    let out: u64 = 0
+    for i in 0..w.bits / unit { out = (out << unit) | ((v >> (i * unit)) & part) }
+    out
+}
+
+fn binding(op: BitOp) -> u32 {
+    match op {
+        .Or | .Nor | .Xor => 1,
+        .And | .Nand => 2,
+        .Shl | .Shr | .Rol | .Ror => 3,
+        .Add | .Sub => 4,
+        .Mul | .Div | .Mod => 5,
+    }
+}
+
+@derive(Copy)
+struct Read { at: u64, steps: u64 }
+
+fn Word.operand(w: Word, tokens: [BitToken], mut r: Read, depth: u64) -> u64 fails { Wrong } {
+    if r.at >= tokens.len() { fail .Syntax }
+    let i = r.at
+    r.at += 1
+    match tokens[i] {
+        .Value(v) => w.cut(v),
+        .Open => {
+            if depth >= 64 { fail .TooLong }
+            let v = w.expression(tokens, mut r, 0, depth + 1)?
+            // one not closed is closed at the end
+            if r.at < tokens.len() && tokens[r.at] is .Close { r.at += 1 }
+            v
+        },
+        .Binary(_) | .Close => fail .Syntax,
+    }
+}
+
+fn Word.expression(w: Word, tokens: [BitToken], mut r: Read, least: u32, depth: u64) -> u64 fails { Wrong } {
+    let a = w.operand(tokens, mut r, depth)?
+    while r.at < tokens.len() {
+        let .Binary(op) = tokens[r.at] else { break }
+        if binding(op) < least { break }
+        r.at += 1
+        let b = w.expression(tokens, mut r, binding(op) + 1, depth)?
+        a = w.apply(op, a, b)?
+    }
+    a
+}
+
+/// The value of an expression, by how strongly each operator binds.
+pub fn Word.evaluate(w: Word, tokens: [BitToken]) -> u64 fails { Wrong } {
+    if tokens.len() > MOST_TOKENS { fail .TooLong }
+    let r = Read { at: 0, steps: 0 }
+    let v = w.expression(tokens, mut r, 0, 0)?
+    if r.at != tokens.len() { fail .Syntax }
+    v
+}
+
+/// `v` written in `radix` (2, 8, 10 or 16), capital letters; in ten a signed word shows its sign.
+pub fn Word.written(w: Word, v: u64, radix: u64) -> str {
+    let below = radix == 10 && w.below(v)
+    let n = if below { w.neg(v) } else { v }
+    let figures: str = "0123456789ABCDEF"
+    let out: str = ""
+    let found: Vec<u64> = []
+    let left = n
+    for _ in 0..65 {
+        found.push(left % radix)
+        left /= radix
+        if left == 0 { break }
+    }
+    if below { out.push("-") }
+    let i = found.len()
+    while i > 0 {
+        i -= 1
+        out.push(figures[found[i]..found[i] + 1])
+    }
+    out
+}
+
+/// `v` with the digit `d` typed after it in `radix`; none when the word cannot hold that.
+pub fn Word.typed(w: Word, v: u64, radix: u64, d: u64) -> Option<u64> {
+    if d >= radix { return .None }
+    // in ten a signed word holds half as much, and typing keeps the sign
+    let below = radix == 10 && w.below(v)
+    let n = if below { w.neg(v) } else { v }
+    let most = if radix != 10 || !w.signed { w.mask() } else if below { (w.mask() >> 1) + 1 } else { w.mask() >> 1 }
+    if d > most || n > (most - d) / radix { return .None }
+    let out = n * radix + d
+    .Some(if below { w.neg(out) } else { out })
+}
