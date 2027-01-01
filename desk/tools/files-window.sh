@@ -291,7 +291,7 @@ start apps.log
 # (the plain look has no icons on its desktop: only the one in the window)
 apps=2
 [ "$name" != plain ] || apps=1
-says "the icons of apps lying elsewhere are read" "app-icons $apps[^0-9]"
+says "the icons of apps lying elsewhere are read" "app-icons ${apps}[^0-9]"
 sleep 0.5; shot apps
 ctrl 2; says "and in the list" ' view list '
 shot apps-list
