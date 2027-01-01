@@ -1,0 +1,67 @@
+/// The calculator: events in, the parts that changed out. It knows nothing of looks; what differs between them is a
+/// value in `app.toml`. The host keeps `State`; in it lies the app as JSON.
+namespace calculator
+
+const ROOM: u64 = 65532
+
+/// All the app holds between two events. All zero is the start.
+@repr(C)
+pub struct State { len: u32, bytes: [u8; 65532] }
+
+/// The answer did not fit the host's buffer.
+const TOO_SMALL: u32 = 0xffffffff
+
+fn held(s: State) -> App {
+    let n = std.num.min(s.len.to_u64(), ROOM)
+    if n == 0 { return App.fresh() }
+    let text: str = std.text.from_utf8_slice(s.bytes[0..n]) catch { std.Malformed { .. } => { return App.fresh() } }
+    std.json.decode<App>(text) catch { std.json.Bad { .. } => App.fresh() }
+}
+
+fn hold(mut s: State, app: App) {
+    let text: str = std.json.encode(app)
+    let bytes = std.bytes.of_str(text)
+    // the lists are bounded, so this holds; were it not, the last state stays
+    if bytes.len() > ROOM { return }
+    for i in 0..bytes.len() { s.bytes[i] = bytes[i] }
+    s.len = bytes.len().to_u32()
+}
+
+fn put(answer: str, mut out: [u8]) -> u32 {
+    let bytes = std.bytes.of_str(answer)
+    if bytes.len() > out.len() { return TOO_SMALL }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+/// An event's line, read; `.None` when it is none.
+pub fn read(ev: [u8]) -> Option<Event> {
+    if ev.len() > 300000 { return .None }
+    let text: str = std.text.from_utf8_slice(ev) catch { std.Malformed { .. } => { return .None } }
+    .Some(std.json.decode<Event>(text) catch { std.json.Bad { .. } => { return .None } })
+}
+
+@export("oa_state_size")
+pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
+
+@export("oa_start")
+pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let app = App.fresh()
+    let began: Option<Start> = match read(ev) { .Some(e) => e.start.clone(), .None => .None }
+    if began is .Some(given) { app.begin(given) }
+    let answer = whole(app)
+    hold(mut s, app)
+    put(answer, mut out)
+}
+
+@export("oa_event")
+pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let app = held(s)
+    let answer: str = match read(ev) {
+        .Some(e) => turn(mut app, e),
+        // an event that cannot be read changes nothing
+        .None => "{\"parts\":[]}",
+    }
+    hold(mut s, app)
+    put(answer, mut out)
+}

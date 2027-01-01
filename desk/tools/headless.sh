@@ -30,7 +30,7 @@ done
 [ -n "$slot" ] || { echo "headless: no free session for minutes, or the card is full"; exit 1; }
 dir=$(mktemp -d "${TMPDIR:-/tmp}/desk-sway.XXXXXX")
 chmod 700 "$dir"
-printf 'xwayland disable\ndefault_border none\noutput * resolution %s\n' "${LOOK_OUTPUT:-1920x1080}" >"$dir/sway.config"
+printf 'xwayland disable\ndefault_border none\noutput * resolution %s scale %s\n' "${LOOK_OUTPUT:-1920x1080}" "${LOOK_SCALE:-1}" >"$dir/sway.config"
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
 # nor the person's sound: the desk controls what it finds there (a check with sound of its own sets these again)
 unset PULSE_SERVER PULSE_RUNTIME_PATH PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR

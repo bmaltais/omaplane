@@ -1,15 +1,80 @@
-/// `omaplane hello`, `do 'LINE'`, `list`, `actions`, `settled [MS]` and `picture FILE`: speaks to the running desk over its
-/// agent connection and prints its answer. `picture` writes the desk's PNG to FILE, for the desk takes its own away
-/// when the connection ends. Exits 0 when done, 1 when not, 2 when there is no desk to speak to.
+/// `omaplane hello`, `do 'LINE'`, `list`, `actions`, `settled [MS]` and `picture FILE` speak to the running desk over
+/// its agent connection and print its answer. `see`, the hand (`press`, `key`, ...) and `wait` print words, and
+/// `steps` does several of them over one connection. `picture` writes the desk's PNG to FILE, for the desk takes its
+/// own away when the connection ends. Exits 0 when done, 1 when not, 2 when there is no desk to speak to.
 namespace desk.app
 
-const LINK_ASKS: str = "hello do list actions settled picture"
-const LINK_USAGE: str = "omaplane [--desk PID] hello | do 'ACTION VALUES' | list | actions | settled [MS] | picture FILE"
+const LINK_ASKS: str = "hello do list actions settled picture see wait press point drag scroll key type steps"
+const LINK_USAGE: str = "omaplane [--desk PID] hello | list | actions | do 'ACTION VALUES' | see [NAME] [--since N] [--json] | press NAME [right|double] | point NAME | drag NAME TO | scroll NAME N | key Ctrl+Z | type TEXT | wait NAME|words [gone] [MS] | settled [MS] | picture FILE [--of NAME] [--scale N] | steps STEP... | steps --file FILE"
 /// How long an answer is waited for, ms.
 const LINK_ANSWER_MS: i32 = 40000
 
 @derive(std.Json)
-struct LinkSent { id: i64, ask: str, line: str, ms: u64 }
+struct LinkSent { id: i64, ask: str, line: str, ms: u64, since: u32, json: bool, gone: bool, percent: i64 }
+
+/// One step in words: the request, and where its picture is kept.
+struct LinkStep { sent: LinkSent, to: str = "" }
+
+fn link_number(word: str) -> u64 { std.num.parse_u64_radix(word, 10) catch { std.Malformed { .. } | std.Overflow => { 0u64 } } }
+
+/// A step as it is written: `press bar:clock right`, `type hello there`, `wait Files gone 3000`.
+fn link_step(text: str) -> Result<LinkStep, str> {
+    let words = std.text.split(text, " ")
+    let ask: str = words[0].clone()
+    if !std.text.split(LINK_ASKS, " ").contains(ask.clone()) || ask == "steps" { return .Err("there is no step '$ask'") }
+    let line: str = if text.len() > ask.len() + 1 { text[ask.len() + 1..text.len()].clone() } else { "" }
+    let rest: Vec<str> = []
+    for i in 1..words.len() { if !words[i].is_empty() { rest.push(words[i].clone()) } }
+    let s = LinkSent { id: 1i64, ask: ask.clone(), line: "", ms: 0, since: 0, json: false, gone: false, percent: 100i64 }
+    let to = ""
+    if ask == "do" || ask == "type" || ask == "key" || ask == "press" || ask == "point" || ask == "drag" || ask == "scroll" {
+        if line.is_empty() { return .Err("'$ask' needs more: $LINK_USAGE") }
+        s.line = line.clone()
+    } else if ask == "see" {
+        let i: u64 = 0
+        while i < rest.len() {
+            if rest[i] == "--json" { s.json = true } else if rest[i] == "--since" && i + 1 < rest.len() {
+                i += 1
+                s.since = link_number(rest[i]).to_u32()
+                if s.since == 0 { return .Err("--since takes the number of an earlier `see`") }
+            } else if s.line.is_empty() && !rest[i].starts_with("--") { s.line = rest[i].clone() } else { return .Err("see [NAME] [--since N] [--json]") }
+            i += 1
+        }
+    } else if ask == "settled" {
+        if rest.len() > 1 || (rest.len() == 1 && link_number(rest[0]) == 0) { return .Err("settled [MS]") }
+        if rest.len() == 1 { s.ms = link_number(rest[0]) }
+    } else if ask == "wait" {
+        let n = rest.len()
+        if n > 1 && link_number(rest[n - 1]) != 0 {
+            s.ms = link_number(rest[n - 1])
+            rest.truncate(rest.len() - 1)
+        }
+        if rest.len() > 1 && rest[rest.len() - 1] == "gone" {
+            s.gone = true
+            rest.truncate(rest.len() - 1)
+        }
+        if rest.is_empty() { return .Err("wait NAME|words [gone] [MS]") }
+        s.line = std.text.join(rest, " ")
+    } else if ask == "picture" {
+        let i: u64 = 0
+        while i < rest.len() {
+            if rest[i] == "--of" && i + 1 < rest.len() {
+                i += 1
+                s.line = rest[i].clone()
+            } else if rest[i] == "--scale" && i + 1 < rest.len() {
+                i += 1
+                let n = std.num.parse_f64(rest[i]) catch { std.Malformed { .. } => { 0.0f64 } }
+                if !(n >= 0.05 && n <= 1.0) { return .Err("--scale takes 0.05 to 1") }
+                s.percent = (n * 100.0).to_i64()
+            } else if to.is_empty() && !rest[i].starts_with("--") { to = rest[i].clone() } else { return .Err("picture FILE [--of NAME] [--scale N]") }
+            i += 1
+        }
+        if to.is_empty() { return .Err("picture FILE [--of NAME] [--scale N]") }
+    } else if !rest.is_empty() {
+        return .Err("'$ask' takes nothing more")
+    }
+    .Ok(LinkStep { sent: s, to })
+}
 
 /// Copies the picture the answer names to `to`; "" or why not.
 fn link_keep(answer: str, to: str) -> str needs { std.sys.Fs } {
@@ -106,6 +171,84 @@ fn link_is_done(answer: str) -> bool {
     json_member(v, "done") is .Bool { value: true }
 }
 
+/// An answer in few words: `see`'s lines, or `ok` and what was said with it, or `no:` and why.
+fn link_short(answer: str) -> str {
+    let v: std.json.Value = try { std.json.decode<std.json.Value>(answer)? } catch { std.json.Bad { .. } => { return answer.clone() } }
+    if !link_is_done(answer) { return "no: ${json_member(v, "why").as_str() ?? ""}" }
+    if json_member(v, "lines") != std.json.Value.Null {
+        let said = try { std.json.decode<SeeSaid>(answer)? } catch { std.json.Bad { .. } => { return answer.clone() } }
+        let out = "see ${said.n}"
+        for line in said.lines { out.push("\n$line") }
+        return out
+    }
+    let note: str = json_member(v, "note").as_str() ?? ""
+    if note.is_empty() { "ok" } else { "ok: $note" }
+}
+
+/// Sends one step and prints its answer; whether it was done. `bare`: the commands that print the desk's JSON.
+fn link_run(fd: i32, step: LinkStep, bare: bool) -> bool needs { std.sys.Fs, std.sys.Stdio, desk.ffi.Proc } {
+    let answer = match link_exchange(fd, std.json.encode(step.sent)) {
+        .Ok(a) => a.clone()
+        .Err(why) => {
+            std.sys.Stdio.eprintln("omaplane: $why")
+            return false
+        }
+    }
+    let ask: str = step.sent.ask.clone()
+    let json = (bare && ["hello", "do", "list", "actions", "settled", "picture"].any({ w => w == ask })) || step.sent.json
+    let shown: str = if json { answer.clone() } else { link_short(answer) }
+    let printed = try {
+        std.sys.Stdio.write_out("$shown\n")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    // while the connection is open, and so the picture there
+    let lost: str = if ask == "picture" && link_is_done(answer) { link_keep(answer, step.to) } else { "" }
+    if !lost.is_empty() { std.sys.Stdio.eprintln("omaplane: $lost") }
+    printed && link_is_done(answer) && lost.is_empty()
+}
+
+/// Does the steps over one connection, each once what the last set going has settled. The first that fails ends
+/// them, with all that is on the screen then and, where the connection may, a picture of it.
+fn link_steps(fd: i32, steps: Vec<LinkStep>) -> u8 needs { std.sys.Fs, std.sys.Stdio, desk.ffi.Proc } {
+    for i in 0..steps.len() {
+        let ask: str = steps[i].sent.ask.clone()
+        let moves = link_of_hand(ask) || ask == "do"
+        if link_run(fd, LinkStep { sent: LinkSent { ..steps[i].sent.clone() }, to: steps[i].to.clone() }, false) {
+            // (a step that waits says so itself)
+            if moves { let _ = link_exchange(fd, "{\"id\":1,\"ask\":\"settled\"}") }
+            continue
+        }
+        std.sys.Stdio.eprintln("omaplane: step ${i + 1} failed: ${ask} ${steps[i].sent.line}")
+        for text in ["see", "picture omaplane-failed.png --scale 0.5"] {
+            if link_step(text) is .Ok(s) { let _ = link_run(fd, s, false) }
+        }
+        return 1
+    }
+    0
+}
+
+/// The steps after `steps`: each a word of its own, or the lines of `--file FILE` (`#` begins a note).
+fn link_script(words: [str]) -> Result<Vec<LinkStep>, str> needs { std.sys.Fs } {
+    let texts: Vec<str> = []
+    if words.len() == 2 && words[0] == "--file" {
+        let bytes = std.sys.Fs.read(words[1]) catch { std.sys.IoError { .. } => { return .Err("${words[1]} cannot be read") } }
+        let text = std.text.from_utf8(bytes) catch { std.Malformed { .. } => { return .Err("${words[1]} is not UTF-8") } }
+        for line in std.text.split(text, "\n") { texts.push(line.trim().clone()) }
+    } else {
+        for w in words { texts.push(w.clone()) }
+    }
+    let out: Vec<LinkStep> = []
+    for text in texts {
+        if text.is_empty() || text.starts_with("#") { continue }
+        match link_step(text) {
+            .Ok(s) => { out.push(s) }
+            .Err(why) => { return .Err(why) }
+        }
+    }
+    if out.is_empty() { return .Err("there are no steps") }
+    .Ok(move out)
+}
+
 fn link_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc } {
     let pid: u32 = 0
     let from: u64 = 0
@@ -117,16 +260,29 @@ fn link_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdi
             return 2
         }
     }
-    let ask: str = words[from].clone()
-    let rest: u64 = words.len() - from - 1
-    let value: str = if rest > 0 { words[from + 1].clone() } else { "" }
-    let fits = if ask == "do" || ask == "picture" { rest == 1 } else if ask == "settled" { rest <= 1 } else { rest == 0 }
-    let ms = if ask == "settled" && rest == 1 { std.num.parse_u64_radix(value, 10) catch { std.Malformed { .. } | std.Overflow => { 0u64 } } } else { 0u64 }
-    if !fits || (ask == "settled" && rest == 1 && ms == 0) {
-        std.sys.Stdio.eprintln(LINK_USAGE)
-        return 2
+    let rest: Vec<str> = []
+    for i in from + 1..words.len() { rest.push(words[i].clone()) }
+    let many = words[from] == "steps"
+    let parsed: Result<Vec<LinkStep>, str> = if many {
+        link_script(rest.view_of())
+    } else {
+        let text = words[from].clone()
+        for w in rest {
+            text.push(" ")
+            text.push(w)
+        }
+        match link_step(text) {
+            .Ok(s) => .Ok([s])
+            .Err(why) => .Err(why.clone())
+        }
     }
-    let line: str = if ask == "do" { value.clone() } else { "" }
+    let steps = match parsed {
+        .Ok(s) => move s
+        .Err(why) => {
+            std.sys.Stdio.eprintln("omaplane: $why")
+            return 2
+        }
+    }
     let fd = match link_reach(pid) {
         .Ok(fd) => fd
         .Err(why) => {
@@ -134,22 +290,9 @@ fn link_client(words: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdi
             return 2
         }
     }
-    let code: u8 = match link_exchange(fd, std.json.encode(LinkSent { id: 1i64, ask: ask.clone(), line, ms })) {
-        .Ok(answer) => {
-            let printed = try {
-                std.sys.Stdio.write_out("$answer\n")?
-                true
-            } catch { std.sys.IoError { .. } => false }
-            // while the connection is open, and so the picture there
-            let lost: str = if ask == "picture" && link_is_done(answer) { link_keep(answer, value) } else { "" }
-            if !lost.is_empty() { std.sys.Stdio.eprintln("omaplane: $lost") }
-            if printed && link_is_done(answer) && lost.is_empty() { 0u8 } else { 1u8 }
-        }
-        .Err(why) => {
-            std.sys.Stdio.eprintln("omaplane: $why")
-            1u8
-        }
-    }
+    let code: u8 = if many {
+        link_steps(fd, steps)
+    } else if link_run(fd, LinkStep { sent: steps[0].sent.clone(), to: steps[0].to.clone() }, true) { 0u8 } else { 1u8 }
     let _ = desk.ffi.Proc.close(fd)
     code
 }
