@@ -153,6 +153,16 @@ reader=$(pgrep -f '^/app/omaplane-pdf /in.pdf' | head -1)
 before=$(cpu "$desk") rbefore=$(cpu "$reader")
 sleep 5
 echo "  measured at rest, 5 s with a document open: desk $(($(cpu "$desk") - before)) ticks, reader $(($(cpu "$reader") - rbefore)) ticks (1 tick = 10 ms)"
+# zoomed far in, a page's picture is large: the pages next to it must not be asked for over and over
+for _ in 1 2 3 4 5 6 7 8; do wtype -M ctrl -k plus -m ctrl; done
+sleep 3
+says "zoomed far in" ' ready pdf .* fit 0 '
+before=$(cpu "$desk") rbefore=$(cpu "$reader")
+sleep 3
+asked=$(($(cpu "$reader") - rbefore))
+echo "  measured at rest, zoomed in, 3 s: desk $(($(cpu "$desk") - before)) ticks, reader $asked ticks"
+[ "$asked" -le 2 ] || fail "the reader is busy at rest"
+ctrl 9
 ctrl w
 says "Ctrl+W closes" '^viewer: *$'
 sleep 0.5
