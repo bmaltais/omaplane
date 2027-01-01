@@ -1,0 +1,175 @@
+namespace shot
+
+priv fn plain(w: u64, h: u64, c: u32) -> svg.Canvas fails { svg.Error } {
+    let p = Painter.new(w, h)?
+    p.clear(Color.rgb(c))
+    p.into_canvas()
+}
+
+priv fn no_letters() -> Font { Font { data: [], glyf: 0, loca: 0, hmtx: 0, cmap: 0, cmap_format: 4, long_loca: false, glyphs: 0, h_metrics: 0, upem: 1000.0, ascent: 800.0, descent: 200.0 } }
+
+test "undo and redo restore exact states" (seed: u64, mut random: std.Tape) {
+    let d = Doc.new(plain(20, 20, 0xFFFFFF)?)
+    let trail: Vec<State> = [d.now.clone()]
+    for _ in 0..random.pick(8) + 1 {
+        d.checkpoint()
+        match random.pick(3) {
+            0 => { let _ = d.add(Object { id: 0, kind: .Box, x0: 1.0, y0: 1.0, x1: 5.0, y1: random.pick(9).to_f64() }) }
+            1 => { let _ = d.add(Object { id: 0, kind: .Step, x0: 4.0, y0: 4.0, x1: 4.0, y1: 4.0, value: d.next_step() }) }
+            _ => d.now.shade = random.pick(9).to_f64()
+        }
+        trail.push(d.now.clone())
+    }
+    let last = trail.len() - 1
+    for i in 0..last {
+        assert d.undo()
+        assert d.now == trail[last - 1 - i]
+    }
+    assert !d.undo()
+    while d.redo() {}
+    assert d.now == trail[last]
+}
+
+test "a packed capture comes back exactly" (seed: u64, mut random: std.Tape) {
+    let px: Vec<u8> = []
+    for i in 0u64..2400 { px.push(if i % 4 == 3 { 255 } else { random.pick(256).to_u8() }) }
+    let d = Doc.new(svg.Canvas { width: 30, height: 20, pixels: px.clone() })
+    d.images.push(plain(4, 4, 0x204060)?)
+    let second = d.images[1].pixels.clone()
+    let _ = d.add(Object { id: 0, kind: .Box, x0: 1.0, y0: 1.0, x1: 5.0, y1: 9.0 })
+    assert d.pack() && !d.is_open() && !d.pack()
+    d.unpack()
+    assert d.images.len() == 2 && d.images[0].pixels == px && d.images[1].pixels == second
+    assert (d.images[0].width, d.images[0].height, d.now.objects.len()) == (30, 20, 1)
+    // A file would round these colours, so they stay as they are.
+    let clear = Doc.new(svg.Canvas { width: 1, height: 1, pixels: [9, 5, 3, 90] })
+    assert !clear.pack() && clear.is_open()
+}
+
+test "dragging the top object looks the same as drawing everything" (seed: u64, mut random: std.Tape) {
+    let f = no_letters()
+    let kinds: [Kind; 8] = [.Box, .Oval, .Arrow, .Pen, .Marker, .Step, .Ruler, .Blur]
+    let d = Doc.new(plain(48, 40, 0x88AACC)?)
+    let below = Object { id: 0, kind: kinds[random.pick(8)], x0: 8.0, y0: 6.0, x1: 30.0, y1: 24.0 }
+    below.points = [(8.0, 6.0), (30.0, 24.0)]
+    let _ = d.add(move below)
+    let st = Style { size: (random.pick(3) + 1).to_f64(), sketch: random.pick(2) == 0, square_cap: random.pick(2) == 0, seed: random.pick(99) + 1 }
+    st.fill = if random.pick(2) == 0 { .Tint } else { .Outline }
+    let o = Object { id: 0, kind: kinds[random.pick(7)], x0: 24.0, y0: 20.0, x1: 25.0, y1: 21.0, style: st }
+    o.points = [(24.0, 20.0)]
+    let id = d.add(move o)
+    let flat = d.render_plain(f)?
+    let kept: Vec<Under> = []
+    for _ in 0..4 {
+        let x = random.pick(46).to_f64()
+        let y = random.pick(38).to_f64()
+        let i = d.now.objects.len() - 1
+        match random.pick(3) {
+            0 => d.now.objects[i].move_by((x - 23.0) / 5.0, (y - 19.0) / 5.0)
+            1 => { d.now.objects[i].bend_x = x - 23.0; d.now.objects[i].bend_y = y - 19.0 }
+            _ => { d.now.objects[i].x1 = x; d.now.objects[i].y1 = y; d.now.objects[i].points.push((x, y)) }
+        }
+        if d.redraw_top(id, f, mut kept, mut flat) is .Some(_) {} else { flat = d.render_plain(f)? }
+        assert flat.pixels == d.render_plain(f)?.pixels
+    }
+    assert d.redraw_top(id + 1, f, mut kept, mut flat) == Option<Rect>.None
+}
+
+test "steps renumber the ones after them" {
+    let d = Doc.new(plain(20, 20, 0xFFFFFF)?)
+    let first: u64 = 0
+    for i in 0..3u64 {
+        let id = d.add(Object { id: 0, kind: .Step, x0: 4.0, y0: 4.0, x1: 4.0, y1: 4.0, value: d.next_step() })
+        if i == 0 { first = id }
+    }
+    d.set_step(first, 7)
+    assert d.now.objects[0].value == 7 && d.now.objects[2].value == 9 && d.next_step() == 10
+}
+
+test "crop, rotate and frame" {
+    let f = no_letters()
+    let d = Doc.new(plain(40, 20, 0xFFFFFF)?)
+    let _ = d.add(Object { id: 0, kind: .Box, x0: 5.0, y0: 5.0, x1: 15.0, y1: 10.0 })
+    d.crop_to(Rect { x: 2.0, y: 1.0, w: 30.0, h: 15.0 }, f)
+    assert d.now.crop == Rect { x: 2.0, y: 1.0, w: 30.0, h: 15.0 }
+    d.rotate(true)?
+    assert d.base().width == 20 && d.base().height == 40
+    assert d.now.crop == Rect { x: 4.0, y: 2.0, w: 15.0, h: 30.0 }
+    assert d.now.objects[0].rect() == Rect { x: 10.0, y: 5.0, w: 5.0, h: 10.0 }
+    d.rotate(false)?
+    assert d.now.objects[0].rect() == Rect { x: 5.0, y: 5.0, w: 10.0, h: 5.0 }
+}
+
+test "whatever sticks out of the picture makes it larger, until it's cropped" {
+    let f = no_letters()
+    let kinds: [Kind; 9] = [.Text, .Arrow, .Box, .Oval, .Pen, .Marker, .Step, .Loupe, .Ruler]
+    for k in kinds {
+        let d = Doc.new(plain(80, 60, 0xF0F0F0)?)
+        let o = Object { id: 0, kind: k, x0: 60.0, y0: 50.0, x1: 150.0, y1: 50.0, text: "x" }
+        o.points = [(60.0, 50.0), (150.0, 50.0)]
+        let _ = d.add(move o)
+        let r = d.frame(f)
+        assert r.right() >= 150.0 && r.x == 0.0
+        let c = d.render_plain(f)?
+        assert c.width == r.w.to_u64()
+        // The new room is as light as the picture.
+        assert color_at(c, c.width.to_i64() - 1, 0) == Color.rgb(0xF0F0F0)
+        d.crop_to(Rect { w: 80.0, h: 60.0 }, f)
+        assert d.frame(f) == Rect { w: 80.0, h: 60.0 }
+        let q = d.now.objects[0].part_at(f, 150.0, 50.0, 3.0) ?? .All
+        d.now.objects[0].move_part(q, 5.0, 0.0)
+        assert d.frame(f).right() >= 150.0
+    }
+}
+
+test "corners resize an object, and its pointer stays where it points" {
+    let f = no_letters()
+    for k in [Kind.Text, Kind.Step] {
+        let o = Object { id: 0, kind: k, x0: 10.0, y0: 200.0, x1: 100.0, y1: 100.0, text: "x\ny" }
+        let was = o.body(f)
+        o.drag_handle(f, 1, was.right() + 40.0, was.bottom() + 40.0, false)
+        let now = o.body(f)
+        assert now.w > was.w && now.h > was.h && (o.x0, o.y0) == (10.0, 200.0)
+        if k is .Text { assert std.f64.abs(now.x - was.x) < 0.01 && std.f64.abs(now.y - was.y) < 0.01 }
+        // The pointer alone, then the object alone.
+        o.drag_handle(f, 8, 20.0, 260.0, false)
+        assert o.body(f) == now && (o.x0, o.y0) == (20.0, 260.0)
+        assert o.part_at(f, now.x + now.w / 2.0, now.y + now.h / 2.0, 0.0) == Option.Some(Part.Body)
+        o.move_part(.Body, 30.0, 0.0)
+        assert o.body(f).x == now.x + 30.0 && (o.x0, o.y0) == (20.0, 260.0)
+        let t = o.tail(f) ?? Tail { ax: 0.0, ay: 0.0, half: 0.0, x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+        assert (t.x1, t.y1) == (20.0, 260.0)
+        // Anywhere on the pointer takes hold of it.
+        assert o.part_at(f, (t.x0 + t.x1) / 2.0, (t.y0 + t.y1) / 2.0, 1.0) == Option.Some(Part.Target)
+        o.style.tail = false
+        assert o.tail(f) == Option<Tail>.None && o.handles(f, 10.0).len() == 4
+    }
+}
+
+test "a magnifier's area and its lens are resized apart" {
+    let f = no_letters()
+    let o = Object { id: 0, kind: .Loupe, x0: 50.0, y0: 50.0, x1: 200.0, y1: 200.0 }
+    let zoom = o.zoom()
+    assert o.lens().w == 52.0 * zoom
+    o.drag_handle(f, 21, 124.0, 96.0, false)
+    assert o.source() == Rect { x: 24.0, y: 24.0, w: 100.0, h: 72.0 } && o.zoom() == zoom && o.lens().w == 100.0 * zoom
+    o.drag_handle(f, 1, 400.0, 300.0, false)
+    assert o.source() == Rect { x: 24.0, y: 24.0, w: 100.0, h: 72.0 } && std.f64.abs(o.zoom() - 4.0) < 0.01
+    assert o.part_at(f, 30.0, 30.0, 0.0) == Option.Some(Part.Target)
+}
+
+test "strokes and shapes are resized by their corners and sides" {
+    let f = no_letters()
+    let p = Object { id: 0, kind: .Pen, x0: 10.0, y0: 10.0, x1: 0.0, y1: 0.0, points: [(10.0, 10.0), (20.0, 30.0), (30.0, 10.0)] }
+    p.drag_handle(f, 1, 50.0, 50.0, false)
+    assert p.points == [(10.0, 10.0), (30.0, 50.0), (50.0, 10.0)]
+    let b = Object { id: 0, kind: .Box, x0: 10.0, y0: 10.0, x1: 110.0, y1: 60.0 }
+    assert b.handles(f, 10.0).len() == 8 && b.handles(f, 40.0).len() == 6
+    b.drag_handle(f, 5, 150.0, 0.0, false)
+    b.drag_handle(f, 2, 160.0, 5.0, false)
+    assert b.rect() == Rect { x: 10.0, y: 5.0, w: 150.0, h: 55.0 }
+    let r = Object { id: 0, kind: .Ruler, x0: 10.0, y0: 10.5, x1: 60.0, y1: 10.5 }
+    r.drag_handle(f, 9, 80.0, 40.0, false)
+    assert (r.x1, r.y1) == (80.0, 10.5)
+}
+

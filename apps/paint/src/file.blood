@@ -1,0 +1,145 @@
+/// The picture's file (desk/README.md, "An app's files"). The desk has the chooser, the reading, the writing and the
+/// questions about what is not saved; here are what is asked of it, what is heard of it, and the file's bytes.
+namespace paint
+
+/// `do`: `new`, `open`, `save`, `save_as`, `edited` or `drop`.
+@derive(std.Json)
+pub struct Filing {
+    @std.Json(rename: "do") what: str
+    @std.Json(omit_empty) handle: Option<u64> = .None
+    @std.Json(omit_empty) types: Vec<str> = []
+    @std.Json(omit_empty) name: str = ""
+    @std.Json(omit_empty) on: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct Ask { file: Filing }
+
+/// What is known of the picture's file.
+pub struct Doc {
+    /// The file's name ("": none yet) and the desk's handle for it (0: none).
+    pub name: str = ""
+    pub handle: u64 = 0
+    /// The picture's stamp as it is in the file, and as the one being written.
+    saved: u64 = 0
+    wrote: u64 = 0
+    /// The size of a new picture that waits until the desk has asked about the one there is.
+    next: Option<(u64, u64)> = .None
+    /// Why the bytes just given were not taken ("": they were).
+    refused: str = ""
+    /// What the desk was last told of unsaved changes, and the title it was last given.
+    told: Option<bool> = .None
+    title: str = ""
+    pub asks: Vec<Ask> = []
+}
+
+const ENDING: str = "png"
+
+fn App.offered(app: App) -> str { if app.doc.name.is_empty() { "Picture.png" } else { app.doc.name.clone() } }
+
+/// Whether closing now would lose something: what differs from the file, or from the white paper.
+pub fn App.unsaved(app: App) -> bool {
+    if app.inking() || app.typing() && !app.live[0].o.text.trim().is_empty() { return true }
+    app.pic.stamp != app.doc.saved
+}
+
+/// Asks the desk for `what` of the file.
+fn App.ask_file(mut app: App, what: str, handle: u64) {
+    app.doc.asks.push(Ask { file: Filing { what: what.clone(), handle: if handle == 0 { .None } else { .Some(handle) }, types: [ENDING], name: app.offered() } })
+}
+
+pub fn App.open_file(mut app: App) { app.ask_file("open", 0) }
+
+/// With no file yet, or for `new_name`, the chooser asks where.
+pub fn App.save_file(mut app: App, new_name: bool) {
+    app.ask_file(if new_name || app.doc.handle == 0 { "save_as" } else { "save" }, app.doc.handle)
+}
+
+/// A new picture of this size, once the desk has asked about the one there is.
+pub fn App.want_new(mut app: App, w: u64, h: u64) {
+    app.changed = true
+    if !fits(w, h) {
+        app.note = SIZE_SAID
+        return
+    }
+    app.asking = false
+    app.doc.next = .Some((w, h))
+    app.ask_file("new", 0)
+}
+
+/// A file's bytes, which come before the word of it. A picture that cannot be read leaves the one there is.
+pub fn App.load(mut app: App, bytes: [u8]) {
+    let read = match read_png(bytes) {
+        .Ok(read) => read
+        .Err(why) => {
+            app.doc.refused = why.clone()
+            return
+        }
+    }
+    app.cancel()
+    // (the old canvases are let go before the new ones are asked for)
+    app.pic = Pic.new(1, 1)
+    app.pic = Pic.of_image(move read)
+    app.doc.refused = ""
+    app.doc.saved = app.pic.stamp
+    app.shown_anew()
+}
+
+/// The picture's bytes, into `room`. `.None`: they cannot be had.
+pub fn App.store(mut app: App, mut room: [u8]) -> Option<u64> {
+    let .Some(file) = app.pic.png() else { return .None }
+    if file.len() > room.len() { return .None }
+    for i in 0..file.len() { room[i] = file[i] }
+    .Some(file.len())
+}
+
+/// What the desk says of the file.
+pub fn App.filed(mut app: App, v: std.json.Value) {
+    let opened = member(v, "opened")
+    let saved = member(v, "saved")
+    if opened is .Object { .. } {
+        let handle = std.num.max(number(opened, "handle") ?? 0.0, 0.0).to_u64()
+        if app.doc.refused.is_empty() {
+            app.doc.handle = handle
+            app.doc.name = text_of(opened, "name")
+            app.note = ""
+        } else {
+            // the desk holds the file it gave: let go of it, so that no save can reach it
+            app.doc.asks.push(Ask { file: Filing { what: "drop", handle: .Some(handle) } })
+            app.note = "Not opened: ${app.doc.refused}."
+            app.doc.refused = ""
+            app.doc.told = .None
+        }
+    } else if saved is .Object { .. } {
+        app.doc.handle = std.num.max(number(saved, "handle") ?? 0.0, 0.0).to_u64()
+        app.doc.name = text_of(saved, "name")
+        app.doc.saved = app.doc.wrote
+        app.note = "Saved."
+    } else if member(v, "new") is .Object { .. } {
+        if app.doc.next is .Some(size) { app.fresh(size.0, size.1) }
+        app.doc.next = .None
+    } else if member(v, "write") is .Object { .. } {
+        // what is being typed or drawn belongs to the picture that is written
+        app.finish()
+        app.doc.wrote = app.pic.stamp
+    } else {
+        app.doc.next = .None
+        let why: str = text_of(member(v, "failed"), "why")
+        if !why.is_empty() { app.note = why }
+    }
+    app.changed = true
+}
+
+/// The window's title when it is not the one the desk has, and the word of unsaved changes when that is new to it.
+pub fn App.tell_file(mut app: App) -> Option<str> {
+    let unsaved = app.unsaved()
+    if app.doc.told != .Some(unsaved) {
+        app.doc.told = .Some(unsaved)
+        app.doc.asks.push(Ask { file: Filing { what: "edited", on: .Some(unsaved), types: [ENDING], name: app.offered() } })
+    }
+    let name: str = if app.doc.name.is_empty() { "Untitled" } else { app.doc.name.clone() }
+    let title: str = if !unsaved { name } else if app.edited_word { "$name — Edited" } else { "● $name" }
+    if title == app.doc.title { return .None }
+    app.doc.title = title.clone()
+    .Some(title)
+}

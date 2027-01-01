@@ -1,0 +1,597 @@
+/// What one does to the picture: the tools, as the pointer's strokes and the keys use them. Nothing here knows of the
+/// wire or of a look.
+namespace paint
+
+pub const TOOLS: [str; 11] = ["pencil", "brush", "eraser", "bucket", "line", "rect", "oval", "arrow", "text", "pick", "select"]
+/// A key for each tool, in the order of `TOOLS`.
+const TOOL_KEYS: [str; 11] = ["p", "b", "e", "f", "l", "r", "o", "a", "t", "i", "v"]
+/// The widths offered, in picture pixels. The brush is wider than the pencil, the eraser wider still.
+pub const WIDTHS: [u64; 6] = [1, 3, 5, 8, 14, 24]
+pub const ZOOMS: [f64; 8] = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0]
+const ACTUAL: u64 = 2
+pub const COLOURS: [u32; 16] = [
+    0x000000, 0x7f7f7f, 0x880015, 0xed1c24, 0xff7f27, 0xfff200, 0x22b14c, 0x00a2e8,
+    0xffffff, 0xc3c3c3, 0xb97a57, 0xffaec9, 0xffc90e, 0xb5e61d, 0x3f48cc, 0xa349a4,
+]
+/// New pictures offered.
+pub const SIZES: [(u64, u64); 4] = [(640, 480), (800, 560), (1280, 800), (1920, 1080)]
+/// A stroke with more points than this goes on as another object.
+const STROKE_POINTS: u64 = 4000
+const TEXT_MOST: u64 = 200
+
+/// What the stroke under way is.
+@derive(Copy, std.Eq)
+pub enum Way {
+    /// Pencil, brush, eraser: drawn into the picture as it goes.
+    Ink
+    /// A line or shape, and a text being typed: laid over the picture until it is done.
+    Shape
+    Type
+    /// An object being dragged.
+    Drag
+}
+
+/// The keys held with a key.
+@derive(Copy)
+pub struct Mods { pub ctrl: bool = false, pub shift: bool = false }
+
+pub struct Live {
+    way: Way
+    o: shot.Object
+    /// Where the stroke began; of a drag, the object's place in the stack and how far it has gone.
+    x: f64 = 0.0
+    y: f64 = 0.0
+    at: u64 = 0
+    dx: f64 = 0.0
+    dy: f64 = 0.0
+    /// What the stroke of ink is to draw again (`cost`).
+    ink: f64 = 0.0
+}
+
+pub struct App {
+    pub pic: Pic
+    pub font: shot.Font
+    pub tool: str
+    /// The tool before picking a colour.
+    before: str = "pencil"
+    pub one: u32 = 0x000000
+    pub two: u32 = WHITE
+    pub width: u64 = 1
+    pub zoom: u64 = 2
+    /// The canvas's place at the upper left corner of its room.
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    /// The canvas's room: the window's content, less what the look's bars take.
+    pub room_w: f64 = 860.0
+    pub room_h: f64 = 560.0
+    pub view_w: f64 = 860.0
+    pub view_h: f64 = 700.0
+    pub above: f64 = 130.0
+    pub beside: f64 = 16.0
+    live: Vec<Live>
+    pub selected: u64 = 0
+    /// The card for a new picture, and what is typed into it.
+    pub asking: bool = false
+    pub wide: str = ""
+    pub high: str = ""
+    pub note: str = ""
+    /// What of the canvas is to be painted again.
+    pub dirty: shot.Rect
+    /// Whether the keys and words are to be said again.
+    pub changed: bool = true
+    /// The picture's file (file.blood), and how the look's title says that it has unsaved changes.
+    pub doc: Doc = Doc {}
+    pub edited_word: bool = false
+}
+
+pub fn App.new(w: u64, h: u64) -> App {
+    let app = App { pic: Pic.new(w, h), font: letters(), tool: "brush", live: [], dirty: nothing() }
+    app.all()
+    app
+}
+
+/// The whole canvas is to be painted.
+pub fn App.all(mut app: App) { app.dirty = shot.Rect { w: app.pic.w.to_f64(), h: app.pic.h.to_f64() } }
+
+fn App.mark(mut app: App, area: shot.Rect) {
+    let r = app.pic.within(area)
+    app.dirty = join(app.dirty, r)
+}
+
+pub fn App.busy(app: App) -> bool { !app.live.is_empty() }
+pub fn App.typing(app: App) -> bool { !app.live.is_empty() && app.live[0].way == .Type }
+pub fn App.inking(app: App) -> bool { !app.live.is_empty() && app.live[0].way == .Ink }
+
+/// The object as a tool makes it at a point, in `colour`.
+fn App.begin(mut app: App, kind: shot.Kind, x: f64, y: f64, colour: u32) -> shot.Object {
+    let width = WIDTHS[app.width].to_f64()
+    let size = (width - 1.0) / 0.9
+    shot.Object {
+        id: app.pic.fresh(), kind, x0: x, y0: y, x1: x, y1: y
+        style: shot.Style { color: shot.Color.rgb(colour), size, tail: false, back: false, square_cap: kind == .Box }
+    }
+}
+
+/// Where a line's end lies: on a pixel's middle for an odd width and between pixels for an even one, so that a
+/// straight line is sharp.
+fn App.sharp(app: App, v: f64) -> f64 { if WIDTHS[app.width] % 2 == 1 { std.f64.floor(v) + 0.5 } else { std.f64.round(v) } }
+
+/// The runs a square nib `n` wide covers from one pixel to another: one run for each row.
+pub fn nib(a: (f64, f64), b: (f64, f64), n: u64) -> Vec<(f64, f64)> {
+    let (ax, ay) = (std.f64.floor(a.0), std.f64.floor(a.1))
+    let (bx, by) = (std.f64.floor(b.0), std.f64.floor(b.1))
+    let half = (n / 2).to_f64()
+    let size = n.to_f64()
+    let top = std.f64.min(ay, by) - half
+    let rows = std.f64.abs(by - ay).to_u64() + n
+    let lo = Vec.filled<f64>(rows, 100000.0)
+    let hi = Vec.filled<f64>(rows, -100000.0)
+    let steps = std.f64.max(std.f64.max(std.f64.abs(bx - ax), std.f64.abs(by - ay)), 1.0)
+    for i in 0..=steps.to_u64() {
+        let t = i.to_f64() / steps
+        let x = std.f64.round(ax + (bx - ax) * t) - half
+        let y = std.f64.round(ay + (by - ay) * t) - half
+        let first = (y - top).to_u64()
+        for row in first..std.num.min(first + n, rows) {
+            lo[row] = std.f64.min(lo[row], x)
+            hi[row] = std.f64.max(hi[row], x + size)
+        }
+    }
+    let runs: Vec<(f64, f64)> = []
+    for row in 0..rows {
+        if lo[row] >= hi[row] { continue }
+        let y = top + row.to_f64()
+        runs.push((lo[row], y))
+        runs.push((hi[row], y + 1.0))
+    }
+    runs
+}
+
+/// Draws one more piece of a stroke of ink into the picture and keeps its points.
+fn App.ink(mut app: App, points: [(f64, f64)]) {
+    if app.live.is_empty() || points.is_empty() { return }
+    let pencil = app.live[0].o.kind == .Fill
+    let n = WIDTHS[app.width]
+    let piece = shot.Object { id: 0, kind: app.live[0].o.kind, x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0, style: app.live[0].o.style }
+    let had = app.live[0].o.points.len()
+    let last = if had == 0 { points[0] } else if pencil { (app.live[0].x, app.live[0].y) } else { app.live[0].o.points[had - 1] }
+    if pencil {
+        let from = last
+        for p in points {
+            piece.points.append_copy(nib(from, p, n))
+            from = p
+        }
+        app.live[0].o.points.append_copy(piece.points.clone())
+        app.live[0].x = from.0
+        app.live[0].y = from.1
+    } else {
+        if had > 0 { piece.points.push(last) }
+        for p in points {
+            piece.points.push(p)
+            app.live[0].o.points.push(p)
+        }
+        piece.x0 = piece.points[0].0
+        piece.y0 = piece.points[0].1
+    }
+    draw_on(mut app.pic.flat, piece, app.font, shot.Rect { w: app.pic.w.to_f64(), h: app.pic.h.to_f64() })
+    app.live[0].ink += cost(piece)
+    let around = piece.bounds(app.font)
+    app.mark(shot.grow(around, 2.0))
+}
+
+/// A button went down on the canvas at (`x`, `y`). `right`: the right one, which takes the second colour.
+pub fn App.down(mut app: App, x: f64, y: f64, right: bool) {
+    app.finish()
+    app.note = ""
+    let colour = if right { app.two } else { app.one }
+    let tool: str = app.tool.clone()
+    if tool == "pencil" || tool == "brush" || tool == "eraser" {
+        let o = app.begin(if tool == "pencil" { .Fill } else { .Pen }, x, y, if tool == "eraser" { WHITE } else { colour })
+        if tool == "brush" { o.style.size = (WIDTHS[app.width].to_f64() * 2.5 - 1.0) / 0.9 }
+        if tool == "eraser" {
+            o.style.size = (WIDTHS[app.width].to_f64() * 4.0 - 1.0) / 0.9
+            o.value = FIXED
+        }
+        app.live.push(Live { way: .Ink, o: move o, x, y })
+        app.ink([(x, y)])
+    } else if tool == "line" || tool == "rect" || tool == "oval" || tool == "arrow" {
+        let kind: shot.Kind = if tool == "line" { .Pen } else if tool == "rect" { .Box } else if tool == "oval" { .Oval } else { .Arrow }
+        let (sx, sy) = (app.sharp(x), app.sharp(y))
+        let o = app.begin(kind, sx, sy, colour)
+        if tool == "line" { o.points = [(sx, sy), (sx, sy)] }
+        app.live.push(Live { way: .Shape, o: move o, x: sx, y: sy })
+    } else if tool == "text" {
+        let o = app.begin(.Text, x, y, colour)
+        o.style.size = shot.text_size_of(14.0 + WIDTHS[app.width].to_f64() * 2.0)
+        o.y1 = y - o.text_size() / 2.0
+        app.live.push(Live { way: .Type, o: move o, x, y })
+        app.mark_live()
+    } else if tool == "bucket" {
+        match app.pic.pour(x, y, colour, app.font) {
+            .Some(r) => app.mark(r)
+            .None => { app.note = "This area is too intricate to fill." }
+        }
+        app.changed = true
+    } else if tool == "pick" {
+        if app.pic.colour_at(x, y) is .Some(c) {
+            if right { app.two = c } else { app.one = c }
+            app.tool = app.before.clone()
+            app.changed = true
+        }
+    } else {
+        let slop = 5.0 / ZOOMS[app.zoom]
+        app.selected = app.pic.hit(app.font, x, y, slop) ?? 0u64
+        app.changed = true
+        if app.selected != 0 && app.pic.lift(app.selected, app.font) is .Some(found) {
+            let (at, o) = move found
+            app.mark(o.reach(app.font))
+            app.live.push(Live { way: .Drag, o: move o, x, y, at })
+        }
+    }
+}
+
+fn App.mark_live(mut app: App) {
+    if app.live.is_empty() { return }
+    let r = app.live[0].o.reach(app.font)
+    app.mark(r)
+}
+
+/// The pointer is at (`x`, `y`). `straight`: lines at every eighth of a turn, boxes square.
+pub fn App.to(mut app: App, points: [(f64, f64)], straight: bool) {
+    if app.live.is_empty() || points.is_empty() { return }
+    let (x, y) = points[points.len() - 1]
+    match app.live[0].way {
+        .Ink => {
+            app.ink(points)
+            // one object is never so much that it could not be drawn again
+            if app.live[0].o.points.len() >= STROKE_POINTS || app.live[0].ink >= INK_MOST / 4.0 { app.go_on(x, y) }
+        }
+        .Shape => {
+            app.mark_live()
+            let line = app.live[0].o.kind == .Arrow || app.live[0].o.kind == .Pen
+            let (sx, sy) = (app.sharp(x), app.sharp(y))
+            let (px, py) = if straight { shot.squared(app.live[0].x, app.live[0].y, sx, sy, line) } else { (sx, sy) }
+            app.live[0].o.x1 = px
+            app.live[0].o.y1 = py
+            if app.live[0].o.kind == .Pen { app.live[0].o.points = [(app.live[0].x, app.live[0].y), (px, py)] }
+            app.mark_live()
+        }
+        .Drag => {
+            app.mark_live()
+            let (dx, dy) = (std.f64.round(x - app.live[0].x), std.f64.round(y - app.live[0].y))
+            app.live[0].o.move_by(dx - app.live[0].dx, dy - app.live[0].dy)
+            app.live[0].dx = dx
+            app.live[0].dy = dy
+            app.mark_live()
+        }
+        .Type => {}
+    }
+}
+
+/// A long stroke of ink is put down and goes on in a new object.
+fn App.go_on(mut app: App, x: f64, y: f64) {
+    let .Some(live) = (try app.live.pop()).ok() else { return }
+    let next = shot.Object { id: app.pic.fresh(), kind: live.o.kind, x0: x, y0: y, x1: x, y1: y, value: live.o.value, style: live.o.style }
+    let _ = app.pic.add(move live.o, true, app.font)
+    app.live.push(Live { way: .Ink, o: move next, x, y })
+    app.ink([(x, y)])
+    app.changed = true
+}
+
+/// The button came up. A text goes on being typed.
+pub fn App.up(mut app: App) {
+    if app.typing() { return }
+    app.finish()
+}
+
+/// The stroke or text under way is done and stays.
+pub fn App.finish(mut app: App) {
+    let .Some(live) = (try app.live.pop()).ok() else { return }
+    let Live { way, o, x, y, at, dx, dy } = move live
+    app.changed = true
+    match way {
+        .Ink => { let _ = app.pic.add(move o, true, app.font) }
+        .Shape => {
+            app.mark(o.reach(app.font))
+            if std.f64.abs(o.x1 - x) >= 2.0 || std.f64.abs(o.y1 - y) >= 2.0 {
+                let r = app.pic.add(move o, false, app.font)
+                app.mark(r)
+            }
+        }
+        .Type => {
+            app.mark(o.reach(app.font))
+            if !o.text.trim().is_empty() {
+                let r = app.pic.add(move o, false, app.font)
+                app.mark(r)
+            }
+        }
+        .Drag => {
+            let id = o.id
+            app.mark(o.reach(app.font))
+            o.move_by(-dx, -dy)
+            app.mark(o.reach(app.font))
+            app.pic.set_down(at, move o, app.font)
+            if dx != 0.0 || dy != 0.0 {
+                let r = app.pic.shift(id, dx, dy, app.font)
+                app.mark(r)
+            }
+        }
+    }
+}
+
+/// The stroke or text under way never was.
+pub fn App.cancel(mut app: App) {
+    let .Some(live) = (try app.live.pop()).ok() else { return }
+    let Live { way, o, at, dx, dy, .. } = move live
+    app.changed = true
+    let r = o.reach(app.font)
+    app.mark(r)
+    match way {
+        .Ink => app.pic.redraw(r, app.font)
+        .Shape | .Type => {}
+        .Drag => {
+            o.move_by(-dx, -dy)
+            app.mark(o.reach(app.font))
+            app.pic.set_down(at, move o, app.font)
+        }
+    }
+}
+
+/// The box round what is chosen or typed, which is drawn over the picture and is no part of it.
+pub fn App.frame(app: App) -> shot.Rect {
+    if !app.live.is_empty() {
+        if app.live[0].way == .Drag || app.live[0].way == .Type { return shot.grow(app.live[0].o.bounds(app.font), 3.0) }
+        return nothing()
+    }
+    if app.selected == 0 { return nothing() }
+    let .Some(i) = app.pic.index_of(app.selected) else { return nothing() }
+    shot.grow(app.pic.objects[i].bounds(app.font), 3.0)
+}
+
+fn dashes(mut out: svg.Canvas, r: shot.Rect, at: shot.Rect) {
+    let (x0, y0) = (std.f64.floor(r.x).to_i64(), std.f64.floor(r.y).to_i64())
+    let (x1, y1) = (std.f64.ceil(r.right()).to_i64() - 1, std.f64.ceil(r.bottom()).to_i64() - 1)
+    let (ox, oy) = (at.x.to_i64(), at.y.to_i64())
+    for y in oy..oy + out.height.to_i64() {
+        for x in ox..ox + out.width.to_i64() {
+            let on = ((x == x0 || x == x1) && y >= y0 && y <= y1) || ((y == y0 || y == y1) && x >= x0 && x <= x1)
+            if !on { continue }
+            let word: u32 = if (x + y) % 8 < 4 { 0xffe6781e } else { 0xffffffff }
+            std.bytes.store_u32_le(mut out.pixels.items, ((y - oy).to_u64() * out.width + (x - ox).to_u64()) * 4, word)
+        }
+    }
+}
+
+/// The rectangle of the canvas as it is seen, RGBA, into `out`.
+pub fn App.paint(app: App, at: shot.Rect, mut out: [u8]) {
+    for i in 0..out.len() { out[i] = 255u8 }
+    let part = shot.crop(app.pic.flat, at) catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => { return } }
+    if !app.live.is_empty() && app.live[0].way != .Ink && !app.live[0].o.reach(app.font).intersect(at).is_empty() {
+        draw_on(mut part, app.live[0].o, app.font, at)
+    }
+    let frame = app.frame()
+    if !frame.is_empty() { dashes(mut part, frame, at) }
+    if app.typing() {
+        // the caret, after the last letter
+        let o = app.live[0].o
+        let lines = o.text.split("\n")
+        let size = o.text_size()
+        let x = o.x1 + app.font.width(lines[lines.len() - 1], size)
+        let y = o.y1 + (lines.len() - 1).to_f64() * size * 1.25
+        let caret = shot.Rect { x: x + 1.0, y: y + 1.0, w: std.f64.max(std.f64.round(size / 16.0), 1.0), h: size * 1.1 }.intersect(at)
+        if !caret.is_empty() {
+            for py in (caret.y - at.y).to_u64()..std.num.min((caret.bottom() - at.y).to_u64(), part.height) {
+                for px in (caret.x - at.x).to_u64()..std.num.min((caret.right() - at.x).to_u64(), part.width) {
+                    std.bytes.store_u32_le(mut part.pixels.items, (py * part.width + px) * 4, o.style.color.packed())
+                }
+            }
+        }
+    }
+    for i in 0..std.num.min(out.len(), part.pixels.len()) { out[i] = part.pixels[i] }
+}
+
+pub fn App.undo(mut app: App) {
+    app.finish()
+    let r = app.pic.undo(app.font)
+    app.mark(r)
+    app.changed = true
+}
+
+pub fn App.redo(mut app: App) {
+    app.finish()
+    let r = app.pic.redo(app.font)
+    app.mark(r)
+    app.changed = true
+}
+
+/// Takes the chosen object away.
+pub fn App.delete(mut app: App) {
+    app.finish()
+    if app.selected == 0 { return }
+    let r = app.pic.remove(app.selected, app.font)
+    app.selected = 0
+    app.mark(r)
+    app.changed = true
+}
+
+/// Covers everything with white, as one step.
+pub fn App.clear(mut app: App) {
+    app.finish()
+    app.selected = 0
+    let (w, h) = (app.pic.w.to_f64(), app.pic.h.to_f64())
+    let o = app.begin(.Box, -20.0, -20.0, WHITE)
+    o.x1 = w + 20.0
+    o.y1 = h + 20.0
+    o.style.fill = .Solid
+    o.value = FIXED
+    let r = app.pic.add(move o, false, app.font)
+    app.mark(r)
+    app.changed = true
+}
+
+pub const SIZE_SAID: str = "A picture is at most 1920 × 1200 pixels, 2048 on a side."
+
+/// What is shown of a picture that has just taken the other's place.
+pub fn App.shown_anew(mut app: App) {
+    app.selected = 0
+    app.x = 0.0
+    app.y = 0.0
+    app.note = ""
+    app.asking = false
+    app.changed = true
+    app.all()
+}
+
+/// A new white picture with no file; the one there was is gone. A size past the limits only says so.
+pub fn App.fresh(mut app: App, w: u64, h: u64) {
+    if !fits(w, h) {
+        app.note = SIZE_SAID
+        app.changed = true
+        return
+    }
+    app.cancel()
+    // (the old canvases are let go before the new ones are asked for)
+    app.pic = Pic.new(1, 1)
+    app.pic = Pic.new(w, h)
+    app.doc.name = ""
+    app.doc.handle = 0
+    app.doc.saved = app.pic.stamp
+    app.shown_anew()
+}
+
+pub fn App.take(mut app: App, tool: str) {
+    if !TOOLS.any({ t => t == tool }) { return }
+    app.finish()
+    if tool == "pick" && app.tool != "pick" { app.before = app.tool.clone() }
+    if tool != "select" { app.selected = 0 }
+    app.tool = tool.clone()
+    app.note = ""
+    app.changed = true
+}
+
+/// Keeps the place shown inside the picture.
+fn App.hold(mut app: App) {
+    let z = ZOOMS[app.zoom]
+    app.x = std.f64.clamp(app.x, 0.0, std.f64.max(app.pic.w.to_f64() - app.room_w / z, 0.0))
+    app.y = std.f64.clamp(app.y, 0.0, std.f64.max(app.pic.h.to_f64() - app.room_h / z, 0.0))
+}
+
+/// One step of zoom in or out, or 100 % for 0; the middle of what is seen stays.
+pub fn App.zoom_by(mut app: App, by: i64) {
+    let was = ZOOMS[app.zoom]
+    let (w, h) = (app.pic.w.to_f64(), app.pic.h.to_f64())
+    let mx = app.x + std.f64.min(w, app.room_w / was) / 2.0
+    let my = app.y + std.f64.min(h, app.room_h / was) / 2.0
+    app.zoom = if by == 0 { ACTUAL } else { std.num.clamp(app.zoom.to_i64() + by, 0i64, ZOOMS.len().to_i64() - 1).to_u64() }
+    let now = ZOOMS[app.zoom]
+    app.x = mx - std.f64.min(w, app.room_w / now) / 2.0
+    app.y = my - std.f64.min(h, app.room_h / now) / 2.0
+    app.hold()
+    app.changed = true
+}
+
+/// An arrow key: the chosen object goes a pixel (ten with `Shift`), else the view moves.
+fn App.arrow(mut app: App, dx: f64, dy: f64, shift: bool) {
+    if app.selected != 0 {
+        let far = if shift { 10.0 } else { 1.0 }
+        let r = app.pic.shift(app.selected, dx * far, dy * far, app.font)
+        app.mark(r)
+    } else {
+        let far = 60.0 / ZOOMS[app.zoom]
+        app.x += dx * far
+        app.y += dy * far
+        app.hold()
+    }
+    app.changed = true
+}
+
+/// A key's letter typed into the text. True: the text took the key.
+fn App.typed(mut app: App, name: str, held: Mods) -> bool {
+    if !app.typing() { return false }
+    if name == "Escape" {
+        app.cancel()
+        return true
+    }
+    if held.ctrl {
+        app.finish()
+        return false
+    }
+    let text: str = app.live[0].o.text.clone()
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    if name == "Return" {
+        if !held.shift {
+            app.finish()
+            return true
+        }
+        if n < TEXT_MOST { text.push("\n") }
+    } else if name == "BackSpace" {
+        let kept: str = ""
+        let at: u64 = 0
+        for c in text.chars() {
+            if at + 1 < n { std.text.push_char(mut kept, c) }
+            at += 1
+        }
+        text = kept
+    } else {
+        let letters: u64 = 0
+        for _ in name.chars() { letters += 1 }
+        if letters == 1 && n < TEXT_MOST { text.push(name) }
+    }
+    app.mark_live()
+    app.live[0].o.text = move text
+    app.mark_live()
+    true
+}
+
+/// A key the app hears.
+pub fn App.key(mut app: App, name: str, held: Mods) {
+    if app.typed(name, held) { return }
+    let Mods { ctrl, shift } = held
+    let low: str = name.lower()
+    if ctrl {
+        if low == "z" { if shift { app.redo() } else { app.undo() } }
+        else if low == "y" { app.redo() }
+        else if low == "n" { app.ask(true) }
+        else if low == "o" { app.open_file() }
+        else if low == "s" { app.save_file(shift) }
+        else if low == "+" || low == "=" { app.zoom_by(1) }
+        else if low == "-" { app.zoom_by(-1) }
+        else if low == "0" { app.zoom_by(0) }
+        return
+    }
+    if name == "Escape" {
+        if app.asking { app.ask(false) }
+        else if app.busy() { app.cancel() }
+        else if app.selected != 0 {
+            app.selected = 0
+            app.changed = true
+        }
+    } else if name == "Delete" || name == "BackSpace" { app.delete() }
+    else if name == "Left" { app.arrow(-1.0, 0.0, shift) }
+    else if name == "Right" { app.arrow(1.0, 0.0, shift) }
+    else if name == "Up" { app.arrow(0.0, -1.0, shift) }
+    else if name == "Down" { app.arrow(0.0, 1.0, shift) }
+    else if low == "+" || low == "=" { app.zoom_by(1) }
+    else if low == "-" { app.zoom_by(-1) }
+    else if low == "x" {
+        let one = app.one
+        app.one = app.two
+        app.two = one
+        app.changed = true
+    } else if low == "[" || low == "]" {
+        app.width = if low == "[" { std.num.max(app.width, 1u64) - 1 } else { std.num.min(app.width + 1, WIDTHS.len() - 1) }
+        app.changed = true
+    } else {
+        for i in 0..TOOL_KEYS.len() { if TOOL_KEYS[i] == low { app.take(TOOLS[i]) } }
+    }
+}
+
+pub fn App.ask(mut app: App, open: bool) {
+    app.finish()
+    app.asking = open
+    app.wide = "${app.pic.w}"
+    app.high = "${app.pic.h}"
+    app.note = ""
+    app.changed = true
+}
