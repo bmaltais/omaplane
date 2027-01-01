@@ -368,6 +368,11 @@ strip_part() { # look, a y on the strip
   open_all
   press -M ctrl -k Right -m ctrl
   await "Ctrl and an arrow go across from All windows" desktops "at 2 of 2"
+  # the Mac stays in the view
+  if [ "$1" = Glass ]; then
+    await "and All windows stays" windows "up true rest true"
+    press -k Escape
+  fi
   # undo after a close: Alpha's move, which ended on the third, goes back from where the close left it
   click 1700 500
   await "the desk has the keys" plane "keys= "

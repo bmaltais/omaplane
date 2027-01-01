@@ -489,12 +489,14 @@ widest screen again and 200; when a screen comes or goes, everything moves by th
   at the end), `mark` (a bar under the one in use, else a ring), `shut_left`. `bar_here = 1`: the bar's apps are the
   windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac). `peek = 1` (Skylight): while
   the strip points at another desktop, the windows spread below are that one's; off the strip, the one in use again.
+  `lone_plain = 1` (Glass): one desktop is "Desktop". `stay = 1` (Glass): `Ctrl+Left`, `Right` go across and stay in
+  All windows. The strip's pictures have the desktop's icons (no names) on the screen that has them.
 - A new window opens on the desktop in use, also when its start was asked on another. The desktop's icons are on
   every desktop. A switch lets a window in the hand lie down first.
 - **Move to**: a window's title menu (Skylight) and the Window menu (Glass) list the desktops, the one it is on
   greyed, and "New desktop" (`app.desktop` with the count makes one for it); the view stays. With one desktop the
   list has that one and the new one. Checked by `tools/menus.sh`. All windows' cards have no menu yet.
-- Not yet: names of one's own, 3D things and icons in the strip's pictures. The pictures
+- Not yet: names of one's own, 3D things in the strip's pictures. The pictures
   of a desktop not in use are its windows' last frames.
 - Checked by `tools/desktops.sh` (with `OMAPLANE_BEFORE=/path/to/an/older/build/desk`, one desktop is compared
   with it to the pixel).

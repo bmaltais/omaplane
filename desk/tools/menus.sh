@@ -68,7 +68,7 @@ glass() { # night
   # shellcheck disable=SC2046
   point "to $(spot 'Move to')"; sleep 0.8; grim "$dir/glass-move.png"
   say "Glass Move to: $(last menu | grep -oE '\[sub [^]]*\]' | paste -sd' ')"
-  has "Glass: Move to, the one it is on greyed" menu "dim:Desktop 1"
+  has "Glass: Move to, the one it is on greyed" menu "dim:Desktop"
   has "Glass: Move to, a new one" menu "[sub New desktop "
   esc; esc
 }
