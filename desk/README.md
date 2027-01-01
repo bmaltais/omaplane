@@ -312,7 +312,7 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   by the default program and its `Exec` never run. Asked again when it is started, not only when listed. A trusted one
   runs what its `Exec` says, under whatever name and icon it gives itself.
 - The right button on an icon has Open, Open With, Move to Trash, Get Info, Rename, Compress, Duplicate, Make Alias, Quick Look
-  and Copy; with several chosen, "New Folder with Selection" first, and the rows that make sense for several act on all
+  and Copy, then Share where the computer can, and on one PNG or JPEG "Quick Actions > Set Desktop Picture"; with several chosen, "New Folder with Selection" first, and the rows that make sense for several act on all
   of them. The ground's own menu has New Folder, Paste (when files are on the clipboard), Get Info (of the folder),
   Change Wallpaper, Sort By and Clean Up where the look lists them (below); a look that lists none has the desk's own
   rows with New Folder, Paste and Get Info among them. See "What is done to the files".
@@ -336,8 +336,12 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   Places by hand are not written while stacks are on, and are as they were after.
 - **The bin** (`[desk] bin_icon`: Skylight): an icon of its own, first, full or empty; `[row_words] desktop.bin`
   names it (else "Trash"). A double click or `Enter` opens the trash as the dock's key does; files dragged onto it go
-  to the Trash, with Undo. It is no file: nothing else is done to it. (One emptied elsewhere shows as full until the
+  to the Trash, with Undo. It is no file: nothing else is done to it but emptying. (One emptied elsewhere shows as full until the
   desktop folder is next read.)
+- **Emptying the Trash.** The bin's menu, on the desktop and on the dock's key, has "Empty Trash" (`apps.place
+  which=empty-trash`; a look renames it by `[row_words]` `apps.place:empty-trash`), grey while there is nothing in it.
+  A card asks first, with Cancel chosen; nothing but the person's answer to it deletes. What lies in the home trash's
+  `files` and `info` then goes for good, by `/usr/bin/find -delete`, which follows no link. There is no Undo for it.
 - The menu's rows that set these are `setting.set` rows in the look's `desktop_menu`, marked while that is so: Skylight
   has View (Large, Medium, Small icons, Auto arrange icons, Show desktop icons), Glass has Use Stacks. There is no
   "Align to grid": places are kept as cells.
@@ -363,7 +367,7 @@ Nothing is ever written over, and nothing is deleted.
 | Copy, Paste | `x-special/gnome-copied-files` and `text/uri-list`, as file managers do. A list cut there is pasted as copies | `Ctrl+C`, `Ctrl+V` |
 | Cut (`[desk] cut_fade`: Skylight) | the icons fade and the clipboard says "cut", so a file manager that pastes them moves them. Here they are moved by Paste on a folder's menu (on the ground they are where they are already); another copy ends the cut | `Ctrl+X` |
 | Move into a folder | by that Paste, or a drag onto the folder: `move_new`, so a name in use gets "x copy", never written over; another drive is refused with a notice. One step of Undo | |
-| Share | `omarchy-menu-share`, as Quick Look does; no row without the command | |
+| Share | `omarchy-menu-share`, as Quick Look does; no row without the command. Skylight has it twice, as Windows does: a key, and "Share with > LocalSend" | |
 | Get Info | a window of the desk's own, one per file, with sections that fold: General (kind, size and size on disk by `du`, where, created, modified), More Info (a picture's size, and where a download came from: `user.xdg.origin.url`), Name & Extension, Comments (`user.xdg.comment`, shown, not written here; only where the file system keeps such attributes), Open with, Preview (a PNG or JPEG small, or a text file's first 4 KB, read once and never run), and Sharing & Permissions (who may read and write, shown; nothing changes a file's rights). The Mac's Stationery pad and Locked boxes and its tags are left out: nothing true stands behind them. `[title_bar] doc_icon`, `doc_gap`: the file's sign before the window's title. It follows a rename and closes when the file is gone. `[desk] info_wide`, `info_x`, `info_y`. With `[desk] properties_wide` (Skylight: 362) it is instead a Properties dialog in the middle: the tabs General and Details, and OK, Cancel, Apply (`Esc` and `Enter` close it; nothing in it can be changed, so Apply stays pale); the menu's row says "Properties" | `Ctrl+I`, `Alt+Enter` where the look has it |
 | Undo, Redo | with everything else (`Ctrl+Z`): back out of the trash or to the old name; a new folder or a copy goes to the trash | `Ctrl+Z`, `Ctrl+Shift+Z` |
 
@@ -2425,7 +2429,9 @@ setting's id (`overall.gloss = Shine`), `[row_words]` is also what the settings 
   Delete as keys) and window menu (Restore, Minimize, Maximize, Close).
 
 How wide a list is: `[menu_row] end` of the look's set is the room after its longest name (0: the desk's own), and
-`least` the least it is wide (0: the desk's 190), `strip_least` that of a list with a row of keys.
+`least` the least it is wide (0: the desk's 190), `strip_least` that of a list with a row of keys, `file_least` that of
+the menu of the desktop's icons. `plain:ROW =` in `[row_signs]` (`plain:under:search =`) gives a row that opens to the
+side no chevron, as Windows' "Show more options" has none.
 
 `Home` and `End` light the first and last row. While a submenu is open, a pointer going slantwise towards it
 crosses other rows without choosing them; one it stays on is taken after 0.3 s. `tools/menus.sh` checks the looks'

@@ -159,7 +159,8 @@ part_edit() {
   click $(spot Undo); sleep 0.8
   # what arrived: a, z, Ctrl+A, Ctrl+Z
   [ "$(od -An -tx1 "$dir/pad" | tr -d ' \n')" = "617a011a" ] || fail "the app was sent: $(od -An -tx1 "$dir/pad")"
-  click "$(($(of slab.1 1) + $(of slab.1 3) - 12))" "$(($(of slab.1 2) + 100))"; sleep 0.8
+  # by its left edge: the later window lies a step to the right, over the rest of it
+  click "$(($(of slab.1 1) + 12))" "$(($(of slab.1 2) + 100))"; sleep 0.8
   click "$(bar_word Edit)" 15; sleep 0.8; grim "$dir/edit-term.png"
   is "Edit for a terminal" "Copy|Paste"
 }
@@ -268,9 +269,37 @@ part_icons() {
   click 900 700; sleep 0.4
   press -M ctrl -k z -m ctrl; sleep 1.5
   [ -f "$dir/$folder/tower.jpg" ] || fail "undo did not bring it out of the bin"
+  emptied
   grim "$dir/skylight-end.png"
   ground View 'Show desktop icons'
   [[ "$(last desktop)" == *"on false"* ]] || fail "icons still shown: $(last desktop)"
+}
+
+# The bin's Empty: asked first, Cancel chosen, and then what is in the trash goes and nothing a link in it names.
+# Only ever the trash of the run's own output folder, which is checked before anything is pressed.
+emptied() {
+  local bin=$XDG_DATA_HOME/Trash
+  [ -n "$out" ] && [ "$bin" = "$out/data/Trash" ] && [ "$HOME" = "$dir/home" ] && [ ! -L "$bin" ] || fail "the trash is not the run's own: $bin"
+  mkdir -p "$bin/files/old folder" "$bin/info" "$dir/canary"
+  echo kept >"$dir/canary/file"; echo gone >"$bin/files/old folder/a"
+  ln -s "$dir/canary" "$bin/files/old folder/link"; ln -s "$dir/canary/file" "$bin/files/alone"
+  click 900 700; sleep 0.4
+  # shellcheck disable=SC2046
+  rpress $(icon 'Recycle Bin'); grim "$dir/skylight-bin-menu.png"; say "bin: $(rows)"
+  is "the bin's menu" "Open|Empty Recycle Bin"
+  # shellcheck disable=SC2046
+  click $(spot 'Empty Recycle Bin'); sleep 1; grim "$dir/skylight-bin-asks.png"
+  press -k Return; sleep 1
+  [ -f "$bin/files/old folder/a" ] || fail "Enter on the question emptied the bin"
+  # shellcheck disable=SC2046
+  rpress $(icon 'Recycle Bin')
+  # shellcheck disable=SC2046
+  click $(spot 'Empty Recycle Bin'); sleep 1
+  # Skylight has Empty at the left
+  press -k Left; press -k Return; sleep 1.5
+  [ -z "$(ls -A "$bin/files")" ] && [ -z "$(ls -A "$bin/info")" ] || fail "not emptied: $(ls -AR "$bin")"
+  [ "$(cat "$dir/canary/file")" = kept ] || fail "emptying followed a link"
+  grim "$dir/skylight-bin-emptied.png"
 }
 
 part_icons-glass() {
@@ -278,6 +307,16 @@ part_icons-glass() {
   icons_desk Glass
   grim "$dir/glass-thumbs.png"
   before=$(icon shore.png)
+  # shellcheck disable=SC2046
+  rpress $(icon shore.png); grim "$dir/glass-picture-menu.png"; say "Glass picture: $(rows)"
+  # (Open With is there where an app of this computer takes a picture)
+  [[ "$(rows)" == *"|Quick Look|Copy|Share|Quick Actions" ]] || fail "Glass's menu of a picture: $(rows)"
+  # shellcheck disable=SC2046
+  point "to $(spot 'Quick Actions')"; sleep 0.8; grim "$dir/glass-quick-actions.png"
+  # shellcheck disable=SC2046
+  click $(spot 'Set Desktop Picture'); sleep 1
+  grep -qF "wallpaper.file = $dir/$folder/shore.png" "$XDG_CONFIG_HOME/omaplane/settings.conf" || fail "the desktop picture: $(grep wallpaper "$XDG_CONFIG_HOME/omaplane/settings.conf")"
+  click 900 700; sleep 0.4
   ground 'Use Stacks'
   grim "$dir/glass-stacks.png"
   has "the pictures are piled" desktop "[Images "
