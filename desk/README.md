@@ -1072,7 +1072,8 @@ under "Other looks". The desk behind and the card itself have the first of them 
 It is asked once: however the card goes, `chooser.asked = On` is written into the settings file. Until then nothing is
 written, and a desk ended with the card up asks again. The card changes the look and nothing else (a new desk's console is there or closed
 as the chosen look has it). With several screens it is on one, and the look changes on all. It comes again by
-**Choose a look** in the search (`--do look.choose`) and by the key under the look's row in Settings.
+**Choose a look** in the search (`--do look.choose`) and by the key under the look's row in Settings
+(Skylight's Personalisation has the pictures themselves instead).
 
 **Checks and scripts are not asked:** not when the command line says what is to be done (`--do`, `--app`, `--keys`,
 `--set`, `--preset`, `--change` and the like), nor in a hidden session (`tools/headless.sh`), unless it sets
