@@ -7,7 +7,7 @@
 #   tools/flyout.sh [OUT]
 # shellcheck disable=SC2329,SC2016
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 keeper=("${no_keeper[@]}")
 
@@ -16,7 +16,7 @@ names=(Alpha Amber Bravo Charlie Delta Echo Foxtrot Golf)
 entries() {
   local n
   mkdir -p "$out/share" "$out/icons" "$out/bin"
-  cp -r /usr/share/vulkan "$out/share/vulkan"
+  cp -R /usr/share/vulkan "$out/share/vulkan"
   mkdir -p "$out/share/mime"
   printf '50:text/plain:*.txt\n' >"$out/share/mime/globs2"
   local i=0 colours=(2f7fd8 d8682f 3aa65c 8a52c8 c83c5a 2aa3a3 b89a2a 5c6bc0)
