@@ -299,7 +299,12 @@ fn dropped(e: Elem, at: vec2f) -> f32 {
     let d = sd(at, e.rect.zw, e.rz.x);
     let line = saturate(d + 0.5) * saturate(1.5 - d);
     let both = 1.0 - (1.0 - by.x * soft) * (1.0 - by.w * line);
-    return mix(both, mix(by.x * soft, by.w, line), side.y);
+    let laid = mix(both, mix(by.x * soft, by.w, line), side.y);
+    // and a short shade above the window, which a shadow moved down has next to none of: strength z, softness w,
+    // in full at the top edge and gone at the middle
+    let w = max(side.w, 1.0);
+    let rise = side.z * smoothstep(0.0, e.rect.w, -at.y) * blurred(at.x, e.rect.z, w) * blurred(at.y, e.rect.w, w);
+    return 1.0 - (1.0 - laid) * (1.0 - rise);
 }
 
 // p_px in sheet s; `styled`: with the glow and edge line

@@ -465,4 +465,24 @@ part_ways() {
   normal "with the setting off"
 }
 
-checks windows "$@" -- view more staysglass stayssky ways plain swapsky swapglass rows
+# a snapped window resized by its edge is drawn anew at once (a stale picture fails the part at its end)
+part_edge() {
+  run --do 'app.close console' --do 'look Skylight' --do 'app.start test-one'
+  until_ "it runs" "slab.1 running"
+  sleep 1.5
+  click 960 400
+  await "it has the keys" plane "keys=slab.1"
+  press -M logo -k Right -m logo
+  await "in the right half" plane "slab.1 running at=960,32 size=960x1000"
+  press -k Escape
+  click 1500 500
+  sleep 1
+  point "to 958 500"
+  point down
+  point "to 860 500"
+  sleep 1
+  point up
+  await "its left edge was dragged" plane "slab.1 running at=862,32 size=1058x1000"
+}
+
+checks windows "$@" -- view more staysglass stayssky ways plain swapsky swapglass rows edge
