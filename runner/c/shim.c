@@ -11,7 +11,7 @@
 #define MEMORY_MOST (64 * 1024 * 1024)
 #define FUEL 1000000000ull /* for each call */
 #define IN_CAP (512u * 1024u)
-#define OUT_CAP (384u * 1024u)
+#define OUT_CAP (3072u * 1024u) /* a page of text is long (the desk reads as much) */
 #define STATE_MOST (64u * 1024u)
 #define BAND (1u << 20) /* of a canvas, at a time */
 #define CANVAS_FD 3
