@@ -368,22 +368,26 @@ fn Page.agents_command(mut p: Page, move argv: Vec<str>) needs { desk.ffi.Proc, 
 }
 
 fn Page.agents_read(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
-    if p.agents.adder.is_empty() { return }
+    // the default is asked without a way to add accounts too: a local model can be it
     if !path_of("omarchy-default-agent").is_empty() && !p.models_busy(.Default, "") { let _ = p.models_start(.Default, "", "", ["omarchy-default-agent"]) }
-    if !p.models_busy(.Check, "") { let _ = p.models_start(.Check, "", "", [p.agents.adder.clone(), "--check"]) }
+    if !p.agents.adder.is_empty() && !p.models_busy(.Check, "") { let _ = p.models_start(.Check, "", "", [p.agents.adder.clone(), "--check"]) }
+}
+
+/// Runs a command in a terminal window of the desk's. A word with a space in it is quoted for the shell.
+fn Page.agents_terminal(mut p: Page, argv: [str]) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Env } {
+    let line: str = if path_of("xdg-terminal-exec").is_empty() { "foot -e" } else { "xdg-terminal-exec" }
+    for w in argv {
+        line.push(if w.contains(" ") { " '${std.text.join(std.text.split(w, "'"), "'\\''")}'" } else { " $w" })
+    }
+    let _ = p.perform(.AppStart, desk.act.call("app.start").word("what", line))
 }
 
 /// Opens its agent in a terminal window of the desk's.
 fn Page.agents_open(mut p: Page, provider: str, account: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Env } {
     let what = desk.agents.opening(provider, account, p.agents_in_use(provider, account))
     if what.is_empty() { return }
-    let line: str = if path_of("xdg-terminal-exec").is_empty() { "foot -e" } else { "xdg-terminal-exec" }
-    for w in what {
-        line.push(" ")
-        line.push(w)
-    }
     p.fold()
-    let _ = p.perform(.AppStart, desk.act.call("app.start").word("what", line))
+    p.agents_terminal(what.view_of())
 }
 
 /// Starts choosing: what there is to add is asked anew.
@@ -511,14 +515,39 @@ fn Page.agents_forget(mut p: Page) needs { host.wire.Wire, host.wire.Server, std
     let account: str = if words.len() > 1 { words[1].clone() } else { "" }
     // it signs out only inside a session of its own, in a terminal
     if provider == "copilot" {
-        let line: str = if path_of("xdg-terminal-exec").is_empty() { "foot -e" } else { "xdg-terminal-exec" }
-        line.push(" omarchy-agent-account-remove --yes --agent copilot")
-        let _ = p.perform(.AppStart, desk.act.call("app.start").word("what", line))
+        p.agents_terminal(["omarchy-agent-account-remove", "--yes", "--agent", "copilot"])
         return
     }
     let argv: Vec<str> = ["omarchy-agent-account-remove", "--yes", "--agent", provider.clone()]
     if desk.agents.accounts(provider) { argv.push(if account.is_empty() { "primary" } else { account.clone() }) }
     p.agents_command(move argv)
+}
+
+/// Carries out what was pressed besides starts and stops: Omarchy's own command for it, in a terminal window of the
+/// desk's where there is something to see.
+fn Page.models_do(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Env, std.sys.Stdio } {
+    let doings: Vec<str> = std.mem.replace(mut p.models.doings, [])
+    for act in doings {
+        let .Some(it) = desk.models.asked(act) else { continue }
+        let (verb, k, recipe) = it
+        if k >= p.models.machines.len() { continue }
+        let host: str = p.models.machines[k].host.clone()
+        // what is done on this computer is done to no other's model
+        if !host.is_empty() && verb != .Pi && verb != .Default { continue }
+        let .Some(name) = desk.models.target(p.models.survey.paired.view_of(), host, recipe) else { continue }
+        let argv = desk.models.command(verb, name)
+        if argv.is_empty() { continue }
+        p.agents.note = ""
+        p.models.unfolded = ""
+        if verb == .Pi || verb == .Log {
+            p.fold()
+            p.agents_terminal(argv.view_of())
+        } else {
+            let busy = false
+            for j in p.models.jobs { if j.what == .Act && j.recipe == name { busy = true } }
+            if !busy { let _ = p.models_start(.Act, "", name, move argv) }
+        }
+    }
 }
 
 /// A turn of the loop: the presses, the sign-in's words and its end, and the question's answer.
