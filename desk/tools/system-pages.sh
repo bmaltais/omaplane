@@ -258,7 +258,10 @@ asked() { grep -c -- "^$1" "$state/calls" || true; }
 value_of() { cat "$state/$1" 2>/dev/null || echo none; }
 shot() { sleep 0.6; grim "$out/$1.png"; }
 page_of() { system | awk '{ print $2 }'; }
-go() { press "set:page:$1"; until_ "the page $1" "$1" page_of; }
+go() { # Software Update is a part of General in Glass
+  if [ "$1" = update ] && [ -z "$(at set:page:update)" ]; then go general && press set:link:page.update; else press "set:page:$1"; fi
+  until_ "the page $1" "$1" page_of
+}
 quiet() { point "to 1900 1000"; }
 
 if [ "$outlives" = 1 ]; then

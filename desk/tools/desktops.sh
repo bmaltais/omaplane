@@ -11,8 +11,8 @@ source "$(dirname "$0")/window.sh"
 keeper=("${no_keeper[@]}")
 
 entries() {
-  entry test-alpha Alpha 'foot -o csd.preferred=none -o cursor.blink=no -a test-alpha -T Alpha sleep 600'
-  entry test-bravo Bravo 'foot -o csd.preferred=none -o cursor.blink=no -a test-bravo -T Bravo sleep 600'
+  entry test-alpha Alpha 'foot -o csd.preferred=none -o cursor.blink=no -a test-alpha -T Window sleep 600'
+  entry test-bravo Bravo 'foot -o csd.preferred=none -o cursor.blink=no -a test-bravo -T Window sleep 600'
 }
 
 trial=(--do 'app.close console' --do 'look Glass' --do 'app.start test-alpha' --do 'app.start test-bravo')

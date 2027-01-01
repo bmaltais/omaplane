@@ -172,7 +172,7 @@ part_start() {
   await "rows in the pane" launcher "shown true found"
   await "of the search" search "[Bravo]"
   settle
-  has "the pane stays where it was" launcher "pane 544,156,832,864"
+  has "the flyout takes it over, over the box" launcher "finder pane "
   has "the best match over its group" launcher "heads(Best match"
   has "its details beside" launcher "detail(Bravo: App)"
   has "and what can be done with it" launcher "[act Open "
@@ -226,7 +226,7 @@ part_start() {
   settle
   # the foot: the power key's rows are the desk's own, and quitting asks first
   open_it
-  press_on key 1
+  press_on key 0
   await "the power menu" launcher "<Restart omaplane "
   has "and quit" launcher "<Quit omaplane "
   shot power
@@ -237,7 +237,7 @@ part_start() {
   alive
   # the other key: the settings
   open_it
-  press_on key 0
+  press_on key 1
   await "the settings" system "set:"
   shut settings
 

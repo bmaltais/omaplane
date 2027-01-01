@@ -4,13 +4,16 @@
 /// into the actions and `Left` or `Esc` back; `Enter` does the chosen one.
 namespace desk.app
 
-/// The tabs, and the group each shows alone (none: all).
-const F_TABS: [str; 3] = ["All", "Apps", "Settings"]
-const F_GROUPS: [str; 3] = ["Apps", "Settings", "Actions"]
+/// The groups a tab shows alone.
+const F_GROUPS: [str; 6] = ["Apps", "Settings", "Actions", "Documents", "Folders", "Photos"]
 
 /// Which of `F_GROUPS` a result is in.
-fn found_group(what: desk.find.What) -> u64 {
+fn Page.found_group(p: Page, what: desk.find.What) -> u64 {
     match what {
+        .File(k) => {
+            let group: str = if k < p.search.files.found.len() { file_group(p.search.files.found[k]) } else { "Documents" }
+            if group == "Folders" { 4 } else if group == "Photos" { 5 } else { 3 }
+        }
         .Open(_) | .App(_) => 0
         .Action(_) | .Sum => 2
         .Setting(_) | .Look(_) | .Wall(_) | .Device(_) | .Picture => 1
@@ -28,10 +31,32 @@ fn found_kind(what: desk.find.What) -> str {
         .Device(_) => "Sound device"
         .Sum => "Sum"
         .Omarchy(_) => "Omarchy"
+        .File(_) => "File"
     }
 }
 
 fn Page.launcher_detail(p: Page) -> bool { p.launcher_value("found", (0.0, 1.0), 0.0) > 0.5 }
+
+/// The tabs' words: All, then the groups the file names (`tab_list`).
+fn Page.found_tabs(p: Page) -> Vec<str> {
+    let out: Vec<str> = ["All"]
+    let list: str = if p.pane_bar() is .Some(b) { b.pane.text("tab_list") ?? "Apps Settings" } else { "Apps Settings" }
+    for w in list.split(" ") { if !w.is_empty() { out.push(w.clone()) } }
+    out
+}
+
+fn Page.found_tab(p: Page, k: u64) -> str {
+    let tabs = p.found_tabs()
+    if k < tabs.len() { tabs[k].clone() } else { "All" }
+}
+
+/// A sign of the pane's file, by its key; none where it has none.
+fn Page.pane_strokes(p: Page, key: str) -> Vec<thing.kind.Stroke> {
+    let .Some(b) = p.pane_bar() else { return [] }
+    let .Some(v) = b.pane.value(key) else { return [] }
+    let lines = try { kit.pages.strokes(kit.bars.Raw { key: "strokes", value: b.pane.text(key) ?? "", at: v.at.clone() })? } catch { kit.sets.Bad { .. } => [] }
+    bar_strokes(lines.view_of())
+}
 
 /// `order` of `found` as the pane lists it: the best first, then group by group, each group where its first
 /// stands; only the tab's group; and, where the look says `inner = no`, no setting of one part of the look (those
@@ -42,7 +67,7 @@ fn Page.launcher_grouped(p: Page, found: [desk.find.Found], order: [u64]) -> Vec
     let kept: Vec<u64> = []
     for at in order {
         let what = found[at].what
-        if tab > 0 && found_group(what) != tab - 1 { continue }
+        if tab > 0 && F_GROUPS[p.found_group(what)] != p.found_tab(tab) { continue }
         if !inner && what is .Setting(i) && i < p.settings.table.rows.len() {
             let group: str = p.settings.table.rows[i].group.clone()
             if p.settings.table.group(group).parent == "parts" { continue }
@@ -52,12 +77,12 @@ fn Page.launcher_grouped(p: Page, found: [desk.find.Found], order: [u64]) -> Vec
     if kept.is_empty() { return kept }
     let groups: Vec<u64> = []
     for at in kept {
-        let g = found_group(found[at].what)
+        let g = p.found_group(found[at].what)
         if !groups.any({ x => x == g }) { groups.push(g) }
     }
     let out: Vec<u64> = [kept[0]]
     for g in groups {
-        for k in 1..kept.len() { if found_group(found[kept[k]].what) == g { out.push(kept[k]) } }
+        for k in 1..kept.len() { if p.found_group(found[kept[k]].what) == g { out.push(kept[k]) } }
     }
     out
 }
@@ -68,7 +93,7 @@ fn Page.launcher_found_rows(p: Page, first: u64, column: engine.geom.Rect, best:
     let y = column.y
     let last: Option<u64> = .None
     for i in first..std.num.min(p.v.front.entries.len(), p.v.front.rows.len()) {
-        let group = found_group(p.v.front.rows[i])
+        let group = p.found_group(p.v.front.rows[i])
         let head: str = if i == 0 { "Best match" } else if last != .Some(group) { F_GROUPS[group].clone() } else { "" }
         // the best match stands in no group
         if i > 0 { last = .Some(group) }
@@ -84,7 +109,7 @@ fn Page.launcher_found_rows(p: Page, first: u64, column: engine.geom.Rect, best:
 
 /// A result's picture at `room`: an app's own, else its sign (the pane's gear for one without), never a letter.
 fn Page.launcher_result_picture(mut p: Page, e: desk.scene.Entry, what: desk.find.What, room: engine.geom.Rect, mut out: Vec<desk.scene.Part>, mut pictures: Vec<(u32, engine.geom.Rect)>) {
-    if found_group(what) == 0 || !e.icon.is_empty() {
+    if p.found_group(what) == 0 || !e.icon.is_empty() {
         p.launcher_picture(e.icon, e.name, room, mut out, mut pictures)
         return
     }
@@ -105,8 +130,12 @@ fn Page.launcher_acts(p: Page, at: u64) -> Vec<PaneRow> {
     let entry: Option<u64> = .None
     match what {
         .App(i) => {
-            out.push(PaneRow { words: "Open", does: .Take(at, false) })
+            out.push(PaneRow { words: "Open", does: .Take(at, false), sign: "sign_open" })
             entry = .Some(i)
+        }
+        .File(_) => {
+            out.push(PaneRow { words: "Open", does: .Take(at, false), sign: "sign_open" })
+            out.push(PaneRow { words: "Show in folder", does: .Take(at, true), sign: "sign_folder" })
         }
         .Open(slab) => {
             out.push(PaneRow { words: "Open", does: .Take(at, false) })
@@ -132,6 +161,12 @@ fn Page.launcher_acts(p: Page, at: u64) -> Vec<PaneRow> {
             if p.plane.launchers[0].apps[j].id.starts_with("$id:") { out.push(PaneRow { words: p.plane.launchers[0].apps[j].name.clone(), does: .Start(j) }) }
         }
         p.launcher_pin_rows(id, title, mut out)
+        let file: str = p.plane.launchers[0].apps[i].file.clone()
+        if !file.is_empty() { out.push(PaneRow { words: "Open file location", does: .Folder(file_parent(file)), sign: "sign_folder" }) }
+        // Omarchy's own row that removes such an app, where its menu is read: its question comes first
+        let program = launch.command_of(p.plane.launchers[0].apps[i].exec)
+        let row: str = if program.contains("omarchy-launch-webapp") || program.contains("omarchy-webapp") { "remove.webapp" } else if program.contains("xdg-terminal-exec") { "remove.tui" } else { "remove.package" }
+        if p.omenu.rows.any({ r => r.id == row }) { out.push(PaneRow { words: "Uninstall", does: .Uninstall(row), sign: "sign_uninstall" }) }
     }
     out
 }
@@ -151,15 +186,27 @@ fn Page.launcher_found_build(mut p: Page, panel: engine.geom.Rect, top: f32, mut
     let left = panel.x + side - 8.0
     let pictures: Vec<(u32, engine.geom.Rect)> = []
 
+    // pills filled with the accent when chosen, or words with a line under the chosen one
+    let pills = p.launcher_value("pills", (0.0, 1.0), 0.0) > 0.5
+    let high = p.launcher_value("tab_high", (16.0, 64.0), std.f32.max(tabs - 12.0, 20.0))
     let x = left
-    for k in 0..3 {
-        let r = engine.geom.rect(x, top + 8.0, if k == 2 { 80.0 } else { 56.0 }, std.f32.max(tabs - 12.0, 20.0))
+    let names = p.found_tabs()
+    let tab_top = if pills { panel.y + p.launcher_value("tabs_top", px, 8.0) + top - panel.y - p.v.front.start.top } else { top + 8.0 }
+    for k in 0..names.len() {
+        let wide_of = if pills { std.f32.max(names[k].len().to_f32() * 7.0 + 24.0, 40.0) } else if k == 2 { 80.0 } else { 56.0 }
+        let r = engine.geom.rect(x, tab_top, wide_of, high)
         let on = p.v.front.start.tab == k
-        if p.v.front.start.hover == .Some(PaneSpot.Tab(k)) { out.push(pane_box(r, 4.0, L_PLATE)) }
-        out.push(pane_words(r.cx(), r.cy(), r.w, F_TABS[k], 13.0, if on { 600 } else { 400 }, if on { engine.palette.INK } else { engine.palette.MUTE }, 1.0))
-        if on { out.push(pane_box(engine.geom.rect(r.cx() - 8.0, r.y + r.h, 16.0, 3.0), 1.5, engine.palette.ACCENT_TEXT)) }
+        let ink: u32 = if !pills { if on { engine.palette.INK } else { engine.palette.MUTE } } else if on { engine.palette.ON_FILL } else { engine.palette.INK }
+        if pills {
+            out.push(pane_box(r, 0.5 * high, if on { engine.palette.FILL } else { L_PLATE }))
+            if !on { out.push(pane_ring(r, 0.5 * high, if p.v.front.start.hover == .Some(PaneSpot.Tab(k)) { engine.palette.INK } else { L_EDGE })) }
+        } else if p.v.front.start.hover == .Some(PaneSpot.Tab(k)) {
+            out.push(pane_box(r, 4.0, L_PLATE))
+        }
+        out.push(pane_words(r.cx(), r.cy(), r.w, names[k], 13.0, if on { 600 } else { 400 }, ink, 1.0))
+        if on && !pills { out.push(pane_box(engine.geom.rect(r.cx() - 8.0, r.y + r.h, 16.0, 3.0), 1.5, engine.palette.ACCENT_TEXT)) }
         p.v.front.start.tabs.push(r)
-        x += r.w + 4.0
+        x += r.w + if pills { 6.0 } else { 4.0 }
     }
 
     let column = engine.geom.rect(left, top + tabs, wide, std.f32.max(bottom - 8.0 - top - tabs, 0.0))
@@ -213,6 +260,10 @@ fn Page.launcher_found_build(mut p: Page, panel: engine.geom.Rect, top: f32, mut
             out.push(pane_words(from, r.cy(), end, words, 13.0, 400, ink, 0.0))
         }
         if !said.is_empty() { out.push(pane_words(r.x + r.w - 8.0, r.cy(), takes, said, 12.0, 400, engine.palette.MUTE, 2.0)) }
+        if at > 0 && said.is_empty() && p.launcher_value("chevron", (0.0, 1.0), 0.0) > 0.5 {
+            let lines: [Vec<(f32, f32)>] = [[(12.0, 7.0), (21.0, 16.0), (12.0, 25.0)]]
+            out.push(pane_sign(r.x + r.w - 20.0, r.cy(), 12.0, 1.2, bar_strokes(lines)))
+        }
         p.v.front.start.rows.push((at, r))
     }
     p.v.front.start.heads = heads
@@ -247,7 +298,10 @@ fn Page.launcher_found_build(mut p: Page, panel: engine.geom.Rect, top: f32, mut
         let on = p.v.front.start.act == .Some(k)
         if on || p.v.front.start.hover == .Some(PaneSpot.Act(k)) { out.push(pane_box(r, 4.0, L_BAND)) }
         if on { out.push(pane_ring(r, 4.0, engine.palette.INK)) }
-        out.push(pane_words(r.x + 16.0, r.cy(), r.w - 24.0, acts[k].words, 13.0, 400, engine.palette.INK, 0.0))
+        let sign = p.pane_strokes(acts[k].sign)
+        let signed = !sign.is_empty()
+        if signed { out.push(pane_sign(r.x + 20.0, r.cy(), 16.0, 1.2, sign)) }
+        out.push(pane_words(r.x + if signed { 40.0 } else { 16.0 }, r.cy(), r.w - 48.0, acts[k].words, 13.0, 400, engine.palette.INK, 0.0))
         p.v.front.start.acts.push((acts[k].clone(), r))
     }
     if !p.v.front.note.is_empty() { out.push(pane_words(card.cx(), card.y + card.h - 20.0, card.w - 32.0, p.v.front.note, 12.0, 400, engine.palette.MUTE, 1.0)) }
@@ -287,10 +341,10 @@ fn Page.launcher_found_key(mut p: Page, key: u32, mods: u32) -> Option<bool> nee
 
 /// The tabs, headings, rows, the chosen one's kind and actions, for the checks.
 fn Page.launcher_found_line(p: Page) -> str {
-    let out = " tab ${F_TABS[std.num.min(p.v.front.start.tab, 2u64)]} heads(${std.text.join(p.v.front.start.heads, "|")})"
+    let out = " tab ${p.found_tab(p.v.front.start.tab)} heads(${std.text.join(p.v.front.start.heads, "|")})"
     for k in 0..p.v.front.start.tabs.len() {
         let r = p.v.front.start.tabs[k]
-        out.push(" [tab ${F_TABS[k]} ${r.cx().to_i32()},${r.cy().to_i32()}]")
+        out.push(" [tab ${p.found_tab(k)} ${r.cx().to_i32()},${r.cy().to_i32()}]")
     }
     let chosen = p.v.front.chosen
     if chosen < p.v.front.entries.len() && chosen < p.v.front.rows.len() { out.push(" detail(${p.v.front.entries[chosen].name}: ${found_kind(p.v.front.rows[chosen])})") }
