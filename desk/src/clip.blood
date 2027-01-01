@@ -26,6 +26,8 @@ struct FieldClip {
     by: ClipBy = .Outside
     types: Vec<str> = []
     text: str = ""
+    /// The picture the desk holds, as a PNG (shot_run.blood).
+    png: Vec<u8> = []
     /// The read end of its pipe (-1: none), what has come, whether it is a list of addresses, its number and when
     /// it is given up.
     fd: i32 = -1
@@ -85,21 +87,25 @@ fn Page.clip_held(mut p: Page, by: ClipBy, move types: Vec<str>, move text: str)
     p.clip.types = move types
     p.clip.text = move text
     p.clip.files = []
+    p.clip.png = []
     p.clip.cut = false
 }
 
 /// What the desk writes to one who takes `kind`.
-fn FieldClip.holds(c: FieldClip, kind: str) -> str { if c.files.is_empty() { c.text.clone() } else { cut_offered(c.files.view_of(), kind, c.cut) } }
+fn FieldClip.holds(c: FieldClip, kind: str) -> Vec<u8> {
+    if !c.png.is_empty() { return c.png.clone() }
+    std.bytes.of_str(if c.files.is_empty() { c.text.clone() } else { cut_offered(c.files.view_of(), kind, c.cut) })
+}
 
 /// A copy not all written yet: a reader's pipe holds 64 KB, and a box of text 2 MB.
 struct Giving { fd: i32, bytes: Vec<u8>, done: u64, until: u64 }
 
 /// The bytes of a copy, into a reader's pipe: never waited on (F_SETFL, O_NONBLOCK), and a reader that is gone is
 /// none (SIGPIPE ignored).
-fn Page.clip_give(mut p: Page, fd: i32, text: str) needs { desk.ffi.Proc, launch.Posix } {
+fn Page.clip_give(mut p: Page, fd: i32, move bytes: Vec<u8>) needs { desk.ffi.Proc, launch.Posix } {
     let _ = desk.ffi.Proc.signal(13, 1u64)
     let _ = desk.ffi.Proc.fcntl(fd, 4, 2048u64)
-    p.clip.giving.push(Giving { fd, bytes: std.bytes.of_str(text), done: 0, until: std.perf.now_ns() + PASTE_NS })
+    p.clip.giving.push(Giving { fd, bytes, done: 0, until: std.perf.now_ns() + PASTE_NS })
     p.clip_giving()
 }
 
@@ -170,6 +176,20 @@ fn Page.field_copy(mut p: Page, win: u64, move text: str) needs { outside.Win, h
     let types: Vec<str> = []
     for t in desk.scene.TEXT_TYPES { types.push(t.clone()) }
     p.clip_held(.Desk, types.clone(), move text)
+    p.clip_offer(win, move types)
+}
+
+/// Holds the PNG `png` on the clipboard: whoever pastes, outside or an app on the plane, is given it.
+fn Page.picture_copy(mut p: Page, win: u64, move png: Vec<u8>) needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix } {
+    p.clip_out(win)
+    let types: Vec<str> = ["image/png"]
+    p.clip_held(.Desk, types.clone(), "")
+    p.clip.png = move png
+    p.clip_offer(win, move types)
+}
+
+/// Says to both sides that the desk holds the clipboard, in these types.
+fn Page.clip_offer(mut p: Page, win: u64, move types: Vec<str>) needs { outside.Win, host.wire.Wire, host.wire.Server } {
     if !p.plane.selected.is_empty() { p.plane.selected[0] = types.clone() }
     outside.Win.clip(win, .Offer { board: 0, types: types.clone() })
     if p.plane.apps is .Some(apps) {
@@ -184,7 +204,8 @@ fn Page.field_paste(mut p: Page, win: u64, search: bool) needs { outside.Win, ho
     p.clip_out(win)
     p.clip.ticket += 1
     if search { p.v.front.query.waiting = p.clip.ticket } else { p.v.edit.waiting = p.clip.ticket }
-    if p.clip.by == .Desk {
+    // a picture is no words of a field
+    if p.clip.by == .Desk && p.clip.png.is_empty() {
         let text: str = p.clip.text.clone()
         text.push("\n")
         p.paste_put(text)
