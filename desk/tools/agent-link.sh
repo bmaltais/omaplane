@@ -169,9 +169,17 @@ refused 'do' 'quit'
 refused 'do' 'restart'
 refused 'do' 'settings'
 refused 'do' 'agents.let off'
+# a step of what is seen it may take back; one of a setting is left for the person
+done_ 'do' 'view.all' >/dev/null
+done_ settled >/dev/null
+done_ 'do' 'undo' >/dev/null
+done_ settled >/dev/null
+done_ 'do' 'look 2' >/dev/null
+done_ settled >/dev/null
+refused 'do' 'undo'
+is "a safe undo of a setting" Keycaps "$(done_ list | field 'd["look"]')"
 refused picture "$out/safe.png"
 [ ! -e "$out/safe.png" ] || fail "a picture from a safe connection"
-done_ 'do' 'view.all' >/dev/null
 done_ 'do' 'app.start Link Test' >/dev/null
 until_ test -e "$out/started" || fail "the installed app was not started"
 [ ! -e "$out/ran" ] || fail "a command line ran"

@@ -694,7 +694,8 @@ Each prints one line of JSON and exits 0 when done (2: no desk to speak to). Wit
 `omaplane --desk PID list`.
 
 **Safe** is an allow list in the table of actions, so a new action is refused until someone adds it: the view, focus and
-who has the keys, where windows lie and how large, desktops, groups, the look, night, undo and redo, the search, and
+who has the keys, where windows lie and how large, desktops, groups, the look, night, the search, undo and redo of a step that changed only what is seen (not one with
+a file, a kept setting, the look and night among them, the sound, or a close in it: those are yours to take back), and
 `app.start` of an installed app by its desktop ID or name, never a command line. Everything else is refused: closing,
 quitting, command lines, files and links, kept settings, Omarchy's rows, recording, sound. **All** is everything the
 table has, except that no connection turns the connection itself on, off or up. A safe connection still reads the
