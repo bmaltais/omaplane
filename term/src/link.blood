@@ -1,0 +1,121 @@
+/// The socket the desk finds the program at, and the one desk that is connected: lines in, lines out, never waited on.
+namespace term.prog
+
+struct Link {
+    listener: i32 = -1
+    path: str = ""
+    /// The desk now connected (-1: none), what it said in part, and what is still to go to it.
+    fd: i32 = -1
+    heard: Vec<u8> = []
+    out: Vec<u8> = []
+    sent: u64 = 0
+}
+
+fn c_text(s: str) -> Vec<u8> {
+    let out = std.bytes.of_str(s)
+    out.push(0u8)
+    out
+}
+
+/// `struct sockaddr_un` of `path`; none when it is too long.
+fn unix_address(path: str) -> Option<Vec<u8>> {
+    if path.is_empty() || path.len() > 107 { return .None }
+    let out: Vec<u8> = Vec.filled(110u64, 0u8)
+    out[0] = 1u8
+    for i in 0..path.len() { out[i + 2] = path.byte(i) }
+    .Some(move out)
+}
+
+/// A socket for its owner alone (0600) listening at `path`; -1 when it cannot be made.
+fn listen_at(path: str) -> i32 needs { Libc } {
+    let .Some(address) = unix_address(path) else { return -1i32 }
+    // SOCK_STREAM, SOCK_CLOEXEC, SOCK_NONBLOCK
+    let fd = Libc.socket(1, 1 | 524288 | 2048, 0)
+    if fd < 0 { return -1i32 }
+    let name = c_text(path)
+    let _ = Libc.unlink(name)
+    if Libc.bind(fd, address, 110u32) != 0 || Libc.chmod(name, 384u32) != 0 || Libc.listen(fd, 2) != 0 {
+        let _ = Libc.close(fd)
+        return -1i32
+    }
+    fd
+}
+
+/// A desk that connected, if it is this person's and no other is heard: a second desk takes no terminal from the
+/// first.
+fn Link.take(mut l: Link) -> bool needs { Libc } {
+    let fd = Libc.accept(l.listener, 0u64, 0u64, 524288 | 2048)
+    if fd < 0 { return false }
+    let who: Vec<u32> = [0u32, 0u32, 0u32]
+    let size: Vec<u32> = [12u32]
+    // SOL_SOCKET, SO_PEERCRED: pid, uid, gid
+    if l.fd >= 0 || Libc.peer(fd, 1, 17, mut who, mut size) != 0 || who[1] != Libc.getuid() {
+        let _ = Libc.close(fd)
+        return false
+    }
+    l.fd = fd
+    true
+}
+
+fn Link.drop_desk(mut l: Link) needs { Libc } {
+    if l.fd >= 0 { let _ = Libc.close(l.fd) }
+    l.fd = -1
+    l.heard = []
+    l.out = []
+    l.sent = 0
+}
+
+fn Link.waiting(l: Link) -> bool { l.sent < l.out.len() }
+
+fn Link.say(mut l: Link, said: termwire.From) needs { Libc } {
+    if l.fd < 0 { return }
+    let line: str = std.json.encode(said)
+    if !l.waiting() {
+        l.out = []
+        l.sent = 0
+    }
+    l.out.push_bytes(std.bytes.of_str(line).view_of())
+    l.out.push(10u8)
+    l.flush()
+}
+
+fn Link.flush(mut l: Link) needs { Libc } {
+    while l.fd >= 0 && l.waiting() {
+        let n = std.num.min(l.out.len() - l.sent, 65536u64)
+        // MSG_NOSIGNAL, MSG_DONTWAIT
+        let put = Libc.send(l.fd, l.out.view_of()[l.sent..l.sent + n], n, 16384 | 64)
+        if put <= 0 { break }
+        l.sent += put.to_u64()
+    }
+}
+
+/// Takes in what has come. False: the desk is gone, or said too much.
+fn Link.hear(mut l: Link) -> bool needs { Libc } {
+    let room: Vec<u8> = Vec.filled(65536u64, 0u8)
+    for _ in 0..16 {
+        let got = Libc.recv(l.fd, mut room, 65536u64, 64)
+        if got == 0 { return false }
+        if got < 0 { break }
+        l.heard.push_bytes(room[0..got.to_u64()])
+        if l.heard.len() > termwire.MOST_TO { return false }
+    }
+    true
+}
+
+/// The whole lines heard, taken out.
+fn Link.lines(mut l: Link) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..l.heard.len() {
+        if l.heard[i] != 10u8 { continue }
+        let text: str = try { std.text.from_utf8_slice(l.heard.view_of()[from..i])?.clone() } catch { std.Malformed { .. } => {
+            // not text: not a message
+            from = i + 1
+            continue
+        } }
+        out.push(text)
+        from = i + 1
+    }
+    if from > 0 { l.heard = l.heard.view_of()[from..l.heard.len()].to_vec() }
+    out
+}

@@ -61,6 +61,7 @@ tools/film-live.sh                                                 # a film play
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
+tools/open-beside.sh                               # an app opened on one screen while a program is maximised on another
 tools/views.sh                                     # a window on each of three screens: the setting on and off, a camera each, keys, undo, a screen goes, a restart
 tools/reach.sh                                     # a shadow and a lamp that reach into a view from outside, and a far view that draws nothing
 tools/looks.sh                                     # looks and materials edited, broken and mended while the desk runs
@@ -756,10 +757,10 @@ window. It is a first version.
 - **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
-  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample; `apps/calculator` and `apps/text-editor` larger ones.
+  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas; `apps/calculator` and `apps/text-editor` larger ones.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
-  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
+  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
@@ -814,6 +815,27 @@ window. It is a first version.
     `{"focus":{"id"}}` (a field's id: it has the keys; the box's: the box).
   - The text lies in `~/.local/state/omaplane/apps/ID.text`, written half a second after the last change, at the
     latest after two, and when the window or the desk closes. Agents are not told it by `see`.
+- **A canvas** (`"kind":"canvas"`, one in a window; `apps/scribble`): pixels the app drew itself, and the pointer in
+  them.
+  - The part: `id`, `w` and `h` (1 to 4096 each), `zoom` (screen pixels to one of the canvas, 1), `x`, `y` (the canvas
+    place at the part's upper left corner, 0). It takes the room left, as a list does. A canvas smaller than that lies
+    in its middle; a larger one shows from `x`, `y`. At 2, 3, 4… times its pixels stay sharp.
+  - Painting: an answer says `"paint":{"id","w","h","rect":[x,y,w,h]}`, and the runner then calls the optional export
+    `oa_paint(state, x, y, w, h, out)` (in Blood `mut out: [u8]`), in bands of about 1 MB, before the answer goes on.
+    `out` takes the band's rows as RGBA, alpha not multiplied in. Only what was said painted is read, so a canvas
+    new or of a new size is painted whole.
+  - The pointer: `{"stroke":{"id","phase":"down|move|up|cancel","points":[[x,y,pressure],…],"button":"left|right",
+    "mods"}}`, in canvas places, which may lie outside the canvas. One message is under way at a time and the points
+    that come meanwhile go in the next. Every `down` is followed by one `up` or `cancel` (`Escape`): `up` also when
+    the window loses the pointer, the canvas goes or changes size, or the window closes (the app then has 2 s to
+    answer and have its `state` kept; not when omaplane ends).
+  - A rectangle outside, a size past the limits or a `paint` with no `oa_paint` stops the app. The pixels go through a
+    sealed file in memory that the desk makes; the runner has it as descriptor 3, the desk reads it and never maps it.
+
+```
+{"parts":[{"id":"c","kind":"canvas","w":320,"h":200,"zoom":2}],"paint":{"id":"c","w":320,"h":200,"rect":[0,0,320,200]}}
+```
+
 - **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
   opens that menu, the desk's rows in it; a window with such words has no menu sign.
 - **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
@@ -823,7 +845,36 @@ window. It is a first version.
   "Start again".
 - **Not yet:** app windows are not pinned, docked or brought back after a restart, and no compiled copy is kept.
 
-The check: `tools/omaplane-app.sh OUT [glass|sky|plain]`, in a hidden session.
+The checks: `tools/omaplane-app.sh OUT [glass|sky|plain]`, and `tools/canvas-window.sh` (the canvas in a window) and
+`tools/canvas-runner.sh` (the runner against apps that paint wrongly), the windows in hidden sessions.
+
+### A terminal
+
+A part of kind `terminal` is a shell's screen. The app gives its place, the letters' `size` and the look's colours;
+omaplane draws it, and a program of its own (`../term`) has the shell. `apps/terminal` is the app.
+
+- **The right.** `app.toml` says `asks = ["terminal"]`, and the person says yes once for each app. The yes is kept
+  with the file's SHA-256 (`~/.local/state/omaplane/apps/ID.terminal`), so a changed file asks again. Without both the
+  part says so and no shell starts. The question is the desk's own card, so an app cannot cover or reword it; its
+  chosen key is "Don't allow".
+- **The app gets nothing.** It cannot say what runs, type, or read the screen. A window with a terminal is sent no
+  `key` or `paste` events, and may show no field and no box of text. An app with a terminal opens one more window
+  each time it is opened.
+- **Keys.** Everything goes to the shell, Ctrl+C and Ctrl+W too, but: Ctrl+Shift+C and Ctrl+Shift+V (Ctrl+Insert,
+  Shift+Insert) copy and paste, Ctrl+Shift+W closes, Shift+PageUp and PageDown and the wheel go back through what
+  went by, and the desk's own Super and Alt keys and Ctrl+Esc stay the desk's.
+- **Pointer.** Dragging chooses letters, a second press a word, a third a line. The right button offers Copy and
+  Paste. A program that asks for the pointer gets the wheel only.
+- **Asked first.** A paste of several lines into a program that does not take pastes whole, and closing a window
+  where something other than the shell runs. The end mark of a bracketed paste is taken out of what is pasted.
+- **Agents.** A `safe` connection has no hand, so it cannot type, paste, press keys or answer the questions, and it is
+  told the app's name in place of the program's title. No agent is told the letters by `see`; one with `all` can take
+  pictures and type, as anywhere.
+- **Restarting the desk** leaves the shells running; the next desk finds them (`$XDG_RUNTIME_DIR/omaplane-terminals`)
+  and opens their windows again, not at their old places. Quitting the desk without keeping apps ends them.
+- **Not yet:** tabs, search, clickable links, pictures, splits, pointer clicks for programs, input methods.
+
+The check: `tools/terminal.sh [OUT [glass|sky|plain]]`.
 
 ## Undo
 

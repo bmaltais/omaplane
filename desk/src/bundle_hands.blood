@@ -18,7 +18,7 @@ fn Page.bundle_under(p: Page, k: u64, x: f32, y: f32) -> Option<u64> {
     .None
 }
 
-fn Page.bundle_press(mut p: Page, win: u32, x: f32, y: f32, right: bool) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.bundle_press(mut p: Page, win: u32, x: f32, y: f32, right: bool) needs { desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let .Some(k) = p.bundle_index(win) else { return }
     p.settings_redraw()
     if right {
@@ -35,6 +35,14 @@ fn Page.bundle_press(mut p: Page, win: u32, x: f32, y: f32, right: bool) needs {
         p.bundle_sign_menu(k, x, y)
         return
     }
+    if name == "ab:$win:~term" {
+        p.term_ask_right(k)
+        return
+    }
+    if name == "ab:$win:~newshell" {
+        p.plane.bundles.wins[k].term = [TermBox {}]
+        return
+    }
     let .Some(i) = p.bundle_under(k, x, y) else {
         p.plane.bundles.wins[k].menu = ""
         p.plane.bundles.wins[k].focus = ""
@@ -46,7 +54,10 @@ fn Page.bundle_press(mut p: Page, win: u32, x: f32, y: f32, right: bool) needs {
     p.plane.bundles.wins[k].flash = part.id.clone()
     p.plane.bundles.wins[k].flashed = std.perf.now_ns() + FLASH_NS
     p.plane.bundles.wins[k].focus = if part.kind == B_FIELD { part.id.clone() } else { "" }
-    if part.kind == B_EDIT {
+    if part.kind == B_TERM {
+        p.plane.bundles.wins[k].menu = ""
+        if p.term_there(k) { p.term_press(k, x, y) }
+    } else if part.kind == B_EDIT {
         p.plane.bundles.wins[k].menu = ""
         p.bundle_edit_press(k, x, y)
     } else if part.opens {
@@ -70,6 +81,11 @@ fn Page.bundle_asked_menu(mut p: Page, k: u64, x: f32, y: f32) needs { host.wire
     p.plane.bundles.wins[k].menu = ""
     let .Some(i) = p.bundle_under(k, x, y) else { return }
     let part = bundle_copy(p.plane.bundles.wins[k].parts[i])
+    if part.kind == B_TERM && p.term_there(k) {
+        let id = p.plane.bundles.wins[k].id
+        p.menu_show("app", p.plane.bundles.wins[k].info.name, p.term_rows(id), x, y)
+        return
+    }
     // the box's own menu is the desk's
     if part.kind == B_EDIT && p.bundle_has_box(k) {
         p.plane.bundles.wins[k].focus = ""
@@ -84,10 +100,14 @@ fn Page.bundle_asked_menu(mut p: Page, k: u64, x: f32, y: f32) needs { host.wire
 }
 
 /// The wheel scrolls the list under the pointer.
-fn Page.bundle_wheel(mut p: Page, win: u32, down: f32) {
+fn Page.bundle_wheel(mut p: Page, win: u32, down: f32) needs { desk.ffi.Proc } {
     let .Some(k) = p.bundle_index(win) else { return }
     let .Some(i) = p.bundle_under(k, p.v.at[0], p.v.at[1]) else { return }
     let part = bundle_copy(p.plane.bundles.wins[k].parts[i])
+    if part.kind == B_TERM && p.term_there(k) {
+        p.term_wheel(k, down)
+        return
+    }
     if part.kind == B_EDIT && p.bundle_has_box(k) {
         p.bundle_edit_wheel(k, down)
         return
@@ -138,9 +158,12 @@ fn Page.bundle_key(mut p: Page, key: u32, mods: u32, ch: u32) -> bool needs { ho
     }
     // the box of text has its own keys, whenever no field does
     if p.bundle_typing(k) && p.bundle_edit_key(k, key, mods, ch) { return true }
+    if p.bundle_canvas_key(k, key) { return true }
     let name: str = bundle_key_name(key, ch)
     if name.is_empty() { return true }
     let focus: str = p.plane.bundles.wins[k].focus.clone()
+    // an app with a terminal is sent no keys at all, shown or not, allowed or not
+    if p.term_there(k) { return true }
     if !focus.is_empty() && !ctrl && !alt {
         if name == "Escape" {
             p.plane.bundles.wins[k].focus = ""
@@ -196,6 +219,8 @@ fn Page.bundle_typed(mut p: Page, k: u64, field: str, more: str, back: bool) {
 /// What was pasted into window `win`.
 fn Page.bundle_pasted(mut p: Page, win: u32, line: str) {
     let .Some(k) = p.bundle_index(win) else { return }
+    // nor what is pasted
+    if p.term_there(k) { return }
     let focus: str = p.plane.bundles.wins[k].focus.clone()
     if !focus.is_empty() {
         p.bundle_typed(k, focus, line, false)
@@ -211,7 +236,7 @@ fn Page.bundle_paste(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire,
     p.clip_out(win)
     if p.clip.by == .Desk {
         let text: str = p.clip.text.clone()
-        if p.bundle_index(id) is .Some(k) && p.bundle_typing(k) {
+        if p.bundle_index(id) is .Some(k) && (p.bundle_typing(k) || p.term_typing(k)) {
             p.bundle_edit_pasted(k, text)
             return
         }

@@ -1,0 +1,105 @@
+/// Terminal, an app of one file: one part of kind `terminal`, its menus, and the letters' size. The desk draws the
+/// terminal and omaplane's own program runs the shell: this app cannot type into it, choose what it runs or read it.
+namespace terminal
+
+/// `size`: the letters' height (0: not set yet). `usual`: the look's.
+@repr(C) @derive(Copy)
+pub struct State { size: u32, usual: u32 }
+
+@derive(std.Json)
+pub struct Part { id: str, kind: str, role: str = "", size: u32 = 14 }
+
+/// A row of the app's menu; `rows` go under it.
+@derive(std.Json)
+pub struct Row { id: str, words: str, group: u32 = 0, @std.Json(omit_empty) rows: Vec<Row> }
+
+@derive(std.Json)
+pub struct Menu { id: str, title: str, rows: Vec<Row> }
+
+@derive(std.Json)
+pub struct Answer { parts: Vec<Part>, state: Option<str> = .None, @std.Json(omit_empty) menus: Vec<Menu> }
+
+/// The answer did not fit the host's buffer.
+const TOO_SMALL: u32 = 0xffffffff
+
+const LEAST: u32 = 8
+const MOST: u32 = 32
+
+fn row(id: str, words: str, group: u32) -> Row { Row { id: id.clone(), words: words.clone(), group, rows: [] } }
+
+/// The credit of what the terminal is built on.
+fn about() -> Row {
+    let out = row("about", "About Terminal", 1u32)
+    out.rows = [row("about-code", "Screen and shell: Blood’s vt and pty", 0u32), row("about-author", "by anomalyco, MIT licence", 0u32), row("about-link", "github.com/anomalyco/blood", 0u32)]
+    out
+}
+
+fn menus() -> Vec<Menu> {
+    let rows: Vec<Row> = [row("bigger", "Bigger", 0u32), row("smaller", "Smaller", 0u32), row("actual", "Actual Size", 0u32), about()]
+    [Menu { id: "view", title: "View", rows }]
+}
+
+fn page(s: State) -> Part { Part { id: "screen", kind: "terminal", role: "screen", size: s.size } }
+
+fn put(answer: Answer, mut out: [u8]) -> u32 {
+    let text: str = std.json.encode(answer)
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() > out.len() { return TOO_SMALL }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+fn heard(ev: [u8]) -> Option<std.json.Value> {
+    let text: str = std.text.from_utf8_slice(ev) catch { std.Malformed { .. } => { return .None } }
+    let v: std.json.Value = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => { return .None } }
+    .Some(v)
+}
+
+fn member(v: std.json.Value, name: str) -> std.json.Value { v.get(name) catch { std.NotFound { .. } => .Null } }
+
+/// A size within its bounds; `other` for none.
+fn bounded(n: i64, other: u32) -> u32 { if n < LEAST.to_i64() || n > MOST.to_i64() { other } else { n.to_u32() } }
+
+/// The look's size, from the `values` of a `start` or a `values` event.
+fn look_size(values: std.json.Value) -> u32 { bounded(member(values, "size").as_i64() ?? 14i64, 14u32) }
+
+@export("oa_state_size")
+pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
+
+/// The one part; the size is the one an earlier run kept, else the look's.
+@export("oa_start")
+pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    s.usual = 14
+    s.size = 0
+    if heard(ev) is .Some(v) {
+        let begun = member(v, "start")
+        s.usual = look_size(member(begun, "values"))
+        let kept: str = member(begun, "state").as_str() ?? ""
+        s.size = bounded(std.num.parse_i64(kept) catch { std.Malformed { .. } | std.Overflow => 0 }, 0u32)
+    }
+    if s.size == 0 { s.size = s.usual }
+    put(Answer { parts: [page(s)], menus: menus() }, mut out)
+}
+
+@export("oa_event")
+pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let before = s.size
+    let kept = false
+    if heard(ev) is .Some(v) {
+        let chosen: str = member(member(v, "menu_row"), "id").as_str() ?? ""
+        if chosen == "bigger" && s.size < MOST { s.size += 1 }
+        else if chosen == "smaller" && s.size > LEAST { s.size -= 1 }
+        else if chosen == "actual" { s.size = s.usual }
+        kept = s.size != before
+        let values = member(v, "values")
+        if !(values is .Null) {
+            // a new look: its size, unless one was chosen here
+            let usual = look_size(values)
+            if s.size == s.usual { s.size = usual }
+            s.usual = usual
+        }
+    }
+    let parts: Vec<Part> = if s.size != before { [page(s)] } else { [] }
+    let state: Option<str> = if !kept { .None } else if s.size == s.usual { .Some("") } else { .Some("${s.size}") }
+    put(Answer { parts, state, menus: [] }, mut out)
+}
