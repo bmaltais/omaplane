@@ -61,6 +61,7 @@ tools/film-live.sh                                                 # a film play
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
+tools/open-beside.sh                               # an app opened on one screen while a program is maximised on another
 tools/views.sh                                     # a window on each of three screens: the setting on and off, a camera each, keys, undo, a screen goes, a restart
 tools/reach.sh                                     # a shadow and a lamp that reach into a view from outside, and a far view that draws nothing
 tools/looks.sh                                     # looks and materials edited, broken and mended while the desk runs
