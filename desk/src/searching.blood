@@ -9,6 +9,10 @@ const KEYS_TURN: str = "↑ ↓ choose      Enter turn      Shift+Enter in Setti
 const KEYS_STEP: str = "↑ ↓ choose      ← → change      Shift+Enter in Settings      Ctrl+Z undo      Esc close"
 const KEYS_RUN: str = "↑ ↓ or Tab choose      Enter run      Esc close"
 const KEYS_THERE: str = "↑ ↓ or Tab choose      Already there      Esc close"
+/// Under a question of what Omarchy's menu started.
+const KEYS_SELECT: str = "↑ ↓ or Tab choose      Enter select      Esc cancel"
+const KEYS_MANY: str = "↑ ↓ or Tab choose      Enter tick or apply      Esc cancel"
+const KEYS_LINE: str = "Enter accept      Esc cancel"
 
 struct Search {
     /// The demonstration's made-up rows are shown: nothing is searched.
@@ -143,6 +147,11 @@ const SUM_CLASS: u32 = 100000
 /// Makes the rows for the field's text. `keep`: the row that stays chosen (after a change of a setting); else
 /// the first one is.
 fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
+    // a question of what Omarchy's menu started has its own rows and nothing of the search's
+    if p.omenu.pick is .Some(pick) {
+        p.search_pick(pick.clone(), keep)
+        return
+    }
     let t0 = std.perf.now_ns()
     let query: str = p.v.front.query.text.clone()
     let asked = launch.query_words(query)
@@ -309,6 +318,68 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
         p.v.front.renew_results(move entries, chosen)
     }
     p.v.front.found_in = std.perf.now_ns() - t0
+}
+
+/// The rows of a question (omarchy_asks.blood): the ones the typed words leave, each with its place in the
+/// question; under a list of many, "Apply" first; for a line of text one row that takes it.
+fn Page.search_pick(mut p: Page, pick: desk.omarchy.Pick, keep: Option<desk.find.What>) {
+    let entries: Vec<desk.scene.Entry> = []
+    let rows: Vec<desk.find.What> = []
+    if pick.input {
+        entries.push(desk.scene.Entry { name: "OK", second: pick.prompt.clone(), hint: "Enter", icon: "", foot: KEYS_LINE })
+        rows.push(desk.find.What.Omarchy(0))
+    } else {
+        let foot: str = if pick.multiple { KEYS_MANY } else { KEYS_SELECT }
+        if pick.multiple {
+            let ticked: u64 = 0
+            for r in pick.rows { if r.on { ticked += 1 } }
+            entries.push(desk.scene.Entry { name: "Apply", second: "$ticked selected", hint: "Enter", icon: "", foot: foot.clone() })
+            rows.push(desk.find.What.Omarchy(pick.rows.len()))
+        }
+        for i in desk.omarchy.pick_left(pick, p.v.front.query.text) {
+            let r = pick.rows[i].clone()
+            let name: str = if !pick.multiple { r.label.clone() } else if r.on { "✓ ${r.label}" } else { "○ ${r.label}" }
+            entries.push(desk.scene.Entry { name, second: r.detail.clone(), hint: if pick.multiple { "Tick" } else { "Select" }, icon: "", foot: foot.clone() })
+            rows.push(desk.find.What.Omarchy(i))
+        }
+    }
+    let chosen: u64 = 0
+    for i in 0..rows.len() { if keep == .Some(rows[i]) { chosen = i } }
+    p.v.front.rows = rows
+    p.v.front.seen_count = p.plane.space.objects.len() + p.plane.coming.len()
+    p.v.front.seen_last = p.plane.space.last_id
+    if keep.is_none() { p.v.front.set_results(move entries) } else { p.v.front.renew_results(move entries, chosen) }
+    // what is asked stays in sight once the field has words and no longer says it
+    if !p.v.front.query.text.is_empty() && !pick.input { p.v.front.say(pick.prompt) }
+}
+
+/// A row of a question was taken: a list of many ticks or applies, any other is answered and gone.
+fn Page.pick_take(mut p: Page, at: u64) needs { host.wire.Wire, host.wire.Server } {
+    let .Some(pick) = p.omenu.pick.clone() else { return }
+    if at >= p.v.front.rows.len() { return }
+    let what = p.v.front.rows[at]
+    let i: u64 = 0
+    match what {
+        .Omarchy(k) => { i = k }
+        _ => { return }
+    }
+    if pick.input {
+        p.omenu.chose = .Some(p.v.front.query.text.clone())
+    } else if !pick.multiple {
+        if i >= pick.rows.len() { return }
+        p.omenu.chose = .Some(pick.rows[i].value.clone())
+    } else if i >= pick.rows.len() {
+        p.omenu.chose = .Some(desk.omarchy.pick_many(pick))
+    } else {
+        let ticked = pick
+        ticked.rows[i].on = !ticked.rows[i].on
+        p.omenu.pick = .Some(move ticked)
+        p.search_rows(.Some(what))
+        return
+    }
+    // what was typed is not kept
+    p.v.front.query = desk.scene.Editor.new()
+    p.search_hide()
 }
 
 /// The rows of Omarchy's menu that the words find, as its docs say (omarchy_menu.blood); where omaplane has a row of
@@ -624,6 +695,10 @@ fn Page.search_start(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Serv
 
 /// The row at `at` was taken, by Enter or a click; `again`: with Shift, another copy of an open app.
 fn Page.search_take(mut p: Page, at: u64, again: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
+    if p.omenu.pick.is_some() {
+        p.pick_take(at)
+        return
+    }
     if at >= p.v.front.rows.len() { return }
     let what = p.v.front.rows[at]
     match what {
@@ -808,6 +883,8 @@ fn Page.front_done(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sy
     }
     match ask {
         .Some(.Take(at, again)) => p.search_take(at, again)
+        // a question of Omarchy's has nothing to step or to undo
+        .Some(.Step(_, _)) | .Some(.Undo(_)) if p.omenu.pick.is_some() => {}
         .Some(.Reveal) => {
             p.search.revealed = true
             p.search_rows(.None)
@@ -871,7 +948,7 @@ struct Scopes {
 }
 
 /// Whether the look's search has the keys, and it is the search that is up.
-fn Page.scopes_on(p: Page) -> bool { p.look.chrome.search.scope_gap > 0.0 && p.v.front.naming == 0 && !p.launcher_up() && p.search.scopes.signs.len() == 3 }
+fn Page.scopes_on(p: Page) -> bool { p.omenu.pick.is_none() && p.look.chrome.search.scope_gap > 0.0 && p.v.front.naming == 0 && !p.launcher_up() && p.search.scopes.signs.len() == 3 }
 
 /// The search has just come.
 fn Page.search_scopes_new(mut p: Page) {
@@ -932,6 +1009,8 @@ fn Page.scope_alike(p: Page, open: [OpenApp], name: str) -> u64 {
 
 /// The field's words: the kind's while the results are narrowed.
 fn Page.scope_field(p: Page) -> str {
+    // a question says itself in the field
+    if p.omenu.pick is .Some(pick) { return pick.prompt.clone() }
     let on = p.search.scopes.on.to_u64()
     if on > 0 && on <= p.search.scopes.words.len() { p.search.scopes.words[on - 1].clone() } else { p.search.words.field.clone() }
 }
