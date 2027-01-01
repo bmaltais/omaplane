@@ -9,17 +9,27 @@ const BUNDLE_DEEP: u32 = 4
 @derive(Copy)
 struct Placed { at: u64, x: f32, y: f32, w: f32, h: f32, from: f32 = 0.0, to: f32 = 0.0 }
 
-struct Laying { gap: f32, row: f32, wide: f32, scrolls: Vec<(str, f32)>, out: Vec<Placed> = [] }
+/// `wide`: the window's content; `title`: where the title bar's row is and how high, for a box the theme puts in it.
+struct Laying { gap: f32, row: f32, wide: f32, title: Option<[f32; 2]> = .None, scrolls: Vec<(str, f32)>, out: Vec<Placed> = [] }
 
 fn bundle_scrolled(scrolls: [(str, f32)], id: str) -> f32 {
     for s in scrolls { if s.0 == id { return s.1 } }
     0.0
 }
 
+/// The height the theme gives each row of box `id`; 0: none, they share the room.
+fn bundle_row(theme: BundleTheme, id: str) -> f32 { theme.number("box.$id", "row_height", 0.0) }
+
+/// Whether a part stands in the title bar's row and takes no room of its column.
+fn bundle_titled(parts: [BPart], theme: BundleTheme, l: Laying, i: u64) -> bool {
+    l.title.is_some() && parts[i].kind == B_BOX && theme.flag("box.${parts[i].id}", "in_title", false)
+}
+
 /// The parts of box `of` that show, in their order.
 fn bundle_inside(parts: [BPart], theme: BundleTheme, of: str, wide: f32) -> Vec<u64> {
     let out: Vec<u64> = []
-    for i in 0..parts.len() { if parts[i].of == of && !theme.hidden(parts[i], wide) { out.push(i) } }
+    // a menu asked for with the right button opens where the pointer is and has no place of its own
+    for i in 0..parts.len() { if parts[i].of == of && !theme.hidden(parts[i], wide) && !(parts[i].kind == B_MENU && parts[i].role == "context") { out.push(i) } }
     out
 }
 
@@ -47,9 +57,19 @@ fn bundle_high(parts: [BPart], theme: BundleTheme, l: Laying, i: u64, deep: u32)
                 let at = bundle_cell(parts, theme, c)
                 rows = std.num.max(rows, at[1] + at[3])
             }
+            let rh = bundle_row(theme, part.id)
+            if rh > 0.0 {
+                let m = theme.margin(part.id, 0.0)
+                let n = rows.to_f32()
+                return (n * rh + (n - 1.0) * theme.number("box.${part.id}", "gap", l.gap) + m[1] + m[3], 0.0)
+            }
             return (0.0, rows.to_f32())
         }
         if way == 3 { return (0.0, 4.0) }
+        if way == 1 && bundle_row(theme, part.id) > 0.0 {
+            let m = theme.margin(part.id, 0.0)
+            return (bundle_row(theme, part.id) + m[1] + m[3], 0.0)
+        }
         let high: f32 = 0.0
         let weight: f32 = 0.0
         for c in inside {
@@ -62,9 +82,14 @@ fn bundle_high(parts: [BPart], theme: BundleTheme, l: Laying, i: u64, deep: u32)
                 weight += w
             }
         }
-        return (if weight > 0.0 { 0.0 } else { std.f32.max(high - if way == 2 { l.gap } else { 0.0 }, 0.0) }, weight)
+        let m = theme.margin(part.id, 0.0)
+        return (if weight > 0.0 { 0.0 } else { std.f32.max(high - if way == 2 { l.gap } else { 0.0 }, 0.0) + m[1] + m[3] }, weight)
     }
     if k == B_LIST { return (0.0, 4.0) }
+    // a height of the part's own, or of each part of its box
+    let own = bundle_row(theme, part.id)
+    let said = if own > 0.0 { own } else { bundle_row(theme, part.of) }
+    if said > 0.0 { return (said, 0.0) }
     let size = match theme.of(part, "size") {
         .Some(v) => browse_number(v, 0.0)
         .None => if role == "display" { 44.0 } else if role == "expression" { 16.0 } else { 14.0 }
@@ -88,7 +113,8 @@ fn bundle_put(parts: [BPart], theme: BundleTheme, mut l: Laying, i: u64, x: f32,
 fn bundle_box(parts: [BPart], theme: BundleTheme, mut l: Laying, of: str, lay: str, px: f32, py: f32, pw: f32, ph: f32, deep: u32, from: f32, to: f32) {
     let inside = bundle_inside(parts, theme, of, l.wide)
     if inside.is_empty() { return }
-    let m = theme.margin(of)
+    // the window's own margin is taken off before the room is given
+    let m: [f32; 4] = if of.is_empty() { [0.0; 4] } else { theme.margin(of, 0.0) }
     let (x, y, w, h) = (px + m[0], py + m[1], std.f32.max(pw - m[0] - m[2], 1.0), std.f32.max(ph - m[1] - m[3], 1.0))
     let way = bundle_way(parts, theme, lay, inside.view_of())
     let n = inside.len().to_f32()
@@ -110,7 +136,12 @@ fn bundle_box(parts: [BPart], theme: BundleTheme, mut l: Laying, of: str, lay: s
         for _ in 0..cols { widths.push(0.0) }
         for i in inside {
             let at = bundle_cell(parts, theme, i)
-            if at[2] == 1 && parts[i].kind == B_BOX { widths[at[0].to_u64()] = std.f32.max(widths[at[0].to_u64()], theme.number("box.${parts[i].id}", "width", 0.0)) }
+            if at[2] != 1 { continue }
+            let section = "box.${parts[i].id}"
+            let own = theme.number(section, "width", 0.0)
+            let share = theme_part(theme.get(section, "width_share") ?? "")
+            if share > 0.0 { own = std.f32.min(std.f32.round(l.wide * share), theme.number(section, "max_width", 4000.0)) }
+            widths[at[0].to_u64()] = std.f32.max(widths[at[0].to_u64()], own)
         }
         // a column no part stands in takes no room
         let used: Vec<bool> = []
@@ -129,7 +160,8 @@ fn bundle_box(parts: [BPart], theme: BundleTheme, mut l: Laying, of: str, lay: s
         }
         let cw = std.f32.max((w - fixed - gap * std.f32.max(stand - 1.0, 0.0)) / std.f32.max(free, 1.0), 1.0)
         for c in 0..widths.len() { if widths[c] == 0.0 && used[c] { widths[c] = cw } }
-        let ch = std.f32.max((h - gap * (all - 1.0)) / all, 1.0)
+        let rh = bundle_row(theme, of)
+        let ch = if rh > 0.0 { rh } else { std.f32.max((h - gap * (all - 1.0)) / all, 1.0) }
         let next = rows
         for i in inside {
             let at = bundle_cell(parts, theme, i)
@@ -144,35 +176,50 @@ fn bundle_box(parts: [BPart], theme: BundleTheme, mut l: Laying, of: str, lay: s
             bundle_put(parts, theme, mut l, i, std.f32.round(left), std.f32.round(y + at[1].to_f32() * (ch + gap)), std.f32.floor(across), std.f32.floor(at[3].to_f32() * ch + (at[3] - 1).to_f32() * gap), deep, from, to)
         }
     } else if way == 1 {
+        // a part with a width of its own keeps it; the others share what is left
         let weights: Vec<f32> = []
         let sum: f32 = 0.0
+        let fixed: f32 = 0.0
         for i in inside {
-            let weight: f32 = if parts[i].kind == B_LIST { 2.0 } else { 1.0 }
+            let own = theme.number("box.${parts[i].id}", "width", 0.0)
+            let weight: f32 = if own > 0.0 { 0.0 } else if parts[i].kind == B_LIST { 2.0 } else { 1.0 }
             weights.push(weight)
             sum += weight
+            fixed += own
         }
-        let each = std.f32.max((w - gap * (n - 1.0)) / sum, 1.0)
+        let left = std.f32.max(w - fixed - gap * (n - 1.0), 0.0)
         let at = x
         for k in 0..inside.len() {
-            let wide = std.f32.floor(each * weights[k])
+            let wide = if weights[k] > 0.0 { std.f32.max(std.f32.floor(left * weights[k] / sum), 1.0) } else { theme.number("box.${parts[inside[k]].id}", "width", 0.0) }
+            // when all have their own, the last stands at the far end
+            if sum == 0.0 && k > 0 && k + 1 == inside.len() { at += left }
             bundle_put(parts, theme, mut l, inside[k], std.f32.round(at), y, wide, h, deep, from, to)
             at += wide + gap
         }
     } else if way == 2 {
-        let fixed: f32 = gap * (n - 1.0)
+        let titled: Vec<u64> = []
+        let in_column: Vec<u64> = []
+        for i in inside { if bundle_titled(parts, theme, l, i) { titled.push(i) } else { in_column.push(i) } }
+        let fixed: f32 = gap * std.f32.max(in_column.len().to_f32() - 1.0, 0.0)
         let weight: f32 = 0.0
-        for i in inside {
+        let rows = false
+        for i in in_column {
             let (high, share) = bundle_high(parts, theme, l, i, deep)
             fixed += high
             weight += share
+            if parts[i].kind == B_BOX && bundle_row(theme, parts[i].id) > 0.0 { rows = true }
         }
         let spare = std.f32.max(h - fixed, 0.0)
-        let at = y
-        for i in inside {
+        // rows of a set height leave room that no one takes: it goes on top, so the keys stand at the bottom
+        let at = if weight == 0.0 && rows { y + spare } else { y }
+        for i in in_column {
             let (high, share) = bundle_high(parts, theme, l, i, deep)
             let tall = if share > 0.0 { std.f32.floor(spare * share / weight) } else { high }
             bundle_put(parts, theme, mut l, i, x, std.f32.round(at), w, tall, deep, from, to)
             at += tall + gap
+        }
+        if l.title is .Some(bar) {
+            for i in titled { bundle_put(parts, theme, mut l, i, x, bar[0], w, bar[1], deep, from, to) }
         }
     } else {
         let row = l.row
@@ -187,8 +234,8 @@ fn bundle_box(parts: [BPart], theme: BundleTheme, mut l: Laying, of: str, lay: s
 }
 
 /// Every part that shows and where, in the room `w` by `h`, a part before those in it.
-fn bundle_lay(parts: [BPart], theme: BundleTheme, wide: f32, w: f32, h: f32, scrolls: [(str, f32)]) -> Vec<Placed> {
-    let l = Laying { gap: 6.0, row: 34.0, wide, scrolls: scrolls.to_vec() }
+fn bundle_lay(parts: [BPart], theme: BundleTheme, wide: f32, w: f32, h: f32, title: Option<[f32; 2]>, scrolls: [(str, f32)]) -> Vec<Placed> {
+    let l = Laying { gap: 6.0, row: 34.0, wide, title, scrolls: scrolls.to_vec() }
     bundle_box(parts, theme, mut l, "", "", 0.0, 0.0, w, h, 0, 0.0, 0.0)
     std.mem.take(mut l.out)
 }

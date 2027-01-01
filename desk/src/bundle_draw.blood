@@ -24,13 +24,6 @@ fn bundle_wide(text: str) -> f32 {
     wide
 }
 
-/// Whether a theme lays its words on a dark ground of its own.
-fn dark_ground(theme: BundleTheme, night: bool) -> bool {
-    let .Some(name) = theme.get(if night { "night" } else { "day" }, "ground") else { return false }
-    let rgb = browse_colour(name)
-    rgb != 0 && (299 * (((rgb - 1) >> 16) & 255) + 587 * (((rgb - 1) >> 8) & 255) + 114 * ((rgb - 1) & 255)) / 1000 < 100
-}
-
 fn Laid.fill(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, fill: Fill, corner: f32) {
     match fill.token {
         .Some(token) => {
@@ -55,17 +48,24 @@ fn bundle_ink(fill: Fill, night: bool) -> u32 {
     if l < 170 { light_ink(night) } else if night { engine.palette.RAISED } else { engine.palette.INK }
 }
 
+/// Half way between two colours (each rgb and one).
+fn bundle_half(a: u32, b: u32) -> u32 {
+    let (x, y) = (a - 1, b - 1)
+    ((((x >> 16) & 255) + ((y >> 16) & 255)) / 2 << 16 | (((x >> 8) & 255) + ((y >> 8) & 255)) / 2 << 8 | ((x & 255) + (y & 255)) / 2) + 1
+}
+
 fn align_of(name: str, other: f32) -> f32 {
     if name == "left" { 0.0 } else if name == "right" { 2.0 } else if name == "centre" || name == "center" { 1.0 } else { other }
 }
 
-/// The words' ink for a colour a theme names: the look's own names, else of a theme's own colour the ink nearest to
-/// it (light, grey or dark; words of any colour are not drawn yet).
-priv fn named_words(name: str, night: bool, dark: bool) -> u32 {
-    if theme_token(name) is .Some(t) { return t }
-    let rgb = browse_colour(name) - 1
+/// A colour a theme names for words: the ink and, for one of the theme's own, the colour (rgb and one). The ink of
+/// such a one is what the ground under the words is held readable for.
+priv fn named_words(name: str, night: bool) -> (u32, u32) {
+    if theme_token(name) is .Some(t) { return (t, 0) }
+    let own = browse_colour(name)
+    let rgb = own - 1
     let light = (299 * ((rgb >> 16) & 255) + 587 * ((rgb >> 8) & 255) + 114 * (rgb & 255)) / 1000
-    if light >= 185 || (dark && light >= 100) { light_ink(night) } else if light >= 100 { engine.palette.MUTE } else if night { engine.palette.RAISED } else { engine.palette.INK }
+    (if light >= 100 { light_ink(night) } else if night { engine.palette.RAISED } else { engine.palette.INK }, own)
 }
 
 fn Page.bundle_corner(p: Page, theme: BundleTheme, part: BPart, w: f32, h: f32) -> f32 {
@@ -73,14 +73,31 @@ fn Page.bundle_corner(p: Page, theme: BundleTheme, part: BPart, w: f32, h: f32) 
     let own = std.f32.clamp(desk.scene.window_corner(p.look) * 0.55, 4.0, 16.0)
     let shape: str = theme.of(part, "shape") ?? ""
     if shape == "capsule" || shape == "round" { return half }
+    if part.kind == B_BOX && theme.get("box.${part.id}", "radius") is .Some(v) { return std.f32.min(browse_number(v, own), half) }
     match theme.of(part, "radius") {
         .Some(v) => std.f32.min(browse_number(v, own), half)
         .None => std.f32.min(own, half)
     }
 }
 
+/// A part's ground with the theme's line round it, its bottom or top edge of a colour of its own where said.
+fn Laid.framed(mut l: Laid, theme: BundleTheme, part: BPart, night: bool, x: f32, y: f32, w: f32, h: f32, fill: Fill, corner: f32) {
+    let .Some(line) = theme.colour(part, night, "border") else {
+        l.fill("g~${part.id}", x, y, w, h, fill, corner)
+        return
+    }
+    let bottom: Option<str> = theme.colour(part, night, "border_bottom")
+    let top: Option<str> = theme.colour(part, night, "border_top")
+    if bottom is .Some(n) { l.fill("bb~${part.id}", x, y, w, h, fill_of(n), corner) }
+    if top is .Some(n) { l.fill("bt~${part.id}", x, y, w, h, fill_of(n), corner) }
+    let above: f32 = if top.is_some() { 1.0 } else { 0.0 }
+    let below: f32 = if bottom.is_some() { 1.0 } else { 0.0 }
+    l.fill("b~${part.id}", x, y + above, w, h - above - below, fill_of(line), corner)
+    l.fill("g~${part.id}", x + 1.0, y + 1.0, w - 2.0, h - 2.0, fill, std.f32.max(corner - 1.0, 0.0))
+}
+
 /// One part where it lies. `live`: it can be pressed now.
-priv fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, x: f32, y: f32, w: f32, h: f32, live: bool, focused: bool, flashed: bool) {
+priv fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, x: f32, y: f32, w: f32, h: f32, live: bool, focused: bool, flashed: bool, hovered: bool) {
     let k = part.kind
     let name = "g~${part.id}"
     let role: str = part.role.clone()
@@ -89,10 +106,12 @@ priv fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, 
         .None => .None
     }
     let corner = p.bundle_corner(theme, part, w, h)
-    let asked: Option<u32> = match theme.colour(part, p.night, "words") {
-        .Some(n) => .Some(named_words(n, p.night, dark_ground(theme, p.night)))
+    let said: Option<(u32, u32)> = match theme.colour(part, p.night, "words") {
+        .Some(n) => .Some(named_words(n, p.night))
         .None => .None
     }
+    let asked: Option<u32> = match said { .Some(v) => .Some(v.0), .None => .None }
+    let colour: u32 = match said { .Some(v) => v.1, .None => 0u32 }
     let weight: u32 = browse_number(theme.of(part, "weight") ?? "", if role == "display" { 300.0 } else { 400.0 }).to_u32()
     let said_size: Option<str> = theme.of(part, "size")
     let size: f32 = match said_size {
@@ -113,8 +132,11 @@ priv fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, 
         let plain = fill.token.is_none() && fill.rgb == 0
         let quiet = role == "operator" || role == "function" || role == "memory" || role == "edit"
         let bare = (theme.of(part, "shape") ?? "") == "plain" && !chosen
-        if bare {}
-        else if !plain { l.fill(name, x, y, w, h, fill, corner) }
+        // pointed at, where the theme has a colour for that
+        let under: Option<str> = if hovered && part.enabled && !chosen { theme.colour(part, p.night, "hover") } else { .None }
+        if under is .Some(n) { fill = fill_of(n) }
+        if bare && under.is_none() {}
+        else if fill.token.is_some() || fill.rgb != 0 { l.framed(theme, part, p.night, x, y, w, h, fill, corner) }
         else if !row {
             // the look's own raised key
             let i = l.put(desk.scene.SET_KEY, name, x, y, w, h, "")
@@ -129,13 +151,17 @@ priv fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, 
             }
         }
         let ink = if !part.enabled { engine.palette.MUTE } else if chosen && own.is_none() && themed.is_none() && !bare { engine.palette.ON_FILL } else { asked ?? if plain { engine.palette.INK } else { bundle_ink(fill, p.night) } }
-        let text: str = if k == B_MENU { "${part.words}  ▾" } else { part.words.clone() }
+        // a menu of one sign alone says no more
+        let text: str = if k == B_MENU && !bundle_one(part.words) { "${part.words}  ▾" } else { part.words.clone() }
         let align = align_of(theme.of(part, "align") ?? "", if row { 0.0 } else { 1.0 })
         let hint: f32 = if row && !part.hint.is_empty() { std.f32.min(browse_wide(part.hint, size - 2.0) + 8.0, w * 0.45) } else { 0.0 }
         // centred words may spread past the key by a little, so that they are made smaller before they are cut
         let side: f32 = if align == 1.0 { -4.0 } else { std.f32.min(8.0, w * 0.06) }
         let fits = (w - 4.0 - hint) / std.f32.max(bundle_wide(text), 0.1)
-        let _ = l.said("w~${part.id}", x + side, cy, w - 2.0 * side - hint, text, std.f32.max(std.f32.min(std.f32.min(size, h * 0.8), fits), 9.0), ink, weight, align)
+        let at = l.said("w~${part.id}", x + side, cy, w - 2.0 * side - hint, text, std.f32.max(std.f32.min(std.f32.min(size, h * 0.8), fits), 9.0), ink, weight, align)
+        if part.enabled && ink == (asked ?? ink) { l.parts[at].icon = colour }
+        // a key that cannot act: its words half way into its ground
+        if !part.enabled && colour != 0 && fill.token.is_none() && fill.rgb != 0 { l.parts[at].icon = bundle_half(colour, fill.rgb) }
         if hint > 0.0 { let _ = l.said("h~${part.id}", x + w - hint - 8.0, cy, hint, part.hint, size - 2.0, if chosen { engine.palette.ON_FILL } else { engine.palette.MUTE }, 400u32, 2.0) }
     } else if k == B_WORDS {
         if themed is .Some(f) { l.fill(name, x, y, w, h, f, corner) }
@@ -144,7 +170,10 @@ priv fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, 
         let fits = (w - 2.0 * inset) / std.f32.max(browse_wide(part.words, 1.0), 0.1)
         let small = std.f32.max(std.f32.min(size, fits), 11.0)
         let align = align_of(theme.of(part, "align") ?? "", if role == "display" || role == "expression" { 2.0 } else { 0.0 })
-        let _ = l.said("w~${part.id}", x + inset, cy, w - 2.0 * inset, part.words, small, asked ?? other, weight, align)
+        let at = l.said("w~${part.id}", x + inset, cy, w - 2.0 * inset, part.words, small, asked ?? other, weight, align)
+        l.parts[at].icon = colour
+        // pale words that go on after them, as a bracket still open
+        l.parts[at].other = part.hint.clone()
     } else if k == B_FIELD {
         let fill: Fill = themed ?? Fill { token: .Some(engine.palette.WELL), rgb: 0 }
         l.fill(name, x, y, w, h, fill, corner)
@@ -165,7 +194,9 @@ priv fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, 
         }
         l.fill("k~${part.id}", x + w - if part.on { 20.0 } else { 40.0 }, cy - 8.0, 16.0, 16.0, Fill { token: .Some(if part.on { engine.palette.ON_FILL } else { engine.palette.MUTE }), rgb: 0 }, 8.0)
     } else if themed is .Some(f) {
-        l.fill(name, x, y, w, h, f, corner)
+        // a box's ground may stand in from its room
+        let by: f32 = browse_number(theme.of(part, "inset") ?? "", 0.0)
+        l.framed(theme, part, p.night, x + by, y + by, w - 2.0 * by, h - 2.0 * by, f, corner)
     }
     if live && part.enabled && (k == B_KEY || k == B_MENU || k == B_ROW || k == B_SWITCH || k == B_FIELD) { let _ = l.hit("p~${part.id}", x, y, w, h, 0u32) }
 }
@@ -174,11 +205,15 @@ priv fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, 
 fn Page.bundle_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
     let .Some(k) = p.bundle_index(id) else { return }
     let l = Laid { mark: "ab", parts: [], x: at[0], y: at[1], id }
-    let pad = 8.0
-    let w = std.f32.max(wide - 2.0 * pad, 40.0)
-    // with no title bar of the window's, the app starts under its keys
-    let top: f32 = if p.bundle_merged(k) { std.f32.max(40.0 - pad, 0.0) } else { 0.0 }
-    let h = std.f32.max(tall - 2.0 * pad - top, 40.0)
+    // the window's margin: 8 on every side unless the theme says its own
+    let m = p.plane.bundles.wins[k].theme.margin("root", 8.0)
+    let w = std.f32.max(wide - m[0] - m[2], 40.0)
+    // with no title bar of the window's, the app starts under its keys, unless the theme puts a box beside them:
+    // then it has all the window, and that box the row of the keys
+    let titled = p.bundle_merged(k) && p.plane.bundles.wins[k].theme.values.any({ v => v.key == "in_title" && v.value == "true" })
+    let top: f32 = if p.bundle_merged(k) && !titled { std.f32.max(40.0 - m[1], 0.0) } else { 0.0 }
+    let h = std.f32.max(tall - m[1] - m[3] - top, 40.0)
+    let title: Option<[f32; 2]> = if titled { .Some([8.0 - m[1], 36.0]) } else { .None }
     let view: [u32; 2] = [w.to_u32(), h.to_u32()]
     if p.plane.bundles.wins[k].view != view {
         p.plane.bundles.wins[k].view = view
@@ -187,13 +222,13 @@ fn Page.bundle_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
     let why: str = p.plane.bundles.wins[k].why.clone()
     if !why.is_empty() {
         let cy = tall * 0.38
-        let _ = l.said("said", pad, cy, w, "${p.plane.bundles.wins[k].info.name} stopped", 17.0, engine.palette.INK, 600u32, 1.0)
-        let _ = l.said("why", pad, cy + 26.0, w, why, 13.0, engine.palette.MUTE, 400u32, 1.0)
-        l.key("~again", pad + (w - 130.0) * 0.5, cy + 52.0, 130.0, 32.0, "Start again", 14.0, true, 0.08, std.f32.clamp(desk.scene.window_corner(p.look) * 0.55, 4.0, 16.0))
+        let _ = l.said("said", m[0], cy, w, "${p.plane.bundles.wins[k].info.name} stopped", 17.0, engine.palette.INK, 600u32, 1.0)
+        let _ = l.said("why", m[0], cy + 26.0, w, why, 13.0, engine.palette.MUTE, 400u32, 1.0)
+        l.key("~again", m[0] + (w - 130.0) * 0.5, cy + 52.0, 130.0, 32.0, "Start again", 14.0, true, 0.08, std.f32.clamp(desk.scene.window_corner(p.look) * 0.55, 4.0, 16.0))
     } else {
         let side: str = if p.night { "night" } else { "day" }
         if p.plane.bundles.wins[k].theme.get(side, "ground") is .Some(ground) {
-            let bar: f32 = if p.bundle_merged(k) { desk.scene.window_corner(p.look) } else { 0.0 }
+            let bar: f32 = if p.bundle_merged(k) { p.bundle_round(k) } else { 0.0 }
             l.fill("ground", 0.0, 0.0, wide, tall, fill_of(ground), bar)
         }
         let win = p.plane.bundles.wins[k]
@@ -201,29 +236,36 @@ fn Page.bundle_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
         let focus: str = win.focus.clone()
         let flash: str = win.flash.clone()
         let parts = win.parts
-        let placed = bundle_lay(parts, win.theme, w, w, h, win.scrolls.view_of())
+        let placed = bundle_lay(parts, win.theme, w, w, h, title, win.scrolls.view_of())
         let dropped: Option<Placed> = .None
+        let pointed: str = win.pointed.clone()
         for spot in placed {
             let part = parts[spot.at]
             let from = l.parts.len()
             // with a menu open only it and its rows are pressed
-            p.bundle_draw(mut l, win.theme, part, pad + spot.x, pad + top + spot.y, spot.w, spot.h, menu.is_empty() || part.id == menu, part.id == focus, part.id == flash)
-            if spot.to > spot.from { l.clipped(from, pad + top + spot.from, pad + top + spot.to) }
+            p.bundle_draw(mut l, win.theme, part, m[0] + spot.x, m[1] + top + spot.y, spot.w, spot.h, menu.is_empty() || part.id == menu, part.id == focus, part.id == flash, part.id == pointed)
+            if spot.to > spot.from { l.clipped(from, m[1] + top + spot.from, m[1] + top + spot.to) }
             if part.id == menu { dropped = .Some(Placed { at: spot.at, x: spot.x, y: spot.y, w: spot.w, h: spot.h }) }
+        }
+        // a menu asked for with the right button hangs from the part it is about, any other from its own
+        if !menu.is_empty() && dropped.is_none() {
+            for spot in placed {
+                if parts[spot.at].id == win.about { dropped = .Some(Placed { at: spot.at, x: spot.x, y: spot.y, w: spot.w, h: spot.h }) }
+            }
         }
         if dropped is .Some(spot) {
             let rows: Vec<u64> = []
             for i in 0..parts.len() { if parts[i].of == menu && rows.len() < 12 { rows.push(i) } }
             if !rows.is_empty() {
                 let high = rows.len().to_f32() * 32.0 + 8.0
-                let mw = std.f32.max(spot.w, std.f32.min(220.0, w))
-                let mx = pad + std.f32.clamp(spot.x, 0.0, std.f32.max(w - mw, 0.0))
-                let below = pad + top + spot.y + spot.h + 4.0
-                let my = if below + high < tall { below } else { std.f32.max(pad + top + spot.y - high - 4.0, 0.0) }
+                let mw = std.f32.min(std.f32.max(spot.w, 180.0), wide - 8.0)
+                let mx = std.f32.clamp(m[0] + spot.x, 4.0, std.f32.max(wide - mw - 4.0, 4.0))
+                let below = m[1] + top + spot.y + spot.h + 4.0
+                let my = if below + high < tall { below } else { std.f32.max(m[1] + top + spot.y - high - 4.0, 0.0) }
                 l.fill("pop", mx, my, mw, high, Fill { token: .Some(engine.palette.RAISED), rgb: 0 }, 8.0)
                 let edge = l.put(desk.scene.SET_EDGE, "popedge", mx, my, mw, high, "")
                 l.parts[edge].extra = 8.0
-                for n in 0..rows.len() { p.bundle_draw(mut l, win.theme, parts[rows[n]], mx + 4.0, my + 4.0 + n.to_f32() * 32.0, mw - 8.0, 30.0, true, false, false) }
+                for n in 0..rows.len() { p.bundle_draw(mut l, win.theme, parts[rows[n]], mx + 4.0, my + 4.0 + n.to_f32() * 32.0, mw - 8.0, 30.0, true, false, false, parts[rows[n]].id == pointed) }
             }
         }
     }
