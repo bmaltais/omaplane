@@ -293,10 +293,12 @@ part_glass() {
   until_ "Right opens it" 1 has 'sub Omarchy:Tools:true'
   key -k Right
   until_ "Right again, a level down" 1 has 'sub Tools:Font:true path /Omarchy/'
+  key -k Right
+  until_ "and into Font" 1 has 'path /Omarchy/Tools/'
   # ticked, dimmed and hidden as the conditions say
   [ "$(has '✓Big Font')$(has 'dim:There Font')$(has 'Hidden Font')" = 110 ] || fail "conditions: $(menu_)"
-  key -k Left
-  until_ "Left closes it" 1 has 'sub Tools:Font:false path /Omarchy/'
+  key -k Left -k Left
+  until_ "and back out of Font" 1 has 'sub Tools:Font:false path /Omarchy/'
   key -k Left
   until_ "Left again, a level up" 1 has 'sub Omarchy:Tools:false path / '
   # a list longer than the screen scrolls with the keys
