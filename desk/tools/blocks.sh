@@ -21,7 +21,7 @@ unloaded() { # what blood said
   exit 1
 }
 # (blood takes these from the workspace's root)
-"$blood" map desk/src engine/src outside/src host/src launch/src space/src kit/src thing/src apps reel/src --all --format=json >"$tmp/symbols" 2>"$tmp/err" ||
+"$blood" map desk/src engine/src outside/src host/src launch/src space/src kit/src bus/src thing/src apps reel/src --all --format=json >"$tmp/symbols" 2>"$tmp/err" ||
   unloaded "$tmp/symbols"
 # shellcheck disable=SC2046 # a name per word: only tests' names have spaces, and they are left out
 "$blood" show --callers --kind all --format=json $(python3 -I -c '
@@ -55,7 +55,7 @@ bad += [f"src/{f}.blood has no block" for f in sorted(src - set(files))]
 bad += [f"{f} is listed in {files[f]}, and there is no src/{f}.blood" for f in sorted(set(files) - src)]
 
 # the packages nothing is kept for, and what each may use
-alone = {"engine": ("engine/", "thing/"), "space": ("space/", "thing/", "engine/src/geom."), "kit": ("kit/", "engine/", "thing/"), "reel": ("engine/", "thing/", "reel/"), "outside": ("outside/",)}
+alone = {"engine": ("engine/", "thing/"), "space": ("space/", "thing/", "engine/src/geom."), "kit": ("kit/", "engine/", "thing/"), "reel": ("engine/", "thing/", "reel/"), "outside": ("outside/",), "bus": ("bus/",)}
 
 def home(path):
     """(block, file without .blood) of a file as Blood names it; no block: not ours, or a test."""

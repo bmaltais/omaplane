@@ -1,0 +1,605 @@
+/// The signs other programs put up (StatusNotifierItem): we are a host only. The watcher (the shell's) is asked
+/// which items there are, each item for its properties, and a press is sent to the item it was made on. With no
+/// watcher there are no signs, and it is looked for again when its name appears.
+///
+/// Everything here is any program's words: bounded, checked before it is sent on, never run. Nothing waits: an item
+/// that does not answer has no sign and holds nothing up. The talk is plain data (tests); `Host` adds the socket.
+namespace bus.tray
+
+const WATCHER: str = "org.kde.StatusNotifierWatcher"
+const WATCHER_PATH: str = "/StatusNotifierWatcher"
+const ITEM: str = "org.kde.StatusNotifierItem"
+const ITEM_PATH: str = "/StatusNotifierItem"
+const DAEMON: str = "org.freedesktop.DBus"
+const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+/// A call that wants no answer.
+const UNANSWERED: u8 = 1
+
+/// The most items kept, questions waiting for an answer, pixmaps looked at of one picture, and the longest side of
+/// one taken.
+pub const MOST_ITEMS: u64 = 64
+const MOST_ASKED: u64 = 256
+const MOST_PIXMAPS: u64 = 16
+pub const MOST_SIDE: u32 = 512
+/// The longest title and icon name kept, bytes.
+pub const MOST_TITLE: u64 = 120
+const MOST_NAME: u64 = 255
+
+// what a question asked
+const HELLO: u32 = 1
+const OWNER: u32 = 2
+const ITEMS: u32 = 3
+const ALL: u32 = 4
+const ACTIVATE: u32 = 5
+const LAYOUT: u32 = 6
+
+@derive(Copy, std.Eq)
+pub enum Status { Passive, Active, Attention }
+
+/// A picture as an item gives it: `a r g b` a pixel, row after row.
+@derive(std.Eq)
+pub struct Pixels { w: u32, h: u32, argb: Vec<u8> }
+
+/// One icon as given: a theme's name (or a file's whole path), and pixels. Either may be missing.
+@derive(std.Eq)
+struct Art { name: str = "", pixels: Option<Pixels> = .None }
+
+fn Art.any(a: Art) -> bool { !a.name.is_empty() || a.pixels is .Some(_) }
+
+struct Item {
+    key: u32
+    /// As the watcher names it, and where it is.
+    id: str
+    dest: str
+    path: str
+    /// The connection that answered: its signals are heard and presses go to it.
+    owner: str = ""
+    ready: bool = false
+    /// Said to have changed while its properties were on the way.
+    again: bool = false
+    status: Status = Status.Active
+    title: str = ""
+    tip: str = ""
+    word: str = ""
+    icon: Art = Art {}
+    attention: Art = Art {}
+    folder: str = ""
+    menu: str = ""
+    is_menu: bool = false
+    /// Counts the changes of its picture.
+    rev: u32 = 0
+}
+
+/// A sign as it is shown now.
+@derive(std.Eq)
+pub struct Sign {
+    key: u32
+    status: Status
+    title: str
+    /// The icon's name or file ("": none), the folder the item keeps its own icons in ("": none), and whether it
+    /// gave pixels (`pixels`).
+    name: str
+    folder: str
+    pictured: bool
+    rev: u32
+    menu: bool
+    is_menu: bool
+}
+
+@derive(Copy)
+struct Asked { serial: u32, what: u32, key: u32 }
+
+struct Talk {
+    link: bus.Link = bus.Link {}
+    asked: Vec<Asked> = []
+    /// The watcher's connection ("": there is none), and the name we are registered by.
+    watcher: str = ""
+    name: str = ""
+    items: Vec<Item> = []
+    keys: u32 = 0
+    /// The item whose menu was asked for (0: none), and the menu once it has come.
+    wanted: u32 = 0
+    menu: Option<(u32, Vec<Node>)> = .None
+}
+
+// ---- what may be said on ----
+
+fn word_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+
+/// A connection's name as the bus takes it: the daemon closes the talk on any other.
+fn bus_name(s: str) -> bool {
+    if s.len() < 3 || s.len() > MOST_NAME { return false }
+    let unique = s.byte(0) == ':'
+    let dots: u64 = 0
+    let first = true
+    for i in (if unique { 1u64 } else { 0u64 })..s.len() {
+        let c = s.byte(i)
+        if c == '.' {
+            if first { return false }
+            dots += 1
+            first = true
+            continue
+        }
+        if !word_byte(c) && c != '-' { return false }
+        if first && !unique && c >= '0' && c <= '9' { return false }
+        first = false
+    }
+    !first && dots > 0
+}
+
+fn object_path(s: str) -> bool {
+    if s.is_empty() || s.len() > MOST_NAME || s.byte(0) != '/' { return false }
+    for i in 1..s.len() {
+        let c = s.byte(i)
+        if c == '/' {
+            if s.byte(i - 1) == '/' { return false }
+        } else if !word_byte(c) {
+            return false
+        }
+    }
+    s.len() == 1 || s.byte(s.len() - 1) != '/'
+}
+
+/// Words to show: no control characters, no longer than `most` bytes, cut between characters.
+pub fn plain(s: str, most: u64) -> str {
+    let end = std.num.min(s.len(), most)
+    while end > 0 && end < s.len() && s.byte(end) >= 128 && s.byte(end) < 192 { end -= 1 }
+    let out = ""
+    let from: u64 = 0
+    for i in 0..end {
+        if s.byte(i) >= 32 && s.byte(i) != 127 { continue }
+        out = "$out${s[from..i]} "
+        from = i + 1
+    }
+    let all: str = "$out${s[from..end]}"
+    all.trim()
+}
+
+/// An icon's name as it may be handed on: a theme's plain name, or a whole path to a picture. Anything else is
+/// none: it is looked up in files.
+fn icon_name(s: str) -> str {
+    if s.is_empty() || s.len() > MOST_NAME { return "" }
+    if s.byte(0) == '/' { return if s.ends_with(".png") || s.ends_with(".svg") { s.clone() } else { "" } }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !word_byte(c) && c != '-' && c != '.' && c != '+' { return "" }
+    }
+    // a name the icons' store reads as its own
+    if s.ends_with(".mesh") { "" } else { s.clone() }
+}
+
+fn folder_said(s: str) -> str {
+    if s.len() > 1024 || s.is_empty() || s.byte(0) != '/' || s.contains("\n") { "" } else { s.clone() }
+}
+
+// ---- the talk ----
+
+fn Talk.asks(mut t: Talk, serial: u32, what: u32, key: u32) {
+    // the oldest is forgotten: one that has waited this long is not going to answer
+    if t.asked.len() >= MOST_ASKED {
+        let kept: Vec<Asked> = []
+        for i in 1..t.asked.len() { kept.push(t.asked[i]) }
+        t.asked = move kept
+    }
+    t.asked.push(Asked { serial, what, key })
+}
+
+/// What we want to hear of, after the hello (whose answer gives us our name).
+fn Talk.start(mut t: Talk) {
+    t.asks(t.link.serial, HELLO, 0)
+    let _ = t.link.bus("AddMatch", ["type='signal',sender='$DAEMON',interface='$DAEMON',member='NameOwnerChanged',arg0='$WATCHER'"])
+    let _ = t.link.bus("AddMatch", ["type='signal',interface='$WATCHER'"])
+    let _ = t.link.bus("AddMatch", ["type='signal',interface='$ITEM'"])
+}
+
+/// There is a watcher: say that we show its items, and ask which there are.
+fn Talk.register(mut t: Talk) {
+    let _ = t.link.call(UNANSWERED, bus.Method { of: WATCHER, path: WATCHER_PATH, interface: WATCHER, member: "RegisterStatusNotifierHost" }, [t.name.clone()])
+    let s = t.link.call(0u8, bus.Method { of: WATCHER, path: WATCHER_PATH, interface: PROPERTIES, member: "Get" }, [WATCHER, "RegisteredStatusNotifierItems"])
+    t.asks(s, ITEMS, 0)
+}
+
+fn Talk.find(t: Talk, key: u32) -> Option<u64> {
+    for i in 0..t.items.len() { if t.items[i].key == key { return .Some(i) } }
+    .None
+}
+
+fn Talk.named(t: Talk, id: str) -> Option<u64> {
+    for i in 0..t.items.len() { if t.items[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The item `id`: a connection's name, with its object's path behind it where it is not the usual one.
+fn Talk.meet(mut t: Talk, id: str) {
+    if t.named(id).is_some() || t.items.len() >= MOST_ITEMS || id.len() > 2 * MOST_NAME { return }
+    let slash: u64 = 0
+    while slash < id.len() && id.byte(slash) != '/' { slash += 1 }
+    let dest: str = id[0..slash].clone()
+    let path: str = if slash < id.len() { id[slash..id.len()].clone() } else { ITEM_PATH.clone() }
+    if !bus_name(dest) || !object_path(path) { return }
+    t.keys += 1
+    t.items.push(Item { key: t.keys, id: id.clone(), dest, path })
+    t.ask_all(t.items.len() - 1)
+}
+
+fn Talk.ask_all(mut t: Talk, i: u64) {
+    let key = t.items[i].key
+    for a in t.asked {
+        if a.what == ALL && a.key == key {
+            t.items[i].again = true
+            return
+        }
+    }
+    let of: str = if t.items[i].owner.is_empty() { t.items[i].dest.clone() } else { t.items[i].owner.clone() }
+    let path: str = t.items[i].path.clone()
+    let s = t.link.call(0u8, bus.Method { of, path, interface: PROPERTIES, member: "GetAll" }, [ITEM])
+    t.asks(s, ALL, key)
+}
+
+fn status_of(s: str) -> Status { if s == "Passive" { .Passive } else if s == "NeedsAttention" { .Attention } else { .Active } }
+
+/// `a(iiay)`: of the sizes given the smallest that is large enough to be drawn from, else the largest.
+fn pixels_of(mut r: bus.In) -> Option<Pixels> {
+    let end = r.array(8)
+    let best: Option<(u32, u32, u64)> = .None
+    let seen: u64 = 0
+    while r.at < end && !r.bad && seen < MOST_PIXMAPS {
+        seen += 1
+        r.align(8)
+        let w = r.u32()
+        let h = r.u32()
+        let n = r.u32().to_u64()
+        let from = r.at
+        r.pass(n)
+        if r.bad || w == 0 || h == 0 || w > MOST_SIDE || h > MOST_SIDE || n != w.to_u64() * h.to_u64() * 4 { continue }
+        let side = std.num.max(w, h)
+        let better = if best is .Some(b) {
+            let had = std.num.max(b.0, b.1)
+            if had >= 64 { side >= 64 && side < had } else { side > had }
+        } else { true }
+        if better { best = .Some((w, h, from)) }
+    }
+    r.at = std.num.min(end, r.bytes.len())
+    let .Some(b) = best else { return .None }
+    let argb: Vec<u8> = Vec.with_capacity(b.0.to_u64() * b.1.to_u64() * 4)
+    for k in 0..b.0.to_u64() * b.1.to_u64() * 4 { argb.push(r.bytes[b.2 + k]) }
+    .Some(Pixels { w: b.0, h: b.1, argb })
+}
+
+/// Takes the properties `body` holds (`a{sv}`) for item `i`: all of them, as `GetAll` answers.
+fn Talk.properties(mut t: Talk, i: u64, mut body: bus.In) {
+    let was = t.items[i].clone()
+    let now = Item { key: was.key, id: was.id.clone(), dest: was.dest.clone(), path: was.path.clone(), owner: was.owner.clone(), ready: true, rev: was.rev }
+    let end = body.array(8)
+    while body.at < end && !body.bad {
+        body.align(8)
+        let key = body.str()
+        let of = body.signature()
+        if of == "s" && (key == "Status" || key == "Title" || key == "Id" || key == "IconName" || key == "AttentionIconName" || key == "IconThemePath" || key == "Menu") {
+            let v = body.str()
+            if key == "Status" { now.status = status_of(v) } else if key == "Title" { now.title = plain(v, MOST_TITLE) } else if key == "Id" { now.word = plain(v, MOST_TITLE) } else if key == "IconName" { now.icon.name = icon_name(v) } else if key == "AttentionIconName" { now.attention.name = icon_name(v) } else if key == "IconThemePath" { now.folder = folder_said(v) } else if object_path(v) { now.menu = v.clone() }
+        } else if of == "o" && key == "Menu" {
+            let v = body.str()
+            if object_path(v) { now.menu = v.clone() }
+        } else if of == "b" && key == "ItemIsMenu" {
+            now.is_menu = body.u32() == 1u32
+        } else if of == "a(iiay)" && (key == "IconPixmap" || key == "AttentionIconPixmap") {
+            let v = pixels_of(mut body)
+            if key == "IconPixmap" { now.icon.pixels = move v } else { now.attention.pixels = move v }
+        } else if of == "(sa(iiay)ss)" && key == "ToolTip" {
+            body.align(8)
+            let _ = body.str()
+            let _ = body.skip("a(iiay)", 0, 0)
+            now.tip = plain(body.str(), MOST_TITLE)
+            let _ = body.str()
+        } else {
+            let _ = body.skip(of, 0, 0)
+        }
+    }
+    // words that break off are not taken
+    if body.bad { return }
+    // libraries that have no menu say it so
+    if now.menu == "/NO_DBUSMENU" || now.menu == "/" { now.menu = "" }
+    if now.icon != was.icon || now.attention != was.attention || now.folder != was.folder { now.rev = was.rev + 1 }
+    t.items[i] = move now
+}
+
+fn Talk.drop_all(mut t: Talk) {
+    t.items.clear()
+    t.asked.retain { a => a.what == HELLO || a.what == OWNER }
+    t.wanted = 0
+    t.menu = .None
+}
+
+/// The watcher's name has this owner now ("": it is gone).
+fn Talk.watched(mut t: Talk, owner: str) {
+    if t.watcher == owner { return }
+    t.drop_all()
+    t.watcher = owner.clone()
+    if !owner.is_empty() && !t.name.is_empty() { t.register() }
+}
+
+fn Talk.answered(mut t: Talk, move m: bus.Message) {
+    let at: Option<u64> = .None
+    for i in 0..t.asked.len() { if t.asked[i].serial == m.reply_serial { at = .Some(i) } }
+    let .Some(found) = at else { return }
+    let a = t.asked[found]
+    t.asked.retain { x => x.serial != m.reply_serial }
+    let ok = m.kind == bus.RETURN
+    let body = m.body.clone()
+    if a.what == HELLO {
+        if !ok || m.signature != "s" { return }
+        let unique = body.str()
+        t.name = "org.kde.StatusNotifierHost-${std.text.replace(std.text.replace(unique, ":", ""), ".", "-")}"
+        if !bus_name(t.name) { t.name = unique.clone() }
+        let _ = t.link.bus_named(t.name)
+        let s = t.link.bus("GetNameOwner", [WATCHER])
+        t.asks(s, OWNER, 0)
+    } else if a.what == OWNER {
+        if ok && m.signature == "s" {
+            let owner = body.str()
+            if !body.bad { t.watched(owner) }
+        }
+    } else if a.what == ITEMS {
+        if !ok || m.signature != "v" || body.signature() != "as" { return }
+        let end = body.array(4)
+        while body.at < end && !body.bad {
+            let id = body.str()
+            if !body.bad { t.meet(id) }
+        }
+    } else if a.what == ALL {
+        let .Some(i) = t.find(a.key) else { return }
+        if ok && m.signature == "a{sv}" && bus_name(m.sender) {
+            t.items[i].owner = m.sender.clone()
+            let again = t.items[i].again
+            t.properties(i, mut body)
+            if again && t.find(a.key) is .Some(j) {
+                t.items[j].again = false
+                t.ask_all(j)
+            }
+        } else if !t.items[i].ready {
+            // gone before it said anything, or no item at all
+            t.items.retain { it => it.key != a.key }
+        }
+    } else if a.what == ACTIVATE {
+        // one that cannot be activated (many have a menu and nothing else) opens its menu
+        if !ok { t.open_menu(a.key) }
+    } else if a.what == LAYOUT {
+        if t.wanted != a.key { return }
+        t.wanted = 0
+        if !ok || m.signature != "u(ia{sv}av)" || t.find(a.key).is_none() { return }
+        let _ = body.u32()
+        let rows = layout(mut body)
+        if !rows.is_empty() { t.menu = .Some((a.key, move rows)) }
+    }
+}
+
+fn Talk.hear(mut t: Talk, move m: bus.Message) {
+    if m.kind == bus.RETURN || m.kind == bus.FAILURE {
+        t.answered(move m)
+        return
+    }
+    if m.kind != bus.SIGNAL { return }
+    let body = m.body.clone()
+    if m.member == "NameOwnerChanged" && m.sender == DAEMON && m.signature == "sss" {
+        let name = body.str()
+        let _ = body.str()
+        let owner = body.str()
+        if !body.bad && name == WATCHER { t.watched(owner) }
+    } else if m.interface == WATCHER && m.sender == t.watcher && !t.watcher.is_empty() && m.signature == "s" {
+        let id = body.str()
+        if body.bad { return }
+        if m.member == "StatusNotifierItemRegistered" {
+            t.meet(id)
+        } else if m.member == "StatusNotifierItemUnregistered" && t.named(id) is .Some(i) {
+            let key = t.items[i].key
+            t.items.retain { it => it.key != key }
+            t.asked.retain { a => a.what == HELLO || a.what == OWNER || a.key != key }
+        }
+    } else if m.interface == ITEM {
+        for i in 0..t.items.len() {
+            if t.items[i].owner != m.sender || t.items[i].path != m.path { continue }
+            if m.member == "NewStatus" && m.signature == "s" {
+                let v = body.str()
+                if !body.bad { t.items[i].status = status_of(v) }
+            } else if m.member.starts_with("New") {
+                t.ask_all(i)
+            }
+            break
+        }
+    }
+}
+
+/// Takes in what has come.
+fn Talk.take(mut t: Talk) {
+    while t.link.next() is .Some(m) { t.hear(m.clone()) }
+}
+
+fn Talk.signs(t: Talk) -> Vec<Sign> {
+    let out: Vec<Sign> = []
+    for it in t.items {
+        if !it.ready { continue }
+        let art = it.shown()
+        let title: str = if !it.tip.is_empty() { it.tip.clone() } else if !it.title.is_empty() { it.title.clone() } else { it.word.clone() }
+        out.push(Sign { key: it.key, status: it.status, title, name: art.name.clone(), folder: it.folder.clone(), pictured: art.pixels is .Some(_), rev: it.rev * 2 + (if it.status == .Attention { 1u32 } else { 0u32 }), menu: !it.menu.is_empty(), is_menu: it.is_menu })
+    }
+    out
+}
+
+fn Item.shown(it: Item) -> Art { if it.status == .Attention && it.attention.any() { it.attention.clone() } else { it.icon.clone() } }
+
+// ---- the hand ----
+
+/// A press on item `key` by its method `member`.
+fn Talk.press(mut t: Talk, key: u32, member: str, x: i32, y: i32) {
+    let .Some(i) = t.find(key) else { return }
+    if !t.items[i].ready { return }
+    let body = bus.Out {}
+    body.i32(x)
+    body.i32(y)
+    let of: str = t.items[i].owner.clone()
+    let path: str = t.items[i].path.clone()
+    let s = t.link.send(0u8, bus.Method { of, path, interface: ITEM, member: member.clone() }, "ii", body)
+    if member == "Activate" && !t.items[i].menu.is_empty() { t.asks(s, ACTIVATE, key) }
+}
+
+/// Asks for the menu of item `key`; it comes in `menu`.
+fn Talk.open_menu(mut t: Talk, key: u32) {
+    let .Some(i) = t.find(key) else { return }
+    if !t.items[i].ready || t.items[i].menu.is_empty() { return }
+    let of: str = t.items[i].owner.clone()
+    let path: str = t.items[i].menu.clone()
+    let root = bus.Out {}
+    root.i32(0)
+    let _ = t.link.send(UNANSWERED, bus.Method { of: of.clone(), path: path.clone(), interface: MENU, member: "AboutToShow" }, "i", root)
+    let body = bus.Out {}
+    body.i32(0)
+    body.i32(MOST_DEPTH.to_i32())
+    // all properties: an empty list of names
+    body.u32(0u32)
+    let s = t.link.send(0u8, bus.Method { of, path, interface: MENU, member: "GetLayout" }, "iias", body)
+    t.asks(s, LAYOUT, key)
+    t.wanted = key
+    t.menu = .None
+}
+
+/// Row `row` of the menu of item `key` was chosen: its own Event, to it alone.
+fn Talk.clicked(mut t: Talk, key: u32, row: i32) {
+    let .Some(i) = t.find(key) else { return }
+    if !t.items[i].ready || t.items[i].menu.is_empty() { return }
+    let body = bus.Out {}
+    body.i32(row)
+    body.str("clicked")
+    body.signature("i")
+    body.i32(0)
+    body.u32(0u32)
+    let of: str = t.items[i].owner.clone()
+    let path: str = t.items[i].menu.clone()
+    let _ = t.link.send(UNANSWERED, bus.Method { of, path, interface: MENU, member: "Event" }, "isvu", body)
+}
+
+// ---- with the socket ----
+
+pub struct Host {
+    /// The bus was tried; it is not tried again.
+    tried: bool = false
+    talk: Talk = Talk {}
+}
+
+pub fn none() -> Host { Host {} }
+
+/// Connects to the bus of `address`. With none there, or tried before, nothing happens and `fd` stays -1.
+pub fn Host.connect(mut h: Host, address: str) needs { std.sys.Unix, std.sys.Net, bus.Sockets, std.os.Libc } {
+    if h.tried { return }
+    h.tried = true
+    if !h.talk.link.connect(address) { return }
+    h.talk.start()
+    h.flush()
+}
+
+/// The descriptor to wait on; -1 when there is no bus.
+pub fn Host.fd(h: Host) -> i32 { h.talk.link.raw }
+
+pub fn Host.open(h: Host) -> bool { h.tried }
+
+fn Host.drop_bus(mut h: Host) needs { std.os.Libc } {
+    h.talk.link.close()
+    h.talk = Talk {}
+}
+
+/// Lets go of the bus; `connect` may try again.
+pub fn Host.close(mut h: Host) needs { std.os.Libc } {
+    h.drop_bus()
+    h.tried = false
+}
+
+/// Sends what waits.
+pub fn Host.flush(mut h: Host) needs { std.sys.Net, std.os.Libc } {
+    if !h.talk.link.flush() { h.drop_bus() }
+}
+
+/// Reads what the bus has sent and takes it in; never waits.
+pub fn Host.read(mut h: Host) needs { std.sys.Net, std.os.Libc } {
+    // a bus that never stops is read again at the next turn
+    for _ in 0..64u64 {
+        if h.fd() < 0 { break }
+        let .Some(n) = h.talk.link.receive() else {
+            h.drop_bus()
+            break
+        }
+        h.talk.take()
+        if h.talk.link.broken { h.drop_bus() }
+        if n == 0 { break }
+    }
+    h.flush()
+}
+
+/// The signs there are, as the items are now, oldest first.
+pub fn Host.signs(h: Host) -> Vec<Sign> { h.talk.signs() }
+
+/// The pixels of sign `key` as shown now.
+pub fn Host.pixels(h: Host, key: u32) -> Option<Pixels> {
+    let .Some(i) = h.talk.find(key) else { return .None }
+    h.talk.items[i].shown().pixels
+}
+
+pub fn Host.activate(mut h: Host, key: u32, x: i32, y: i32) needs { std.sys.Net, std.os.Libc } {
+    h.talk.press(key, "Activate", x, y)
+    h.flush()
+}
+
+pub fn Host.secondary(mut h: Host, key: u32, x: i32, y: i32) needs { std.sys.Net, std.os.Libc } {
+    h.talk.press(key, "SecondaryActivate", x, y)
+    h.flush()
+}
+
+pub fn Host.context(mut h: Host, key: u32, x: i32, y: i32) needs { std.sys.Net, std.os.Libc } {
+    h.talk.press(key, "ContextMenu", x, y)
+    h.flush()
+}
+
+pub fn Host.ask_menu(mut h: Host, key: u32) needs { std.sys.Net, std.os.Libc } {
+    h.talk.open_menu(key)
+    h.flush()
+}
+
+/// The menu that has come since it was asked for, once.
+pub fn Host.take_menu(mut h: Host) -> Option<(u32, Vec<Node>)> { std.mem.replace(mut h.talk.menu, .None) }
+
+pub fn Host.click(mut h: Host, key: u32, row: i32) needs { std.sys.Net, std.os.Libc } {
+    h.talk.clicked(key, row)
+    h.flush()
+}
+
+/// `p` fitted into a square of `side` px, its shape kept, in the middle: `r g b a`, alpha multiplied in, as the
+/// icons' store takes a picture. Each px is the mean of those it covers.
+pub fn fitted(p: Pixels, side: u32) -> Vec<u8> {
+    if p.w == 0 || p.h == 0 || side == 0 || side > MOST_SIDE || p.argb.len() != p.w.to_u64() * p.h.to_u64() * 4 { return [] }
+    let long = std.num.max(p.w, p.h)
+    let to_w = std.num.max(p.w * side / long, 1u32)
+    let to_h = std.num.max(p.h * side / long, 1u32)
+    let out: Vec<u8> = Vec.filled((side * side * 4).to_u64(), 0u8)
+    let left = (side - to_w) / 2
+    let top = (side - to_h) / 2
+    for y in 0..to_h {
+        let y0 = y * p.h / to_h
+        let y1 = std.num.max((y + 1) * p.h / to_h, y0 + 1)
+        for x in 0..to_w {
+            let x0 = x * p.w / to_w
+            let x1 = std.num.max((x + 1) * p.w / to_w, x0 + 1)
+            let sum: [u32; 4] = [0, 0, 0, 0]
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let from = ((sy * p.w + sx) * 4).to_u64()
+                    let a = p.argb[from].to_u32()
+                    for c in 0..3u64 { sum[c] += (p.argb[from + 1 + c].to_u32() * a + 127) / 255 }
+                    sum[3] += a
+                }
+            }
+            let n = (x1 - x0) * (y1 - y0)
+            let to = (((y + top) * side + x + left) * 4).to_u64()
+            for c in 0..4u64 { out[to + c] = (sum[c] / n).to_u8() }
+        }
+    }
+    out
+}

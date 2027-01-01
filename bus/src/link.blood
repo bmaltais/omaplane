@@ -1,0 +1,147 @@
+/// One talk with the bus: the socket, what has been read of it and what waits to be sent. Nothing here waits: the
+/// owner polls `raw` and calls `receive`, takes the messages with `next` and sends with `flush`. Without a socket
+/// (`raw` below 0) it is plain data, for tests.
+namespace bus
+
+const BUS: str = "org.freedesktop.DBus"
+const BUS_OBJECT: str = "/org/freedesktop/DBus"
+/// The longest line of the way in, and the most one `receive` takes.
+const MOST_LINE: u64 = 4096
+const CHUNK: u64 = 65536
+
+pub struct Link {
+    /// The socket; -1 without one.
+    raw: i32 = -1
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    out: Vec<u8> = []
+    /// The bus has let us in.
+    inside: bool = false
+    /// What was said is no D-Bus: the talk is over.
+    broken: bool = false
+    /// Bytes of a too long message still to be passed over.
+    skip: u64 = 0
+    serial: u32 = 0
+}
+
+/// The first words: who we are (by the socket's own credentials), and `Hello`.
+pub fn Link.hello(mut l: Link) {
+    l.out.push(0u8)
+    for i in 1..HELLO.len() { l.out.push(HELLO.byte(i)) }
+    let _ = l.bus("Hello", [])
+}
+
+/// A method call with a body of the types `signature` says; its serial.
+pub fn Link.send(mut l: Link, flags: u8, to: Method, signature: str, body: Out) -> u32 {
+    l.serial += 1
+    for b in send(l.serial, flags, to, signature, body) { l.out.push(b) }
+    l.serial
+}
+
+/// A method call whose arguments are strings; its serial.
+pub fn Link.call(mut l: Link, flags: u8, to: Method, args: [str]) -> u32 {
+    l.serial += 1
+    for b in call(l.serial, flags, to, args) { l.out.push(b) }
+    l.serial
+}
+
+/// A method of the bus itself.
+pub fn Link.bus(mut l: Link, member: str, args: [str]) -> u32 { l.call(0u8, Method { of: BUS, path: BUS_OBJECT, interface: BUS, member: member.clone() }, args) }
+
+/// The next whole message that has come; none when there is no more of one, or the talk is over.
+pub fn Link.next(mut l: Link) -> Option<Message> {
+    while !l.broken {
+        if l.skip > 0 {
+            let n = std.num.min(l.skip, l.got.len())
+            l.got.consume(n)
+            l.skip -= n
+            if l.skip > 0 { break }
+        }
+        if !l.inside {
+            if !l.line() { break }
+            continue
+        }
+        if l.got.len() < 16 { break }
+        let head: Vec<u8> = []
+        for i in 0..16u64 { head.push(l.got.byte(i)) }
+        let .Some(size) = length(head) else {
+            l.broken = true
+            break
+        }
+        if size > MOST_MESSAGE {
+            l.skip = size
+            continue
+        }
+        if l.got.len() < size { break }
+        let bytes: Vec<u8> = Vec.with_capacity(size)
+        for i in 0..size { bytes.push(l.got.byte(i)) }
+        l.got.consume(size)
+        let m = message(move bytes)
+        if m.is_none() { l.broken = true }
+        return m
+    }
+    .None
+}
+
+/// One line of the way in; false when no whole one is there.
+fn Link.line(mut l: Link) -> bool {
+    let end: u64 = 0
+    while end + 1 < l.got.len() && !(l.got.byte(end) == 13 && l.got.byte(end + 1) == 10) { end += 1 }
+    if end + 1 >= l.got.len() {
+        if l.got.len() > MOST_LINE { l.broken = true }
+        return false
+    }
+    let ok = end >= 2 && l.got.byte(0) == 79 && l.got.byte(1) == 75
+    // REJECTED or ERROR
+    let no = end >= 1 && (l.got.byte(0) == 82 || l.got.byte(0) == 69)
+    l.got.consume(end + 2)
+    if ok { l.inside = true }
+    if no { l.broken = true }
+    true
+}
+
+/// Connects to the bus of `address` and says hello; false when there is none there.
+pub fn Link.connect(mut l: Link, address: str) -> bool needs { std.sys.Unix, std.sys.Net, Sockets, std.os.Libc } {
+    let .Some(fd) = move open(address) else { return false }
+    l.raw = std.os.into_raw(move fd)
+    l.hello()
+    true
+}
+
+/// Lets go of the socket.
+pub fn Link.close(mut l: Link) needs { std.os.Libc } {
+    if l.raw >= 0 {
+        let _closed: Result<(), std.os.Errno> = try { std.os.close(std.os.from_raw(l.raw))? }
+    }
+    l.raw = -1
+}
+
+/// Sends what waits. False when the bus does not take it: one that does not take these few bytes is taken for gone,
+/// rather than waited for.
+pub fn Link.flush(mut l: Link) -> bool needs { std.sys.Net } {
+    if l.raw < 0 || l.out.is_empty() { return true }
+    let bytes = std.mem.take(mut l.out)
+    let fd = std.os.from_raw(l.raw)
+    let sent: Result<(), std.sys.IoError> = try { std.sys.Net.send(fd, bytes)? }
+    l.raw = std.os.into_raw(move fd)
+    sent is .Ok(_)
+}
+
+/// Reads some of what has come, without waiting: how much (0: nothing now); none when the bus is gone.
+pub fn Link.receive(mut l: Link) -> Option<u64> needs { std.sys.Net } {
+    if l.raw < 0 { return .Some(0u64) }
+    let fd = std.os.from_raw(l.raw)
+    let got: Result<u64, std.sys.IoError> = try { std.sys.Net.recv_upto(fd, mut l.got, CHUNK)? }
+    l.raw = std.os.into_raw(move fd)
+    match got {
+        .Ok(n) => if n == 0 { .None } else { .Some(n) }
+        .Err(e) => if e.kind is .WouldBlock { .Some(0u64) } else { .None }
+    }
+}
+
+/// Asks for a well-known name.
+pub fn Link.bus_named(mut l: Link, name: str) -> u32 {
+    let body = Out {}
+    body.str(name)
+    body.u32(0u32)
+    l.send(0u8, Method { of: BUS, path: BUS_OBJECT, interface: BUS, member: "RequestName" }, "su", body)
+}
