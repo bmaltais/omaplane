@@ -151,6 +151,10 @@ ask steps 'press set:page:light' 'wait set:page:light 5000' >"$out/steps.log" 2>
 grep -q '^ok: part set:page:light' "$out/steps.log" || fail "no press by name: $(head -3 "$out/steps.log")"
 said=$(ask press no.such.thing) && fail "a thing that is not there was pressed"
 [[ $said == 'no: there is no'*'there is: '* ]] || fail "a missing thing is not said with what is there: $said"
+# one window alone, without the bars; a name of several words
+said=$(ask see window Settings)
+[[ $said == *'set:page:light "Light"'* && $said != *'bar dock'* ]] || fail "see window Settings: $said"
+done_ press All settings >/dev/null
 # the Files window comes a turn after it is asked for, and its folder is read after that: `settled` waits for both
 done_ 'do' 'files.open' >/dev/null
 done_ settled >/dev/null

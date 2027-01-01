@@ -15,7 +15,7 @@ lib=$OMAPLANE_STAGE/usr/lib/omaplane
 notices=$OMAPLANE_STAGE/usr/share/licenses/omaplane
 mkdir -p "$lib/looks" "$notices/blood" "$PKGDEST" "$BUILDDIR" "$tmp/recipe"
 install -m755 build/desk "$lib/omaplane"
-install -m644 build/omarchy-menu.js "$lib/"
+install -m644 build/omarchy-menu.js build/a11y.py "$lib/"
 # the runner of .omaplane apps and the licence of the engine in it; a release without it is no release
 install -m755 build/omaplane-runner "$lib/"
 install -Dm644 ../runner/LICENSE-wasmtime -t "$notices/wasmtime"

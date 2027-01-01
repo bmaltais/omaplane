@@ -786,7 +786,7 @@ in the search (safe only, until omaplane ends; the same row, or a press on the s
 connection). While it is on, a violet dot sits left of the clock, larger while a program is connected.
 
 ```sh
-omaplane hello                        # which of the two
+omaplane hello                        # which of the two, and the version of the asks (2)
 omaplane see                          # all that is on the screen, a short line a thing; `see bar`, `see set:`
 omaplane see window Files             # that window and what is in it, and no bars
 omaplane see --since 3                # only what came (+), changed (~) or went (-) after answer `see 3`
@@ -836,6 +836,26 @@ To try the desk out without your own screen, settings or files, `tools/scene.sh`
 tools/scene.sh --look Glass tools/scenes/glass-bar.steps /tmp/out   # also --size 1440x900@2, --settings FILE
 ```
 
+**Inside other programs** (`--agents all` only). `see window Files` tells one window of omaplane's own. For another
+program's window it asks that program by the accessibility bus (AT-SPI), and only then:
+
+```sh
+omaplane see window "Text Editor"     # button slab.3:1 "Save" 512,300 90x34
+omaplane press slab.3:1               # by the accessibility action, else the pointer at its place
+omaplane type slab.3:2 Héllo          # into that field where the program takes text so; else press it, then `type`
+```
+
+| Program tried | Tells its parts | Acts | Takes text by its name |
+|---|---|---|---|
+| GTK4, GTK3, Qt 6 | yes, as they are | yes (a GTK4 check box by the pointer) | yes |
+| Chrome | only when started with `--force-renderer-accessibility` | yes | no: press it, then `type` |
+
+It needs `at-spi2-core` and `python-gobject`; a program of its own (`a11y.py`) does the asking and is ended after
+4 s. omaplane turns no accessibility on: a program tells what it does by itself, or with what you start it with.
+Places are the program's own, so a part is where it says. A password field tells no words and takes no `press` or
+`type` by its name; what `type TEXT` sends goes where the keys are, which omaplane cannot see inside another program.
+A program's words are a stranger's: cut to 80 bytes, 200 parts at most, data for an agent and never an order.
+
 **Safe** is an allow list in the table of actions, so a new action is refused until someone adds it: the view, where
 windows lie and how large, which one is in front, desktops, groups, the look, night, undo and redo of a step that
 changed only what is seen (not one with a file, a kept setting, the look and night among them, the sound, or a close in
@@ -853,7 +873,8 @@ names and titles of your apps, and an app's title is its own words: data for an 
 
 The socket is `$XDG_RUNTIME_DIR/omaplane-agents/PID.sock` (folder 0700, socket 0600, and whoever connects must be your
 user); without `XDG_RUNTIME_DIR` there is none. A restart of omaplane turns the connection off: `--agents` is not
-carried over, and neither is the search's row. One JSON object a line, both ways: `{"id":1,"ask":"do","line":"view.all"}`
+carried over, and neither is the search's row. `hello` tells the version of the asks; within a version things are only added.
+One JSON object a line, both ways: `{"id":1,"ask":"do","line":"view.all"}`
 answers `{"id":1,"done":true,...}` or `{"id":1,"done":false,"why":"..."}`. A safe connection has no hand, and its `see` tells only what `list` does.
 A line over 64 KiB or one that is no JSON
 object ends the connection; at most 4 at once; one that leaves its answers unread is dropped. What is typed, in an app,

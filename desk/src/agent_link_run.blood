@@ -55,6 +55,9 @@ struct AgentLink {
     /// The last answers of `see`, by their numbers, for `--since`, and how many there have been.
     seen: Vec<(u32, Vec<str>)> = []
     sights: u32 = 0
+    /// Another program's window being asked, one at a time, and the parts told of those asked before.
+    inside: Option<AskedInside> = .None
+    met: Vec<ToldWindow> = []
 }
 
 /// `--agents`' word.
@@ -81,10 +84,12 @@ fn Page.link_on(mut p: Page, mode: u32) -> str needs { std.sys.Env, std.sys.Fs, 
 }
 
 /// The socket and every connection go, at once. `g`: the card (0: gone).
-fn Page.link_off(mut p: Page, g: u64) needs { desk.ffi.Proc, engine.ffi.Takes } {
+fn Page.link_off(mut p: Page, g: u64) needs { desk.ffi.Proc, launch.Posix, engine.ffi.Takes } {
     if p.agent_link.mode == 0 { return }
     if p.agent_link.shot is .Some(s) && s.open && g != 0 && !p.rec.on { engine.ffi.Takes.close(g) }
     p.agent_link.shot = .None
+    if std.mem.replace(mut p.agent_link.inside, .None) is .Some(asked) { asked.run.end(mut p.plane.uncollected) }
+    p.agent_link.met = []
     for j in p.agent_link.joined { j.close() }
     p.agent_link.joined = []
     let _ = desk.ffi.Proc.close(p.agent_link.listener)
@@ -237,6 +242,11 @@ fn AgentLink.shooting_for(a: AgentLink, number: u32) -> bool {
     if a.shot is .Some(s) { s.number == number } else { false }
 }
 
+/// Whether another program is being asked for connection number `number`.
+fn AgentLink.asking_for(a: AgentLink, number: u32) -> bool {
+    if a.inside is .Some(run) { run.number == number } else { false }
+}
+
 /// Connection number `number`, while it is open.
 fn AgentLink.index_of(a: AgentLink, number: u32) -> Option<u64> {
     for k in 0..a.joined.len() { if a.joined[k].number == number { return .Some(k) } }
@@ -386,11 +396,13 @@ fn Page.link_turn(mut p: Page, g: u64, win: u64) needs { std.sys.Env, std.sys.Fs
                 p.agent_link.joined[k].gone = true
                 break
             }
-            let answer = if link_of_hand(ask.what) { p.link_hand(win, ask)? } else { p.link_answer(k, ask)? }
+            // a part of another program is asked of that program, which answers later
+            let answer = if p.link_inside_act(k, ask) is .Some(said) { said } else if link_of_hand(ask.what) { p.link_hand(win, ask)? } else { p.link_answer(k, ask)? }
             if !answer.is_empty() { p.agent_link.joined[k].say(answer) }
         }
     }
     p.link_shooting(g, now)
+    p.link_inside_turn(win, now)?
     p.link_settle(now)
     p.link_send(now)
 }
@@ -400,7 +412,7 @@ fn Page.link_send(mut p: Page, now: u64) needs { desk.ffi.Proc } {
     let k: u64 = 0
     while k < p.agent_link.joined.len() {
         p.agent_link.joined[k].flush(now)
-        let done = p.agent_link.joined[k].gone || (p.agent_link.joined[k].over && p.agent_link.joined[k].out.is_empty() && !p.agent_link.joined[k].inbox.waits() && p.agent_link.joined[k].waits.is_none() && !p.agent_link.shooting_for(p.agent_link.joined[k].number))
+        let done = p.agent_link.joined[k].gone || (p.agent_link.joined[k].over && p.agent_link.joined[k].out.is_empty() && !p.agent_link.joined[k].inbox.waits() && p.agent_link.joined[k].waits.is_none() && !p.agent_link.shooting_for(p.agent_link.joined[k].number) && !p.agent_link.asking_for(p.agent_link.joined[k].number))
         if !done {
             k += 1
             continue
@@ -413,10 +425,10 @@ fn Page.link_send(mut p: Page, now: u64) needs { desk.ffi.Proc } {
 }
 
 /// The answer to one request of connection `k`.
-fn Page.link_answer(mut p: Page, k: u64, ask: LinkAsk) -> str needs { std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } fails { std.sys.IoError } {
+fn Page.link_answer(mut p: Page, k: u64, ask: LinkAsk) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } fails { std.sys.IoError } {
     let what: str = ask.what.clone()
     if what == "hello" {
-        std.json.encode(HelloSaid { id: ask.id, done: true, version: 1u32, agents: if p.agent_link.mode == LINK_ALL { "all" } else { "safe" } })
+        std.json.encode(HelloSaid { id: ask.id, done: true, version: 2u32, agents: if p.agent_link.mode == LINK_ALL { "all" } else { "safe" } })
     } else if what == "list" {
         p.link_list(ask.id)
     } else if what == "actions" {
@@ -424,7 +436,7 @@ fn Page.link_answer(mut p: Page, k: u64, ask: LinkAsk) -> str needs { std.sys.Fs
     } else if what == "do" {
         link_done(ask.id, p.link_do(ask.line)?)
     } else if what == "see" {
-        p.link_see(ask)
+        if p.link_inside_see(k, ask) is .Some(said) { said } else { p.link_see(ask) }
     } else if what == "settled" || what == "wait" {
         if what == "wait" && ask.line.is_empty() { return link_plain(ask.id, "wait NAME|words [gone] [MS]") }
         if p.agent_link.joined[k].waits is .Some(w) { p.agent_link.joined[k].say(link_plain(w.0, "asked again")) }
@@ -598,6 +610,7 @@ fn Page.link_files(p: Page, mut files: Vec<i32>) {
     if std.perf.now_ns() >= p.agent_link.deaf { files.push(p.agent_link.listener) }
     // one that has said its last stays readable for ever, and one whose line waits is come to by `link_due`
     for j in p.agent_link.joined { if !j.over && !j.inbox.waits() { files.push(j.fd) } }
+    if p.agent_link.inside is .Some(asked) { files.push(asked.run.from) }
 }
 
 /// When the loop is to come round for the connection, std.perf ns (0: no need).
@@ -608,6 +621,8 @@ fn Page.link_due(p: Page) -> u64 {
     // the card says nothing when a picture is done: it is asked
     if p.agent_link.shot is .Some(_) { due = now + 5000000 }
     if p.agent_link.lately != 0 { due = sooner(due, p.agent_link.lately) }
+    // its pipe wakes the loop; the time limit does not
+    if p.agent_link.inside is .Some(asked) { due = sooner(due, std.num.min(asked.until, now + 100000000)) }
     if p.agent_link.deaf > now { due = sooner(due, p.agent_link.deaf) }
     for j in p.agent_link.joined {
         if j.waits is .Some(w) { due = sooner(due, std.num.min(w.2, now + 30000000)) }
