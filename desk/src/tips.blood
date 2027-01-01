@@ -10,6 +10,8 @@ struct Tips {
     built: str = ""
     /// The windows of the cards and where they lie; the card under the pointer and whether on its close key.
     ids: Vec<u32> = []
+    /// The last cards are snap groups: their windows. Each one's window in `ids` is the app's in it.
+    of: Vec<Vec<u32>> = []
     laid: Option<desk.tips.Laid> = .None
     pointed: Option<u64> = .None
     on_close: bool = false
@@ -74,6 +76,24 @@ fn Page.tips_windows(p: Page, key: str) -> Vec<(u32, str)> {
     out
 }
 
+/// The windows of the group card `i` is (none: it is one window's card).
+fn Tips.group(t: Tips, i: u64) -> Vec<u32> {
+    let from = t.ids.len() - t.of.len()
+    if i >= from && i < t.ids.len() { t.of[i - from].clone() } else { [] }
+}
+
+/// The snap groups the app's `windows` are in, a card each after theirs: the app's window used last in it, and all
+/// of its windows.
+fn Page.tips_groups(p: Page, windows: [(u32, str)]) -> Vec<(u32, Vec<u32>)> {
+    let out: Vec<(u32, Vec<u32>)> = []
+    for g in p.groups_seen() {
+        let go: u32 = 0
+        for w in windows { if g.contains(w.0) && (go == 0 || p.plane.space.object(w.0).used > p.plane.space.object(go).used) { go = w.0 } }
+        if go != 0 { out.push((go, g.clone())) }
+    }
+    out
+}
+
 /// The name a key shows ("": none).
 fn Page.tips_name(p: Page, at: desk.tips.On) -> str {
     if at is .App(key) { return if p.tips_key(key) is .Some(it) { it.name.clone() } else { "" } }
@@ -124,11 +144,11 @@ fn Page.tips_close(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
     p.tips_mind()
 }
 
-/// Which card `x y` is on, and whether on its close key.
+/// Which card `x y` is on, and whether on its close key, which a group's card has none of.
 fn Page.tips_card(p: Page, x: f32, y: f32) -> Option<(u64, bool)> {
     let .Some(laid) = p.v.tips.laid else { return .None }
     let s = p.tips_shape()
-    for i in 0..laid.cards.len() { if laid.cards[i].has(x, y) { return .Some((i, s.shut(laid.cards[i], laid.list).has(x, y))) } }
+    for i in 0..laid.cards.len() { if laid.cards[i].has(x, y) { return .Some((i, i < p.v.tips.ids.len() - p.v.tips.of.len() && s.shut(laid.cards[i], laid.list).has(x, y))) } }
     .None
 }
 
@@ -177,6 +197,7 @@ fn Page.tips_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wir
                 if d.1 {
                     p.by_hand(desk.act.call("app.close").word("app", name))
                 } else {
+                    p.bring_forward(p.v.tips.group(d.0).view_of(), p.v.tips.ids[d.0])
                     p.tips_close()
                     p.do_(desk.act.call("app.go").word("app", name))
                 }
@@ -230,6 +251,7 @@ fn Page.tips_mind(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.
             p.v.tips.tray = .None
             p.v.tips.laid = .None
             p.v.tips.ids.clear()
+            p.v.tips.of.clear()
             p.v.tips.pointed = .None
             p.v.tips.down = .None
             p.v.tips.built = ""
@@ -255,6 +277,7 @@ fn Page.tips_mind(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.
     let names: Vec<str> = []
     let letters: Vec<str> = []
     let ids: Vec<u32> = []
+    let of: Vec<Vec<u32>> = []
     let laid: Option<desk.tips.Laid> = .None
     let panel = engine.geom.rect(0.0, 0.0, 0.0, 0.0)
     let size = p.tips_number("tip_size", 13.0)
@@ -273,10 +296,15 @@ fn Page.tips_mind(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.
         let y = if of_icon { std.f32.round(p.desktop.tip.at[1] + 20.0) } else if under { std.f32.round(p.v.tips.point[1] + 20.0) } else { floor - p.tips_number("tip_over", 12.0) - tall }
         panel = engine.geom.rect(x, y, wide, tall)
     } else {
+        let single = windows.len()
+        let groups = p.tips_groups(windows.view_of())
+        for g in groups { windows.push((g.0, p.titles_of(g.1.view_of()))) }
         let l = desk.tips.lay(windows.len(), s, over_key.cx(), floor, w)
         panel = l.panel
         for i in 0..std.num.min(windows.len(), l.cards.len()) {
             ids.push(windows[i].0)
+            // (a list too long for the screen has not all of them)
+            if i >= single { of.push(groups[i - single].1.clone()) }
             names.push(windows[i].1.clone())
             let slot = if p.plane.slab_index(windows[i].0) is .Some(k) { p.icons.get(p.plane.slabs[k].icon, s.icon) } else { 0u32 }
             if slot != 0 { icons.push((slot, s.sign(l.cards[i], l.list))) }
@@ -290,7 +318,9 @@ fn Page.tips_mind(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.
     for n in names { said = "$said\n$n" }
     for i in icons { said = "$said ${i.0}" }
     for i in ids { said = "$said $i" }
+    for g in of { for i in g { said = "$said g$i" } }
     p.v.tips.ids = move ids
+    p.v.tips.of = move of
     p.v.tips.laid = laid.clone()
     if said == p.v.tips.built && p.v.tips.tray is .Some(_) { return }
     p.v.tips.built = said
@@ -315,8 +345,9 @@ fn Page.tips_mind(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.
         t.scene.card.under = 0
         if laid is .Some(l) {
             let bars: Vec<engine.geom.Rect> = []
-            if colours.strip >= 0.0 && !l.list { for i in 0..std.num.min(p.v.tips.ids.len(), l.cards.len()) { bars.push(p.tips_picture(p.v.tips.ids[i], s.picture(l.cards[i])).0) } }
-            t.scene.cards_ink(mut p.text, p.look, s, l, names.view_of(), letters.view_of(), pointed, on_close, bars.view_of(), colours)
+            let single = p.v.tips.ids.len() - p.v.tips.of.len()
+            if colours.strip >= 0.0 && !l.list { for i in 0..std.num.min(single, l.cards.len()) { bars.push(p.tips_picture(p.v.tips.ids[i], s.picture(l.cards[i])).0) } }
+            t.scene.cards_ink(mut p.text, p.look, s, l, names.view_of(), letters.view_of(), pointed, on_close, bars.view_of(), single, colours)
         } else {
             t.scene.tip_ink(mut p.text, p.look, panel, name, size, pad, t.corner, colours)
         }
@@ -377,8 +408,28 @@ fn Page.tips_pictures(p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads: 
     let bars = p.tips_colours("preview").strip >= 0.0
     for i in 0..std.num.min(p.v.tips.ids.len(), laid.cards.len()) {
         let room = s.picture(laid.cards[i])
+        let group = p.v.tips.group(i)
+        if !group.is_empty() {
+            p.tips_group_picture(group.view_of(), room, page, t.t, mut out, mut quads)
+            continue
+        }
         p.live_picture(p.v.tips.ids[i], if bars { p.tips_picture(p.v.tips.ids[i], room).1 } else { room }, page, t.t, mut out, mut quads)
     }
+}
+
+/// In `room`, the windows of a group as they lie on the screen.
+fn Page.tips_group_picture(p: Page, ids: [u32], room: engine.geom.Rect, page: u32, t: f32, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    let at: Vec<engine.geom.Rect> = []
+    for id in ids {
+        let .Some(k) = p.plane.slab_index(id) else { return }
+        let c = p.plane.space.corner(id)
+        at.push(engine.geom.rect(c.0.to_f32(), c.1.to_f32(), p.plane.slabs[k].w.to_f32(), p.plane.slabs[k].h.to_f32()))
+    }
+    let all = at[0]
+    for r in at { all = hull(all, r) }
+    let by = std.f32.min(room.w / std.f32.max(all.w, 1.0), room.h / std.f32.max(all.h, 1.0))
+    let to = engine.geom.rect(room.cx() - 0.5 * all.w * by, room.cy() - 0.5 * all.h * by, all.w * by, all.h * by)
+    for k in 0..ids.len() { p.live_picture(ids[k], laid_in(at[k], all, to), page, t, mut out, mut quads) }
 }
 
 /// A window `w` by `h` at the scale `by`, in whole px. The picture is fitted into this box again where it is drawn
@@ -408,7 +459,7 @@ fn Page.tips_picture(p: Page, id: u32, room: engine.geom.Rect) -> (engine.geom.R
 fn Page.tips_clears(p: Page, id: u32) -> bool {
     let t = p.v.tips
     let .Some(i) = t.pointed else { return false }
-    if t.tray is .None || t.laid is .None || i >= t.ids.len() || t.ids[i] == id { return false }
+    if t.tray is .None || t.laid is .None || i >= t.ids.len() || t.ids[i] == id || t.group(i).contains(id) { return false }
     p.plane.slab_index(id).is_some() && !p.plane.space.object(id).mat && p.tips_number("preview_peek", 0.0) > 0.5
 }
 

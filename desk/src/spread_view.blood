@@ -7,9 +7,10 @@
 namespace desk.app
 
 /// One window in the view, in this screen's px at full size: where it lies, where it was bound before the last
-/// arranging and where it is bound now.
+/// arranging and where it is bound now; and the card it is in, named by one of its windows (its own, but for those
+/// of a snap group).
 @derive(Copy)
-struct Slot { id: u32, home: engine.geom.Rect, was: engine.geom.Rect, to: engine.geom.Rect }
+struct Slot { id: u32, card: u32, home: engine.geom.Rect, was: engine.geom.Rect, to: engine.geom.Rect }
 
 /// What one screen has of the view.
 struct Spreading {
@@ -135,7 +136,8 @@ fn Page.spread_area(p: Page) -> engine.geom.Rect {
 /// Arranges `items`: from the start when `fresh`, else from where each is bound now, so that none jumps.
 fn Page.spread_arrange(mut p: Page, items: [desk.overview.Placed], fresh: bool) {
     let over = p.look.chrome.over
-    let (factor, at) = if p.spread_rows() { (1.0f32, p.spread_row_places(items)) } else { desk.overview.spread(items, p.spread_area(), over.gap) }
+    let cards = p.spread_cards(items)
+    let (factor, at) = if p.spread_rows() { (1.0f32, p.spread_row_places(items, cards.view_of())) } else { desk.overview.spread(items, p.spread_area(), over.gap) }
     let u = engine.anim.bezier(p.v.spread.u, p.look.motion.curve)
     let had: Vec<Slot> = p.v.spread.slots.clone()
     let now = p.v.spread.s0 + (p.v.spread.s - p.v.spread.s0) * u
@@ -144,7 +146,7 @@ fn Page.spread_arrange(mut p: Page, items: [desk.overview.Placed], fresh: bool) 
         let w = items[i]
         let was = w.r
         for s in had { if !fresh && s.id == w.id { was = part_rect(s.was, s.to, u) } }
-        slots.push(Slot { id: w.id, home: w.r, was, to: at[i] })
+        slots.push(Slot { id: w.id, card: cards[i], home: w.r, was, to: at[i] })
     }
     p.v.spread.slots = move slots
     p.v.spread.s0 = if fresh { factor } else { now }
@@ -154,19 +156,76 @@ fn Page.spread_arrange(mut p: Page, items: [desk.overview.Placed], fresh: bool) 
     p.v.view_old = true
 }
 
-/// Where the even rows have `items`, the one used last first.
-fn Page.spread_row_places(p: Page, items: [desk.overview.Placed]) -> Vec<engine.geom.Rect> {
+/// The card each of `items` is in: cards in rows show a snap group as one.
+fn Page.spread_cards(p: Page, items: [desk.overview.Placed]) -> Vec<u32> {
+    let windows: Vec<(u32, u32)> = []
+    for w in items { windows.push((w.id, p.plane.space.object(w.id).used)) }
+    let groups: Vec<Vec<u32>> = []
+    if p.spread_rows() { groups = p.groups_seen() }
+    carded(windows.view_of(), groups.view_of())
+}
+
+/// Where the even rows have `items`, the card used last first. The windows of a card of several lie in it as they
+/// lie on the screen.
+fn Page.spread_row_places(p: Page, items: [desk.overview.Placed], cards: [u32]) -> Vec<engine.geom.Rect> {
+    let ones: Vec<desk.overview.Placed> = []
     let used: Vec<(u32, u32)> = []
-    for w in items { used.push((w.id, p.plane.space.object(w.id).used)) }
+    for i in 0..items.len() {
+        let w = items[i]
+        if cards[i] != w.id { continue }
+        let r = w.r
+        for k in 0..items.len() { if cards[k] == w.id { r = hull(r, items[k].r) } }
+        ones.push(desk.overview.Placed { r, ..w })
+        used.push((w.id, p.plane.space.object(w.id).used))
+    }
     let order: Vec<u64> = []
-    for id in desk.overview.order(used) { for i in 0..items.len() { if items[i].id == id { order.push(i) } } }
+    for id in desk.overview.order(used) { for i in 0..ones.len() { if ones[i].id == id { order.push(i) } } }
     let windows: Vec<engine.geom.Rect> = []
-    for i in order { windows.push(items[i].r) }
+    for i in order { windows.push(ones[i].r) }
     let over = p.look.chrome.over
     let at = desk.overview.even_rows(windows.view_of(), p.spread_area(), over.gap, over.head, over.row)
     let out: Vec<engine.geom.Rect> = []
     for w in items { out.push(w.r) }
-    for k in 0..order.len() { out[order[k]] = at[k] }
+    for k in 0..order.len() {
+        let card = ones[order[k]]
+        for i in 0..items.len() { if cards[i] == card.id { out[i] = laid_in(items[i].r, card.r, at[k]) } }
+    }
+    out
+}
+
+/// The card window `id` is in (itself where it is in none).
+fn Page.spread_card(p: Page, id: u32) -> u32 {
+    for s in p.v.spread.slots { if s.id == id { return s.card } }
+    id
+}
+
+/// The windows of card `card`.
+fn Page.card_windows(p: Page, card: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for s in p.v.spread.slots { if s.card == card { out.push(s.id) } }
+    out
+}
+
+/// Each card and the box it is bound for.
+fn Page.card_places(p: Page) -> Vec<(u32, engine.geom.Rect)> {
+    let out: Vec<(u32, engine.geom.Rect)> = []
+    for s in p.v.spread.slots {
+        if s.id != s.card { continue }
+        let r = s.to
+        for w in p.v.spread.slots { if w.card == s.card { r = hull(r, w.to) } }
+        out.push((s.card, r))
+    }
+    out
+}
+
+/// The box round the windows of card `card` as they are seen now.
+fn Page.card_seen(p: Page, card: u32, u: f32, e: f32) -> Option<engine.geom.Rect> {
+    let out: Option<engine.geom.Rect> = .None
+    for s in p.v.spread.slots {
+        if s.card != card { continue }
+        let .Some(r) = p.spread_seen(s, u, e) else { continue }
+        if out is .Some(had) { out = .Some(hull(had, r)) } else { out = .Some(r) }
+    }
     out
 }
 
@@ -244,7 +303,7 @@ fn Page.spread_toggle(mut p: Page, on: Option<bool>) -> desk.act.Answer needs { 
         let items = p.spread_items()
         p.spread_arrange(items.view_of(), true)
         p.v.spread.unpointed = p.look.chrome.over.first && p.spread_rows() && !p.v.spread.slots.is_empty()
-        if p.v.spread.unpointed { p.v.spread.chosen = first_card(p.v.spread.slots.view_of()) }
+        if p.v.spread.unpointed { p.v.spread.chosen = first_card(p.card_places().view_of()) }
         p.all_old()
         if i < p.views.len() { p.views[i].dirty = true }
     }
@@ -274,18 +333,22 @@ fn Page.spread_end(mut p: Page, go: u32) needs { host.wire.Wire, host.wire.Serve
         if i < p.views.len() { p.views[i].dirty = true }
     }
     p.turn_to(back)
-    if go != 0 { p.do_(desk.act.call("app.go").word("app", p.plane.space.card(go).name)) }
+    if go != 0 {
+        // the others of its card come forward with it
+        p.bring_forward(p.card_windows(p.spread_card(go)).view_of(), go)
+        p.do_(desk.act.call("app.go").word("app", p.plane.space.card(go).name))
+    }
     p.dock_marked()
 }
 
 /// The card that comes first: in the top row, at its left.
-fn first_card(slots: [Slot]) -> u32 {
+fn first_card(cards: [(u32, engine.geom.Rect)]) -> u32 {
     let k: u64 = 0
-    for i in 1..slots.len() {
-        let (a, b) = (slots[i].to, slots[k].to)
+    for i in 1..cards.len() {
+        let (a, b) = (cards[i].1, cards[k].1)
         if a.y + a.h * 0.5 < b.y || (a.x < b.x && a.y < b.y + b.h * 0.5) { k = i }
     }
-    slots[k].id
+    cards[k].0
 }
 
 /// The side of a card's close key.
@@ -294,7 +357,8 @@ const SHUT: f32 = 28.0
 /// Whether `x y` is on the close key at the head of window `id`, which cards in rows have.
 fn Page.spread_on_shut(p: Page, id: u32, x: f32, y: f32) -> bool {
     let head = p.look.chrome.over.head
-    if !p.spread_rows() || head <= 0.0 { return false }
+    // (a card of several has none: which would it close)
+    if !p.spread_rows() || head <= 0.0 || p.card_windows(p.spread_card(id)).len() > 1 { return false }
     for s in p.v.spread.slots {
         if s.id == id { return desk.scene.shut_spot(engine.geom.rect(s.to.x, s.to.y - head, s.to.w, head), SHUT).has(x, y) }
     }
@@ -312,9 +376,16 @@ fn Page.spread_over_shut(mut p: Page, on: bool) {
 fn Page.spread_at(p: Page, x: f32, y: f32) -> u32 {
     let u = engine.anim.bezier(p.v.spread.u, p.look.motion.curve)
     let e = p.spread_way()
+    let head = p.look.chrome.over.head
     for s in p.v.spread.slots {
         let .Some(r) = p.spread_seen(s, u, e) else { continue }
-        let head = p.look.chrome.over.head
+        let over = if p.card_windows(s.card).len() > 1 { 0.0f32 } else { head }
+        if engine.geom.rect(r.x, r.y - over, r.w, r.h + over).has(x, y) { return s.id }
+    }
+    // the head of a card of several, and what lies between its windows
+    for s in p.v.spread.slots {
+        if s.id != s.card { continue }
+        let .Some(r) = p.card_seen(s.card, u, e) else { continue }
         if engine.geom.rect(r.x, r.y - head, r.w, r.h + head).has(x, y) { return s.id }
     }
     0
@@ -332,21 +403,22 @@ fn Page.spread_choose(mut p: Page, id: u32) {
 
 /// An arrow: to the next window that way, from the chosen one, else from the one that had the keys.
 fn Page.spread_arrow(mut p: Page, dx: f32, dy: f32) {
-    let start = if p.v.spread.chosen != 0 { p.v.spread.chosen } else { p.v.spread.keys }
+    let start = p.spread_card(if p.v.spread.chosen != 0 { p.v.spread.chosen } else { p.v.spread.keys })
+    let cards = p.card_places()
     let at: Vec<engine.geom.Rect> = []
     let x = 0.5 * p.v.w.to_f32()
     let y = 0.5 * p.v.h.to_f32()
-    for s in p.v.spread.slots {
-        at.push(s.to)
-        if s.id == start {
-            x = s.to.cx()
-            y = s.to.cy()
+    for c in cards {
+        at.push(c.1)
+        if c.0 == start {
+            x = c.1.cx()
+            y = c.1.cy()
         }
     }
     if desk.overview.toward(at, x, y, dx, dy) is .Some(i) {
-        p.spread_choose(p.v.spread.slots[i].id)
-    } else if p.v.spread.chosen == 0 && !p.v.spread.slots.is_empty() {
-        p.spread_choose(if p.v.spread.has(start) { start } else { p.v.spread.slots[0].id })
+        p.spread_choose(cards[i].0)
+    } else if p.v.spread.chosen == 0 && !cards.is_empty() {
+        p.spread_choose(if p.v.spread.has(start) { start } else { cards[0].0 })
     }
 }
 
@@ -463,12 +535,13 @@ fn Page.spread_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.s
         return
     }
     let items = p.spread_items()
+    let cards = p.spread_cards(items.view_of())
     let same = items.len() == p.v.spread.slots.len()
     if same {
         for i in 0..items.len() {
             let a = items[i]
             let b = p.v.spread.slots[i]
-            if a.id != b.id || std.f32.abs(a.r.x - b.home.x) > 0.5 || std.f32.abs(a.r.y - b.home.y) > 0.5 || std.f32.abs(a.r.w - b.home.w) > 0.5 || std.f32.abs(a.r.h - b.home.h) > 0.5 { same = false }
+            if a.id != b.id || cards[i] != b.card || std.f32.abs(a.r.x - b.home.x) > 0.5 || std.f32.abs(a.r.y - b.home.y) > 0.5 || std.f32.abs(a.r.w - b.home.w) > 0.5 || std.f32.abs(a.r.h - b.home.h) > 0.5 { same = false }
         }
     }
     // a title may have changed
@@ -590,19 +663,22 @@ fn Page.spread_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.f
     a.title = over.head
     let n: u64 = if p.night { 1 } else { 0 }
     let ringed: Option<engine.geom.Rect> = .None
+    let walked = p.spread_card(p.v.spread.chosen)
     for s in p.v.spread.slots {
-        let chosen = s.id == p.v.spread.chosen
+        // one head and one ring for a card, however many windows are in it
+        if s.id != s.card { continue }
+        let chosen = s.card == walked
         if (!chosen && !over.names) || p.strip_carries(s.id) { continue }
-        let .Some(r) = p.spread_seen(s, u, e) else { continue }
+        let .Some(r) = p.card_seen(s.card, u, e) else { continue }
+        let several = p.card_windows(s.card).len() > 1
         if chosen { ringed = .Some(engine.geom.rect(r.x, r.y - over.head, r.w, r.h + over.head).grow(over.ring_out + ring)) }
-        let card = p.plane.space.card(s.id)
-        let name: str = if !card.title.is_empty() { card.title.clone() } else { card.name.clone() }
+        let name = p.titles_of(p.card_windows(s.card).view_of())
         if over.head > 0.0 {
             let at = engine.geom.rect(std.f32.round(r.x), std.f32.round(r.y - over.head), std.f32.round(r.w), over.head)
             let slot = if p.plane.slab_index(s.id) is .Some(k) { p.icons.get(p.plane.slabs[k].icon, engine.ffi.ICON_PX.to_f32() * 0.5) } else { 0u32 }
             if slot != 0 { icons.push((slot, desk.scene.assist_sign(a, at))) }
-            let shut: Option<desk.scene.Shut> = if chosen && p.spread_rows() && !p.v.spread.unpointed { .Some(desk.scene.Shut { side: SHUT, fill: if p.v.spread.on_shut { p.look.chrome.colours[0] } else { 0u32 } }) } else { .None }
-            let head = desk.scene.Head { line: a.card_line[n], face: a.card[n], round: a.round, sign: a.icon, shut, bare: if p.spread_rows() && !(p.plane.slab_index(s.id) is .Some(k) && !p.plane.slabs[k].layers.is_empty()) { std.f32.round(r.h) } else { 0.0 } }
+            let shut: Option<desk.scene.Shut> = if chosen && p.spread_rows() && !p.v.spread.unpointed && !several { .Some(desk.scene.Shut { side: SHUT, fill: if p.v.spread.on_shut { p.look.chrome.colours[0] } else { 0u32 } }) } else { .None }
+            let head = desk.scene.Head { line: a.card_line[n], face: a.card[n], round: a.round, sign: a.icon, shut, bare: if p.spread_rows() && !several && !(p.plane.slab_index(s.id) is .Some(k) && !p.plane.slabs[k].layers.is_empty()) { std.f32.round(r.h) } else { 0.0 } }
             // without a picture its tile has the app's letter, as in the switcher and the title bar
             let app: str = if p.plane.slab_index(s.id) is .Some(k) { p.plane.slabs[k].name.clone() } else { name.clone() }
             named.push(desk.scene.Named { r: at, figure: app, name, icon: slot, chosen, full: true, head: .Some(head) })
