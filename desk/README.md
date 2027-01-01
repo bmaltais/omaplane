@@ -1372,7 +1372,7 @@ grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu op
 menu_tail click middle right drag` (`new_window`, `show_all`: the words of those two rows of a key's menu, Glass: the
 Mac's "New Window" and "Show All Windows"; `hide`: a row that puts the app's windows into its key, `apps.hide`, shown
 only where the file has the words; `remove` with `remove_past` (a
-plain number of px): a kept app's key dragged that far from the dock goes with the pointer, says the word, and let go
+plain number of px): a kept app's key dragged that far from the dock goes with the pointer, says the word, its place in the row closed, and let go
 there is no longer kept (`Ctrl+Z` takes it back); `drop_files = yes`: the desktop's files let go on an app's key open
 there, where the app takes their kind, and on the bin's go to the Trash; `line_share` above 0: the line between the parts is 1 px of the ink at that share,
 ending `line_inset` inside the pane; `ends_grow`: the pictures of the places at the end are that much larger;
@@ -2160,6 +2160,7 @@ quitting).
 | `smoke` | 0 | over 0: this share of black over the whole window behind the card |
 | `middle` | 0 | 1: the question stands in the middle of the window, not by what it asks about |
 | `accent_first` | 0 | 1: the key Enter takes stands first, at the left |
+| `sheet` | 0 | over 0 (`[dialogs]`, Glass 0.22): a question about a window comes from under its title bar, over its middle, and the window is dimmed by this share of black (the title bar is not). Keys and answers are a card's. A window that is folded, or not seen whole enough for the card, gets the card |
 | `foot`, `foot_day`, `foot_night` | 0, 0, 0 | over 0: the keys stand in a strip this high at the card's foot, darker than the card by this share of black, with a line over it |
 
 | `[notices]` alone | default | |

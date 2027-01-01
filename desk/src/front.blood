@@ -253,6 +253,12 @@ fn Page.page_size(p: Page) -> f32 {
     }
 }
 
+/// The window the question on the page is a sheet of.
+fn Page.sheet_up(p: Page) -> Option<WindowSheet> {
+    if p.v.front.menu.up || p.v.front.closing.of == 0 || p.choose_page() { return .None }
+    p.v.front.closing.sheet
+}
+
 /// How much of it is seen, and how far it is drawn below its place and right of it, whole px. Without a movement
 /// of the look's it rises into place along the look's curve, and a notice of a look that says so comes from the
 /// right edge.
@@ -265,7 +271,9 @@ fn Page.front_place(p: Page) -> (f32, f32, f32) {
         // a notice that comes from the edge comes all the way
         let from_edge = p.v.front.shown && of == kit.look.NOTICE_IN && p.look.chrome.notice.slide
         let dx = if from_edge { p.v.w.to_f32() - p.v.front.layout.panel.x } else { m.dx }
-        return (p.page_seen(of, p.v.front.shown, t), std.f32.round(m.dy * left), std.f32.round(dx * left))
+        // a sheet comes out from under the title bar, and goes back, all of its height
+        let dy = if p.sheet_up() is .Some(_) { -p.v.front.layout.panel.h } else { m.dy }
+        return (p.page_seen(of, p.v.front.shown, t), std.f32.round(dy * left), std.f32.round(dx * left))
     }
     let eased = if t >= 1.0 { 1.0 } else if t <= 0.0 { 0.0 } else { engine.anim.bezier(t, p.look.motion.curve) }
     // a menu that is there at once stays where it is while it fades
@@ -813,7 +821,10 @@ fn Page.front_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
         let tall = desk.scene.asked_tall(card, asked)
         // the bar at the foot, where there is one, is the floor of a card that stands there
         let floor = if p.above_dock() < h { p.above_dock() + 4.0 } else { h }
-        let panel = if notice { desk.scene.notice_place(card, w, floor, tall) } else if quit || card.middle { desk.scene.quit_place(card, w, h, tall) } else { desk.scene.ask_place(card, c, tall, w, p.above_dock()) }
+        let sheet = if p.v.front.closing.sheet is .Some(s) { desk.scene.sheet_place(card, c, s.bar, tall, w, p.above_dock()) } else { Option<engine.geom.Rect>.None }
+        // a window that is not there whole gets the card
+        if sheet is .None { p.v.front.closing.sheet = .None }
+        let panel = if sheet is .Some(at) { at } else if notice { desk.scene.notice_place(card, w, floor, tall) } else if quit || card.middle { desk.scene.quit_place(card, w, h, tall) } else { desk.scene.ask_place(card, c, tall, w, p.above_dock()) }
         desk.scene.SearchLayout { panel, field: panel, list: panel, seen: 0, count: 0, radius: card.radius }
     } else {
         // its rows end above the dock
@@ -990,6 +1001,7 @@ fn Page.over_quads(mut p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engin
     let strength = (if p.night { SHADOW_NIGHT } else { SHADOW_DAY }) * if p.v.front.of != 0 { kit.glass.shadow(numbers) } else { 1.0 } * p.look.shadows
     let icons: u32 = 0
     let shadows: u32 = 0
+    let dimmed: u32 = 0
     if p.v.front.menu.up {
         for piece in p.v.front.menu.drawn.shades {
             let r = engine.geom.rect(piece.r.x, piece.r.y + place.1, piece.r.w, piece.r.h)
@@ -1013,6 +1025,13 @@ fn Page.over_quads(mut p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engin
         let corner = if own > 0.0 { own } else if p.v.front.closing.of != 0 { p.look.parts.floating_radius } else { p.look.parts.panel_radius }
         let radius = std.f32.max(std.f32.min(corner, below.half_least()), 0.0)
         let at = scaled_by(below, ax, ay, size)
+        // a sheet's window is dimmed, from its title bar down: a box of black under the card
+        if p.sheet_up() is .Some(s) {
+            let near = p.v.front.closing.near
+            let seen = engine.geom.rect(near.x + s.edge, near.y, near.w - 2.0 * s.edge, near.h - s.edge)
+            shadow_quad(mut quads, w, h, seen, -s.radius - 1.0, .None, -p.look.chrome.dialog.sheet * place.0)
+            dimmed = 1
+        }
         if p.v.front.of != 0 {
             let drop = if p.night && p.v.front.closing.of == 0 && !p.choose_page() { p.look.chrome.search.night_drop } else { 0.0 }
             shadows = pane_shade(mut quads, w, h, numbers, at, radius * size, size, p.look.shadows * place.0, p.night, strength * place.0, drop)
@@ -1020,6 +1039,7 @@ fn Page.over_quads(mut p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engin
             shadow_quad(mut quads, w, h, at, radius * size, .None, strength * place.0)
             shadows = 1
         }
+        shadows += dimmed
     }
     // its panes, which lie under its solids and before its icons
     let under: [u32; 4] = [0, 0, 0, 0]
@@ -1067,7 +1087,8 @@ fn Page.over_quads(mut p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engin
     // its fade stops at the components, which stay
     p.hud_stops(mut clip, panel)
     // the pane of apps rises from behind the bar: nothing of it or of its shade is seen below the bar's top
-    let held: [u32; 4] = if p.launcher_up() { [0, 0, p.v.w, std.f32.clamp(p.v.front.start.floor, 0.0, h).to_u32()] } else { [0, 0, 0, 0] }
+    // and a sheet from under its window's title bar
+    let held: [u32; 4] = if p.launcher_up() { [0, 0, p.v.w, std.f32.clamp(p.v.front.start.floor, 0.0, h).to_u32()] } else if p.sheet_up() is .Some(_) { [0, p.v.front.layout.panel.y.to_u32(), p.v.w, p.v.h - p.v.front.layout.panel.y.to_u32()] } else { [0, 0, 0, 0] }
     engine.ffi.FrontPage { there: true, dx: place.2, dy: place.1, seen: place.0, shadows, icons, clip, glass, under, pane: kit.glass.drawn(numbers), scale: size, about: [mx, my], keep: held }
 }
 
