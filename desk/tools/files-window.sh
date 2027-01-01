@@ -134,7 +134,13 @@ wtype -M ctrl -k Tab -m ctrl; sleep 0.2
 says "Ctrl+Tab goes on" "tab 2/2"
 ctrl w; says "Ctrl+W closes the tab, not the window" "folder <$H/Documents> size"
 if [ "$look" = Glass ]; then
+  for n in $(seq 40); do : >"$H/zz $n.txt"; done
   ctrl 3; says "columns" ' view columns '
+  read -r x y <<<"$(at "col:0:2")"
+  point "to ${x:-0} ${y:-0}"; point "wheel -2"
+  says "the wheel moves the column it is over" "\\[col:0:8 $x,$y\\]"
+  point "wheel 9"; says "and back" "\\[col:0:2 $x,$y\\]"
+  rm -f "$H"/zz\ *.txt
   press "file:Projects"; says "a press on a folder there shows it in the next column" "view columns items 1 picked 0 .*folder <$H/Documents/Projects>"
   shot day-columns
   key Left; says "Left goes back a column" "folder <$H/Documents>"
