@@ -178,6 +178,8 @@ STAND
   say "at rest: $(($(frames) - frames_at)) pictures, $(($(awk '{ print $14 + $15 }' "/proc/$desk/stat") - ticks_at)) hundredths of a second of processor in 4 s"
   [ $(($(frames) - frames_at)) -le 1 ] || fail "drawn at rest"
   [ "$(count 'the looks were read anew')" = "$name" ] || fail "read for no change"
+  # what the desk complained of is kept beside its state, each line with its time
+  holds "complaints are kept" eval 'grep -q "^20..-..-.. ..:..:.. desk: the looks were read anew" "$XDG_STATE_HOME/omaplane/desk.log"'
 
   # a broken own look never keeps the desk from starting
   stop

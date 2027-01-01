@@ -1,0 +1,33 @@
+/// What the desk complains of, kept over its end in `desk.log` beside apps.log: a child of ours reads our errors,
+/// passes every line on to where they went before and keeps those that begin "desk: ", each with its time, the home
+/// folder written `~`. Up to 128 KiB a start; the start before is kept as `desk.log.old`. It outlives us, so that
+/// what is said as we die is there.
+namespace desk.app
+
+/// What the child runs, with the log's path: where that cannot be written, it only passes the lines on.
+const COMPLAINTS_KEEPER: str = "mkdir -p \"$${1%/*}\"; mv -f \"$$1\" \"$$1.old\" 2>/dev/null; if : >>\"$$1\"; then exec awk -v f=\"$$1\" '{ print; fflush() } /^desk: / && n < 131072 { h = ENVIRON[\"HOME\"]; while (h != \"\" && (i = index($$0, h))) $$0 = substr($$0, 1, i - 1) \"~\" substr($$0, i + length(h)); s = strftime(\"%F %T\") \" \" $$0; print s >>f; fflush(f); n += length(s) + 1 }'; else exec cat; fi"
+
+/// Starts the keeper and gives it our errors. Where that cannot be, they stay where they were. A desk that took
+/// another's place (`restarted`) has that one's keeper still where its errors go into a pipe; else it gets its own.
+fn keep_complaints(restarted: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, launch.Posix } {
+    let .Some(file) = state_file("desk.log") else { return }
+    // a keeper that is gone must not end us with it (SIGPIPE ignored)
+    let _ = desk.ffi.Proc.signal(13, 1u64)
+    if restarted {
+        // where they go cannot be told: a keeper of our own does no harm
+        let at: Option<str> = try { Option.Some(std.sys.Fs.read_link("/proc/self/fd/2")?) } catch { std.sys.IoError { .. } => .None }
+        if at is .Some(to) && to.starts_with("pipe:") { return }
+    }
+    let ends: [i32; 2] = [-1i32; 2]
+    // O_CLOEXEC: what we start has them only as its errors
+    if desk.ffi.Proc.pipe2(mut ends, 524288i32) != 0 { return }
+    let env: Vec<str> = ["PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=${std.sys.Env.var("HOME") ?? ""}"]
+    try {
+        let _ = launch.spawn(launch.Run { program: "/bin/sh", argv: ["sh", "-c", COMPLAINTS_KEEPER.clone(), "desk-log", file.clone()], env: move env, dir: "", output: "", out: 2, input: ends[0] })?
+        let _ = desk.ffi.Proc.dup2(ends[1], 2)
+    } catch {
+        launch.NotStarted { why } => { std.sys.Stdio.eprintln("desk: complaints are not kept: $why") }
+    }
+    let _ = launch.Posix.close(ends[0])
+    let _ = launch.Posix.close(ends[1])
+}

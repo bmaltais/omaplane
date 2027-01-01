@@ -194,6 +194,14 @@ they open come in here, by the one rule the keys have: whether the active window
 
 `tools/open-inside.sh` holds it: the script among made-up commands, then a hidden session.
 
+**What the desk complains of** (its lines that begin `desk: `) also goes to `desk.log` in
+`$XDG_STATE_HOME/omaplane` (else `~/.local/state/omaplane`), each line with its time and the home folder written `~`,
+so that a bug on someone's computer leaves a trace: up to 128 KiB a start (a restart goes on in the same file), the start before kept as `desk.log.old`
+(`src/desk_log.blood`). No window title or typed text is put there; a line may name a file or a folder that could not
+be read or written, the computer at the far end of a connection, and what `--do` was given. What is said before the
+window is the one desk (about the command line, the settings file and the looks as first read) goes to the terminal
+only.
+
 ## A flat desktop
 
 The setting "Flat desktop" (`/`, then "flat"; or `--change app.flat=2`): As the look, Off, On. On, it is the same
