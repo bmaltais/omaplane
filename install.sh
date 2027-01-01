@@ -81,8 +81,9 @@ settle() {
   local new=$3/new file lacks
   mkdir -p "$3/box" "$new/program"
   bsdtar -xf "$1" -C "$3/box" usr
-  mv "$3/box/usr/lib/omaplane/omaplane" "$new/program/omaplane"
   mv "$3/box/usr/lib/omaplane/looks" "$3/box/usr/share/omaplane/hypr" "$3/box/usr/share/licenses" "$new/"
+  # the program, and what it looks for beside itself
+  mv "$3/box/usr/lib/omaplane/"* "$new/program/"
   lacks=$(missing "$new/program/omaplane" | tr '\n' ' ')
   [ -z "$lacks" ] || fail "this computer lacks what omaplane needs: $lacks- update Omarchy and try again; nothing was changed"
   for file in "$launcher" "$entry"; do ours "$file" || fail "$file is there and is not this script's: move it away first; nothing was changed"; done
