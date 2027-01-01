@@ -1,0 +1,203 @@
+/// A terminal on the screen: drawn from the rows its program sent (term_box.blood). Its letters are parts like a box
+/// of text's, which no agent is told.
+namespace desk.app
+
+const TERM_PAD: f32 = 8.0
+/// A row's height for letters 1 high.
+const TERM_HIGH: f32 = 1.32
+
+/// The colours a terminal is drawn in, each rgb and one.
+struct TermInk { ground: u32, words: u32, cursor: u32, chosen: u32, ansi: [u32; 16] }
+
+/// What a look does not say: dark by night, light by day.
+fn term_ink(night: bool) -> TermInk {
+    if night {
+        TermInk { ground: browse_colour("#1e1e1e"), words: browse_colour("#e4e4e4"), cursor: browse_colour("#c8c8c8"), chosen: browse_colour("#3f5f8f"), ansi: [
+            browse_colour("#3b3b3b"), browse_colour("#f7768e"), browse_colour("#9ece6a"), browse_colour("#e0af68"), browse_colour("#7aa2f7"), browse_colour("#bb9af7"), browse_colour("#7dcfff"), browse_colour("#c8c8c8")
+            browse_colour("#6b6b6b"), browse_colour("#ff9aac"), browse_colour("#b9f27c"), browse_colour("#ffc777"), browse_colour("#9ab8ff"), browse_colour("#d0b4ff"), browse_colour("#a4dfff"), browse_colour("#ffffff")] }
+    } else {
+        TermInk { ground: browse_colour("#ffffff"), words: browse_colour("#1d1d1f"), cursor: browse_colour("#3a3a3c"), chosen: browse_colour("#b4d5fe"), ansi: [
+            browse_colour("#1d1d1f"), browse_colour("#b42318"), browse_colour("#2b7a2b"), browse_colour("#8a5a00"), browse_colour("#1f5fc4"), browse_colour("#8a2da5"), browse_colour("#0f7285"), browse_colour("#6e6e73")
+            browse_colour("#55555a"), browse_colour("#d13c30"), browse_colour("#3a8f3a"), browse_colour("#9c6a0c"), browse_colour("#2f73dd"), browse_colour("#a044bd"), browse_colour("#17879c"), browse_colour("#3a3a3c")] }
+    }
+}
+
+/// A colour of the look's for `key`, or `other`.
+fn term_own(theme: BundleTheme, part: BPart, night: bool, key: str, other: u32) -> u32 {
+    let n = match theme.colour(part, night, key) { .Some(v) => browse_colour(v), .None => 0u32 }
+    if n == 0 { other } else { n }
+}
+
+/// The look's colours for the part, over those.
+fn term_ink_of(theme: BundleTheme, part: BPart, night: bool) -> TermInk {
+    let ink = term_ink(night)
+    ink.ground = term_own(theme, part, night, "fill", ink.ground)
+    ink.words = term_own(theme, part, night, "words", ink.words)
+    ink.cursor = term_own(theme, part, night, "cursor", ink.cursor)
+    ink.chosen = term_own(theme, part, night, "select", ink.chosen)
+    if theme.colour(part, night, "ansi") is .Some(value) && theme_list(value) is .Some(list) && list.len() == 16 {
+        for i in 0..16u64 {
+            let n = browse_colour(list[i])
+            if n != 0 { ink.ansi[i] = n }
+        }
+    }
+    ink
+}
+
+/// A colour of the program's (termwire), rgb and one; `other` for its default.
+fn term_colour(ink: TermInk, colour: i64, other: u32) -> u32 {
+    if colour < 0 { return other }
+    if colour >= termwire.RGB { return ((colour - termwire.RGB) & 16777215).to_u32() + 1 }
+    let i = std.num.min(colour, 255i64).to_u32()
+    if i < 16 { return ink.ansi[i.to_u64()] }
+    if i >= 232 {
+        let g = 8 + (i - 232) * 10
+        return (g << 16 | g << 8 | g) + 1
+    }
+    let n = i - 16
+    (cube_step(n / 36) << 16 | cube_step(n / 6 % 6) << 8 | cube_step(n % 6)) + 1
+}
+
+/// One of the six strengths of the palette's colour cube.
+fn cube_step(n: u32) -> u32 { if n == 0 { 0 } else { 55 + n * 40 } }
+
+/// Letters in the fixed-width family at a colour of their own.
+fn Laid.term_words(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, text: str, size: f32, colour: u32, bold: bool) {
+    let n = l.put(desk.scene.SET_CODE, name, x, y, w, h, text)
+    l.parts[n].size = size
+    l.parts[n].colour = engine.palette.INK
+    l.parts[n].icon = colour
+    l.parts[n].weight = if bold { 700u32 } else { 400u32 }
+}
+
+/// A line in the part's room in place of a shell, with a key under it (`key` "": none).
+fn term_note(mut l: Laid, x: f32, y: f32, w: f32, h: f32, line: str, name: str, key: str) {
+    let cy = y + h * 0.4
+    let _ = l.said("tn~", x + 8.0, cy, w - 16.0, line, 14.0, engine.palette.INK, 400u32, 1.0)
+    if !key.is_empty() { l.key(name, x + (w - 130.0) * 0.5, cy + 24.0, 130.0, 32.0, key, 14.0, true, 0.08, 8.0) }
+}
+
+/// What the window holds of the right to a terminal.
+@derive(Copy)
+struct TermRight { asks: bool, allowed: bool, night: bool, typing: bool }
+
+/// Where the cells of a row lie.
+@derive(Copy)
+struct Across { left: f32, cell: f32, cols: u32 }
+
+/// The left edge and width of cells `a` up to `z`.
+fn Across.span(g: Across, a: u32, z: u32) -> (f32, f32) {
+    let (from, to) = (std.num.min(a, g.cols), std.num.min(z, g.cols))
+    (std.f32.floor(g.left + from.to_f32() * g.cell), std.f32.ceil((to - std.num.min(from, to)).to_f32() * g.cell))
+}
+
+/// What the window holds of the right to a terminal, drawn: a note, or the screen.
+fn term_draw(mut held: Vec<TermBox>, mut l: Laid, theme: BundleTheme, right: TermRight, part: BPart, x: f32, y: f32, w: f32, h: f32) {
+    if !right.asks {
+        term_note(mut l, x, y, w, h, "This app did not ask for a terminal.", "", "")
+        return
+    }
+    if held.is_empty() { held.push(TermBox {}) }
+    held[0].part = part.id.clone()
+    held[0].drawn = true
+    if !right.allowed {
+        term_note(mut l, x, y, w, h, "This app has not been given a terminal.", "~term", "Allow…")
+        return
+    }
+    let ink = term_ink_of(theme, part, right.night)
+    let corner: f32 = browse_number(theme.of(part, "radius") ?? "", 0.0)
+    l.ground("g~${part.id}", x, y, w, h, ink.ground, corner)
+    let _ = l.hit("p~${part.id}", x, y, w, h, 0u32)
+    let pad: f32 = browse_number(theme.of(part, "inset") ?? "", TERM_PAD)
+    let size = part.size
+    let cell = (if held[0].cell > 0.0 { held[0].cell } else { 0.6 }) * size
+    let high = std.f32.round(size * TERM_HIGH)
+    held[0].size = size
+    if held[0].cell > 0.0 {
+        held[0].cols = std.num.clamp(std.f32.floor(std.f32.max(w - 2.0 * pad, 0.0) / cell).to_u64(), 2u64, termwire.MOST_COLS)
+        held[0].rows = std.num.clamp(std.f32.floor(std.f32.max(h - 2.0 * pad, 0.0) / high).to_u64(), 1u64, termwire.MOST_ROWS)
+    }
+    if !held[0].dead.is_empty() {
+        term_note(mut l, x, y, w, h, held[0].dead, "~newshell", "New shell")
+        return
+    }
+    let t = held[0]
+    let (left, top) = (x + pad, y + pad)
+    // a program's grid may be larger than the room until it has heard of the new size
+    let rows = std.num.min(t.lines.len(), t.rows)
+    let cols = t.cols.to_u32()
+    let grid = Across { left, cell, cols }
+    for i in 0..rows {
+        let cy = top + i.to_f32() * high
+        let row = term_row_copy(t.lines[i])
+        for j in 0..row.grounds.len() {
+            let g = row.grounds[j]
+            let (gx, gw) = grid.span(g.c, g.e)
+            l.ground("b~$i.$j", gx, cy, gw, high, term_colour(ink, g.b, ink.ground), 0.0)
+        }
+        for j in 0..row.runs.len() {
+            if row.runs[j].a & termwire.REVERSE == 0 { continue }
+            let (gx, gw) = grid.span(row.runs[j].c, row.runs[j].e)
+            l.ground("r~$i.$j", gx, cy, gw, high, term_colour(ink, row.runs[j].f, ink.words), 0.0)
+        }
+        if row.to > row.from {
+            let (gx, gw) = grid.span(row.from, row.to)
+            l.ground("s~$i", gx, cy, gw, high, ink.chosen, 0.0)
+        }
+        for j in 0..row.runs.len() {
+            let (c, e, a) = (row.runs[j].c, row.runs[j].e, row.runs[j].a)
+            if c >= cols || a & termwire.HIDDEN != 0 { continue }
+            let colour = term_fg(ink, row.runs[j].f, row.runs[j].b, a)
+            let (rx, rw) = grid.span(c, e)
+            let text: str = row.runs[j].t.clone()
+            if !text.trim().is_empty() { l.term_words("t~$i.$j", rx, cy, rw + cell, high, if e > cols && text.len() >= (cols - c).to_u64() { text[0..(cols - c).to_u64()].clone() } else { text }, size, colour, a & termwire.BOLD != 0) }
+            if a & termwire.UNDERLINE != 0 { l.ground("u~$i.$j", rx, cy + high - 2.0, rw, 1.0, colour, 0.0) }
+            if a & termwire.STRIKE != 0 { l.ground("k~$i.$j", rx, cy + std.f32.floor(high * 0.5), rw, 1.0, colour, 0.0) }
+        }
+    }
+    let crow = t.crow.to_u64()
+    if t.cursor != 0 && t.at == 0 && crow < rows && t.ccol < cols {
+        let cx = std.f32.floor(left + t.ccol.to_f32() * cell)
+        let cy = top + crow.to_f32() * high
+        let cw = std.f32.ceil(cell)
+        if !right.typing {
+            // the keys are elsewhere: its outline
+            l.ground("c~t", cx, cy, cw, 1.0, ink.cursor, 0.0)
+            l.ground("c~b", cx, cy + high - 1.0, cw, 1.0, ink.cursor, 0.0)
+            l.ground("c~l", cx, cy, 1.0, high, ink.cursor, 0.0)
+            l.ground("c~r", cx + cw - 1.0, cy, 1.0, high, ink.cursor, 0.0)
+        } else if t.cursor == 2 {
+            l.ground("c~", cx, cy + high - 2.0, cw, 2.0, ink.cursor, 0.0)
+        } else if t.cursor == 3 {
+            l.ground("c~", cx, cy, 2.0, high, ink.cursor, 0.0)
+        } else {
+            l.ground("c~", cx, cy, cw, high, ink.cursor, 0.0)
+            let under = term_letter(t.lines[crow], t.ccol)
+            if !under.trim().is_empty() { l.term_words("c~w", cx, cy, cw * 2.0, high, under, size, ink.ground, false) }
+        }
+    }
+    // how far back the view is
+    if t.at > 0 && t.back > 0 {
+        let room = h - 4.0
+        let tall = std.f32.max(room * t.rows.to_f32() / (t.back + t.rows).to_f32(), 24.0)
+        let at = (room - tall) * std.f32.clamp(1.0 - t.at.to_f32() / t.back.to_f32(), 0.0, 1.0)
+        l.ground("bar~", x + w - 7.0, y + 2.0 + at, 5.0, tall, ink.cursor, 2.5)
+    }
+}
+
+/// The colour a run's letters are written in.
+fn term_fg(ink: TermInk, f: i64, b: i64, a: u32) -> u32 {
+    let colour = if a & termwire.REVERSE != 0 { term_colour(ink, b, ink.ground) } else { term_colour(ink, f, ink.words) }
+    if a & termwire.DIM != 0 { bundle_half(colour, ink.ground) } else { colour }
+}
+
+/// The letter that stands in column `col` of a row.
+fn term_letter(row: termwire.Row, col: u32) -> str {
+    for run in row.runs {
+        if col < run.c || col >= run.e { continue }
+        // a run of several cells with a byte for each is of plain letters
+        if run.t.len() == (run.e - run.c).to_u64() { return run.t[(col - run.c).to_u64()..(col - run.c).to_u64() + 1].clone() }
+        return if col == run.c { run.t.clone() } else { "" }
+    }
+    ""
+}

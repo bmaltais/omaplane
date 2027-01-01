@@ -552,6 +552,10 @@ row widths) is taken from [Scarlet](https://github.com/parthchilwerwar/Scarlet) 
 licence (the notice in [text/LICENSE](text/LICENSE), where each file comes from in [text/README.md](text/README.md)).
 `desk/tools/upstream.sh` says what is new in code taken from others, and merges it in.
 
+The terminal's screen (`vt`) and shell (`pty`) are [Blood](https://github.com/anomalyco/blood)'s own packages, by
+anomalyco, under the MIT licence. The compiler carries them (`source: .Blood` in [term/package.blood](term/package.blood));
+no copy lies here.
+
 Text is drawn with a port of Eric Lengyel's [Slug](https://github.com/EricLengyel/Slug) shaders (MIT). The weather's land is from EOxCloudless 2016 and ESA WorldCover 2021; terms and credits are in [apps/weather/README.md](apps/weather/README.md).
 
 The icons of the Glass and Skylight looks (`looks/icons/glass`, `looks/icons/skylight`) are omaplane's own models and drawings, under the licence below; the scripts beside them make them again.

@@ -1,0 +1,278 @@
+/// The right to a terminal, and a terminal's life: an app asks (`asks = ["terminal"]`), the person says yes once for
+/// each app and its file; then the program is started or found again, ended with its window, and asked what runs
+/// before that. The app has no say in any of it.
+namespace desk.app
+
+/// Which question about a terminal is up (`Closing.term`).
+const TERM_ASKS_RIGHT: u32 = 1
+const TERM_ASKS_PASTE: u32 = 2
+const TERM_ASKS_CLOSE: u32 = 3
+
+fn term_yes_file(id: str) -> Option<str> needs { std.sys.Env } { state_file("apps/$id.terminal") }
+
+/// A window's title as an agent is told it. A terminal's title is what its shell says, which a safe connection is not
+/// to read: it gets none.
+fn Page.told_title(p: Page, id: u32, title: str) -> str {
+    let hidden = p.agent_link.mode != LINK_ALL && p.bundle_index(id) is .Some(k) && p.plane.bundles.wins[k].info.terminal
+    if hidden { "" } else { title.clone() }
+}
+
+/// Whether the person said yes to this app as its file is now.
+fn term_allowed(info: BundleInfo) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if !info.terminal || info.hash.is_empty() { return false }
+    let .Some(file) = term_yes_file(info.id) else { return false }
+    said_in(file) is .Some(text) && text == info.hash
+}
+
+/// The question whether an app may have a terminal, unless another is up.
+fn Page.term_ask_right(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server } {
+    let id = p.plane.bundles.wins[k].id
+    if p.closing_up() || p.v.board || !p.plane.bundles.wins[k].info.terminal { return }
+    p.plane.bundles.wins[k].right_asked = true
+    let name: str = p.plane.bundles.wins[k].info.name.clone()
+    let means: str = "It is a shell with all your rights. The app cannot type into it, choose what it runs or read it. A changed app is asked about again."
+    p.leave()
+    p.point_nowhere()
+    p.v.front.menu = Menu {}
+    p.put_question(Closing { of: id, near: p.seen_box(id), question: "Give “$name” a terminal?", means, keep: true, no: "Don’t allow", yes: "Allow", term: TERM_ASKS_RIGHT })
+}
+
+/// The person's answer to a question about a terminal.
+fn Page.term_answered(mut p: Page, id: u32, asked: u32, yes: bool) needs { desk.ffi.Proc, launch.Posix, std.os.Libc } {
+    let .Some(k) = p.bundle_index(id) else { return }
+    p.settings_redraw()
+    if asked == TERM_ASKS_RIGHT {
+        if !yes { return }
+        let file: str = p.plane.bundles.wins[k].yes_file.clone()
+        if !file.is_empty() {
+            let why = write_whole(file, p.plane.bundles.wins[k].info.hash)
+            // asked again the next time
+            if !why.is_empty() { p.looks_show(["the yes to a terminal is not kept: $why"]) }
+        }
+        p.plane.bundles.wins[k].allowed = true
+        return
+    }
+    if p.plane.bundles.wins[k].term.is_empty() { return }
+    if asked == TERM_ASKS_PASTE {
+        let text: str = std.mem.take(mut p.plane.bundles.wins[k].term[0].unsure)
+        if yes && !text.is_empty() { p.plane.bundles.wins[k].term[0].say(termwire.To { k: "paste", text, yes: true }) }
+    } else if asked == TERM_ASKS_CLOSE {
+        p.plane.bundles.wins[k].term[0].closing = false
+        if !yes { return }
+        p.plane.bundles.wins[k].term[0].end()
+        p.plane.bundles.wins[k].term = []
+        p.plane.bundles.calls.push(desk.act.call("app.close").word("app", space.slab_name(id)))
+    }
+}
+
+/// Whether window `id` may be closed at once. Not so while its terminal's program is still to say what runs: it ends
+/// by itself when nothing does, and the window goes then.
+fn Page.term_may_close(mut p: Page, id: u32) -> bool needs { desk.ffi.Proc } {
+    let .Some(k) = p.bundle_index(id) else { return true }
+    if p.plane.bundles.wins[k].term.is_empty() || p.plane.bundles.wins[k].term[0].fd < 0 { return true }
+    // a program that does not answer is not waited for a second time
+    if p.plane.bundles.wins[k].term[0].closing { return true }
+    p.plane.bundles.wins[k].term[0].closing = true
+    p.plane.bundles.wins[k].term[0].say(termwire.To { k: "close" })
+    false
+}
+
+/// Starts a program with a shell for window `k`, on a socket of its own in the person's runtime folder.
+fn Page.term_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let now = std.perf.now_ns()
+    let folder = term_folder()
+    let why: str = if folder.is_empty() { "there is no XDG_RUNTIME_DIR" } else { link_folder_ready(folder) }
+    if !why.is_empty() {
+        p.plane.bundles.wins[k].term[0].dead = why
+        return
+    }
+    let path = "$folder/${launch.Posix.getpid()}-$now.sock"
+    let program = "${own_folder()}/$TERM_PROGRAM"
+    let env: Vec<str> = []
+    for pair in app_environment() { env.push("${pair.0}=${pair.1}") }
+    // what is started from the shell comes onto the plane, as what the desk starts does
+    if !p.plane.socket.is_empty() { env.push("WAYLAND_DISPLAY=${p.plane.socket}") }
+    let cols = p.plane.bundles.wins[k].term[0].cols
+    let rows = p.plane.bundles.wins[k].term[0].rows
+    let argv: Vec<str> = [program.clone(), path.clone(), p.plane.bundles.wins[k].info.path.clone(), p.plane.bundles.wins[k].info.id.clone(), "$cols", "$rows"]
+    try {
+        let pid = launch.spawn(launch.Run { program, argv: move argv, env: move env, dir: bundle_home(), output: "", out: -1i32, input: -1i32 })?
+        p.plane.uncollected.push(pid)
+    } catch {
+        launch.NotStarted { why: said } => {
+            std.sys.Stdio.eprintln("desk: no terminal: $said")
+            p.plane.bundles.wins[k].term[0].dead = "The shell could not be started."
+            return
+        }
+    }
+    p.plane.bundles.wins[k].term[0].path = path
+    p.plane.bundles.wins[k].term[0].since = now
+    p.plane.bundles.wins[k].term[0].try_at = now + TERM_TRY_NS
+    p.plane.bundles.wins[k].term[0].told = [cols, rows]
+}
+
+/// Once, when the desk starts: the programs of a desk before are connected to, and say which app they are of.
+fn Page.term_find(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs } {
+    let folder = term_folder()
+    if folder.is_empty() { return }
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => { return } }
+    for e in entries {
+        if !e.name.ends_with(".sock") || p.plane.bundles.orphans.len() >= BUNDLE_WINDOWS { continue }
+        let found = TermBox { path: "$folder/${e.name}", since: std.perf.now_ns() }
+        found.connect()
+        if found.fd >= 0 { p.plane.bundles.orphans.push(move found) }
+        // nobody listens at it
+        else { let _ = desk.ffi.Proc.unlink(c_string(found.path)) }
+    }
+}
+
+/// The found ones: when one says which app it is of, that app is opened to show it; one whose app cannot be opened
+/// is ended.
+fn Page.term_orphans(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs } {
+    if !p.plane.bundles.looked {
+        p.plane.bundles.looked = true
+        p.term_find()
+    }
+    for i in 0..p.plane.bundles.orphans.len() {
+        if !p.plane.bundles.orphans[i].app.is_empty() { continue }
+        let (lines, there) = p.plane.bundles.orphans[i].listen()
+        for line in lines {
+            if term_said(line) is .Some(said) && said.k == "hello" && said.app.ends_with(".omaplane") {
+                p.plane.bundles.orphans[i].app = said.app.clone()
+            }
+        }
+        // what came after the hello is asked for again once it has a window
+        if !there { p.plane.bundles.orphans[i].drop_link() }
+    }
+    for i in 0..p.plane.bundles.orphans.len() {
+        let app: str = p.plane.bundles.orphans[i].app.clone()
+        if app.is_empty() || p.plane.bundles.orphans[i].since == 0 || !p.plane.bundles.scans.is_empty() { continue }
+        p.bundle_scan(app)
+        p.plane.bundles.orphans[i].since = 0
+        return
+    }
+    // asked for, and its window did not come
+    if p.plane.bundles.scans.is_empty() {
+        for i in 0..p.plane.bundles.orphans.len() {
+            if p.plane.bundles.orphans[i].since == 0 { p.plane.bundles.orphans[i].end() }
+        }
+    }
+    p.plane.bundles.orphans.retain { t => t.fd >= 0 }
+}
+
+/// A found terminal of app file `path`, taken for a new window.
+fn Page.term_adopt(mut p: Page, path: str) -> Vec<TermBox> {
+    let out: Vec<TermBox> = []
+    for i in 0..p.plane.bundles.orphans.len() {
+        if p.plane.bundles.orphans[i].app != path || p.plane.bundles.orphans[i].fd < 0 { continue }
+        let found = std.mem.replace(mut p.plane.bundles.orphans[i], TermBox {})
+        out.push(move found)
+        break
+    }
+    p.plane.bundles.orphans.retain { t => t.fd >= 0 }
+    out
+}
+
+/// One message of window `k`'s program.
+fn Page.term_heard(mut p: Page, k: u64, said: termwire.From) needs { desk.ffi.Proc } {
+    let id = p.plane.bundles.wins[k].id
+    let kind: str = said.k.clone()
+    if kind == "screen" {
+        p.plane.bundles.wins[k].term[0].take_screen(said)
+        let title: str = p.plane.bundles.wins[k].term[0].title.clone()
+        if p.plane.slab_index(id) is .Some(s) {
+            let shown: str = if title.is_empty() { p.plane.bundles.wins[k].info.name.clone() } else { title }
+            if p.plane.slabs[s].title != shown {
+                p.plane.slabs[s].title = shown
+                p.plane.card_slabs()
+            }
+        }
+    } else if kind == "copy" {
+        if std.mem.take(mut p.plane.bundles.wins[k].term[0].copying) && said.text.len() <= termwire.MOST_TEXT { p.desktop.files.said = said.text.clone() }
+    } else if kind == "unsure" {
+        if p.closing_up() { return }
+        p.plane.bundles.wins[k].term[0].unsure = said.text.clone()
+        p.put_question(Closing { of: id, near: p.seen_box(id), question: "Paste ${said.n} lines?", means: "What runs in the terminal would take each line as it comes.", keep: true, no: "Cancel", yes: "Paste", term: TERM_ASKS_PASTE })
+    } else if kind == "busy" {
+        if p.closing_up() {
+            p.plane.bundles.wins[k].term[0].closing = false
+            return
+        }
+        let runs: str = bundle_words(said.text, 40)
+        p.put_question(Closing { of: id, near: p.seen_box(id), question: "Close the terminal?", means: "$runs is still running and would be ended.", keep: true, no: "Keep", yes: "Close", term: TERM_ASKS_CLOSE })
+    } else if kind == "end" {
+        // the shell ended, or nothing ran when the window was to close
+        p.plane.bundles.wins[k].term[0].drop_link()
+        // kept until the window is gone, so that no new shell is started in it meanwhile
+        p.plane.bundles.wins[k].term[0].dead = "The shell ended."
+        p.plane.bundles.calls.push(desk.act.call("app.close").word("app", space.slab_name(id)))
+    }
+    p.settings_redraw()
+}
+
+/// Once a turn of the loop, for window `k`.
+fn Page.term_turn(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    // its window has not come yet
+    if p.plane.bundles.wins[k].id == 0 { return }
+    if p.plane.bundles.wins[k].term.is_empty() || !p.plane.bundles.wins[k].allowed {
+        // the right is asked for once by itself, when the window first shows where the terminal would be
+        if p.plane.bundles.wins[k].info.terminal && !p.plane.bundles.wins[k].allowed && !p.plane.bundles.wins[k].right_asked && !p.plane.bundles.wins[k].term.is_empty() { p.term_ask_right(k) }
+        return
+    }
+    if p.plane.bundles.wins[k].term[0].cell == 0.0 {
+        let style = p.text.fixed_style(400)
+        p.plane.bundles.wins[k].term[0].cell = p.text.run(style, "0000000000").width / 10.0
+        p.settings_redraw()
+        return
+    }
+    let t = p.plane.bundles.wins[k].term[0]
+    let (cols, rows, told) = (t.cols, t.rows, t.told)
+    let fresh = t.fd < 0 && t.path.is_empty() && t.dead.is_empty()
+    let due = t.try_at != 0 && std.perf.now_ns() >= t.try_at
+    // not before its room is measured
+    if cols == 0 { return }
+    if fresh {
+        p.term_start(k)
+        return
+    }
+    if due {
+        p.plane.bundles.wins[k].term[0].connect()
+        p.settings_redraw()
+    }
+    if p.plane.bundles.wins[k].term[0].fd < 0 { return }
+    p.plane.bundles.wins[k].term[0].flush()
+    if told != [cols, rows] {
+        p.plane.bundles.wins[k].term[0].told = [cols, rows]
+        p.plane.bundles.wins[k].term[0].say(termwire.To { k: "size", cols: cols.to_u32(), rows: rows.to_u32() })
+    }
+    let (lines, there) = p.plane.bundles.wins[k].term[0].listen()
+    for line in lines {
+        if p.plane.bundles.wins[k].term.is_empty() { return }
+        if term_said(line) is .Some(said) { p.term_heard(k, said) }
+        else {
+            std.sys.Stdio.eprintln("desk: a terminal's program said something wrong")
+            p.plane.bundles.wins[k].term[0].drop_link()
+            p.plane.bundles.wins[k].term[0].dead = "The terminal’s program failed."
+            p.settings_redraw()
+            return
+        }
+    }
+    if !there && !p.plane.bundles.wins[k].term.is_empty() && p.plane.bundles.wins[k].term[0].fd >= 0 {
+        p.plane.bundles.wins[k].term[0].drop_link()
+        p.plane.bundles.wins[k].term[0].dead = "The shell ended."
+        p.settings_redraw()
+    }
+}
+
+/// When a window's terminal next has something to do (std.perf ns; 0: nothing).
+fn Page.term_due(p: Page, k: u64) -> u64 {
+    if p.plane.bundles.wins[k].term.is_empty() { return 0 }
+    p.plane.bundles.wins[k].term[0].try_at
+}
+
+/// The desk ends: terminals end with it, but for those it leaves for the next one.
+fn Page.term_all_end(mut p: Page) needs { desk.ffi.Proc } {
+    for k in 0..p.plane.bundles.wins.len() {
+        if !p.plane.bundles.wins[k].term.is_empty() { p.plane.bundles.wins[k].term[0].end() }
+    }
+}
