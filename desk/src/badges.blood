@@ -31,6 +31,7 @@ fn Page.badges_send(mut p: Page, g: u64, under: [engine.ffi.ShowVertex]) needs {
         let y = o.origin()[1] + off[1]
         let bar = p.bar_at(i)
         let before = verts.len()
+        let lies = p.picture_under(slab.id)
         // px on the screen to one unit of the plane here: the size the picture is asked at
         let near = if above { 1.0 } else { p.scale_of(p.plane.space.object(slab.id)) }
         // the one in the bar goes as the one on the window comes; off the plane there is room for one quad
@@ -39,13 +40,13 @@ fn Page.badges_send(mut p: Page, g: u64, under: [engine.ffi.ShowVertex]) needs {
             let slot = p.icons.get(slab.icon, on.w * near)
             // pale with its words in a window not in use
             let pale: f32 = if p.look.chrome.inked && p.v.hands.keys != slab.id { 0.65 } else { 0.0 }
-            if slot != 0 { badge_quad(mut verts, seen, w, h, on, slot - 1, std.f32.max(bar.away, pale)) }
+            if slot != 0 { badge_quad(mut verts, seen, w, h, on, slot - 1, std.f32.max(bar.away, pale), lies) }
         }
         if (if above { bar.away >= 0.5 } else { bar.away > 0.0 }) {
             // the whole tile
             let (tile, _) = desk.scene.far_tile(engine.geom.rect(x, y, width, slab.h.to_f32()), bar)
             let slot = p.icons.get(slab.icon, tile.w * near)
-            if slot != 0 { badge_quad(mut verts, seen, w, h, tile, slot - 1, 1.0 - bar.away) }
+            if slot != 0 { badge_quad(mut verts, seen, w, h, tile, slot - 1, 1.0 - bar.away, lies) }
         }
         if above { for k in before..verts.len() { verts[k].clip = over_all(verts[k].clip, false) } }
         over = over || (above && verts.len() != before)
@@ -55,7 +56,7 @@ fn Page.badges_send(mut p: Page, g: u64, under: [engine.ffi.ShowVertex]) needs {
         if !o.folded() || o.gone || p.v.board || covered || p.v.far.contains(o.id) { continue }
         let (tile, _) = desk.scene.far_tile(o.drawn(), tile_at())
         let slot = p.icons.get(p.plane.space.card(o.id).icon, tile.w * p.scale_of(o))
-        if slot != 0 { badge_quad(mut verts, engine.geom.sheet_matrix(m, o.pose(p.plane.space.floor)), w, h, tile, slot - 1, 1.0) }
+        if slot != 0 { badge_quad(mut verts, engine.geom.sheet_matrix(m, o.pose(p.plane.space.floor)), w, h, tile, slot - 1, 1.0, p.picture_under(o.id)) }
     }
     // those under go first, so that the one off the plane stays last; the windows' own have the room first
     let room = engine.ffi.MOST_BADGES - std.num.min(verts.len() / 6, engine.ffi.MOST_BADGES)
@@ -65,11 +66,30 @@ fn Page.badges_send(mut p: Page, g: u64, under: [engine.ffi.ShowVertex]) needs {
     engine.ffi.Front.badges(g, all, over)
 }
 
-/// Six corners of the icon of slot `slot`, over `r` of the plane.
-fn badge_quad(mut out: Vec<engine.ffi.ShowVertex>, m: [f32; 16], w: f32, h: f32, r: engine.geom.Rect, slot: u32, faded: f32) { badge_cut(mut out, m, w, h, r, slot, faded, 0.0) }
+/// For each slab, as built, `ShowVertex.how`'s second number for a picture on it: the sheet under it and, for what
+/// leans, its group (app.wgsl). Asked on any other sheet, a picture would lie in its own window's shadow.
+fn Page.sheets_under(p: Page) -> Vec<f32> {
+    let on: Vec<f32> = []
+    for i in 0..std.num.min(p.v.scene.on_sheet.len(), p.plane.slabs.len()) {
+        let leans = p.plane.space.object(p.plane.slabs[i].id).tip != 0.0
+        on.push((p.v.scene.on_sheet[i] + if leans { 128 * (p.v.scene.on_group[i] >> engine.sun.GROUP_SHIFT) } else { 0 }).to_f32())
+    }
+    on
+}
 
-/// `badge_quad` without the share `cut` of the picture's height, from its top.
-fn badge_cut(mut out: Vec<engine.ffi.ShowVertex>, m: [f32; 16], w: f32, h: f32, r: engine.geom.Rect, slot: u32, faded: f32, cut: f32) {
+/// That of the window `id`; 0, the ground's, for what is none.
+fn Page.picture_under(p: Page, id: u32) -> f32 {
+    let on = p.sheets_under()
+    for i in 0..on.len() { if p.plane.slabs[i].id == id { return on[i] } }
+    0.0
+}
+
+/// Six corners of the icon of slot `slot`, over `r` of the plane.
+fn badge_quad(mut out: Vec<engine.ffi.ShowVertex>, m: [f32; 16], w: f32, h: f32, r: engine.geom.Rect, slot: u32, faded: f32, under: f32) { badge_cut(mut out, m, w, h, r, slot, faded, 0.0, under) }
+
+/// `badge_quad` without the share `cut` of the picture's height, from its top. `under`: `Page.picture_under` of the window
+/// it is on, 0 on the ground.
+fn badge_cut(mut out: Vec<engine.ffi.ShowVertex>, m: [f32; 16], w: f32, h: f32, r: engine.geom.Rect, slot: u32, faded: f32, cut: f32, under: f32) {
     let (from_x, from_y, size) = engine.ffi.icon_place(slot)
     let side = size.to_f32()
     let xs: [f32; 4] = [r.x, r.x + r.w, r.x + r.w, r.x]
@@ -89,7 +109,7 @@ fn badge_cut(mut out: Vec<engine.ffi.ShowVertex>, m: [f32; 16], w: f32, h: f32, 
     }
     let one = std.f32.abs(seen[1][0] - seen[0][0] - side) < 0.01 && std.f32.abs(seen[3][1] - seen[0][1] - (1.0 - cut) * side) < 0.01
     let level = std.f32.abs(seen[1][1] - seen[0][1]) < 0.01 && std.f32.abs(seen[3][0] - seen[0][0]) < 0.01
-    let how: [f32; 2] = [(if exact && one && level { 1.0 } else { 0.0 }) - 0.4 * faded, desk.scene.TOP]
+    let how: [f32; 2] = [(if exact && one && level { 1.0 } else { 0.0 }) - 0.4 * faded, under]
     for i in [0u64, 1, 2, 0, 2, 3] {
         let q = seen_at(m, xs[i], ys[i], w, h)
         out.push(engine.ffi.ShowVertex { clip: q.0, at: [from_x.to_f32() + us[i], from_y.to_f32() + vs[i]], how })
