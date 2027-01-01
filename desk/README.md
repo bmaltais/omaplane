@@ -317,7 +317,7 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   rows with New Folder, Paste and Get Info among them. See "What is done to the files".
 - A drag puts icons elsewhere on the grid. The places are kept in the desk's state folder (`desktop`), by name.
   A drag let go on a folder's picture moves the chosen ones into it (see below).
-- **Pictures as themselves** (`src/thumbs.blood`; `[desk] thumbs`, `thumb_edge`, `thumb_shade`). A PNG, JPEG or SVG
+- **Pictures as themselves** (`src/thumbs.blood`; `[desk] thumbs`, `thumb_edge`, `thumb_shade`, `thumb_soft`, `thumb_tone`). A PNG, JPEG or SVG
   is its own icon, in its shape, with the look's white edge and soft shadow. The small picture is the freedesktop
   thumbnail cache's (`$XDG_CACHE_HOME/thumbnails`, named by the MD5 of the file's URI, taken only when its
   `Thumb::URI` and `Thumb::MTime` are the file's) where one is there; else it is made by the decoder Quick Look
@@ -360,7 +360,7 @@ Nothing is ever written over, and nothing is deleted.
 | Open With | the apps whose desktop entry (or `mimeapps.list`) names the file's kind and takes a file, the default first; started by the entry's own `Exec` line with the path as one argument, never through a shell | |
 | Sort By, Clean Up | only the icons' places change (by name, kind, date or size; or the gaps closed) | |
 | Copy, Paste | `x-special/gnome-copied-files` and `text/uri-list`, as file managers do. A list cut there is pasted as copies | `Ctrl+C`, `Ctrl+V` |
-| Cut (`[desk] cut_files`: Skylight) | the icons fade and the clipboard says "cut", so a file manager that pastes them moves them. Here they are moved by Paste on a folder's menu (on the ground they are where they are already); another copy ends the cut | `Ctrl+X` |
+| Cut (`[desk] cut_fade`: Skylight) | the icons fade and the clipboard says "cut", so a file manager that pastes them moves them. Here they are moved by Paste on a folder's menu (on the ground they are where they are already); another copy ends the cut | `Ctrl+X` |
 | Move into a folder | by that Paste, or a drag onto the folder: `move_new`, so a name in use gets "x copy", never written over; another drive is refused with a notice. One step of Undo | |
 | Share | `omarchy-menu-share`, as Quick Look does; no row without the command | |
 | Get Info | a window of the desk's own, one per file, with sections that fold: General (kind, size and size on disk by `du`, where, created, modified), More Info (a picture's size, and where a download came from: `user.xdg.origin.url`), Name & Extension, Comments (`user.xdg.comment`, shown, not written here; only where the file system keeps such attributes), Open with, Preview (a PNG or JPEG small, or a text file's first 4 KB, read once and never run), and Sharing & Permissions (who may read and write, shown; nothing changes a file's rights). The Mac's Stationery pad and Locked boxes and its tags are left out: nothing true stands behind them. `[title_bar] doc_icon`, `doc_gap`: the file's sign before the window's title. It follows a rename and closes when the file is gone. `[desk] info_wide`, `info_x`, `info_y`. With `[desk] properties_wide` (Skylight: 362) it is instead a Properties dialog in the middle: the tabs General and Details, and OK, Cancel, Apply (`Esc` and `Enter` close it; nothing in it can be changed, so Apply stays pale); the menu's row says "Properties" | `Ctrl+I`, `Alt+Enter` where the look has it |
