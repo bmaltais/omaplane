@@ -439,6 +439,7 @@ part_skylight() {
   click "$x" "$y"
   until_ "Omarchy's power rows" 1 in_pane '<Shut down '
   [ "$(in_pane '<Sleep ')$(in_pane '<Lock ')$(in_pane '<Quit omaplane ')" = 111 ] || fail "power: $(pane)"
+  [[ "$(pane)" == *"<Lock "*"<Sleep "*"<Shut down "*"<Restart "* ]] || fail "the power rows' order: $(pane)"
   shot pane-power
   read -r x y <<<"$(pane | sed -n 's/.*<Lock \([0-9]*\),\([0-9]*\)>.*/\1 \2/p')"
   click "$x" "$y"
