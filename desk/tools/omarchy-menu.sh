@@ -3,7 +3,7 @@
 # (`OMAPLANE_SYSTEM`) with a small menu file, Omarchy's own MenuModel.js (a copy: code, no data of anybody's) and
 # programs that only write down how they were called. The computer's own Omarchy, its folders, pacman and the system
 # are out of reach, and that is checked before anything is pressed.
-# Checked: rows found by label, path and search words; a condition hides, ticks, dims; an entry added, changed and
+# Checked: the rows in Glass and Skylight, day and night (the pictures); rows found by label, path and search words; a condition hides, ticks, dims; an entry added, changed and
 # removed shows without a restart; a broken file of the person's keeps the rest; a row runs its exact line, its
 # windows' display ours and the shell's the desktop's; the questions, Cancel running nothing; our own row in place of
 # theirs; the one row when the menu cannot be read; nothing without the folder.
@@ -20,6 +20,7 @@ if [ -z "${MENU_INSIDE:-}" ]; then
   out=$(realpath -m "${1:-$(fresh_out omarchy-menu)}")
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh
+  clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer"
   model=
   for at in "${OMARCHY_PATH:-}" "$HOME/omarchy" /usr/share/omarchy; do
     [ -n "$at" ] && [ -f "$at/shell/plugins/menu/MenuModel.js" ] && model=$at/shell/plugins/menu/MenuModel.js && break
@@ -174,7 +175,39 @@ sleep 0.8
 [ "$(rows 'Say Hello')" = 0 ] || fail "a row without the folder: $(search)"
 [ ! -s "$state/calls" ] || fail "a command ran without the folder: $(cat "$state/calls")"
 
+# ---- in the looks, by day and by night: the same rows
+for look in Glass Skylight; do
+  for night in false true; do
+    name=$look-$([ $night = true ] && echo night || echo day)
+    start "$name" --do "look $look" --do "night on=$night"
+    until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
+    find_ 'font'
+    until_ "$name: a row" 1 rows 'Big Font ✓ (Run) <Tools › Font › Big Font>'
+    shot "$name"
+  done
+done
+# Skylight's pane of apps, typed in: found there too (the Start key on the bar, by the pointer)
+start pane --do 'look Skylight'
+until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
+mkfifo "$dir/pointer.fifo"
+"$out/pointer" <"$dir/pointer.fifo" &
+pointer=$!
+exec 3>"$dir/pointer.fifo"
+sleep 1
+for word in 'to 825 1055' down up; do echo "$word" >&3; sleep 0.1; done
+until_ "the pane" 1 grep -c -m1 '^launcher:.*shown true' "$log"
+sleep 0.5
+key 'font'
+until_ "found in the pane" 1 grep -c -m1 '^launcher:.*\[row Big Font ✓ ' "$log"
+shot pane
+exec 3>&-
+wait "$pointer" 2>/dev/null || true
+[ "$(ran)" = 0 ] || fail "run by looking: $(cat "$state/calls")"
+
 # ---- rows
+kill "$desk" && wait "$desk" 2>/dev/null || true
+desk=
+: >"$state/calls"
 start menu
 until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
 [ ! -s "$state/calls" ] || fail "a command ran before the search: $(cat "$state/calls")"
