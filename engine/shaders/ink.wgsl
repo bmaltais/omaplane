@@ -172,6 +172,11 @@ fn turned(t: vec4f, p: vec2f) -> vec2f {
         if kind == 2u { c = cur; } else { c = mix(c, cur, k.size.w); }
     }
     if kind <= 3u { c = pow(c, g.viewport.w); }
+    // letters of a colour of their own (rgb and one, in the place of a shape's corner)
+    if kind <= 3u && k.misc.w > 0.5 {
+        let own = u32(k.misc.w) - 1u;
+        rgb = vec3f(f32(own >> 16u), f32((own >> 8u) & 255u), f32(own & 255u)) / 255.0;
+    }
     if kind >= 5u {
         let half = (k.quad.zw - k.quad.xy) * 0.5;
         let centre = k.quad.xy + half;

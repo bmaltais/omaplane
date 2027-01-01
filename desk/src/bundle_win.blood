@@ -31,6 +31,13 @@ struct BundleWin {
     flashed: u64 = 0
     /// The size last asked for, by the boxes that show.
     sized: [u32; 2] = [0; 2]
+    /// The part under the pointer.
+    pointed: str = ""
+    /// The part the right button asked a menu for, and whether the answer is still to come.
+    about: str = ""
+    asking: bool = false
+    /// The slab's size when it was last held to the theme's bounds.
+    held: [i64; 2] = [0; 2]
 }
 
 /// A listing under way; `open`: the file to be opened when it comes, "" for the folder's.
@@ -46,6 +53,8 @@ struct Bundles {
     stale: bool = true
     /// The window a paste was asked for.
     pasting: u32 = 0
+    /// Paste was chosen in a menu: the loop, which has the window, reads the clipboard.
+    paste_asked: bool = false
     ticked: u64 = 0
 }
 
@@ -133,8 +142,8 @@ fn Page.bundle_open(mut p: Page, asked: str) -> desk.act.Answer needs { desk.ffi
 /// The window for a file just read.
 fn Page.bundle_window(mut p: Page, move info: BundleInfo) needs { desk.ffi.Proc, launch.Posix, host.wire.Wire, host.wire.Server, std.sys.Fs } {
     if p.plane.bundles.wins.any({ w => w.info.path == info.path }) || p.plane.slabs.len() + p.plane.coming.len() >= SLABS { return }
-    let wide = std.f32.min(info.wide.to_f32() + 2.0 * desk.scene.RIM, p.v.w.to_f32() - 32.0)
-    let tall = std.f32.min(info.tall.to_f32() + p.look.chrome.bar, p.v.h.to_f32() - 96.0)
+    let wide = std.f32.min(info.wide.to_f32(), p.v.w.to_f32() - 32.0)
+    let tall = std.f32.min(info.tall.to_f32() - p.look.chrome.bar, p.v.h.to_f32() - 96.0)
     let k = p.plane.add_slab(0u32, wide.to_i64(), tall.to_i64(), p.middle(), p.aspect())
     p.plane.slabs[k].phase = .Own
     p.plane.slabs[k].app_id = "$BUNDLE_APP.${info.id}"
@@ -175,11 +184,10 @@ fn Page.bundle_relook(mut p: Page, k: u64) needs { std.sys.Fs, std.sys.Env, std.
     let id: str = p.plane.bundles.wins[k].info.id.clone()
     let theme = BundleTheme {}
     let said: Vec<str> = []
-    let later: Vec<str> = []
     let config: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? "${bundle_home()}/.config"
-    if said_in("$config/omaplane/looks/apps/$id/$look.toml") is .Some(text) { theme.read(0, text, mut said, mut later) }
-    if said_in("${p.settings.store.shelf.folders.path(.Settings)}/../apps/$id/$look.toml") is .Some(text) { theme.read(1, text, mut said, mut later) }
-    for l in p.plane.bundles.wins[k].info.looks { if l.name == look { theme.read(2, l.text, mut said, mut later) } }
+    if said_in("$config/omaplane/looks/apps/$id/$look.toml") is .Some(text) { theme.read(0, text, mut said) }
+    if said_in("${p.settings.store.shelf.folders.path(.Settings)}/../apps/$id/$look.toml") is .Some(text) { theme.read(1, text, mut said) }
+    for l in p.plane.bundles.wins[k].info.looks { if l.name == look { theme.read(2, l.text, mut said) } }
     // the values the app takes from a look, of the names and bounds it lists
     let out: Vec<str> = []
     for v in p.plane.bundles.wins[k].info.values {
@@ -200,7 +208,6 @@ fn Page.bundle_relook(mut p: Page, k: u64) needs { std.sys.Fs, std.sys.Env, std.
         if val.section == "app" && !p.plane.bundles.wins[k].info.values.any({ v => v.name == val.key }) { said.push("no such value of the app: [app] ${bundle_words(val.key, 40)}") }
     }
     p.plane.bundles.wins[k].theme = move theme
-    if !later.is_empty() { std.sys.Stdio.eprintln("desk: ${p.plane.bundles.wins[k].info.name}'s look, not drawn yet: ${std.text.join(later, ", ")}") }
     if !said.is_empty() {
         let why: str = "${p.plane.bundles.wins[k].info.name}'s look: ${said[0]}"
         std.sys.Stdio.eprintln("desk: $why")
@@ -240,9 +247,55 @@ fn Page.bundle_size(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Serve
     let want = p.bundle_wants(k)
     if want == p.plane.bundles.wins[k].sized { return }
     p.plane.bundles.wins[k].sized = want
-    let bar: f32 = if p.bundle_merged(k) { 0.0 } else { p.look.chrome.bar }
+    p.bundle_resize(k, want)
+}
+
+/// The window made as large as `want`, its title bar counted (a merged one lies over the app).
+fn Page.bundle_resize(mut p: Page, k: u64, want: [u32; 2]) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let id = p.plane.bundles.wins[k].id
-    p.do_(desk.act.call("app.resize").word("app", space.slab_name(id)).num("width", std.f32.min(want[0].to_f32() + 2.0 * desk.scene.RIM, p.v.w.to_f32() - 32.0)).num("height", std.f32.min(want[1].to_f32() + bar, p.v.h.to_f32() - 96.0)))
+    let tall = want[1].to_f32() - p.look.chrome.bar
+    p.do_(desk.act.call("app.resize").word("app", space.slab_name(id)).num("width", std.f32.min(want[0].to_f32(), p.v.w.to_f32() - 32.0)).num("height", std.f32.min(tall, p.v.h.to_f32() - 96.0)))
+}
+
+/// The corner of window `id`: the one its app's theme gives, else `other`.
+fn Page.bundle_corner_of(p: Page, id: u32, other: f32) -> f32 {
+    match p.bundle_index(id) {
+        .Some(k) => p.plane.bundles.wins[k].theme.number("window", "radius", other)
+        .None => other
+    }
+}
+
+/// The radius of the window's corners.
+fn Page.bundle_round(p: Page, k: u64) -> f32 { p.plane.bundles.wins[k].theme.number("window", "radius", desk.scene.window_corner(p.look)) }
+
+/// A window the theme says is fixed keeps its size: one given up by hand is taken back, once for each such size.
+/// (The least size of the others is held while they are dragged, `Page.least_of`.)
+fn Page.bundle_hold(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !(p.v.hands.hold is .Nothing) || !p.plane.bundles.wins[k].answered || p.bundle_resizable(k) { return }
+    let .Some(s) = p.plane.slab_index(p.plane.bundles.wins[k].id) else { return }
+    let size: [i64; 2] = [p.plane.slabs[s].w, p.plane.slabs[s].h]
+    if size == p.plane.bundles.wins[k].held || p.as_filled(p.plane.slabs[s].id).0 { return }
+    p.plane.bundles.wins[k].held = size
+    let want = p.plane.bundles.wins[k].sized
+    if size[0] != want[0].to_i64() || size[1] != want[1].to_i64() - p.look.chrome.bar.to_i64() { p.bundle_resize(k, want) }
+}
+
+fn Page.bundle_resizable(p: Page, k: u64) -> bool { p.plane.bundles.wins[k].theme.flag("window", "resizable", !p.plane.bundles.wins[k].info.fixed) }
+
+/// The least size a window of app `k` is dragged to, as `w h` of its content.
+fn Page.bundle_least(p: Page, k: u64) -> (f32, f32) {
+    let w = p.plane.bundles.wins[k]
+    (w.theme.number("window", "min_width", w.info.least_wide.to_f32()), std.f32.max(w.theme.number("window", "min_height", w.info.least_tall.to_f32()) - p.look.chrome.bar, 40.0))
+}
+
+/// What the pointer is on, for a theme's colour of that.
+fn Page.bundle_point(mut p: Page, k: u64) {
+    let name: str = p.name_of(p.v.seat.hover)
+    let head = "ab:${p.plane.bundles.wins[k].id}:p~"
+    let id: str = if name.starts_with(head) { name[head.len()..name.len()].clone() } else { "" }
+    if id == p.plane.bundles.wins[k].pointed { return }
+    p.plane.bundles.wins[k].pointed = id
+    p.settings_redraw()
 }
 
 fn Page.bundle_merged(p: Page, k: u64) -> bool {
@@ -259,8 +312,16 @@ fn Page.bundle_send(mut p: Page, k: u64, line: str, by_hand: bool) {
     p.plane.bundles.wins[k].waits.push(by_hand)
 }
 
+/// The minutes the clock here is ahead of UTC.
+fn bundle_offset() -> i64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let local = std.time.local(now) catch { std.sys.IoError { .. } => return 0 }
+    let minutes = std.time.days_from_civil(local.date) * 1440 + local.time.hour.to_u32().to_i64() * 60 + local.time.minute.to_u32().to_i64()
+    minutes - std.i64.div_floor(now.ns, 60000000000)
+}
+
 /// The app starts: a new process, its parts anew, what it kept given back.
-fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs } {
+fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     p.plane.bundles.wins[k].run.end(mut p.plane.uncollected)
     p.plane.bundles.wins[k].waits = []
     p.plane.bundles.wins[k].parts = []
@@ -290,7 +351,7 @@ fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, s
     let (decimal, group) = bundle_locale()
     let view = p.plane.bundles.wins[k].view
     let values: str = if p.plane.bundles.wins[k].values.is_empty() { "{}" } else { p.plane.bundles.wins[k].values.clone() }
-    p.bundle_send(k, "{\"start\":{\"abi\":1,\"state\":${quoted_json(state)},\"view\":{\"w\":${view[0]},\"h\":${view[1]}},\"locale\":{\"decimal\":${quoted_json(decimal)},\"group\":${quoted_json(group)}},\"values\":$values}}", false)
+    p.bundle_send(k, "{\"start\":{\"abi\":1,\"state\":${quoted_json(state)},\"view\":{\"w\":${view[0]},\"h\":${view[1]}},\"locale\":{\"decimal\":${quoted_json(decimal)},\"group\":${quoted_json(group)},\"offset\":${bundle_offset()}},\"values\":$values}}", false)
 }
 
 /// The app stops, saying why.
@@ -318,6 +379,10 @@ fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, laun
         return
     }
     p.plane.bundles.wins[k].answered = true
+    if p.plane.bundles.wins[k].asking && said.parts.any({ part => part.kind == B_MENU && part.role == "context" }) {
+        p.plane.bundles.wins[k].asking = false
+        for part in said.parts { if part.kind == B_MENU && part.role == "context" { p.plane.bundles.wins[k].menu = part.id.clone() } }
+    }
     if !bundle_merge(mut p.plane.bundles.wins[k].parts, std.mem.take(mut said.parts), said.gone.view_of(), said.order.view_of()) {
         p.bundle_stop(k, "it shows more than $BUNDLE_PARTS parts")
         return
@@ -428,6 +493,8 @@ fn Page.bundle_turn(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.s
         }
         if !p.plane.bundles.wins[k].why.is_empty() { continue }
         p.bundle_size(k)
+        p.bundle_hold(k)
+        p.bundle_point(k)
         let now = std.perf.now_ns()
         if over { p.bundle_stop(k, "it ended") }
         else if !p.plane.bundles.wins[k].waits.is_empty() && now - p.plane.bundles.wins[k].run.since > REPLY_NS { p.bundle_stop(k, "it does not answer") }

@@ -165,7 +165,8 @@ press() {
 }
 until_() { # what, wanted, command...
   local got=
-  for _ in $(seq 40); do
+  # (a desk that starts on a busy machine has taken more than four seconds)
+  for _ in $(seq 120); do
     got=$("${@:3}")
     [ "$got" = "$2" ] && return 0
     sleep 0.1
