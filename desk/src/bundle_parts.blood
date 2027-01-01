@@ -1,0 +1,171 @@
+/// What an app of one file says (`bundle_run.blood` hears it): parts, read strictly and bounded. Nothing of an answer
+/// is ever an action, a path, a command or markup: words are only drawn, and an id only goes back to the app.
+namespace desk.app
+
+const BUNDLE_PARTS: u64 = 256
+const BUNDLE_STATE: u64 = 65536
+const BUNDLE_COPY: u64 = 65536
+
+const B_BOX: u32 = 0
+const B_KEY: u32 = 1
+const B_WORDS: u32 = 2
+const B_FIELD: u32 = 3
+const B_LIST: u32 = 4
+const B_ROW: u32 = 5
+const B_TABS: u32 = 6
+const B_SWITCH: u32 = 7
+const B_MENU: u32 = 8
+const BUNDLE_KINDS: [str; 9] = ["box", "key", "words", "field", "list", "row", "tabs", "switch", "menu"]
+
+struct BPart {
+    id: str
+    kind: u32
+    words: str = ""
+    role: str = ""
+    of: str = ""
+    lay: str = ""
+    hint: str = ""
+    /// `col row wide high`; `wide` 0: none.
+    at: [u32; 4] = [0; 4]
+    on: bool = false
+    chosen: bool = false
+    enabled: bool = true
+}
+
+/// One answer, as far as it holds good.
+struct BundleSaid {
+    why: str = ""
+    parts: Vec<BPart> = []
+    gone: Vec<str> = []
+    order: Vec<str> = []
+    title: Option<str> = .None
+    state: Option<str> = .None
+    copy: Option<str> = .None
+    timer: u64 = 0
+    close: bool = false
+}
+
+/// An id or a role: short, of plain letters, so that it can stand in a part's name and in a line.
+fn bundle_id(text: str) -> bool {
+    if text.is_empty() || text.len() > 64 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+        if !plain { return false }
+    }
+    true
+}
+
+/// Words of a stranger's for one line: `most` letters at the most, no control ones (nor ones that turn the line).
+fn bundle_words(text: str, most: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n >= most { break }
+        let code: u32 = c
+        if code < 32 || (code >= 127 && code < 160) || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069) { continue }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out
+}
+
+fn json_text(v: std.json.Value, key: str) -> str { json_member(v, key).as_str() ?? "" }
+
+fn json_flag(v: std.json.Value, key: str, other: bool) -> bool {
+    json_member(v, key).as_bool() ?? other
+}
+
+fn json_list(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    match json_member(v, key) {
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(items[i].clone()) }
+            out
+        }
+        _ => []
+    }
+}
+
+fn bundle_part(v: std.json.Value) -> Option<BPart> {
+    let id: str = json_text(v, "id")
+    let named: str = json_text(v, "kind")
+    if !bundle_id(id) { return .None }
+    let kind: u32 = 99
+    for k in 0..BUNDLE_KINDS.len() { if BUNDLE_KINDS[k] == named { kind = k.to_u32() } }
+    if kind == 99 { return .None }
+    let role: str = json_text(v, "role")
+    let of: str = json_text(v, "in")
+    let at: [u32; 4] = [0; 4]
+    let grid = json_member(v, "grid")
+    if grid is .Object { .. } {
+        let col = json_member(grid, "col").as_i64() ?? 0i64
+        let row = json_member(grid, "row").as_i64() ?? 0i64
+        let wide = json_member(grid, "wide").as_i64() ?? 1i64
+        let high = json_member(grid, "high").as_i64() ?? 1i64
+        if col >= 0 && col < 32 && row >= 0 && row < 64 && wide >= 1 && wide <= 32 && high >= 1 && high <= 32 { at = [col.to_u32(), row.to_u32(), wide.to_u32(), high.to_u32()] }
+    }
+    let words: str = bundle_words(json_text(v, "words"), 400)
+    let hint: str = bundle_words(json_text(v, "hint"), 200)
+    .Some(BPart {
+        id, kind, words, role: if bundle_id(role) { role } else { "" }, of: if bundle_id(of) { of } else { "" }
+        lay: json_text(v, "lay"), hint, at
+        on: json_flag(v, "on", false), chosen: json_flag(v, "chosen", false), enabled: json_flag(v, "enabled", true)
+    })
+}
+
+/// The answer a line is; `why` says that the app cannot go on.
+fn bundle_said(line: str) -> BundleSaid {
+    let v: std.json.Value = try { std.json.decode<std.json.Value>(line)? } catch { std.json.Bad { .. } => { return BundleSaid { why: "its answer is no JSON" } } }
+    if !(v is .Object { .. }) { return BundleSaid { why: "its answer is no JSON object" } }
+    let why: str = bundle_words(json_text(v, "error"), 200)
+    if !why.is_empty() { return BundleSaid { why } }
+    let out = BundleSaid {}
+    let parts = json_list(v, "parts")
+    if parts.len() > BUNDLE_PARTS { return BundleSaid { why: "it shows more than $BUNDLE_PARTS parts" } }
+    for item in parts {
+        let .Some(part) = bundle_part(item) else { return BundleSaid { why: "a part of it has no id or no known kind" } }
+        out.parts.push(move part)
+    }
+    for item in json_list(v, "gone") { if out.gone.len() < BUNDLE_PARTS { out.gone.push(item.as_str() ?? "") } }
+    for item in json_list(v, "order") { if out.order.len() < BUNDLE_PARTS { out.order.push(item.as_str() ?? "") } }
+    if json_member(v, "title").as_str() is .Some(title) { out.title = .Some(bundle_words(title, 80)) }
+    if json_member(v, "state").as_str() is .Some(state) {
+        if state.len() > BUNDLE_STATE { return BundleSaid { why: "what it wants kept is too long" } }
+        out.state = .Some(state)
+    }
+    let asks = json_list(v, "asks")
+    for i in 0..std.num.min(asks.len(), 4u64) {
+        let ask = asks[i].clone()
+        if json_member(json_member(ask, "copy"), "text").as_str() is .Some(text) && text.len() <= BUNDLE_COPY { out.copy = .Some(text) }
+        let ms = json_member(json_member(ask, "timer"), "ms").as_i64() ?? 0i64
+        if ms > 0 { out.timer = std.num.max(ms.to_u64(), 100u64) }
+        if json_member(ask, "close") is .Object { .. } { out.close = true }
+    }
+    out
+}
+
+/// The parts after an answer: one given again replaces the old one, new ones go to the end, `gone` go, and `order`
+/// puts those it names first in its order. False: there would be too many.
+fn bundle_merge(mut parts: Vec<BPart>, move said: Vec<BPart>, gone: [str], order: [str]) -> bool {
+    for new in said {
+        let found = for i in 0..parts.len() {
+            if parts[i].id != new.id { continue }
+            parts[i] = bundle_copy(new)
+            break true
+        } else { false }
+        if !found { parts.push(bundle_copy(new)) }
+    }
+    if !gone.is_empty() { parts.retain { part => !gone.any({ id => id == part.id }) } }
+    if !order.is_empty() {
+        let sorted: Vec<BPart> = []
+        for id in order { for part in parts { if part.id == id && !sorted.any({ s => s.id == id }) { sorted.push(bundle_copy(part)) } } }
+        for part in parts { if !order.any({ id => id == part.id }) { sorted.push(bundle_copy(part)) } }
+        parts = move sorted
+    }
+    parts.len() <= BUNDLE_PARTS
+}
+
+fn bundle_copy(p: BPart) -> BPart {
+    BPart { id: p.id.clone(), kind: p.kind, words: p.words.clone(), role: p.role.clone(), of: p.of.clone(), lay: p.lay.clone(), hint: p.hint.clone(), at: p.at, on: p.on, chosen: p.chosen, enabled: p.enabled }
+}

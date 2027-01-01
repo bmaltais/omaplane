@@ -1,0 +1,92 @@
+/// A `.omaplane` file: a zip, read in memory only and never unpacked to disk. The desk reads what an app says of
+/// itself, its runner (runner/) the program, both by this.
+namespace launch
+
+/// The most an app's file, one of its entries and all of them together may be, and how many entries.
+pub const BUNDLE_FILE: u64 = 8388608
+const BUNDLE_ENTRY: u64 = 16777216
+const BUNDLE_ALL: u64 = 33554432
+const BUNDLE_ENTRIES: u64 = 64
+
+pub struct Refused { why: str }
+
+pub struct Zipped { name: str, data: Vec<u8> }
+
+fn u16_at(b: [u8], at: u64) -> u64 fails { Refused } {
+    if at + 2 > b.len() { fail Refused { why: "a broken zip: it ends too early" } }
+    std.bytes.load_u16_le(b, at).to_u64()
+}
+
+fn u32_at(b: [u8], at: u64) -> u64 fails { Refused } {
+    if at + 4 > b.len() { fail Refused { why: "a broken zip: it ends too early" } }
+    std.bytes.load_u32_le(b, at).to_u64()
+}
+
+/// Whether a name stays inside the file: no leading slash, no `..`, no backslash, no control byte.
+fn plain(name: str) -> bool {
+    if name.is_empty() || name.len() > 200 || name.starts_with("/") || name.contains("\\") || name.contains(":") { return false }
+    for i in 0..name.len() { if name.byte(i) < 32u8 { return false } }
+    for piece in name.split("/") { if piece == ".." || piece == "." { return false } }
+    true
+}
+
+/// Every entry of the zip, or why the whole file is refused. Links are refused: they could lead out of it.
+pub fn unzip(b: [u8]) -> Vec<Zipped> fails { Refused } {
+    if b.len() > BUNDLE_FILE { fail Refused { why: "the file is too large" } }
+    if b.len() < 22 { fail Refused { why: "not a zip" } }
+    // the end record: 22 bytes, then a comment of at most 65535
+    let end: u64 = b.len() - 22
+    let low: u64 = if b.len() > 65557 { b.len() - 65557 } else { 0 }
+    while u32_at(b, end)? != 0x06054b50 {
+        if end == low { fail Refused { why: "not a zip" } }
+        end -= 1
+    }
+    let count = u16_at(b, end + 10)?
+    if count > BUNDLE_ENTRIES { fail Refused { why: "too many files in it" } }
+    let at = u32_at(b, end + 16)?
+    let out: Vec<Zipped> = []
+    let all: u64 = 0
+    for _ in 0..count {
+        if u32_at(b, at)? != 0x02014b50 { fail Refused { why: "a broken zip: no central record" } }
+        let method = u16_at(b, at + 10)?
+        let crc = u32_at(b, at + 16)?
+        let packed = u32_at(b, at + 20)?
+        let size = u32_at(b, at + 24)?
+        let name_n = u16_at(b, at + 28)?
+        let extra_n = u16_at(b, at + 30)?
+        let comment_n = u16_at(b, at + 32)?
+        let mode = u32_at(b, at + 38)? >> 16
+        let local = u32_at(b, at + 42)?
+        if at + 46 + name_n > b.len() { fail Refused { why: "a broken zip: a name past the end" } }
+        let name: str = std.text.from_utf8_slice(b[at + 46..at + 46 + name_n]) catch {
+            std.Malformed { .. } => { fail Refused { why: "a name in it is no text" } }
+        }
+        if !plain(name) { fail Refused { why: "a name in it leaves the file" } }
+        if mode & 0xf000 == 0xa000 { fail Refused { why: "there is a link in it" } }
+        for e in out { if e.name == name { fail Refused { why: "a name twice in it" } } }
+        all += size
+        if size > BUNDLE_ENTRY || all > BUNDLE_ALL { fail Refused { why: "it unpacks to too much" } }
+        if u32_at(b, local)? != 0x04034b50 { fail Refused { why: "a broken zip: no local record" } }
+        let from = local + 30 + u16_at(b, local + 26)? + u16_at(b, local + 28)?
+        if from + packed > b.len() { fail Refused { why: "a broken zip: data past the end" } }
+        let data: Vec<u8> = if method == 0 {
+            b[from..from + packed].to_vec()
+        } else if method == 8 {
+            std.compress.deflate.inflate_raw(b[from..from + packed], size) catch {
+                _ => { fail Refused { why: "a broken zip, or more packed than it says" } }
+            }
+        } else {
+            fail Refused { why: "a way of packing that is not read" }
+        }
+        if data.len() != size || std.hash.crc32(data.view_of()).to_u64() != crc { fail Refused { why: "a broken zip: an entry is not what it says" } }
+        out.push(Zipped { name, data })
+        at += 46 + name_n + extra_n + comment_n
+    }
+    out
+}
+
+/// The bytes of the entry called `name`.
+pub fn zipped(entries: [Zipped], name: str) -> Option<Vec<u8>> {
+    for e in entries { if e.name == name { return .Some(e.data.clone()) } }
+    .None
+}

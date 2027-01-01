@@ -1,0 +1,158 @@
+/// The hand of an `all` connection: pointer and keys go in by the road of the person's events
+/// (`Page.window_event`), at a thing `see` names.
+namespace desk.app
+
+/// Most bytes one `type` takes.
+const HAND_TYPE_MOST: u64 = 500
+
+@derive(std.Json)
+struct HandSaid { id: i64, done: bool, why: str, note: str }
+
+fn hand_said(id: i64, why: str, note: str) -> str { std.json.encode(HandSaid { id, done: why.is_empty(), why: why.clone(), note: note.clone() }) }
+
+/// The one thing `name` names: by its name, by the name after its group, or by its words.
+fn hand_find(seen: [Beheld], name: str) -> Result<Beheld, str> {
+    let low = name.lower()
+    for way in 0..3u32 {
+        let found: Vec<Beheld> = []
+        for s in seen {
+            let fits = if way == 0 { s.name == name } else if way == 1 { s.name.lower().ends_with(":$low") || s.name.lower() == low } else { s.words.lower() == low }
+            if fits && (s.w > 0 || s.h > 0) { found.push(s.clone()) }
+        }
+        if found.len() == 1 { return .Ok(found[0].clone()) }
+        if found.len() > 1 {
+            let names: Vec<str> = []
+            for s in found { if names.len() < 8 { names.push(s.name.clone()) } }
+            return .Err("more than one is '$name': ${std.text.join(names, ", ")}")
+        }
+    }
+    let there: Vec<str> = []
+    for s in seen { if (s.w > 0 || s.h > 0) && there.len() < 40 { there.push(s.name.clone()) } }
+    .Err("there is no '$name' on the screen; there is: ${std.text.join(there, " ")}")
+}
+
+/// Where a thing is pressed, or why not: what lies over it there takes the pointer.
+fn Page.hand_spot(p: Page, seen: [Beheld], at: Beheld) -> Result<[f32; 2], str> {
+    let x = (at.x + at.w / 2).to_f32()
+    let y = (at.y + at.h / 2).to_f32()
+    if x < 0.0 || y < 0.0 || x >= p.v.w.to_f32() || y >= p.v.h.to_f32() { return .Err("'${at.name}' is not on the screen") }
+    let layer = see_layer(at.kind)
+    for s in seen {
+        if see_layer(s.kind) <= layer || (s.kind == "row" || s.kind == "item" || s.kind == "key" || s.kind == "in") { continue }
+        if engine.geom.rect(s.x.to_f32(), s.y.to_f32(), s.w.to_f32(), s.h.to_f32()).has(x, y) { return .Err("'${at.name}' is covered by ${s.kind} ${s.name}") }
+    }
+    if layer == 0 {
+        let hit = p.hit(x, y)
+        let over: str = if hit != 0 && hit.to_u64() <= p.v.parts.len() { link_part_name(p.v.parts[hit.to_u64() - 1].name) } else { "" }
+        // a window of ours is the window of its parts: its own body does not cover them
+        let name: str = at.name.clone()
+        let window: str = hand_window(p.v.parts.view_of(), name)
+        if !over.is_empty() && over != window && see_name(over) != name { return .Err("'$name' is covered by $over") }
+        if p.under(x, y) is .Body(id) && space.slab_name(id) != window && over.is_empty() { return .Err("'$name' is covered by ${space.slab_name(id)}") }
+    }
+    .Ok([x, y])
+}
+
+/// `Ctrl+Z` as it is written is Ctrl and the z key: a capital after a `+` holds no Shift of its own.
+fn hand_chord(chord: str) -> str {
+    let n = chord.len()
+    if n < 3 || chord.byte(n - 2) != 43u8 || chord.byte(n - 1) < 65u8 || chord.byte(n - 1) > 90u8 { return chord.clone() }
+    "${chord[0..n - 1]}${chord[n - 1..n].lower()}"
+}
+
+/// The window of ours that the part `name` belongs to, by its app's name ("": none).
+fn hand_window(parts: [desk.scene.Part], name: str) -> str {
+    for part in parts { if part.role != desk.scene.NO_ROLE && part.role != 0 && see_name(link_part_name(part.name)) == name { return space.slab_name(part.role) } }
+    ""
+}
+
+/// Who has the keys now.
+fn Page.hand_note(mut p: Page) -> str {
+    let l = p.list()
+    let typed = p.plane.settings_win.typing || !p.plane.settings_win.query.text.is_empty()
+    let front = p.link_front()
+    let focus = link_focus(l.focus, typed)
+    let keys: str = if !front.is_empty() { front.clone() } else if !l.keys.is_empty() { l.keys.clone() } else { "the desk" }
+    "keys: $keys${if focus.is_empty() || focus == keys { "" } else { ", focus $focus" }}"
+}
+
+/// `press`, `point`, `drag`, `scroll`, `key` and `type`.
+fn Page.link_hand(mut p: Page, win: u64, ask: LinkAsk) -> str needs { std.sys.Env, std.sys.Stdio, std.sys.Net, outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } fails { std.sys.IoError } {
+    if p.agent_link.mode != LINK_ALL { return hand_said(ask.id, "a safe connection has no hand (--agents all allows it)", "") }
+    p.turn_to(p.keys_at)
+    let what: str = ask.what.clone()
+    let line: str = ask.line.clone()
+    // a password, a pairing or a question of Omarchy's is the person's to answer: a connection can only leave it
+    if p.link_secret_up() && !(what == "key" && line == "Escape") { return hand_said(ask.id, "a secret field or a question is up: a connection can only press Escape there", "") }
+    if what == "key" {
+        let .Some(k) = stroke_of(hand_chord(line)) else { return hand_said(ask.id, "there is no key called '$line' (Ctrl+Z, Enter, Escape, Tab, a)", "") }
+        let took = p.hand_note()
+        p.film_key(win, k, true)?
+        p.film_key(win, k, false)?
+        p.front_done()?
+        return hand_said(ask.id, "", "to $took")
+    }
+    if what == "type" {
+        if line.len() > HAND_TYPE_MOST { return hand_said(ask.id, "type takes at most 500 bytes", "") }
+        for i in 0..line.len() {
+            if typed(line.byte(i).to_u32()) is .None { return hand_said(ask.id, "type takes plain ASCII letters, digits and signs", "") }
+        }
+        let took = p.hand_note()
+        for i in 0..line.len() {
+            // a field that has turned secret meanwhile gets no more
+            if p.link_secret_up() { return hand_said(ask.id, "a secret field came up: the rest is not typed", "") }
+            if typed(line.byte(i).to_u32()) is .Some(k) {
+                p.film_key(win, k, true)?
+                p.film_key(win, k, false)?
+            }
+        }
+        p.front_done()?
+        return hand_said(ask.id, "", "to $took")
+    }
+    let words = std.text.split(line, " ")
+    if words.is_empty() || words[0].is_empty() { return hand_said(ask.id, "$what needs a NAME (see)", "") }
+    let seen = p.link_seen()
+    let at = match hand_find(seen.view_of(), words[0]) {
+        .Ok(s) => s.clone()
+        .Err(why) => { return hand_said(ask.id, why, "") }
+    }
+    let from = match p.hand_spot(seen.view_of(), at) {
+        .Ok(s) => s
+        .Err(why) => { return hand_said(ask.id, why, "") }
+    }
+    let how: str = if words.len() > 1 { words[1].clone() } else { "" }
+    let to: [f32; 2] = from
+    let notches: f32 = 0.0
+    if what == "drag" {
+        let spot = match hand_find(seen.view_of(), how) {
+            .Ok(s) => s.clone()
+            .Err(why) => { return hand_said(ask.id, why, "") }
+        }
+        to = [(spot.x + spot.w / 2).to_f32(), (spot.y + spot.h / 2).to_f32()]
+    } else if what == "scroll" {
+        let n = std.num.parse_i64(how) catch { std.Malformed { .. } | std.Overflow { .. } => { 0i64 } }
+        if n == 0 || n > 100 || n < -100 { return hand_said(ask.id, "scroll needs NAME and notches, -100 to 100", "") }
+        notches = n.to_f32()
+    } else if what == "press" && !(how == "" || how == "right" || how == "double") {
+        return hand_said(ask.id, "press NAME [right|double]", "")
+    }
+    p.window_event(win, event(outside.MOTION, from[0], from[1]))?
+    if what == "press" {
+        let (down, up) = if how == "right" { (outside.RIGHT_DOWN, outside.RIGHT_UP) } else { (outside.DOWN, outside.UP) }
+        for _ in 0..(if how == "double" { 2u32 } else { 1u32 }) {
+            p.window_event(win, event(down, from[0], from[1]))?
+            p.window_event(win, event(up, from[0], from[1]))?
+        }
+    } else if what == "drag" {
+        p.window_event(win, event(outside.DOWN, from[0], from[1]))?
+        for i in 1..9u32 {
+            let t = i.to_f32() / 8.0
+            p.window_event(win, event(outside.MOTION, from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t))?
+        }
+        p.window_event(win, event(outside.UP, to[0], to[1]))?
+    } else if what == "scroll" {
+        p.window_event(win, event(outside.WHEEL, 0.0, notches))?
+    }
+    p.front_done()?
+    hand_said(ask.id, "", "${at.kind} ${at.name}; ${p.hand_note()}")
+}

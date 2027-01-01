@@ -1,0 +1,240 @@
+/// An expression as a list of tokens, and its value: with precedence, or at once from left to right.
+namespace reckon
+
+@derive(Copy, Eq, Show)
+pub enum Order { Precedence, AtOnce }
+
+/// `Root`: the y-th root of x. `LogBase`: of x to base y. `Under`: a yˣ b is b^a.
+@derive(Copy, Eq, Show)
+pub enum Op { Add, Sub, Mul, Div, Mod, Pow, Under, Root, LogBase }
+
+@derive(Copy, Eq, Show)
+pub enum Func {
+    Sin, Cos, Tan, Asin, Acos, Atan, Sinh, Cosh, Tanh, Asinh, Acosh, Atanh,
+    Sqrt, Cbrt, Ln, Log10, Log2, Exp, Pow10, Pow2, Inv, Neg, Abs,
+}
+
+/// Written after its operand.
+@derive(Copy, Eq, Show)
+pub enum Post { Percent, Factorial, Square, Cube }
+
+pub enum Token { Value(Num), Binary(Op), Open, Close, Apply(Func), After(Post) }
+
+pub const MOST_TOKENS: u64 = 1000
+const MOST_DEPTH: u64 = 64
+/// Work one expression may cost; a plain step is 1.
+const WORK: u64 = 10000
+
+@derive(Copy)
+struct Ctx { angle: Angle, order: Order, left: u64, depth: u64 }
+
+fn spend(mut c: Ctx, cost: u64) fails { Wrong } {
+    if c.left < cost { fail .TooLong }
+    c.left -= cost
+}
+
+/// One function of one number.
+pub fn apply(f: Func, x: Num, angle: Angle) -> Num fails { Wrong } {
+    match f {
+        .Sin => x.sin(angle)?,
+        .Cos => x.cos(angle)?,
+        .Tan => x.tan(angle)?,
+        .Asin => x.asin(angle)?,
+        .Acos => x.acos(angle)?,
+        .Atan => x.atan(angle)?,
+        .Sinh => x.sinh()?,
+        .Cosh => x.cosh()?,
+        .Tanh => x.tanh()?,
+        .Asinh => x.asinh()?,
+        .Acosh => x.acosh()?,
+        .Atanh => x.atanh()?,
+        .Sqrt => x.sqrt()?,
+        .Cbrt => x.root(Num.int(3))?,
+        .Ln => x.ln()?,
+        .Log10 => x.log10()?,
+        .Log2 => x.log(Num.int(2))?,
+        .Exp => x.exp()?,
+        .Pow10 => Num.int(10).pow(x)?,
+        .Pow2 => Num.int(2).pow(x)?,
+        .Inv => Num.int(1).div(x)?,
+        .Neg => x.neg(),
+        .Abs => x.abs(),
+    }
+}
+
+pub fn apply_post(p: Post, x: Num) -> Num fails { Wrong } {
+    match p {
+        .Percent => x.div(Num.int(100))?,
+        .Factorial => x.factorial()?,
+        .Square => x.mul(x)?,
+        .Cube => x.mul(x)?.mul(x)?,
+    }
+}
+
+pub fn apply_op(op: Op, a: Num, b: Num) -> Num fails { Wrong } {
+    match op {
+        .Add => a.add(b)?,
+        .Sub => a.sub(b)?,
+        .Mul => a.mul(b)?,
+        .Div => a.div(b)?,
+        .Mod => {
+            if b.is_zero() { fail .ByZero }
+            if !a.is_zero() && a.adjusted() - b.adjusted() > 40 { fail .TooLarge }
+            let q = a.div(b)?
+            let places = q.adjusted() + 1
+            // the whole part of the quotient, towards zero
+            let whole = if q.is_int() { q.clone() } else if places <= 0 { Num.zero() } else {
+                let t = q.to_digits(places)
+                if t.abs().compare(q.abs()) > 0 { t.sub(Num.int(if q.is_neg() { -1 } else { 1 }))? } else { t }
+            }
+            a.sub(b.mul(whole)?)?
+        },
+        .Pow => a.pow(b)?,
+        .Under => b.pow(a)?,
+        .Root => a.root(b)?,
+        .LogBase => a.log(b)?,
+    }
+}
+
+fn op_at(tokens: [Token], at: u64) -> Option<Op> {
+    if at >= tokens.len() { return .None }
+    match tokens[at] { .Binary(op) => .Some(op), _ => .None }
+}
+
+fn heavy(op: Op) -> u64 { match op { .Pow | .Under | .Root | .LogBase => 150, _ => 1 } }
+
+/// A bracketed or whole expression.
+fn whole(mut c: Ctx, tokens: [Token], mut at: u64) -> Num fails { Wrong } {
+    if c.order == .Precedence { return sum(mut c, tokens, mut at)? }
+    let (v, _) = unary(mut c, tokens, mut at)?
+    while op_at(tokens, at) is .Some(op) {
+        at += 1
+        // a trailing operator is left out
+        if at >= tokens.len() { break }
+        let (b, percent) = unary(mut c, tokens, mut at)?
+        let by = if percent && (op == .Add || op == .Sub) { v.mul(b)? } else { b }
+        spend(mut c, heavy(op))?
+        v = apply_op(op, v, by)?
+    }
+    v
+}
+
+fn sum(mut c: Ctx, tokens: [Token], mut at: u64) -> Num fails { Wrong } {
+    let (v, _) = product(mut c, tokens, mut at)?
+    while op_at(tokens, at) is .Some(op) {
+        if op != .Add && op != .Sub { break }
+        at += 1
+        if at >= tokens.len() { break }
+        let (b, percent) = product(mut c, tokens, mut at)?
+        // 200+10% is 200 and a tenth of it
+        let by = if percent { v.mul(b)? } else { b }
+        spend(mut c, 1)?
+        v = apply_op(op, v, by)?
+    }
+    v
+}
+
+/// The flag says: one number with % and nothing else.
+fn product(mut c: Ctx, tokens: [Token], mut at: u64) -> (Num, bool) fails { Wrong } {
+    let (v, percent) = unary(mut c, tokens, mut at)?
+    while at < tokens.len() {
+        let found: Option<Op> = match tokens[at] {
+            .Binary(op) => if op == .Mul || op == .Div || op == .Mod { .Some(op) } else { .None },
+            // 2π and 2(3) multiply
+            .Open | .Value(_) | .Apply(_) => .Some(.Mul),
+            _ => .None,
+        }
+        let .Some(op) = found else { break }
+        if tokens[at] is .Binary(_) { at += 1 }
+        if at >= tokens.len() { break }
+        let (b, _) = unary(mut c, tokens, mut at)?
+        spend(mut c, 1)?
+        v = apply_op(op, v, b)?
+        percent = false
+    }
+    (v, percent)
+}
+
+fn unary(mut c: Ctx, tokens: [Token], mut at: u64) -> (Num, bool) fails { Wrong } {
+    let minus = false
+    while op_at(tokens, at) is .Some(op) {
+        if op == .Sub { minus = !minus } else if op != .Add { fail .Syntax }
+        at += 1
+    }
+    let (v, percent) = power(mut c, tokens, mut at)?
+    (if minus { v.neg() } else { v }, percent)
+}
+
+/// Powers and roots bind tighter than × and go from the right.
+fn power(mut c: Ctx, tokens: [Token], mut at: u64) -> (Num, bool) fails { Wrong } {
+    let (v, percent) = postfix(mut c, tokens, mut at)?
+    let .Some(op) = op_at(tokens, at) else { return (v, percent) }
+    if heavy(op) == 1 || c.order == .AtOnce || at + 1 >= tokens.len() { return (v, percent) }
+    at += 1
+    deeper(mut c)?
+    let (b, _) = unary(mut c, tokens, mut at)?
+    c.depth -= 1
+    spend(mut c, heavy(op))?
+    (apply_op(op, v, b)?, false)
+}
+
+fn deeper(mut c: Ctx) fails { Wrong } {
+    c.depth += 1
+    if c.depth > MOST_DEPTH { fail .TooLong }
+}
+
+fn postfix(mut c: Ctx, tokens: [Token], mut at: u64) -> (Num, bool) fails { Wrong } {
+    let v = primary(mut c, tokens, mut at)?
+    let percent = false
+    let first = true
+    while at < tokens.len() {
+        let .After(p) = tokens[at] else { break }
+        at += 1
+        spend(mut c, if p == .Factorial { std.num.clamp(v.small().unwrap_or(1), 1, MOST_FACTORIAL).to_u64() } else { 1 })?
+        v = apply_post(p, v)?
+        percent = first && p == .Percent
+        first = false
+    }
+    (v, percent)
+}
+
+fn primary(mut c: Ctx, tokens: [Token], mut at: u64) -> Num fails { Wrong } {
+    if at >= tokens.len() { fail .Syntax }
+    let here = at
+    at += 1
+    match tokens[here] {
+        .Value(n) => n.clone(),
+        .Open => {
+            deeper(mut c)?
+            let v = whole(mut c, tokens, mut at)?
+            c.depth -= 1
+            // a bracket left open is closed at the end
+            if at < tokens.len() {
+                let .Close = tokens[at] else { fail .Syntax }
+                at += 1
+            }
+            v
+        },
+        .Apply(f) => {
+            deeper(mut c)?
+            let (x, _) = postfix(mut c, tokens, mut at)?
+            c.depth -= 1
+            spend(mut c, 150)?
+            apply(f, x, c.angle)?
+        },
+        _ => { fail .Syntax },
+    }
+}
+
+/// The value of a whole expression.
+pub fn evaluate(tokens: [Token], order: Order, angle: Angle) -> Num fails { Wrong } {
+    if tokens.len() > MOST_TOKENS { fail .TooLong }
+    let c = Ctx { angle, order, left: WORK, depth: 0 }
+    let at: u64 = 0
+    let v = whole(mut c, tokens, mut at)?
+    if at < tokens.len() {
+        // a lone operator at the end is left out, anything else is no expression
+        if at + 1 != tokens.len() || !(tokens[at] is .Binary(_)) { fail .Syntax }
+    }
+    v
+}
