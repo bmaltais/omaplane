@@ -476,6 +476,17 @@ part_near() {
   echo '[]' >"$HOME/.local/state/omarchy/notifications/history.json"
   for _ in $(seq 80); do grep -q '{notices ' <<<"$(last dock)" || break; sleep 0.1; done
   ! grep -q '{notices ' <<<"$(last dock)" || fail "the bell stays with no notices: $(last dock)"
+  # Glass: a window's sign before its name in a key's menu
+  run --do 'app.close console' --do 'look Glass' --do 'app.start test-alpha' --do 'app.start test-alpha'
+  await "two windows of Alpha on the dock" dock "[Alpha:2"
+  settle
+  read -r x y <<<"$(app Alpha)"
+  point "to $x $y"
+  point rdown
+  point rup
+  await "Glass's menu of a key" menu "open true"
+  settle
+  grim "$dir/glass-key-menu.png"
   alive
 }
 
