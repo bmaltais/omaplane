@@ -254,7 +254,7 @@ glass_scopes() {
   printf '<xbel version="1.0">\n <bookmark href="file://%s/Documents/Budget.ods" modified="2026-12-30T10:00:00Z"/>\n <bookmark href="file://%s/Documents/Holiday.jpg" modified="2026-12-29T10:00:00Z"/>\n</xbel>\n' "$HOME" "$HOME" >"$XDG_DATA_HOME/recently-used.xbel"
   local night
   for night in 0 1; do
-    run --change app.night=$night --do 'app.close console' --do 'look Glass'
+    run --change app.night="$night" --do 'app.close console' --do 'look Glass'
     await "Glass's dock" dock "[Trash"
     settle
     wtype -s 100 /
