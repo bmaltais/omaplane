@@ -333,6 +333,8 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 | `rename_ring`, `rename_weight`, `rename_wide`, `rename_lines` | 0, 400, 134, 3 | with a ring, the box a name is typed in is square with a see-through ring, wraps at that width, is that many lines high and then scrolls |
 | `plate_wide`, `plate_high`, `plate_up` | 0, 0, 0 | over 0: a chosen icon stands on a plate of the names' ink (`chosen_share`) this wide and high, a line more for a name of two, so far over the picture; its name stays on the ground |
 | `band_share`, `band_line` | 0.2, 0 | the box of choice: the share of its colour that fills it, and its line's (0: as ever) |
+| `enter_opens`, `rename_f2`, `info_alt_enter`, `arrows_move`, `all_ctrl_a` | 0 | 1: `Enter` opens (else it renames), `F2` renames, `Alt+Enter` is Get Info, the arrows move the choice, `Ctrl+A` chooses all. Skylight has all five; `tools/quicklook.sh OUT keys` tries them, and that Glass's `Enter` renames |
+| `name_end` | 0 | 1: a name too long for two lines is cut at its end (else in its middle) and a chosen icon's is shown whole, over what is under it |
 | `hover_share` | 0 | over 0: the icon under the pointer stands on the chosen one's plate, this share of the names' ink; the pointer is followed only then, and the ink redrawn only when the icon under it changes |
 | `field_line`, `field_day`, `field_night`, `field_corner`, `field_high`, `field_pad` | none, white, `#2b2b2b`, 4, 0, 10 | with a line said (and no `rename_ring`), the box a name is typed in is a plain one: that line, its fill by day and at night, its corner, its height (0: a line of words) and its room beside the name; the chosen words lie on the solid colour of `band` |
 
