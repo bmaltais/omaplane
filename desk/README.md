@@ -392,6 +392,7 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 | `chosen_grow`, `name_down`, `name_idle` | -1, 4, none | how far the chosen one's box is larger than its picture (under 0: smaller), how far below the picture the name's first line begins, and the colour of the chosen name's pill while the desk has no keys (none: as with them) |
 | `band` | none | the colour of the frame a drag over bare ground draws |
 | `rename_ring`, `rename_weight`, `rename_wide`, `rename_lines` | 0, 400, 134, 3 | with a ring, the box a name is typed in is square with a see-through ring, wraps at that width, is that many lines high and then scrolls |
+| `rename_chosen_day`, `rename_chosen_night` | the accent, let through | in the ring's box, what lies behind the chosen letters |
 | `plate_wide`, `plate_high`, `plate_up` | 0, 0, 0 | over 0: a chosen icon stands on a plate of the names' ink (`chosen_share`) this wide and high, a line more for a name of two, so far over the picture; its name stays on the ground |
 | `band_share`, `band_line` | 0.2, 0 | the box of choice: the share of its colour that fills it, and its line's (0: as ever) |
 | `enter_opens`, `rename_f2`, `info_alt_enter`, `arrows_move`, `all_ctrl_a` | 0 | 1: `Enter` opens (else it renames), `F2` renames, `Alt+Enter` is Get Info, the arrows move the choice, `Ctrl+A` chooses all. Skylight has all five; `tools/quicklook.sh OUT keys` tries them, and that Glass's `Enter` renames |
