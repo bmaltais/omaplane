@@ -1,0 +1,485 @@
+/// What a files window shows, as parts on its top: the side column, the toolbar, the files as a list or as icons and
+/// the line under them. Only what is in sight is made. A part's name is `fw:WINDOW:WHAT[:WHICH]`.
+namespace desk.app
+
+fn browse_sign(what: str) -> str {
+    let all: [(str, str)] = [("home", "user-home"), ("desktop", "user-desktop"), ("documents", "folder-documents"), ("downloads", "folder-download"), ("pictures", "folder-pictures"), ("music", "folder-music"), ("videos", "folder-videos"), ("drive", "drive-harddisk"), ("trash", "user-trash")]
+    for a in all { if a.0 == what { return a.1.clone() } }
+    "folder"
+}
+
+/// About how wide `text` is in letters `size` high.
+fn browse_wide(text: str, size: f32) -> f32 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n.to_f32() * size * 0.56
+}
+
+/// A name on two lines of about `room` letters, cut at a space or a mark where there is one.
+fn browse_two(name: str, room: u64) -> (str, str) {
+    let n: u64 = 0
+    let cut: u64 = 0
+    let soft: u64 = 0
+    let at: u64 = 0
+    for c in name.chars() {
+        let u: u32 = c
+        if n == room { cut = at }
+        if n <= room && n > room / 2 && (u == 32 || u == 95 || u == 45 || u == 46) { soft = at }
+        n += 1
+        at += if u < 128 { 1u64 } else if u < 2048 { 2u64 } else if u < 65536 { 3u64 } else { 4u64 }
+    }
+    if n <= room { return (name.clone(), "") }
+    if soft > 0 { cut = soft }
+    (name[0..cut].clone(), name[cut..name.len()].trim().clone())
+}
+
+/// Where the parts of one window are made: its corner on the plane.
+struct Laid { parts: Vec<desk.scene.Part>, x: f32, y: f32, id: u32 }
+
+fn Laid.put(mut l: Laid, item: u32, name: str, x: f32, y: f32, w: f32, h: f32, text: str) -> u64 {
+    let part = piece(item, "fw:${l.id}:$name", engine.geom.rect(l.x + x, l.y + y, w, h), desk.scene.ON_WINDOW, text)
+    part.role = l.id
+    part.rank = 1
+    l.parts.push(move part)
+    l.parts.len() - 1
+}
+
+/// A flat ground of a colour (rgb and one) of the file's.
+fn Laid.ground(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, colour: u32, corner: f32) {
+    if colour == 0 || w <= 0.0 || h <= 0.0 { return }
+    let i = l.put(desk.scene.SET_GROUND, name, x, y, w, h, "")
+    l.parts[i].icon = colour
+    l.parts[i].extra = corner
+}
+
+/// A ground of `ink` over what it lies on.
+fn Laid.shade(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, ink: f32, corner: f32) -> u64 {
+    let i = l.put(desk.scene.SET_FILL, name, x, y, w, h, "")
+    l.parts[i].fixed = ink
+    l.parts[i].colour = engine.palette.INK
+    l.parts[i].extra = corner
+    i
+}
+
+fn Laid.line(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32) {
+    let i = l.put(desk.scene.SET_HAIR, name, x, y, w, h, "")
+    l.parts[i].fixed = 0.1
+}
+
+fn Laid.said(mut l: Laid, name: str, x: f32, cy: f32, w: f32, text: str, size: f32, colour: u32, weight: u32, align: f32) -> u64 {
+    let i = l.put(desk.scene.SET_WORDS, name, x, cy - 7.0, std.f32.max(w, 0.0), 14.0, text)
+    l.parts[i].size = size
+    l.parts[i].weight = weight
+    l.parts[i].colour = colour
+    l.parts[i].at = [0.0, align]
+    i
+}
+
+/// What is met by the pointer and not drawn; 0 comes before a ground's 2.
+fn Laid.hit(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, rank: u32) -> u64 {
+    let i = l.put(desk.scene.SET_HIT, name, x, y, w, h, "")
+    l.parts[i].rank = rank
+    i
+}
+
+/// A key with words; `on`: it can be pressed; `ink`: how strongly its ground shows.
+fn Laid.key(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, text: str, size: f32, on: bool, ink: f32, corner: f32) {
+    let i = l.put(desk.scene.SET_KEY, name, x, y, w, h, text)
+    l.parts[i].size = size
+    l.parts[i].extra = corner
+    l.parts[i].at = [if on { 0.0 } else { 1.0 }, ink]
+    l.parts[i].rank = 0
+}
+
+fn Laid.picture(mut l: Laid, name: str, x: f32, y: f32, side: f32, what: str) {
+    let i = l.put(desk.scene.SET_PIC, name, x, y, side, side, "")
+    l.parts[i].other = what.clone()
+}
+
+/// The parts from `from` on show between the two heights of the window only.
+fn Laid.clipped(mut l: Laid, from: u64, top: f32, bottom: f32) {
+    for i in from..l.parts.len() { l.parts[i].cut = [l.y + top, l.y + bottom] }
+}
+
+/// A key of a toolbar: its words ("" : none of these), and whether it can be pressed now.
+fn Page.browse_key_of(p: Page, k: u64, what: str) -> (str, bool) {
+    let w: FilesWin = p.plane.browse.wins[k].brief()
+    let some = !w.picked.is_empty()
+    let writes = w.failed.is_empty() && !p.browse_trashed(w.folder)
+    if what == "up" { return ("↑", w.folder != "/") }
+    if what == "new-folder" { return ("New folder", writes) }
+    if what == "cut" { return ("Cut", writes && some) }
+    if what == "copy" { return ("Copy", some) }
+    if what == "paste" { return ("Paste", writes && (p.clip.by != .Desk || !p.clip.files.is_empty())) }
+    if what == "rename" { return ("Rename", writes && w.picked.len() == 1) }
+    if what == "trash" { return (if p.plane.browse.look.enter_renames { "Move to Trash" } else { "Delete" }, writes && some) }
+    if what == "sort" {
+        let by: str = ["Name", "Date", "Size", "Kind"][w.by.to_u64()]
+        return ("Sort: $by ▾", true)
+    }
+    ("", false)
+}
+
+/// The path of the window by its parts, as (words, how many of the path's parts it stands for).
+fn Page.browse_crumbs(p: Page, k: u64) -> Vec<(str, str)> {
+    let folder: str = p.plane.browse.wins[k].folder.clone()
+    let home: str = p.plane.browse.home.clone()
+    let out: Vec<(str, str)> = []
+    let at: str = ""
+    let rest: str = folder.clone()
+    if p.browse_trashed(folder) && folder.starts_with("${p.plane.browse.trash}/files") {
+        at = "${p.plane.browse.trash}/files"
+        out.push(("Trash", at.clone()))
+        rest = folder[at.len()..folder.len()].clone()
+    } else if folder == home || folder.starts_with("$home/") {
+        at = home.clone()
+        out.push(("Home", home.clone()))
+        rest = folder[home.len()..folder.len()].clone()
+    } else {
+        out.push(("/", "/"))
+    }
+    for part in std.text.split(rest, "/") {
+        if part.is_empty() { continue }
+        at = if at == "/" { "/$part" } else { "$at/$part" }
+        out.push((shown_name(part), at.clone()))
+    }
+    out
+}
+
+/// The crumbs that fit in `room`, the last ones, from `x` on the line at `cy`.
+fn Page.browse_path_parts(p: Page, k: u64, mut l: Laid, x: f32, cy: f32, room: f32, size: f32, keys: bool) {
+    let crumbs = p.browse_crumbs(k)
+    let widths: Vec<f32> = []
+    for c in crumbs { widths.push(std.f32.min(browse_wide(c.0, size) + 16.0, 190.0)) }
+    let from = crumbs.len()
+    let used: f32 = 0.0
+    while from > 0 && (from == crumbs.len() || used + widths[from - 1] + 16.0 <= room) {
+        from -= 1
+        used += widths[from] + 16.0
+    }
+    let at = x
+    if from > 0 {
+        let _ = l.said("more", at, cy, 16.0, "…", size, engine.palette.MUTE, 400u32, 0.0)
+        at += 18.0
+    }
+    for i in from..crumbs.len() {
+        let wide = std.f32.min(widths[i], std.f32.max(x + room - at, 20.0))
+        let last = i + 1 == crumbs.len()
+        let _ = l.said("crumb-words:$i", at, cy, wide, crumbs[i].0.clone(), size, if last || keys { engine.palette.INK } else { engine.palette.MUTE }, if last { 600u32 } else { 400u32 }, 1.0)
+        let _ = l.hit("crumb:$i", at, cy - 12.0, wide, 24.0, 0u32)
+        at += wide
+        if !last {
+            let _ = l.said("sep:$i", at, cy, 16.0, "›", size, engine.palette.MUTE, 400u32, 1.0)
+            at += 16.0
+        }
+    }
+}
+
+/// One row of the toolbar, from `x` to `right` at `y`.
+fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, right: f32, high: f32, row: u32) {
+    let look = p.plane.browse.look.clone()
+    let w: FilesWin = p.plane.browse.wins[k].brief()
+    let size = look.text
+    let cy = y + high * 0.5
+    let widths: Vec<f32> = []
+    for what in keys {
+        let wide: f32 = if what == "back" || what == "forward" { 30.0 }
+            else if what == "views" { look.views.len().to_f32() * 52.0 }
+            else if what == "title" { std.f32.min(browse_wide(p.browse_called(w.folder), size + 2.0) + 12.0, 240.0) }
+            else if what == "space" || what == "path" { 0.0 }
+            else { browse_wide(p.browse_key_of(k, what).0, size) + 20.0 }
+        widths.push(wide)
+    }
+    let at = x + 12.0
+    for i in 0..keys.len() {
+        let what: str = keys[i].clone()
+        if what == "space" {
+            let after: f32 = 12.0
+            for n in i + 1..keys.len() { after += widths[n] + 8.0 }
+            at = std.f32.max(at, right - after)
+            continue
+        }
+        let wide = widths[i]
+        if what == "path" {
+            let room = std.f32.max(right - at - 12.0, 40.0)
+            let _ = l.shade("address", at, cy - 15.0, room, 30.0, 0.05, look.radius)
+            p.browse_path_parts(k, mut l, at + 6.0, cy, room - 12.0, size, true)
+            at += room + 8.0
+            continue
+        }
+        if at + wide > right - 4.0 { continue }
+        if what == "back" || what == "forward" {
+            let back = what == "back"
+            let n = l.put(desk.scene.SET_NAV, what, at, cy - 14.0, 30.0, 28.0, "")
+            l.parts[n].fixed = if (back && !w.past.is_empty()) || (!back && !w.ahead.is_empty()) { 1.0 } else { 0.0 }
+            l.parts[n].at = [if back { 0.0 } else { 1.0 }, 0.1]
+            l.parts[n].rank = 0
+            at += if back && i + 1 < keys.len() && keys[i + 1] == "forward" { 30.0 } else { 38.0 }
+            continue
+        }
+        if what == "title" {
+            let _ = l.said("title", at + 4.0, cy, wide, p.browse_called(w.folder), size + 2.0, engine.palette.INK, 700u32, 0.0)
+        } else if what == "views" {
+            let n: u64 = 0
+            for view in look.views {
+                let chosen = (view == "list") == (w.view == VIEW_LIST)
+                l.key("view-$view", at + n.to_f32() * 52.0, cy - 13.0, 50.0, 26.0, if view == "list" { "List" } else { "Icons" }, size - 1.0, true, if chosen { 0.16 } else { 0.04 }, look.radius)
+                n += 1
+            }
+        } else {
+            let (words, on) = p.browse_key_of(k, what)
+            if words.is_empty() { continue }
+            l.key(what, at, cy - 14.0, wide, 28.0, words, size, on, 0.05, look.radius)
+        }
+        at += wide + 8.0
+    }
+    l.line("bar:$row", x, y + high - 1.0, right - x, 1.0)
+}
+
+/// The side column, `wide` across, from `top` down.
+fn Page.browse_column(p: Page, k: u64, mut l: Laid, wide: f32, top: f32, bottom: f32) {
+    let look = p.plane.browse.look.clone()
+    let folder: str = p.plane.browse.wins[k].folder.clone()
+    let y = top + look.column_top
+    let n: u64 = 0
+    for section in look.sections {
+        let held: Vec<u64> = []
+        for what in section.holds { for i in 0..p.plane.browse.places.len() { if p.plane.browse.places[i].what == what { held.push(i) } } }
+        if held.is_empty() { continue }
+        if !section.title.is_empty() {
+            if y + 22.0 > bottom { break }
+            let _ = l.said("section:$n", 18.0, y + 12.0, wide - 26.0, section.title, look.text - 2.0, engine.palette.MUTE, 700u32, 0.0)
+            y += 24.0
+        } else if n > 0 {
+            l.line("between:$n", 14.0, y + 4.0, wide - 28.0, 1.0)
+            y += 10.0
+        }
+        for i in held {
+            if y + look.column_row > bottom { break }
+            let place: SidePlace = p.plane.browse.places[i].clone()
+            if place.path == folder { let _ = l.shade("here:$i", 8.0, y + 1.0, wide - 16.0, look.column_row - 2.0, 0.1, look.radius) }
+            l.picture("sign:$i", 16.0, y + (look.column_row - look.column_sign) * 0.5, look.column_sign, browse_sign(place.what))
+            let _ = l.said("place:$i", 16.0 + look.column_sign + 9.0, y + look.column_row * 0.5, wide - look.column_sign - 36.0, place.name, look.text, engine.palette.INK, 400u32, 0.0)
+            let _ = l.hit("side:$i", 8.0, y, wide - 16.0, look.column_row, 0u32)
+            y += look.column_row
+        }
+        n += 1
+    }
+}
+
+/// The list's columns across `wide`: which, where from and how wide.
+fn browse_columns(all: [(str, f32)], wide: f32) -> Vec<(str, f32, f32)> {
+    let taken: f32 = 0.0
+    let kept: Vec<(str, f32)> = []
+    for c in all {
+        // one that would leave the name too little is left out, the last first
+        if c.1 > 0.0 && taken + c.1 > wide - 190.0 { continue }
+        taken += c.1
+        kept.push((c.0.clone(), c.1))
+    }
+    let at: f32 = 0.0
+    let out: Vec<(str, f32, f32)> = []
+    for c in kept {
+        let w = if c.1 > 0.0 { c.1 } else { std.f32.max(wide - taken, 60.0) }
+        out.push((c.0.clone(), at, w))
+        at += w
+    }
+    out
+}
+
+/// The window's parts appended to the page's: `at` is its content's corner on the plane, `wide` and `tall` its size.
+fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
+    let .Some(k) = p.browse_index(id) else { return }
+    let look = p.plane.browse.look.clone()
+    let w: FilesWin = p.plane.browse.wins[k].brief()
+    let l = Laid { parts: [], x: at[0], y: at[1], id }
+    let column: f32 = if wide >= look.column_away { look.column } else { 0.0 }
+    let night = p.night
+    let ground = if night { look.ground_night } else { look.ground }
+    let side = if night { look.side_night } else { look.side }
+    let corner = if look.bare { desk.scene.window_corner(p.look) } else { std.f32.min(desk.scene.window_corner(p.look), 8.0) }
+
+    // grounds: the column's over all, the files' over the rest, its left corners squared off
+    if column > 0.0 && side != 0 { l.ground("side", 0.0, 0.0, wide, tall, side, corner) }
+    // under a title bar the files' ground starts below the toolbar's rows, which keep the column's colour
+    let under: f32 = if look.bare { 0.0 } else { look.bar_row * if look.commands.is_empty() { 1.0 } else { 2.0 } }
+    l.ground("ground", column, under, wide - column, tall - under, ground, corner)
+    if column > 0.0 { l.ground("square", column, under, corner, tall - under, ground, 0.0) }
+    if under > 0.0 {
+        l.ground("square-top", wide - corner, under, corner, corner, ground, 0.0)
+        if column == 0.0 { l.ground("square-left", 0.0, under, corner, corner, ground, 0.0) }
+    }
+
+    // the toolbar's rows
+    let bar_from: f32 = if look.bare { column } else { 0.0 }
+    let y: f32 = 0.0
+    p.browse_bar(k, mut l, look.toolbar.view_of(), bar_from, y, wide, look.bar_row, 1u32)
+    y += look.bar_row
+    if !look.commands.is_empty() {
+        p.browse_bar(k, mut l, look.commands.view_of(), bar_from, y, wide, look.bar_row, 2u32)
+        y += look.bar_row
+    }
+    if column > 0.0 {
+        let top: f32 = if look.bare { 0.0 } else { y }
+        p.browse_column(k, mut l, column, top, tall)
+        l.line("column", column - 1.0, top, 1.0, tall - top)
+    }
+
+    // the line under the files
+    let foot: f32 = if look.path > 0.0 || look.status { std.f32.max(look.path, 24.0) } else { 0.0 }
+    let across = wide - column
+    if foot > 0.0 {
+        let cy = tall - foot * 0.5
+        l.line("foot", column, tall - foot, across, 1.0)
+        if look.status {
+            let said: str = if w.got != w.serial { "" } else {
+                let n = p.plane.browse.wins[k].shown.len()
+                let picked = w.picked.len()
+                "${if n == 1 { "1 item" } else { "$n items" }}${if picked > 0 { "   |   $picked selected" } else { "" }}${if w.more > 0 { "   |   ${w.more} more not listed" } else { "" }}"
+            }
+            let _ = l.said("status", column + 14.0, cy, across - 28.0, said, look.text - 1.0, engine.palette.MUTE, 400u32, 0.0)
+        } else {
+            p.browse_path_parts(k, mut l, column + 12.0, cy, across - 24.0, look.text - 1.0, false)
+        }
+    }
+
+    // the files
+    let list = w.view == VIEW_LIST
+    let columns = browse_columns(look.columns.view_of(), across - 24.0)
+    if list {
+        for c in columns {
+            let x = column + 12.0 + c.1
+            let by: u32 = if c.0 == "modified" { BY_DATE } else if c.0 == "size" { BY_SIZE } else if c.0 == "kind" { BY_KIND } else { BY_NAME }
+            let title: str = if c.0 == "modified" { "Date Modified" } else if c.0 == "size" { "Size" } else if c.0 == "kind" { "Kind" } else { "Name" }
+            // the dates and the sizes are the other way round: the newest and the largest come first unturned
+            let down = (by == BY_DATE || by == BY_SIZE) != w.turned
+            let arrow: str = if by == w.by { if down { "  ↓" } else { "  ↑" } } else { "" }
+            let _ = l.said("head-words:${c.0}", x + 4.0, y + look.head * 0.5, c.2 - 10.0, "$title$arrow", look.text - 1.0, if by == w.by { engine.palette.INK } else { engine.palette.MUTE }, if by == w.by { 600u32 } else { 400u32 }, if c.0 == "size" { 2.0 } else { 0.0 })
+            let _ = l.hit("head:${c.0}", x, y, c.2, look.head, 0u32)
+            if c.1 > 0.0 { l.line("head-line:${c.0}", x - 6.0, y + 6.0, 1.0, look.head - 12.0) }
+        }
+        l.line("head", column, y + look.head - 1.0, across, 1.0)
+        y += look.head
+    }
+    let high = std.f32.max(tall - foot - y, 0.0)
+    let bottom = y + high
+    let _ = l.hit("ground-hit", column, y, across, high, 2u32)
+
+    let n = p.plane.browse.wins[k].shown.len()
+    let cols: u64 = if list { 1u64 } else { std.num.max(((across - 16.0) / look.cell_w).to_u64(), 1u64) }
+    let step: f32 = if list { look.row } else { look.cell_h }
+    let rows = if n == 0 { 0u64 } else { (n + cols - 1) / cols }
+    let most = std.f32.max(rows.to_f32() * step + 12.0 - high, 0.0)
+    let scroll = std.f32.min(w.scroll, most)
+    if w.seek && !w.cursor.is_empty() && p.browse_entry(k, w.cursor) is .Some(i) {
+        let top = (i / cols).to_f32() * step
+        if top < scroll { scroll = top }
+        if top + step + 8.0 > scroll + high { scroll = std.f32.min(top + step + 8.0 - high, most) }
+    }
+    p.plane.browse.wins[k].seek = false
+    p.plane.browse.wins[k].scroll = scroll
+    p.plane.browse.wins[k].most = most
+    p.plane.browse.wins[k].cols = cols
+    p.plane.browse.wins[k].sight = std.num.max((high / step).to_u64(), 1u64)
+
+    let pick = if night { look.pick_night } else { look.pick }
+    let picked: Map<str, bool> = Map.new()
+    for f in w.picked { picked.insert(f.clone(), true) }
+    let first = (scroll / step).to_u64() * cols
+    let until = std.num.min(n, first + ((high / step).to_u64() + 2) * cols)
+    let from = l.parts.len()
+    for i in first..until {
+        let e: FileEntry = p.plane.browse.wins[k].shown[i].clone()
+        let chosen = picked.contains(e.file)
+        let icon: str = if e.dir { "folder" } else { kind_icon(e.file) }
+        let renaming = w.renaming == e.file
+        if list {
+            let top = y + i.to_f32() * step - scroll
+            let cy = top + step * 0.5
+            if chosen {
+                if pick == 0 {
+                    let n = l.put(desk.scene.SET_FILL, "pick:$i", column + 8.0, top, across - 16.0, step, "")
+                    l.parts[n].colour = engine.palette.FILL
+                    l.parts[n].extra = look.radius
+                } else {
+                    l.ground("pick:$i", column + 8.0, top, across - 16.0, step, pick, look.radius)
+                }
+            } else if look.stripes && i % 2 == 1 {
+                let _ = l.shade("stripe:$i", column + 8.0, top, across - 16.0, step, 0.035, look.radius)
+            }
+            let ink: u32 = if chosen && pick == 0 { engine.palette.ON_FILL } else { engine.palette.INK }
+            let pale: u32 = if chosen && pick == 0 { engine.palette.ON_FILL } else { engine.palette.MUTE }
+            let side = std.f32.min(step - 6.0, 20.0)
+            for c in columns {
+                let x = column + 12.0 + c.1
+                if c.0 == "name" {
+                    l.picture("icon:$i", x + 2.0, cy - side * 0.5, side, icon)
+                    if !renaming { let _ = l.said("name:$i", x + side + 10.0, cy, c.2 - side - 16.0, e.name, look.text, ink, 400u32, 0.0) }
+                } else {
+                    let said: str = if c.0 == "modified" { if e.modified > 0 { when_said(e.modified, p.plane.browse.zone, p.plane.browse.today, p.settings.habit.clock_twelve) } else { "—" } }
+                        else if c.0 == "size" { if e.dir { "—" } else { size_said(e.size) } }
+                        else { entry_kind(e) }
+                    let _ = l.said("${c.0}:$i", x + 4.0, cy, c.2 - 10.0, said, look.text - 1.0, pale, 400u32, if c.0 == "size" { 2.0 } else { 0.0 })
+                }
+            }
+            if renaming { p.browse_entry_field(k, mut l, column + 12.0 + side + 8.0, cy, std.f32.max(columns[0].2 - side - 14.0, 80.0), look) }
+            let _ = l.hit("item:$i", column + 8.0, top, across - 16.0, step, 0u32)
+        } else {
+            let cx = column + 8.0 + (i % cols).to_f32() * look.cell_w
+            let top = y + 8.0 + (i / cols).to_f32() * step - scroll
+            let side = look.icon
+            let size = look.text - 1.0
+            let room = std.num.max(((look.cell_w - 12.0) / (size * 0.56)).to_u64(), 6u64)
+            let (one, two) = browse_two(e.name, room)
+            let label = top + side + 20.0
+            if chosen {
+                if look.pick_cell {
+                    l.ground("pick:$i", cx + 2.0, top - 2.0, look.cell_w - 4.0, step - 4.0, if pick == 0 { 0u32 } else { pick }, look.radius)
+                    if pick == 0 { let _ = l.shade("pick-cell:$i", cx + 2.0, top - 2.0, look.cell_w - 4.0, step - 4.0, 0.1, look.radius) }
+                } else {
+                    let _ = l.shade("pick-pic:$i", cx + (look.cell_w - side) * 0.5 - 6.0, top, side + 12.0, side + 8.0, 0.1, look.radius)
+                    if !renaming {
+                        let lines: f32 = if two.is_empty() { 1.0 } else { 2.0 }
+                        let plate = std.f32.min(std.f32.max(browse_wide(one, size), browse_wide(two, size)) + 12.0, look.cell_w - 4.0)
+                        let n = l.put(desk.scene.SET_FILL, "pick:$i", cx + (look.cell_w - plate) * 0.5, label - 9.0, plate, lines * 16.0 + 2.0, "")
+                        l.parts[n].colour = engine.palette.FILL
+                        l.parts[n].extra = 4.0
+                    }
+                }
+            }
+            let ink: u32 = if chosen && !look.pick_cell { engine.palette.ON_FILL } else { engine.palette.INK }
+            l.picture("icon:$i", cx + (look.cell_w - side) * 0.5, top + 4.0, side, icon)
+            if renaming {
+                p.browse_entry_field(k, mut l, cx + 2.0, label, look.cell_w - 4.0, look)
+            } else {
+                let _ = l.said("name:$i", cx + 4.0, label, look.cell_w - 8.0, one, size, ink, 400u32, 1.0)
+                if !two.is_empty() { let _ = l.said("name2:$i", cx + 4.0, label + 16.0, look.cell_w - 8.0, two, size, ink, 400u32, 1.0) }
+            }
+            let _ = l.hit("item:$i", cx + 4.0, top, look.cell_w - 8.0, step - 8.0, 0u32)
+        }
+    }
+    l.clipped(from, y, bottom)
+
+    // what there is to say in place of files
+    let said: str = if w.got != w.serial && p.plane.browse.wins[k].all.is_empty() { if w.late { "Still loading…" } else { "" } }
+        else if !w.failed.is_empty() { w.failed.clone() }
+        else if n == 0 { "This folder is empty" }
+        else { "" }
+    if !said.is_empty() { let _ = l.said("empty", column + 12.0, y + std.f32.min(high * 0.4, 160.0), across - 24.0, said, look.text + 1.0, engine.palette.MUTE, 400u32, 1.0) }
+    if most > 0.0 {
+        let long = std.f32.max(high * high / (high + most), 24.0)
+        let _ = l.put(desk.scene.SET_BAR, "scroll", wide - 7.0, y + (high - long) * scroll / most, 4.0, long, "")
+    }
+    for part in l.parts { p.v.parts.push(part.clone()) }
+}
+
+/// The box a name is typed in.
+fn Page.browse_entry_field(p: Page, k: u64, mut l: Laid, x: f32, cy: f32, wide: f32, look: BrowseLook) {
+    let edit: desk.scene.Editor = p.plane.browse.wins[k].edit.clone()
+    let n = l.put(desk.scene.SET_ENTRY, "entry", x, cy - 11.0, wide, 22.0, edit.text)
+    l.parts[n].size = look.text
+    l.parts[n].at = [edit.caret.to_f32(), edit.anchor.to_f32()]
+    l.parts[n].fixed = 1.0
+    l.parts[n].extra = 4.0
+    l.parts[n].colour = engine.palette.INK
+}

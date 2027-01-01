@@ -626,6 +626,29 @@ size keeps the old one, the search draws the plane itself, a cube or lamp is lef
 every 2 s. Only at the start does it end, saying how much it needs. To see it without filling the card:
 `OMAPLANE_CARD_FULL=/tmp/full build/desk`, then `touch /tmp/full`, and `rm` it again.
 
+## Files
+
+omaplane has a file window of its own: `files.open`, or "Files" in the search (`files.open ~/Documents` for a
+folder). The dock's file key and the person's default file manager are as they were. It is a first version.
+
+- **Looks.** `../looks/files/NAME.toml` lays it out, NAME as the look names its settings pages, `plain` otherwise:
+  the column and its sections, the toolbar's keys, the views, the list's columns, sizes, colours, whether the window
+  has a title bar, what `Enter` does. Glass is laid out as a Mac user expects, Skylight as a Windows user does.
+- **Keys.** Arrows (`Shift` extends), `Enter` (opens; in Glass renames), `Ctrl+O` or `Ctrl+Down` opens,
+  `Backspace`, `Alt+Up` up, `Alt+Left` and `Alt+Right` back and forward, `F2` rename, `Del` to the Trash, `Space`
+  Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D` duplicate, `Ctrl+Shift+N` new folder, `Ctrl+A` all,
+  `Ctrl+H` hidden files, `Ctrl+1` icons, `Ctrl+2` list, `Ctrl+I` or `Alt+Enter` Get Info, `Ctrl+N` another window,
+  `Ctrl+Z` undo, `Ctrl+W` close. Typing goes to a name. `files.do what=…` does the same in the window last used.
+- **Files are safe.** Renaming, moving and copying never write over a file (a taken name gets another one), "Delete"
+  goes to the Trash, and each step is undone as the desktop's own are. Inside the Trash nothing is changed.
+- **A slow drive.** Folders are read on three threads of the window's own, and rename, new folder, move and the
+  Trash run on one more, so a folder that does not answer says "Still loading…" and can be left. Copies, undo, Get
+  Info and Quick Look still ask a little of the drive on the desk's own loop, as the desktop's icons do.
+- **Not yet:** columns view, tabs, search in a folder, dragging files, thumbnails, maximise and snapping of the
+  window, more than one window from the search, Open and Save dialogs.
+
+The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.
+
 ## Undo
 
 One history of everything done to the plane, in the order it was done: any object moved, sized, lifted or put down

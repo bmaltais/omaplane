@@ -1,0 +1,139 @@
+namespace desk.app
+
+fn browse_put(path: str, what: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(path, std.bytes.of_str(what))? }
+
+fn browse_names(all: [FileEntry]) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in all { out.push(e.file.clone()) }
+    out
+}
+
+test "files window: names in a files window go as a person reads them, numbers by their number" {
+    assert name_order("file 2", "File 10") == .Less
+    assert name_order("a", "B") == .Less
+    assert name_order("x007", "x7a") == .Less
+    assert name_order("same", "same") == .Equal
+    assert name_order("é", "z") == .Greater
+}
+
+test "files window: what is listed: the hidden only when asked, folders first where the look says, by date, size and kind" {
+    let all: Vec<FileEntry> = [
+        FileEntry { file: "b.txt", name: "b.txt", size: 10, modified: 300 }
+        FileEntry { file: ".h", name: ".h" }
+        FileEntry { file: "a.png", name: "a.png", size: 99, modified: 100 }
+        FileEntry { file: "zdir", name: "zdir", dir: true, modified: 200 }
+    ]
+    assert browse_names(arranged(all.view_of(), false, BY_NAME, false, false)) == ["a.png", "b.txt", "zdir"]
+    assert browse_names(arranged(all.view_of(), true, BY_NAME, false, true)) == ["zdir", ".h", "a.png", "b.txt"]
+    assert browse_names(arranged(all.view_of(), false, BY_DATE, false, false)) == ["b.txt", "zdir", "a.png"]
+    assert browse_names(arranged(all.view_of(), false, BY_SIZE, false, false)) == ["a.png", "b.txt", "zdir"]
+    assert browse_names(arranged(all.view_of(), false, BY_NAME, true, true)) == ["zdir", "b.txt", "a.png"]
+}
+
+test "files window: a folder is read with odd names and newlines; one gone, or not to be read, says so" {
+    provide { std.sys.Host, desk.ffi.Proc } {
+        try {
+            let dir = std.r#test.TempDir.with_prefix("browse-read")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            browse_put("$root/two\nlines", "abc")?
+            browse_put("$root/é 'q' \"w\"", "")?
+            std.sys.Fs.make_dir_all("$root/in")?
+            std.sys.Fs.symlink("$root/in", "$root/to-in")?
+            std.sys.Fs.symlink("$root/nowhere", "$root/broken")?
+            let (found, more, failed) = folder_read(root, 100)
+            assert failed.is_empty() && more == 0 && found.len() == 5
+            for e in found {
+                if e.file == "two\nlines" { assert e.name == "two lines" && e.size == 3 && !e.dir }
+                if e.file == "to-in" || e.file == "in" { assert e.dir }
+                if e.file == "broken" { assert !e.dir && e.size == 0 }
+            }
+            let (some, over, _) = folder_read(root, 2)
+            assert some.len() == 2 && over == 3
+            let (none, _, gone) = folder_read("$root/not-there", 100)
+            assert none.is_empty() && gone == "This folder is not there any more"
+            let (_, _, file) = folder_read("$root/two\nlines", 100)
+            assert file == "This is not a folder"
+            assert desk.ffi.Proc.chmod(c_path("$root/in"), 0u32) == 0
+            let (_, _, shut) = folder_read("$root/in", 100)
+            assert desk.ffi.Proc.chmod(c_path("$root/in"), 448u32) == 0
+            // (root reads it all the same)
+            if desk.ffi.Proc.getuid() != 0 { assert shut == "This folder cannot be read" }
+        } catch { std.sys.IoError { .. } => { assert false } }
+    }
+}
+
+test "files window: a late answer is dropped, and one for another folder" {
+    let w = FilesWin { id: 1, folder: "/a", serial: 2 }
+    let one: Vec<FileEntry> = [FileEntry { file: "x", name: "x" }]
+    assert !w.takes(BrowseRead { serial: 1, folder: "/a", entries: one.clone(), places: [] })
+    assert !w.takes(BrowseRead { serial: 2, folder: "/b", entries: one.clone(), places: [] })
+    assert w.got == 0 && w.all.is_empty()
+    assert w.takes(BrowseRead { serial: 2, folder: "/a", entries: one.clone(), places: [] })
+    assert w.got == 2 && w.all.len() == 1
+}
+
+test "files window: the hand renames, makes a folder, trashes and moves, writes over nothing, and each is taken back" {
+    provide { std.sys.Host, desk.ffi.Proc } {
+        try {
+            let dir = std.r#test.TempDir.with_prefix("browse-acts")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            let trash = "$root/share/Trash"
+            std.sys.Fs.make_dir_all("$root/d/sub")?
+            browse_put("$root/d/one", "1")?
+            browse_put("$root/d/two", "2")?
+            let taken = file_work(BrowseAct { what: ACT_RENAME, win: 1, folder: "$root/d", paths: ["$root/d/one"], name: "two" })
+            assert taken.items.is_empty() && !taken.why.is_empty()
+            assert said_in("$root/d/two") == .Some("2") && said_in("$root/d/one") == .Some("1")
+            let named = file_work(BrowseAct { what: ACT_RENAME, win: 1, folder: "$root/d", paths: ["$root/d/one"], name: "new\nname" })
+            assert named.why.is_empty() && named.items.len() == 1 && named.items[0].ino != 0
+            assert there("$root/d/new\nname") && !there("$root/d/one")
+            let back = steps_over(named.items.clone(), false, false, trash, 0)
+            assert back.why.is_empty() && back.lost.is_empty() && there("$root/d/one")
+            let first = file_work(BrowseAct { what: ACT_FOLDER, win: 1, folder: "$root/d", paths: [] })
+            let second = file_work(BrowseAct { what: ACT_FOLDER, win: 1, folder: "$root/d", paths: [] })
+            assert first.names == ["untitled folder"] && second.names == ["untitled folder 2"]
+            let unmade = steps_over(second.items.clone(), true, false, trash, 0)
+            assert unmade.why.is_empty() && !there("$root/d/untitled folder 2")
+            let binned = file_work(BrowseAct { what: ACT_TRASH, win: 1, folder: "$root/d", paths: ["$root/d/one", "$root/d/two"], trash: trash.clone() })
+            assert binned.why.is_empty() && binned.items.len() == 2 && !there("$root/d/one") && !there("$root/d/two")
+            let restored = steps_over(binned.items.clone(), false, false, trash, 0)
+            assert restored.why.is_empty() && said_in("$root/d/one") == .Some("1") && said_in("$root/d/two") == .Some("2")
+            browse_put("$root/d/sub/one", "kept")?
+            let moved = file_work(BrowseAct { what: ACT_MOVE, win: 1, folder: "$root/d/sub", paths: ["$root/d/one"] })
+            assert moved.why.is_empty() && moved.names == ["one copy"]
+            assert said_in("$root/d/sub/one") == .Some("kept") && said_in("$root/d/sub/one copy") == .Some("1")
+            let returned = steps_over(moved.items.clone(), false, false, trash, 0)
+            assert returned.why.is_empty() && said_in("$root/d/one") == .Some("1")
+            let into_itself = file_work(BrowseAct { what: ACT_MOVE, win: 1, folder: "$root/d/sub", paths: ["$root/d"] })
+            assert into_itself.items.is_empty() && !into_itself.why.is_empty() && there("$root/d/one")
+        } catch { std.sys.IoError { .. } => { assert false } }
+    }
+}
+
+test "files window: the column's places are the folders there are, the mounted drives by name and the trash" {
+    provide { std.sys.Host } {
+        try {
+            let dir = std.r#test.TempDir.with_prefix("browse-places")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let home = std.r#test.TempDir.path(dir)
+            std.sys.Fs.make_dir_all("$home/Desktop")?
+            std.sys.Fs.make_dir_all("$home/Papers")?
+            let mounts = "/dev/a / ext4 rw 0 0\n/dev/b /run/media/u/My\\040Stick vfat rw 0 0\nhost:/x /mnt/share nfs rw 0 0\n"
+            let all = side_places(BrowseHomes { home: home.clone(), config: "", trash: "$home/T" }, "XDG_DOCUMENTS_DIR=\"$$HOME/Papers\"\n", mounts)
+            let said: Vec<str> = []
+            for s in all { said.push("${s.what}:${s.name}") }
+            assert said == ["home:Home", "desktop:Desktop", "documents:Papers", "drive:My Stick", "drive:share", "trash:Trash"]
+        } catch { std.sys.IoError { .. } => { assert false } }
+    }
+}
+
+test "files window: a look's layout is read from its file, and what it leaves out keeps its value" {
+    let l = browse_look_read("# x\n[window]\nbare = 1\nrow = 30\npick = #ff0000\ntoolbar = back space views\ncolumns = name:0 size:80\n[column]\nFavourites = home desktop\n_more = trash\n")
+    assert l.bare && l.row == 30.0 && l.pick == 16711681 && l.cell_w == 108.0
+    assert l.toolbar == ["back", "space", "views"] && l.views == ["icons", "list"]
+    assert l.columns.len() == 2 && l.sections.len() == 2 && l.sections[1].title == ""
+    assert browse_columns(l.columns.view_of(), 300.0).len() == 2
+    assert browse_columns(l.columns.view_of(), 200.0).len() == 1
+}

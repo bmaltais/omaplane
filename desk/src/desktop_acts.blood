@@ -256,7 +256,8 @@ fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { de
     let items = p.desktop.files.steps[k].items.clone()
     let trash: str = p.desktop.trash.clone()
     let over = steps_over(move items, made, again, trash, p.desktop.zone)
-    for r in over.renamed { p.desktop_renamed(r.0, r.1) }
+    let folder: str = p.desktop.listing.folder.clone()
+    if p.desktop.files.steps[k].items.any({ d => folder_of(d.from) == folder }) { for r in over.renamed { p.desktop_renamed(r.0, r.1) } }
     p.desktop_reread()
     let gone = over.kept.is_empty()
     p.desktop.files.steps[k].items = over.kept.clone()
@@ -464,19 +465,25 @@ fn Page.desktop_keys_here(mut p: Page) needs { host.wire.Wire, host.wire.Server,
 }
 
 fn Page.desktop_trash(mut p: Page, files: [str]) -> str needs { desk.ffi.Proc, std.sys.Fs } {
-    let trash: str = p.desktop.trash.clone()
-    let items: Vec<DeskDone> = []
-    let why: str = ""
-    for file in files {
-        let path = p.desktop_path(file)
-        match trash_in(path, trash, p.desktop.zone) {
-            .Ok(bin) => { items.push(DeskDone { from: path.clone(), bin: .Some(move bin) }) }
-            .Err(said) => { why = "${shown_name(file)} was not moved to the Trash: $said" }
-        }
-    }
-    p.desktop_record(false, move items)
+    let paths: Vec<str> = []
+    for file in files { paths.push(p.desktop_path(file)) }
+    let (items, why) = trashed(paths.view_of(), p.desktop.trash, p.desktop.zone)
+    p.desktop_record(false, items.clone())
     p.desktop_reread()
     why
+}
+
+/// Moves each of `paths` into the trash at `trash`: what went, and why one did not.
+fn trashed(paths: [str], trash: str, zone: i64) -> (Vec<DeskDone>, str) needs { desk.ffi.Proc, std.sys.Fs } {
+    let items: Vec<DeskDone> = []
+    let why: str = ""
+    for path in paths {
+        match trash_in(path, trash, zone) {
+            .Ok(bin) => { items.push(DeskDone { from: path.clone(), bin: .Some(move bin) }) }
+            .Err(said) => { why = "${shown_name(last_name(path))} was not moved to the Trash: $said" }
+        }
+    }
+    (items, why)
 }
 
 /// Asks before what is in the Trash is deleted for good. Cancel is the chosen key, and nothing but the person's
@@ -531,21 +538,29 @@ fn Page.desktop_start_in(mut p: Page, line: str) needs { host.wire.Wire, host.wi
 }
 
 fn Page.desktop_new_folder(mut p: Page) -> str needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let folder: str = p.desktop.listing.folder.clone()
+    match new_folder_in(folder) {
+        .Ok(name) => {
+            p.desktop_record(true, [DeskDone { to: p.desktop_path(name) }])
+            p.desktop_keys_here()
+            p.desktop.selected = [name.clone()]
+            p.desktop.files.fresh = name.clone()
+            p.desktop_reread()
+            ""
+        }
+        .Err(why) => why.clone()
+    }
+}
+
+/// Makes a folder in `folder` under a name that is free: its name, or why there is none.
+fn new_folder_in(folder: str) -> Result<str, str> needs { desk.ffi.Proc, std.sys.Fs } {
     for n in 0..1000u64 {
         let name = folder_name(n)
-        let path = p.desktop_path(name)
-        if !make_new(path, 511u32) {
-            if there(path) { continue }
-            return "no folder can be made here"
-        }
-        p.desktop_record(true, [DeskDone { to: path.clone() }])
-        p.desktop_keys_here()
-        p.desktop.selected = [name.clone()]
-        p.desktop.files.fresh = name.clone()
-        p.desktop_reread()
-        return ""
+        let path = "$folder/$name"
+        if make_new(path, 511u32) { return .Ok(name) }
+        if !there(path) { return .Err("no folder can be made here") }
     }
-    "there are too many untitled folders"
+    .Err("there are too many untitled folders")
 }
 
 // Renaming.
@@ -945,9 +960,12 @@ fn Page.desktop_pasted(mut p: Page, text: str) {
     p.desktop_paste_files(paths.view_of())
 }
 
+/// Into the folder the paste was asked for ("": the desktop's).
 fn Page.desktop_paste_files(mut p: Page, paths: [str]) {
-    if p.desktop.listing.folder.is_empty() { return }
-    for path in paths { p.desktop.files.queue.push(CopyAsked { from: path.clone(), into: p.desktop.listing.folder.clone(), name: last_name(path) }) }
+    let into = std.mem.take(mut p.desktop.files.paste_into)
+    if into.is_empty() { into = p.desktop.listing.folder.clone() }
+    if into.is_empty() { return }
+    for path in paths { p.desktop.files.queue.push(CopyAsked { from: path.clone(), into: into.clone(), name: last_name(path) }) }
 }
 
 // Once a turn of the loop.

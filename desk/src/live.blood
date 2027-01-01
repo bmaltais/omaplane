@@ -69,6 +69,7 @@ fn Page.event(mut p: Page, win: u64, ev: outside.Event) needs { std.sys.Net, out
     } else if kind == outside.KEY {
         if p.keyed_key(ev.key, ev.mods) { return }
         // the logo key's other combinations are the desktop's, not the plain keys
+        if p.browse_key(ev.key, ev.mods, ev.ch) { return }
         if p.settings_key(ev.key, ev.mods, ev.ch) { return }
         if !p.app_key(ev.key, ev.code, ev.mods) && ev.mods & outside.SUPER == 0 { p.page_key(ev.key, ev.mods, ev.ch) }
     } else if kind == outside.KEY_UP {
@@ -174,7 +175,7 @@ const RETRY_PERIOD: u64 = 2000000000
 /// The loop, with the thread that loads the front layer's icons beside it.
 /// The threads that only read (pictures, skins, icons, the desktop folder, Quick Look's three), and how long the
 /// desk's end waits for them, ms.
-const READERS: u32 = 8
+const READERS: u32 = 12
 const READERS_MS: u32 = 500
 
 extern service Leave {
@@ -217,6 +218,10 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
     let skinned: std.sync.Channel<Skinned> = std.sync.Channel.new(0)
     let looked: std.sync.Channel<i32> = std.sync.Channel.new(0)
     let listed: std.sync.Channel<DeskListing> = std.sync.Channel.new(0)
+    let asked: std.sync.Channel<BrowseJob> = std.sync.Channel.new(0)
+    let found_in: std.sync.Channel<BrowseRead> = std.sync.Channel.new(0)
+    let hand_jobs: std.sync.Channel<BrowseAct> = std.sync.Channel.new(0)
+    let handed: std.sync.Channel<BrowseDid> = std.sync.Channel.new(0)
     let peeks: std.sync.Channel<QuickJob> = std.sync.Channel.new(0)
     let looks_at: std.sync.Channel<QuickRead> = std.sync.Channel.new(0)
     let over: std.sync.Channel<u32> = std.sync.Channel.new(0)
@@ -249,6 +254,27 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
         }
         let config: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
         if config.is_empty() { config = "${found.home}/.config" }
+        p.browse_at(found.home)
+        // the files windows' readers: several, so that one folder that does not answer leaves the others
+        let trash: str = p.plane.browse.trash.clone()
+        let slow: str = std.sys.Env.var("OMAPLANE_FILES_SLOW") ?? ""
+        let mounts: str = std.sys.Env.var("OMAPLANE_FILES_MOUNTS") ?? "/proc/self/mounts"
+        let reader_a = fork {
+            read_folders(asked, found_in, BrowseHomes { home: found.home.clone(), config: config.clone(), trash: trash.clone(), mounts: mounts.clone() }, slow.clone())
+            let _ = over.try_send(1)
+        }
+        let reader_b = fork {
+            read_folders(asked, found_in, BrowseHomes { home: found.home.clone(), config: config.clone(), trash: trash.clone(), mounts: mounts.clone() }, slow.clone())
+            let _ = over.try_send(1)
+        }
+        let reader_c = fork {
+            read_folders(asked, found_in, BrowseHomes { home: found.home.clone(), config: config.clone(), trash: trash.clone(), mounts: mounts.clone() }, slow.clone())
+            let _ = over.try_send(1)
+        }
+        let filer = fork {
+            do_files(hand_jobs, handed)
+            let _ = over.try_send(1)
+        }
         let lister = fork {
             read_desktops(looked, listed, found.home.clone(), config, found.locales.clone(), found.path.clone(), launch.app_dirs(found.data_dirs.view_of()))
             let _ = over.try_send(1)
@@ -267,7 +293,7 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
         }
         let server = console.sound.server()
         let player = fork { play_sounds(voices, server) }
-        try { live(mut p, o, move films, jobs, done, voices, orders, notes, walls, walled, skins, skinned, looked, listed, peeks, looks_at)? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: the window's loop ended on an input or output error") } }
+        try { live(mut p, o, move films, jobs, done, voices, orders, notes, walls, walled, skins, skinned, looked, listed, peeks, looks_at, asked, found_in, hand_jobs, handed)? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: the window's loop ended on an input or output error") } }
         std.sync.Channel.close(jobs)
         std.sync.Channel.close(thumbs)
         std.sync.Channel.close(voices)
@@ -275,6 +301,8 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
         std.sync.Channel.close(walls)
         std.sync.Channel.close(skins)
         std.sync.Channel.close(looked)
+        std.sync.Channel.close(asked)
+        std.sync.Channel.close(hand_jobs)
         std.sync.Channel.close(peeks)
         // what writes is waited for, however long it takes
         writer.join_ok()
@@ -290,6 +318,10 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
         weaver.join_ok()
         loader.join_ok()
         lister.join_ok()
+        reader_a.join_ok()
+        reader_b.join_ok()
+        reader_c.join_ok()
+        filer.join_ok()
         peek_a.join_ok()
         peek_b.join_ok()
         peek_c.join_ok()
@@ -307,6 +339,10 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
     std.sync.Channel.release(move skinned)
     std.sync.Channel.release(move looked)
     std.sync.Channel.release(move listed)
+    std.sync.Channel.release(move asked)
+    std.sync.Channel.release(move found_in)
+    std.sync.Channel.release(move hand_jobs)
+    std.sync.Channel.release(move handed)
     std.sync.Channel.release(move peeks)
     std.sync.Channel.release(move looks_at)
     std.sync.Channel.release(move over)
@@ -315,7 +351,7 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
 /// While a script is played live the loop comes round this soon for what is due, ms.
 const LIVE_WAIT: i32 = 4
 
-fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, voices: std.sync.Channel<Vec<Voiced>>, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>, walls: std.sync.Channel<WallJob>, walled: std.sync.Channel<Walled>, skins: std.sync.Channel<SkinJob>, skinned: std.sync.Channel<Skinned>, looked: std.sync.Channel<i32>, listed: std.sync.Channel<DeskListing>, peeks: std.sync.Channel<QuickJob>, looks_at: std.sync.Channel<QuickRead>) needs { DeskWatch, QuickFile, Leave, engine.ffi.Wallpaper, engine.ffi.Skins, engine.film.Pipes, engine.ffi.Takes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, outside.Pointer, std.sys.Env, engine.ffi.Front, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, outside.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, bus.Sockets, Zone } fails { std.sys.IoError } {
+fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, voices: std.sync.Channel<Vec<Voiced>>, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>, walls: std.sync.Channel<WallJob>, walled: std.sync.Channel<Walled>, skins: std.sync.Channel<SkinJob>, skinned: std.sync.Channel<Skinned>, looked: std.sync.Channel<i32>, listed: std.sync.Channel<DeskListing>, peeks: std.sync.Channel<QuickJob>, looks_at: std.sync.Channel<QuickRead>, asked: std.sync.Channel<BrowseJob>, found_in: std.sync.Channel<BrowseRead>, hand_jobs: std.sync.Channel<BrowseAct>, handed: std.sync.Channel<BrowseDid>) needs { DeskWatch, QuickFile, Leave, engine.ffi.Wallpaper, engine.ffi.Skins, engine.film.Pipes, engine.ffi.Takes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, outside.Pointer, std.sys.Env, engine.ffi.Front, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, outside.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, bus.Sockets, Zone } fails { std.sys.IoError } {
     let win = outside.Win.open(p.v.w, p.v.h)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")
@@ -450,7 +486,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         // while icons are being loaded the loop comes round soon to take them
         let ms = wait_ms(next)
         let ms = if p.icons.waiting == 0 && !p.wall.loading { ms } else if ms < 0 { ICON_WAIT } else { std.num.min(ms, ICON_WAIT) }
-        let ms = p.quick_wait(p.desktop_wait(ms))
+        let ms = p.browse_wait(p.quick_wait(p.desktop_wait(ms)))
         // a paced window that could not take its picture is tried again soon
         let ms = if !held_back { ms } else if ms < 0 { PACE_WAIT } else { std.num.min(ms, PACE_WAIT) }
         // the apps' host may have ended under us
@@ -661,6 +697,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         // then the icons on the ground, which lie on the first screen's piece
         if !scripted {
             p.desktop_mind(looked, listed)
+            p.browse_turn(asked, found_in, hand_jobs, handed)
             p.desktop_tags_mind()
             p.quick_mind(peeks, looks_at)
             p.trash_mind()
@@ -831,13 +868,14 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
                         tell(mut said, "${of_view}windows", p.spread_line())?
                         tell(mut said, "${of_view}apps", p.apps_line())?
                         tell(mut said, "${of_view}system", p.settings_line())?
+                        tell(mut said, "${of_view}files", p.browse_line())?
                         tell(mut said, "sound", if p.mixer.demo { "" } else { p.sound_line() })?
                         tell(mut said, "${of_view}console", p.console_line())?
                         tell(mut said, "things", if p.plane.things.is_empty() && !said.contains_str("things") { "" } else { p.things_line() })?
                         tell(mut said, "${of_view}menu", if !p.v.front.menu.up && !said.contains_str("menu") { "" } else { p.menu_line() })?
                         tell(mut said, "${of_view}desktop", if p.desktop.on || said.contains_str("${of_view}desktop") { p.desktop_said() } else { "" })?
                         tell(mut said, "${of_view}widgets", if p.widgets_seen() || said.contains_str("${of_view}widgets") { p.widgets_said() } else { "" })?
-                        tell(mut said, "${of_view}quick", if p.desktop.on || said.contains_str("${of_view}quick") { p.quick_said() } else { "" })?
+                        tell(mut said, "${of_view}quick", if p.desktop.on || p.desktop.files.quick.open || said.contains_str("${of_view}quick") { p.quick_said() } else { "" })?
                         tell(mut said, "desktops", if p.plane.space.desks.count <= 1 && !said.contains_str("desktops") { "" } else { p.desks_line() })?
                         tell(mut said, "plane", p.list().apps_text())?
                     }

@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# The files window on a made-up home, in a hidden sway: open, walk, both views, a new folder, a rename, the trash and
+# undo, copy and paste, Quick Look, a menu, a change from outside, and a folder whose reading hangs while the desk
+# goes on; pictures by day and night.
+#   tools/files-window.sh [OUT [glass|sky|plain]]
+# shellcheck disable=SC2329  # `stop` is run by the trap
+set -u
+cd "$(dirname "$0")/.." || exit 1
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
+source tools/fresh.sh
+if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
+  out=$(realpath -m "${1:-$(fresh_out files-window)}")
+  mkdir -p "$out"
+  [ -x build/desk ] || tools/build.sh
+  clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer" || exit 1
+  exec nice tools/headless.sh timeout 150 "$PWD/tools/files-window.sh" "$out" "${2:-glass}"
+fi
+out=$1
+case ${2:-glass} in
+  sky) look=Skylight ;;
+  plain) look=Moulded ;;
+  *) look=Glass ;;
+esac
+name=${2:-glass}
+S=$OMAPLANE_HEADLESS
+export HOME=$S/home XDG_CACHE_HOME=$S/cache
+H=$HOME
+[ -d "$S" ] && [ "${XDG_DATA_HOME:-}" = "$S/data" ] || { echo "files-window: not a scratch home"; exit 9; }
+SWAYSOCK=$(find "$S" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
+export SWAYSOCK
+
+mkdir -p "$H/Desktop" "$H/Documents/Projects" "$H/Documents/Invoices" "$H/Downloads" "$H/Pictures" "$H/Music" "$H/Videos" "$H/hung-drive"
+for n in "Report 2" "Report 10" "Meeting notes" "A very long name of a file that goes over two lines and more"; do echo "$n" >"$H/Documents/$n.txt"; done
+magick -size 320x200 gradient:navy-orange "$H/Documents/sunset.png"
+printf 'x' >"$H/Documents/budget.xlsx"
+printf 'x' >"$H/Documents/.secret"
+head -c 2000000 /dev/zero >"$H/Documents/archive.zip"
+echo two >"$H/Documents/Projects/$(printf 'two\nlines').txt"
+# a made-up drive, so that no name of this machine's is in a picture
+printf '%s\n' '/dev/x /run/media/robin/Backup\040Drive vfat rw 0 0' >"$S/mounts"
+
+mkfifo "$S/p.fifo"
+"$out/pointer" <"$S/p.fifo" &
+ptr=$!
+exec 3>"$S/p.fifo"
+desk=
+stop() {
+  [ -z "$desk" ] || { kill "$desk" 2>/dev/null; wait "$desk" 2>/dev/null; }
+  tools/end-shells.sh >/dev/null 2>&1
+  kill "$ptr" 2>/dev/null
+}
+trap stop EXIT
+failed=0
+fail() { echo "files-window: FAILED: $*"; failed=1; }
+start() { # log, more arguments
+  local log=$1
+  shift
+  OMAPLANE_FILES_SLOW=hung-drive OMAPLANE_FILES_MOUNTS=$S/mounts build/desk --demo-sound --stats --app-wait 2 --preset "$look" --do 'app.close console' "$@" --do "files.open ${folder:-}" >"$out/$log" 2>&1 &
+  desk=$!
+  now=$out/$log
+  says "it opens" ' ready view '
+  sleep 0.5
+}
+point() { echo "$*" >&3; sleep 0.1; }
+click() { point "to $1 $2"; point down; point up; sleep 0.15; }
+key() { wtype -k "$1"; sleep 0.15; }
+ctrl() { wtype -M ctrl -k "$1" -m ctrl; sleep 0.15; }
+files() { grep '^files:' "$now" | tail -1; }
+says() { # name, pattern
+  for _ in $(seq 60); do files | grep -qE "$2" && { echo "  ok: $1"; return; }; sleep 0.1; done
+  fail "$1: wanted /$2/, got $(files | cut -c1-300)"
+}
+at() { files | NAME="$1" python3 -I -c 'import os,re,sys; m=re.search(r"\["+re.escape(os.environ["NAME"])+r" (-?\d+),(-?\d+)\]", sys.stdin.read()); print(m.group(1), m.group(2)) if m else print("")'; }
+press() { # part
+  local x y
+  for _ in $(seq 30); do read -r x y <<<"$(at "$1")"; [ -n "${x:-}" ] && break; sleep 0.1; done
+  [ -n "${x:-}" ] || { fail "no part $1 in $(files | cut -c1-400)"; return; }
+  click "$x" "$y"
+}
+twice() { # part: two presses where it is now
+  local x y
+  for _ in $(seq 30); do read -r x y <<<"$(at "$1")"; [ -n "${x:-}" ] && break; sleep 0.1; done
+  [ -n "${x:-}" ] || { fail "no part $1 in $(files | cut -c1-400)"; return; }
+  point "to $x $y"; point down; point up; point down; point up; sleep 0.2
+}
+there() { # name, path
+  for _ in $(seq 40); do [ -e "$2" ] && { echo "  ok: $1"; return; }; sleep 0.1; done
+  fail "$1: no $2"
+}
+gone() {
+  for _ in $(seq 40); do [ ! -e "$2" ] && { echo "  ok: $1"; return; }; sleep 0.1; done
+  fail "$1: $2 is still there"
+}
+shot() { sleep 0.6; grim "$out/$name-$1.png"; }
+
+folder=$H/Documents
+start desk.log
+says "the folder is listed, the hidden file left out" "items 9 picked 0 .*folder <$H/Documents>"
+press "file:Meeting notes.txt"
+says "a press chooses" 'picked 1 '
+shot day-files
+ctrl 1; says "icons" ' view icons '
+shot day-icons
+ctrl 2; says "list" ' view list '
+shot day-list
+ctrl 2
+press head:size
+press head:name
+twice file:Projects
+says "a double press goes into a folder, with the odd name in it" "items 1 .*folder <$H/Documents/Projects>"
+press back
+says "back" "folder <$H/Documents>"
+press forward
+says "forward" "folder <$H/Documents/Projects>"
+key BackSpace
+says "up" "folder <$H/Documents>"
+
+wtype -M ctrl -M shift -k n -m shift -m ctrl
+there "a new folder" "$H/Documents/untitled folder"
+says "its name is typed" 'renaming <untitled folder>'
+wtype "made here"; key Return
+there "and named" "$H/Documents/made here"
+press "file:budget.xlsx"
+key F2
+says "F2 renames" 'renaming <budget.xlsx>'
+wtype "money"; key Return
+there "renamed, its ending kept" "$H/Documents/money.xlsx"
+echo taken >"$H/Downloads/kept.txt"
+press "file:money.xlsx"
+key Delete
+gone "trashed" "$H/Documents/money.xlsx"
+there "into the trash" "$XDG_DATA_HOME/Trash/files/money.xlsx"
+ctrl z
+there "and undone" "$H/Documents/money.xlsx"
+
+press "file:money.xlsx"
+ctrl c
+press side:downloads
+says "a press on the column goes there" "items 1 .*folder <$H/Downloads>"
+ctrl v
+there "copied here" "$H/Downloads/money.xlsx"
+says "and listed" 'items 2 '
+press "file:money.xlsx"
+ctrl d
+there "duplicated" "$H/Downloads/money copy.xlsx"
+echo outside >"$H/Downloads/from-outside.txt"
+says "a change from outside is seen" 'items 4 '
+press side:documents
+says "documents again" "folder <$H/Documents>"
+
+press "file:sunset.png"
+key space
+for _ in $(seq 40); do grep '^quick:' "$now" | tail -1 | grep -q 'sunset' && break; sleep 0.1; done
+if grep "^quick:" "$now" | tail -1 | grep -q sunset; then echo "  ok: Quick Look"; else fail "no Quick Look"; fi
+shot day-quick
+key Escape
+sleep 0.5
+read -r x y <<<"$(at "file:Meeting notes.txt")"
+point "to ${x:-0} ${y:-0}"; point rdown; point rup
+shot day-menu
+key Escape
+wtype inv
+says "typing goes to a name" 'picked 1 '
+
+press side:home
+says "home" "folder <$H>"
+twice file:hung-drive
+says "a folder that does not answer says so" "slow .*folder <$H/hung-drive>"
+shot day-slow
+press back
+says "and can be left, the desk going on" "ready .*folder <$H>"
+press side:trash
+says "the trash" 'folder <.*Trash/files>'
+kill "$desk"; wait "$desk" 2>/dev/null; desk=
+
+folder=$H/Documents
+start night.log --night
+press "file:Meeting notes.txt"
+says "by night" 'picked 1 '
+shot night-files
+ctrl 2; says "list by night" ' view list '
+shot night-list
+ctrl 1
+
+grep -E 'panic|refused|error:' "$out/desk.log" "$out/night.log" | head -5
+[ "$failed" = 0 ] && echo "files-window: ok ($name), pictures in $out"
+exit "$failed"
