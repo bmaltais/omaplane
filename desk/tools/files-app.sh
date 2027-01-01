@@ -20,10 +20,11 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   exec nice tools/headless.sh timeout 150 "$PWD/tools/files-app.sh" "$out" "${2:-glass}"
 fi
 out=$1
+# `drop`: a spot of the editor's window that shows beside the Files window
 case ${2:-glass} in
-  sky) look=Skylight ;;
-  plain) look=Moulded ;;
-  *) look=Glass ;;
+  sky) look=Skylight drop='900 194' ;;
+  plain) look=Moulded drop='110 538' ;;
+  *) look=Glass drop='900 217' ;;
 esac
 name=${2:-glass}
 S=$OMAPLANE_HEADLESS
@@ -190,7 +191,7 @@ says "empty again" 'text 0 bytes'
 act "files.open folder=$D"
 says "the folder again" '\[file:dos.txt ' files
 read -r x y <<<"$(at file:dos.txt files)"
-point "to $x $y"; point down; point "to $((x + 30)) $((y - 30))"; point "to 960 217"; sleep 0.3; point up; sleep 0.8
+point "to $x $y"; point down; point "to $((x + 30)) $((y - 30))"; point "to $drop"; sleep 0.3; point up; sleep 0.8
 says "a file dropped on the editor opens" 'text 19 bytes'
 shot dropped
 
