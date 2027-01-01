@@ -1,0 +1,124 @@
+/// Omarchy's menu as plain data: what the helper says, which rows the words find, which ask, which are ours; and
+/// that the menu installed here has a row for each of its actions, found by its path.
+namespace desk.omarchy
+
+fn row(id: str, own: str, above: str) -> MenuRow { MenuRow { id: id.clone(), kind: "action", own: own.clone(), above: above.clone() } }
+
+fn finds(r: MenuRow, words: str) -> bool {
+    let terms: Vec<str> = []
+    for t in std.text.split(words, " ") { terms.push(t.clone()) }
+    menu_finds(r, terms)
+}
+
+test "the helper's rows are read past what Node says of itself, and a failure says why" {
+    let said = menu_said("(node) Warning: something\n{\"rows\":[{\"id\":\"a.b\",\"kind\":\"action\",\"label\":\"B\",\"depth\":1,\"when\":true,\"more\":1}]}\n")
+    assert said.error.is_empty() && said.rows.len() == 1
+    assert said.rows[0].id == "a.b" && said.rows[0].when && !said.rows[0].checked
+    assert menu_said("{\"error\":\"no function\"}\n").error == "no function"
+    assert menu_said("node: bad option\n").error == "node: bad option"
+    assert menu_said("").error == "Node said nothing"
+    assert menu_answers("{\"error\":\"x\"}") is .None
+    assert menu_answers("{\"yes\":[\"a:c\"],\"no\":[\"b:w\"]}") is .Some(_)
+}
+
+test "a condition hides, ticks and dims only once it has answered" {
+    let a = MenuAnswers { yes: ["r:c", "r:d"], no: ["n:w"] }
+    let r = MenuRow { id: "r", when: true, checked: true, disabled: true }
+    assert !menu_shown(r, a, false)
+    assert menu_shown(r, a, true)
+    assert !menu_shown(MenuRow { id: "n", when: true }, a, true)
+    assert menu_ticked(r, a) && menu_off(r, a)
+    assert !menu_ticked(MenuRow { id: "other", checked: true }, a)
+    assert !menu_off(MenuRow { id: "r" }, a)
+}
+
+test "a row is found by its words and its path, and at least one word is its own" {
+    let zen = row("setup.default.browser.zen", "zen", "browser default browser defaults setup")
+    assert finds(zen, "zen")
+    assert finds(zen, "setup browser zen") && finds(zen, "zen default")
+    assert !finds(zen, "browser")
+    assert !finds(zen, "setup browser")
+    assert !finds(zen, "zen steam")
+    assert finds(row("a.font", "font", ""), "fonts")
+    let on = MenuRow { local: true, ..row("x.loops.on", "on", "loops background") }
+    assert !finds(on, "on")
+    assert finds(on, "loops on")
+}
+
+test "what a submenu of Remove holds waits for the word that removes" {
+    let steam = MenuRow { remove: "remove uninstall delete gaming", ..row("remove.gaming.steam", "steam", "gaming remove uninstall delete") }
+    assert !finds(steam, "steam")
+    assert finds(steam, "remove steam") && finds(steam, "uninstall steam") && finds(steam, "delete steam")
+}
+
+test "what ends the session, removes or resets asks first; suspend and the rest do not" {
+    for (id, action) in [
+        ("system.shutdown", "omarchy-system shutdown"), ("system.reboot", "omarchy-system reboot"), ("system.logout", "omarchy-system logout")
+        ("system.hibernate", "omarchy-system hibernate"), ("system.tiny", "omarchy-system-tiny on"), ("system.firmware", "omarchy-system firmware")
+        ("remove.package", "omarchy-pkg-remove"), ("system.factory-reset", "x"), ("a.b", "omarchy-branding-about reset")
+        ("a.reinstall", "x"), ("system.snapshots.restore", "omarchy-snapshot restore"), ("mine.off", "systemctl poweroff"), ("system.restart", "sync")
+    ] { assert menu_asks(id, action) }
+    for (id, action) in [
+        ("system.suspend", "omarchy-system suspend"), ("system.lock", "omarchy-system-lock"), ("update.process.shell", "omarchy-restart-shell")
+        ("install.package", "omarchy-pkg-install"), ("appearance.theme.remove", "omarchy-theme-remove")
+    ] { assert !menu_asks(id, action) }
+}
+
+test "ours stand for Omarchy's by id or by what ids begin with, and the rest are shown" {
+    assert menu_ours("setup.network.wifi") == "omarchy.wifi"
+    assert menu_ours("setup.default.browser.zen") == "omarchy.browser"
+    assert menu_ours("trigger.toggle.nightlight-off") == "omarchy.nightlight"
+    assert menu_ours("setup.network.wifi.more") == ""
+    assert menu_ours("setup.default.browser") == ""
+    assert menu_omarchys_desktop("appearance.dock.position.left") && !menu_omarchys_desktop("appearance.theme.choose")
+    assert menu_ours_all().len() == 10
+}
+
+/// The helper on the Omarchy at `at`, reading only: no condition is run.
+fn helper_rows(at: str) -> MenuSaid needs { std.sys.Process } {
+    let none = "/nonexistent"
+    let command = std.sys.command("node")
+    for word in ["helpers/omarchy-menu.js", "rows", at.clone(), none.clone(), none.clone()] { command.args.push(word.clone()) }
+    let out = try { std.sys.Process.run(command)? } catch {
+        std.sys.IoError { .. } => { return MenuSaid { error: "node did not run" } }
+        std.sys.Nonzero { .. } => { return MenuSaid { error: "node failed" } }
+    }
+    menu_said(std.text.from_utf8_lossy(out.stdout))
+}
+
+/// Every action of the menu at `at` has a row, and the words of its path find it.
+fn every_action(at: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    // counted without Omarchy's code: an entry is a line, and an action one says so
+    let actions: u64 = 0
+    for line in std.text.split(std.sys.Fs.read_text("$at/default/omarchy/omarchy-menu.jsonc")?, "\n") {
+        let l = line.trim()
+        if l.starts_with("\"") && l.contains("\"action\":") { actions += 1 }
+    }
+    let said = helper_rows(at)
+    assert said.error == ""
+    let rows: u64 = 0
+    for r in said.rows {
+        if r.kind != "action" { continue }
+        rows += 1
+        let row = r.clone()
+        row.own = launch.query_text(r.own)
+        row.title = launch.query_text(r.title)
+        row.desc = launch.query_text(r.desc)
+        row.above = launch.query_text(r.above)
+        row.parents = launch.query_text(r.parents)
+        row.remove = launch.query_text(r.remove)
+        let terms: Vec<str> = []
+        for t in std.text.split(launch.query_text(r.path), " ") { if !t.is_empty() { terms.push(t.clone()) } }
+        assert menu_finds(row, terms)
+    }
+    assert actions > 100 && rows == actions
+}
+
+test "every action of the menu installed here has a row, found by its path" {
+    // reads only, and runs no condition; skipped where there is no Omarchy
+    provide { std.sys.Host } {
+        let home: str = std.sys.Env.var("HOME") ?? ""
+        let at = "$home/omarchy"
+        if std.sys.Fs.exists("$at/default/omarchy/omarchy-menu.jsonc")? { every_action(at)? }
+    }
+}
