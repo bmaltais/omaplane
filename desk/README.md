@@ -2004,7 +2004,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `filled_square` | 0 | 1: a window that fills the view has no corner, line, shadow or edge, also where it leaves the bars their room |
 | `[title_bar] size`, `weight` | 13, 700 | the words of a title bar: their size (10 to 16) and weight |
 | `[window] cascade` | 0 | how far right and down of the last one a new window of a flat desktop opens (0: a title bar's height; Skylight 26) |
-| `[pointer] light` | 0 | 1: the cursor theme's greys are turned over, so that a black arrow edged white is white edged black (Skylight) |
+| `[pointer] light` | 0 | 1: where the cursor theme's arrow is dark, its greys are turned over, so that a black arrow edged white is white edged black; a light theme stays as it is (Skylight) |
 | `[pointer] hands` | 1 | 0: the pointer stays the arrow on bars, keys, the dock and whatever is dragged, where it is a hand else. Text, resizing and an app's own pointer are as ever |
 | `[title_keys] left` | 0 | 1: the keys are on the left, and icon and title stand beside them |
 | `close`, `maximize`, `minimise`, `fit` | 1, 2, 3, 4 | each key's place, counted from the corner on the keys' side; 0: no such key (its action stays in the window's menu and the search) |
