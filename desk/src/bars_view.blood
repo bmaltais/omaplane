@@ -429,6 +429,10 @@ fn Page.menu_rows_of(p: Page, text: str, id: u32, greys: bool) -> Vec<desk.scene
                     rows.push(move made)
                 }
             }
+        } else if part == "{recent}" {
+            for made in p.recent_rows(line.group) { listed_in(mut rows, line.head, made.clone()) }
+        } else if part == "{quit_apps}" {
+            for made in p.quit_rows(line.group) { listed_in(mut rows, line.head, made.clone()) }
         } else if part == "{desks}" {
             for made in p.desk_rows(id, line.group) { listed_in(mut rows, line.head, made.clone()) }
         } else if part == "{paste}" {
@@ -448,6 +452,44 @@ fn Page.menu_rows_of(p: Page, text: str, id: u32, greys: bool) -> Vec<desk.scene
                 listed_in(mut rows, line.head, move made)
             }
         }
+    }
+    rows
+}
+
+/// The apps started of late and the files of the desktop's list of used ones, the latest first; none where the
+/// person has switched recent things off.
+fn Page.recent_rows(p: Page, group: u32) -> Vec<desk.scene.MenuRow> {
+    let rows: Vec<desk.scene.MenuRow> = []
+    if !p.settings.habit.recent { return rows }
+    if !p.plane.launchers.is_empty() {
+        for used in p.plane.launchers[0].history.recent() {
+            if rows.len() >= RECENT_APPS { break }
+            if p.plane.launchers[0].place(used.0) is .Some(i) { rows.push(desk.scene.row(group, p.plane.launchers[0].apps[i].name, desk.act.call("app.start").word("what", used.0))) }
+        }
+    }
+    // until the first look for them has come back, as the list has them
+    let files = if p.recent.files.is_empty() { p.recent.asked.clone() } else { p.recent.files.clone() }
+    for i in 0..std.num.min(files.len(), RECENT_DOCUMENTS) {
+        let path: str = files[i].path.clone()
+        let parts = path.split("/")
+        rows.push(desk.scene.row(group + 1, parts[parts.len() - 1].clone(), desk.act.call("app.start").word("what", "xdg-open ${shell_quoted(path)}")))
+    }
+    rows
+}
+
+const RECENT_APPS: u64 = 5
+const RECENT_DOCUMENTS: u64 = 10
+
+/// A row for each open window of an app, by the app's name (with its title where it has several): choosing it
+/// asks, as Delete does, before anything is closed.
+fn Page.quit_rows(p: Page, group: u32) -> Vec<desk.scene.MenuRow> {
+    let rows: Vec<desk.scene.MenuRow> = []
+    let open = p.v.dock.open.clone()
+    for o in open {
+        if p.plane.coming_index(o.id) is .Some(_) { continue }
+        let several = open.any({ x => x.key == o.key && x.id != o.id })
+        let words: str = if several && !o.title.is_empty() { "${o.name}: ${o.title}" } else { o.name.clone() }
+        rows.push(desk.scene.row(group, words, desk.act.call("app.ask_close").word("app", p.plane.space.card(o.id).name)))
     }
     rows
 }
@@ -860,7 +902,7 @@ fn Page.switched_on(p: Page, name: str) -> bool {
 }
 
 /// The menu of key `k`, hanging from the bar at it: its app's window's, or its file's rows.
-fn Page.bar_menu(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.bar_menu(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Env, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
     let key = p.v.hud.bar.keys[k].clone()
     let ink = p.v.hud.bar.spots[k].ink
     let w = p.v.w.to_f32()
@@ -872,6 +914,8 @@ fn Page.bar_menu(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, 
         p.tray_menu(move it, id, if p.held() { .Titles } else { .Rows }, ink.x, under, desk.hud.TOP)
     } else {
         p.dock_gather()
+        // read anew each time such a menu opens
+        if key.menu.contains("{recent}") { p.recent_ask() }
         let rows = p.bar_rows(key.menu)
         // under a title, what can do nothing is left out; where the piece says so, it is there greyed
         if key.greys { rows = p.menu_rows_of(key.menu, p.bar_window().0, true) } else if !key.words.is_empty() { rows.retain { r => r.on } }
@@ -888,7 +932,7 @@ fn Page.bar_menu(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, 
     p.v.hud.bar.menu = .Some(k)
 }
 
-fn Page.bar_press(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.bar_press(mut p: Page, k: u64) needs { std.sys.Env, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let key = p.v.hud.bar.keys[k].clone()
     let shut = key.pane is .Some(i) && p.v.hud.open == .Some(i)
     if !shut && !key.menu.is_empty() {
@@ -910,7 +954,7 @@ fn Page.key_press(mut p: Page, key: BarKey) needs { host.wire.Wire, host.wire.Se
 }
 
 /// An event of the window over the bar: true when it was the bar's. Nothing under it gets one.
-fn Page.bar_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.bar_event(mut p: Page, ev: outside.Event) -> bool needs { std.sys.Env, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let kind = ev.kind
     let i = desk.hud.TOP_BAR
     if !p.v.hud.trays[i].shown { return false }
@@ -969,7 +1013,7 @@ fn Page.bar_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire
 
 /// While a menu of the bar is open the pointer over another of its titles opens that one, as a press there does:
 /// true when it did. It goes before the menus, which take every press outside them for a way out.
-fn Page.bar_tracks(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.bar_tracks(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.Proc, std.sys.Fs, launch.Posix, std.sys.Env, host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let .Some(open) = p.v.hud.bar.menu else { return false }
     if ev.kind == outside.KEY && p.menu_open_now() && p.v.front.menu.hang && ev.mods & (outside.SUPER | outside.CTRL | outside.ALT) == 0 {
         return p.bar_along(open, ev.key)
@@ -986,7 +1030,7 @@ fn Page.bar_tracks(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wir
 }
 
 /// Left and Right go to the menu of the title beside, unless they are the menu's own: into a submenu or out of it.
-fn Page.bar_along(mut p: Page, open: u64, key: u32) -> bool needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.bar_along(mut p: Page, open: u64, key: u32) -> bool needs { desk.ffi.Proc, std.sys.Fs, launch.Posix, std.sys.Env, host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let right = key == outside.XK_RIGHT
     if !right && key != outside.XK_LEFT { return false }
     let m = p.v.front.menu

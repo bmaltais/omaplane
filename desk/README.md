@@ -745,7 +745,7 @@ setting ("Double-click a window's title bar to": as the look, fill, minimise, no
 **The places** (`[title_keys] places_ms`, Glass 830): resting on the maximize key opens a small pane of pictures
 under it: a half of the screen (left, right, top, bottom); fill, or the window and the ones next in front on its
 screen side by side (two, one and two quarters, four); and full screen. It closes when the pointer has left it for
-`places_leave_ms` (0.4 s; Glass 1.5 s), on `Esc` and on a press elsewhere. `app.arrange how=left-right` does the same from `--do`.
+`places_leave_ms` (0.4 s; 0: they stay, as in Glass), on `Esc` and on a press elsewhere. Full Screen has a list beside it: Entire, Left, Right of Screen (a half of the room for windows, not a full-screen split). `app.arrange how=left-right` does the same from `--do`.
 
 **Maximised with a border:** the same, but the window stops short of the screen's edges and stays the solid it is:
 its rim, rounded corners, bar and shadow, the desk seen round it. A pixel of the app is still one of the screen. The
@@ -1360,10 +1360,13 @@ A dock that says `full` is a bar over the whole width (below).
 room` (see "Room for bars");
 of its `apps` piece, `icon plate tile dot gap split squeeze line_share line_inset ends_grow label label_gap label_solid
 label_tint label_tail label_fade count
-grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends new_window show_all hide
+grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends new_window show_all hide remove remove_past drop_files
 menu_tail click middle right drag` (`new_window`, `show_all`: the words of those two rows of a key's menu, Glass: the
 Mac's "New Window" and "Show All Windows"; `hide`: a row that puts the app's windows into its key, `apps.hide`, shown
-only where the file has the words; `line_share` above 0: the line between the parts is 1 px of the ink at that share,
+only where the file has the words; `remove` with `remove_past` (a
+plain number of px): a kept app's key dragged that far from the dock goes with the pointer, says the word, and let go
+there is no longer kept (`Ctrl+Z` takes it back); `drop_files = yes`: the desktop's files let go on an app's key open
+there, where the app takes their kind, and on the bin's go to the Trash; `line_share` above 0: the line between the parts is 1 px of the ink at that share,
 ending `line_inset` inside the pane; `ends_grow`: the pictures of the places at the end are that much larger;
 `label_solid = no` with `label_tint`: the name's plate is a pane of the dock's glass with that share of white, at
 night near black; `count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
@@ -1447,7 +1450,9 @@ from the right; the first stays. With a menu open, the pointer on another title 
 | `{a/b}` in the words | `a` while what the row switches is off, `b` while it is on: the window's full screen (`app.maximize`), `fullscreen`, `view.windows`, `view.desktop`, `night` or `hud.arrange` |
 | `Head / Name` | `Name` in the submenu `Head` |
 
-A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
+A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{recent}` (the apps
+started and the files used of late; none where recent things are switched off), `{quit_apps}` (the open windows by
+app, each asked about before it is closed), `{close}` (the window
 in use), `{windows}` (its app's windows, the one in use ticked), `{desks}` (the window to another desktop: `Move to / {desks}`), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
 `{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
@@ -2044,7 +2049,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `sign_round` | 0 | the corner of the square sign, up to 3 |
 | `full_screen` | 0 | 1: a press on the maximize key goes to full screen, with `Alt` it fills (below) |
 | `places_ms` | 0 | above 0: resting on the maximize key this long (up to 3000) opens the places (below) |
-| `places_leave_ms` | 400 | how long the places stay once the pointer has left them |
+| `places_leave_ms` | 400 | how long the places stay once the pointer has left them (0: until Esc or a press) |
 | `screen_minimise` | 1 | 0: in full screen the minimise key is greyed and does nothing |
 | `info_maximize` | 0 | Get Info's maximize key, which does nothing: 0 none, 1 greyed, 2 in its colour (for a key that is a disc) |
 | `[title_bar] down_after_ms`, `down_ms`, `down_black` | 0, 0, 0 | the bars brought down in full screen: the rest at the top edge before they come, how long they slide (0: the look's time for a change), 1: the top bar is solid black then |
@@ -2052,6 +2057,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `[title_bar] icon`, `x` | 16, 0 | the app's icon: its width, and how far in from the window's corner it starts (0: beside the keys); the name follows it |
 | `[title_bar] gap` | 8 | from the icon's tile, which begins 1 before the icon, to the name |
 | `one_name` | 0 | 1: the window's title alone, else the app's name, in place of both |
+| `ink_night_share`, `pale_night_share`, `behind_night_share` | 1 | under 1: by night the name in use, the one behind and the keys of a window behind are white over the bar at that share, so that they follow the bar's colour |
 | `ink_day`, `ink_night`, `pale_day`, `pale_night` | the look's ink and muted ink | the name of the window in use and of the others (their icons fade with it); said with `ink_day` |
 | `line_day`, `line_night` | none | a hairline under the bar, in place of the accent's line of the window in use; said with `line_day` |
 | `[menu_row] fill` | 0 | 1: the chosen or pointed row is filled with the accent, its words in white or ink, whichever reads |
