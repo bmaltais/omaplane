@@ -2315,9 +2315,9 @@ like; and menus and the search, unless it is one a plate) a shade of their own i
 `cast_soft` (how softly it fades, a Gaussian in px), `cast_out` (how far past what it lies under half of it is),
 `cast_down` (px it lies lower) and `cast_plates = 1` (under each card or tile, those that line up as one, instead of under the whole panel). Your own file of a name goes over the shipped one, and so does a section of that name in a look
 (`[glass-menu]`). The corners of a pane are the look's `[panel]` and `[floating]` `radius`. All panes of a screen
-share one blurred picture of what is behind them, made again only when that changes: it is as blurred and bent as
-the strongest glass among them asks. A glass of a weaker blur (the dock's, while a menu is open) is sharpened back to
-its own from that picture, which holds down to about 0.6 of the strongest. It is not the gauges' `glass` cover above, whose numbers are a look's
+share the soft pictures of what is behind them, made again only when that changes: one by the weakest blur on screen,
+and where another glass asks for more, one softened again by the strongest, of which each pane takes the share that
+gives its own blur. So a dock keeps its blur while a menu is open. The bend reaches as far out as the farthest asks. It is not the gauges' `glass` cover above, whose numbers are a look's
 `[glass]` section.
 
 ## Groups
