@@ -186,8 +186,6 @@ preview_light() {
   if [ "$(magick "$out/$1.png" -format "%[fx:round(255*p{$((x - 80)),$((y - 45))}.intensity)]" info:)" -lt 60 ]; then echo dark; else echo light; fi
 }
 asks() { grep "^front:" "$log" | tail -1 | grep -o "asks \[[^]]*\]" || true; }
-# a page by the action, as a person's search leads to it
-go() { build/desk --send "settings $1" >/dev/null 2>&1 || true; sleep 0.3; }
 page_of() { system | awk '{ print $2 }' || true; }
 # a page of the column, scrolled to where need be
 go() {
