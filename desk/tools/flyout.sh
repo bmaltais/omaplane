@@ -147,6 +147,16 @@ part_flyout() {
   settle
   aside
   shot night-typed
+  # Glass has no flyout: its search lists the files under what else the words find
+  run --do 'app.close console' --do 'look Glass'
+  await "Glass's dock" dock "[Trash"
+  settle
+  wtype -s 100 /
+  settle
+  wtype -s 100 -d 20 zebra
+  await "the files in Glass" search "zebra.png"
+  settle
+  shot glass-files
   alive
 }
 
