@@ -268,8 +268,9 @@ another() {
 }
 
 # the right edge of the maximised window, under its title bar and above its corners: what comes over it is in the
-# middle, so none of this may change, not in one picture
-edge() { echo "300x$((high - 40))+1620+$((low + 10))"; }
+# middle (Skylight's search flyout and its shadow reach 1676, and are there a moment after Enter), so none of it may
+# change, not in one picture
+edge() { echo "220x$((high - 40))+1700+$((low + 10))"; }
 # pictures 0.05, 0.15, 0.3 and 0.6 s after what was just done, each like `ref` at that edge
 watch() { # name, what
   local t
