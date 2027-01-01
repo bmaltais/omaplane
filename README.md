@@ -57,7 +57,7 @@ Fewer words to read means a faster agent, a smaller bill, and work that a small 
 and no particular AI. omaplane is itself built and tested by an agent this way. [How to use it](desk/README.md#agents).
 
 **What it cannot do yet:** see inside other programs' windows except by a picture. That is being worked on. The
-connection comes with the release after v0.5.0; until then, [build omaplane yourself](#build-it) to try it.
+connection comes with the release after v0.5.0; until then, [build the `dev` branch](#build-it) to try it.
 
 ## Install
 
@@ -419,6 +419,15 @@ git clone --depth 1 https://github.com/bmaltais/omaplane.git ~/omaplane && ~/oma
 The first time this also fetches the Blood compiler, checked, into `~/.local/share/omaplane-blood`. After that,
 `~/omaplane/desk/start.sh` alone builds what changed and opens the desk.
 
+That is the newest release. **To try what comes next** before it is released, take the `dev` branch in a folder of its
+own. Things in it change and break more often:
+
+```sh
+git clone --depth 1 -b dev https://github.com/bmaltais/omaplane.git ~/omaplane-dev && ~/omaplane-dev/desk/start.sh
+```
+
+`git -C ~/omaplane-dev pull` fetches what is new in it.
+
 **3. Omarchy's keys**, if you want them in omaplane: the switch **Super keys in omaplane** in its settings, or
 
 ```sh
@@ -523,7 +532,7 @@ Earlier trials (light, text, navigation, menus, materials, hosting) stay on thei
 
 ## Making a release
 
-Push a tag `vX.Y.Z` on `main`: `.github/workflows/release.yml` builds in an Arch container, runs the unit tests and makes the release with the package. `desk/tools/package.sh VERSION` makes the same package here.
+`main` is the newest release, `dev` what the next one will be. Merge `dev` into `main`, then push a tag `vX.Y.Z` on `main`: `.github/workflows/release.yml` builds in an Arch container, runs the unit tests and makes the release with the package. `desk/tools/package.sh VERSION` makes the same package here.
 
 ## Credits
 
