@@ -33,7 +33,7 @@ mkdir -p "$A" "$S/second" "$XDG_CONFIG_HOME"
 cp "$out/Counter.omaplane" "$A/"
 # a second app: the same program under another name, with a look of its own
 (cd "$S/second" && unzip -q "$out/Counter.omaplane" && sed -i 's/^id = .*/id = "org.omaplane.sample.tally"/; s/^name = .*/name = "Tally"/' app.toml \
-  && mkdir -p looks && printf '[key.equals]\ncolour = "#e8710a"\nradius = round\n[display]\ncolour = "#101820"\nwords = white\n[grid]\ngap = 14\n' >"looks/$file.toml" && zip -qrX "$A/Tally.omaplane" .)
+  && mkdir -p looks && printf '[day.role.equals]\nfill = "#e8710a"\n[role.equals]\nshape = round\n[day.role.display]\nfill = "#101820"\nwords = "#ffffff"\n[box.keys]\ngap = 14\n' >"looks/$file.toml" && zip -qrX "$A/Tally.omaplane" .)
 printf 'not a zip' >"$A/Broken.omaplane"
 echo notes >"$A/notes.txt"
 
@@ -124,12 +124,12 @@ sleep 0.5
 # a look's file of the person's, with a wrong value in it
 mine=$XDG_CONFIG_HOME/omaplane/looks/apps/org.omaplane.sample.counter
 mkdir -p "$mine"
-printf '[key.operator]\ncolour = "#2f6fd6"\n[place]\nminus = [2, 0, 1, 1]\nplus = [0, 0, 1, 1]\n[display]\nsize = 60\n[grid]\ngap = 900\n' >"$mine/$file.toml"
+printf '[day.role.operator]\nfill = "#2f6fd6"\n[place.keys]\nminus = [2, 0, 1, 1]\nplus = [0, 0, 1, 1]\n[role.display]\nsize = 60\n[box.keys]\ngap = 9000\n' >"$mine/$file.toml"
 start themed.log build/desk
 says "listed" 'apps <'
 act 'omaplane.app file=Counter'
 says "themed" ' ready '
-grep -q "a wrong value: \[grid\] gap" "$now" && echo "  ok: the wrong value is said" || fail "nothing said of the wrong value"
+grep -q "a wrong value: \[box.keys\] gap" "$now" && echo "  ok: the wrong value is said" || fail "nothing said of the wrong value"
 read -r px _ <<<"$(at p~plus)"; read -r mx _ <<<"$(at p~minus)"
 [ "${px:-9}" -lt "${mx:-0}" ] && echo "  ok: keys placed as the file says" || fail "plus at ${px:-?}, minus at ${mx:-?}"
 shot themed

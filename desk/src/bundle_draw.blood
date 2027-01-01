@@ -14,6 +14,23 @@ fn fill_of(name: str) -> Fill {
     }
 }
 
+/// About how wide `text` is in letters 1 high, wide letters and signs counted as such.
+fn bundle_wide(text: str) -> f32 {
+    let wide: f32 = 0.0
+    for c in text.chars() {
+        let u: u32 = c
+        wide += if u == 109 || u == 119 || u == 77 || u == 87 || u == 37 || u > 8000 { 0.95 } else { 0.6 }
+    }
+    wide
+}
+
+/// Whether a theme lays its words on a dark ground of its own.
+fn dark_ground(theme: BundleTheme, night: bool) -> bool {
+    let .Some(name) = theme.get(if night { "night" } else { "day" }, "ground") else { return false }
+    let rgb = browse_colour(name)
+    rgb != 0 && (299 * (((rgb - 1) >> 16) & 255) + 587 * (((rgb - 1) >> 8) & 255) + 114 * ((rgb - 1) & 255)) / 1000 < 100
+}
+
 fn Laid.fill(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, fill: Fill, corner: f32) {
     match fill.token {
         .Some(token) => {
@@ -38,28 +55,22 @@ fn align_of(name: str, other: f32) -> f32 {
     if name == "left" { 0.0 } else if name == "right" { 2.0 } else if name == "centre" || name == "center" { 1.0 } else { other }
 }
 
-/// The colour of words a theme names, else `other`.
-fn named_ink(asked: Option<str>, other: u32) -> u32 {
-    match asked {
-        .Some(n) => theme_token(n) ?? other
-        .None => other
-    }
-}
-
-/// The theme's ground for a part, by day or by night.
-fn Page.bundle_fill(p: Page, theme: BundleTheme, part: BPart) -> Option<Fill> {
-    let day = theme.of(part, "colour")
-    let name: Option<str> = if p.night { theme.of(part, "colour_night") } else { .None }
-    if name is .Some(n) { return .Some(fill_of(n)) }
-    if day is .Some(n) { return .Some(fill_of(n)) }
-    .None
+/// The words' ink for a colour a theme names: the look's own names, else of a theme's own colour the ink nearest to
+/// it (light, grey or dark; words of any colour are not drawn yet).
+fn named_words(name: str, night: bool, dark: bool) -> u32 {
+    if theme_token(name) is .Some(t) { return t }
+    let rgb = browse_colour(name) - 1
+    let light = (299 * ((rgb >> 16) & 255) + 587 * ((rgb >> 8) & 255) + 114 * (rgb & 255)) / 1000
+    if light >= 185 || (dark && light >= 100) { engine.palette.ON_FILL } else if light >= 100 { engine.palette.MUTE } else if night { engine.palette.RAISED } else { engine.palette.INK }
 }
 
 fn Page.bundle_corner(p: Page, theme: BundleTheme, part: BPart, w: f32, h: f32) -> f32 {
     let half = std.f32.min(w, h) * 0.5
     let own = std.f32.clamp(desk.scene.window_corner(p.look) * 0.55, 4.0, 16.0)
-    match theme.of(part, "corner") {
-        .Some(v) => if v == "round" { half } else { std.f32.min(browse_number(v, own), half) }
+    let shape: str = theme.of(part, "shape") ?? ""
+    if shape == "capsule" || shape == "round" { return half }
+    match theme.of(part, "radius") {
+        .Some(v) => std.f32.min(browse_number(v, own), half)
         .None => std.f32.min(own, half)
     }
 }
@@ -69,9 +80,15 @@ fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, x: f3
     let k = part.kind
     let name = "g~${part.id}"
     let role: str = part.role.clone()
-    let themed = p.bundle_fill(theme, part)
+    let themed: Option<Fill> = match theme.colour(part, p.night, "fill") {
+        .Some(n) => .Some(fill_of(n))
+        .None => .None
+    }
     let corner = p.bundle_corner(theme, part, w, h)
-    let asked = theme.of(part, "words")
+    let asked: Option<u32> = match theme.colour(part, p.night, "words") {
+        .Some(n) => .Some(named_words(n, p.night, dark_ground(theme, p.night)))
+        .None => .None
+    }
     let weight: u32 = browse_number(theme.of(part, "weight") ?? "", if role == "display" { 300.0 } else { 400.0 }).to_u32()
     let said_size: Option<str> = theme.of(part, "size")
     let size: f32 = match said_size {
@@ -79,39 +96,51 @@ fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, x: f3
         .None => if role == "display" { 44.0 } else if role == "expression" { 16.0 } else if k == B_KEY { std.f32.clamp(std.f32.round(h * 0.34), 13.0, 24.0) } else { 14.0 }
     }
     let cy = y + h * 0.5
+    let inset: f32 = browse_number(theme.of(part, "inset") ?? "", if themed.is_some() { 8.0 } else { 2.0 })
     if k == B_KEY || k == B_MENU || k == B_ROW {
         let row = k == B_ROW
         let chosen = part.on || part.chosen
-        let fill: Fill = if chosen { Fill { token: .Some(engine.palette.FILL), rgb: 0 } }
+        let own: Option<str> = if chosen { theme.colour(part, p.night, if part.on { "on" } else { "chosen" }) } else { .None }
+        let fill: Fill = if own is .Some(n) { fill_of(n) }
+            else if chosen && themed.is_none() { Fill { token: .Some(engine.palette.FILL), rgb: 0 } }
             else if themed is .Some(f) { f }
             else if role == "equals" { Fill { token: .Some(engine.palette.FILL), rgb: 0 } }
             else { Fill { token: .None, rgb: 0 } }
         let plain = fill.token.is_none() && fill.rgb == 0
-        let quiet = role == "operator" || role == "function" || role == "memory"
-        if !plain { l.fill(name, x, y, w, h, fill, corner) }
-        else if !row && quiet { let _ = l.shade(name, x, y, w, h, 0.09, corner) }
+        let quiet = role == "operator" || role == "function" || role == "memory" || role == "edit"
+        let bare = (theme.of(part, "shape") ?? "") == "plain" && !chosen
+        if bare {}
+        else if !plain { l.fill(name, x, y, w, h, fill, corner) }
         else if !row {
             // the look's own raised key
             let i = l.put(desk.scene.SET_KEY, name, x, y, w, h, "")
             l.parts[i].extra = corner
             l.parts[i].fixed = 1.0
+            if quiet { let _ = l.shade("q~${part.id}", x, y, w, h, 0.08, corner) }
         }
-        if flashed { let _ = l.shade("f~${part.id}", x, y, w, h, 0.16, corner) }
-        let ink = if !part.enabled { engine.palette.MUTE } else if chosen { engine.palette.ON_FILL } else { named_ink(asked, if plain { engine.palette.INK } else { bundle_ink(fill, p.night) }) }
+        if flashed {
+            match theme.colour(part, p.night, "pressed") {
+                .Some(n) => l.fill("f~${part.id}", x, y, w, h, fill_of(n), corner)
+                .None => { let _ = l.shade("f~${part.id}", x, y, w, h, 0.16, corner) }
+            }
+        }
+        let ink = if !part.enabled { engine.palette.MUTE } else if chosen && own.is_none() && themed.is_none() && !bare { engine.palette.ON_FILL } else { asked ?? if plain { engine.palette.INK } else { bundle_ink(fill, p.night) } }
         let text: str = if k == B_MENU { "${part.words}  ▾" } else { part.words.clone() }
         let align = align_of(theme.of(part, "align") ?? "", if row { 0.0 } else { 1.0 })
         let hint: f32 = if row && !part.hint.is_empty() { std.f32.min(browse_wide(part.hint, size - 2.0) + 8.0, w * 0.45) } else { 0.0 }
-        let _ = l.said("w~${part.id}", x + 8.0, cy, w - 16.0 - hint, text, std.f32.min(size, h * 0.8), ink, weight, align)
+        // centred words may spread past the key by a little, so that they are made smaller before they are cut
+        let side: f32 = if align == 1.0 { -4.0 } else { std.f32.min(8.0, w * 0.06) }
+        let fits = (w - 4.0 - hint) / std.f32.max(bundle_wide(text), 0.1)
+        let _ = l.said("w~${part.id}", x + side, cy, w - 2.0 * side - hint, text, std.f32.max(std.f32.min(std.f32.min(size, h * 0.8), fits), 9.0), ink, weight, align)
         if hint > 0.0 { let _ = l.said("h~${part.id}", x + w - hint - 8.0, cy, hint, part.hint, size - 2.0, if chosen { engine.palette.ON_FILL } else { engine.palette.MUTE }, 400u32, 2.0) }
     } else if k == B_WORDS {
         if themed is .Some(f) { l.fill(name, x, y, w, h, f, corner) }
-        let inset: f32 = if themed.is_some() { 10.0 } else { 2.0 }
         let other: u32 = if themed is .Some(f) { bundle_ink(f, p.night) } else if role == "expression" || role == "hint" { engine.palette.MUTE } else { engine.palette.INK }
         // a long number is made smaller rather than cut
         let fits = (w - 2.0 * inset) / std.f32.max(browse_wide(part.words, 1.0), 0.1)
         let small = std.f32.max(std.f32.min(size, fits), 11.0)
         let align = align_of(theme.of(part, "align") ?? "", if role == "display" || role == "expression" { 2.0 } else { 0.0 })
-        let _ = l.said("w~${part.id}", x + inset, cy, w - 2.0 * inset, part.words, small, named_ink(asked, other), weight, align)
+        let _ = l.said("w~${part.id}", x + inset, cy, w - 2.0 * inset, part.words, small, asked ?? other, weight, align)
     } else if k == B_FIELD {
         let fill: Fill = themed ?? Fill { token: .Some(engine.palette.WELL), rgb: 0 }
         l.fill(name, x, y, w, h, fill, corner)
@@ -120,10 +149,10 @@ fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, x: f3
         if focused { let _ = l.shade("f~${part.id}", x, y, w, h, 0.05, corner) }
         let empty = part.words.is_empty() && !focused
         let text: str = if focused { "${part.words}|" } else if empty { part.hint.clone() } else { part.words.clone() }
-        let _ = l.said("w~${part.id}", x + 10.0, cy, w - 20.0, text, size, if empty { engine.palette.MUTE } else { named_ink(asked, engine.palette.INK) }, weight, align_of(theme.of(part, "align") ?? "", 0.0))
+        let _ = l.said("w~${part.id}", x + 10.0, cy, w - 20.0, text, size, if empty { engine.palette.MUTE } else { asked ?? engine.palette.INK }, weight, align_of(theme.of(part, "align") ?? "", 0.0))
     } else if k == B_SWITCH {
         if flashed { let _ = l.shade("f~${part.id}", x, y, w, h, 0.07, corner) }
-        let _ = l.said("w~${part.id}", x + 2.0, cy, w - 52.0, part.words, size, named_ink(asked, engine.palette.INK), weight, 0.0)
+        let _ = l.said("w~${part.id}", x + 2.0, cy, w - 52.0, part.words, size, asked ?? engine.palette.INK, weight, 0.0)
         let track: Fill = Fill { token: .Some(if part.on { engine.palette.FILL } else { engine.palette.WELL }), rgb: 0 }
         l.fill(name, x + w - 42.0, cy - 10.0, 40.0, 20.0, track, 10.0)
         if !part.on {
@@ -141,7 +170,7 @@ fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, x: f3
 fn Page.bundle_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
     let .Some(k) = p.bundle_index(id) else { return }
     let l = Laid { mark: "ab", parts: [], x: at[0], y: at[1], id }
-    let pad = p.plane.bundles.wins[k].theme.number(["grid"], "pad", 12.0)
+    let pad = 8.0
     let w = std.f32.max(wide - 2.0 * pad, 40.0)
     // with no title bar of the window's, the app starts under its keys
     let top: f32 = if p.bundle_merged(k) { std.f32.max(40.0 - pad, 0.0) } else { 0.0 }
@@ -158,6 +187,11 @@ fn Page.bundle_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
         let _ = l.said("why", pad, cy + 26.0, w, why, 13.0, engine.palette.MUTE, 400u32, 1.0)
         l.key("~again", pad + (w - 130.0) * 0.5, cy + 52.0, 130.0, 32.0, "Start again", 14.0, true, 0.08, std.f32.clamp(desk.scene.window_corner(p.look) * 0.55, 4.0, 16.0))
     } else {
+        let side: str = if p.night { "night" } else { "day" }
+        if p.plane.bundles.wins[k].theme.get(side, "ground") is .Some(ground) {
+            let bar: f32 = if p.bundle_merged(k) { desk.scene.window_corner(p.look) } else { 0.0 }
+            l.fill("ground", 0.0, 0.0, wide, tall, fill_of(ground), bar)
+        }
         let win = p.plane.bundles.wins[k]
         let menu: str = win.menu.clone()
         let focus: str = win.focus.clone()
