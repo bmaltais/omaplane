@@ -33,7 +33,7 @@ struct PaneApp { at: u64, id: str, name: str, icon: str }
 struct PaneKey { r: engine.geom.Rect, sign: Vec<thing.kind.Stroke> = [], stroke: f32 = 1.5, icon: f32 = 16.0, click: str = "", menu: str = "" }
 
 /// What a row of the small menu does.
-enum PaneDo { Start(u64), Pin(str), Unpin(str), Taskbar(str, bool), View(u64), Take(u64, bool), Restart, Quit }
+enum PaneDo { Start(u64), Pin(str), Unpin(str), Taskbar(str, bool), View(u64), Take(u64, bool), Restart, Quit, Call(desk.act.Call) }
 
 /// `marked`: the one in use of rows that are choices.
 struct PaneRow { words: str, does: PaneDo, marked: bool = false }
@@ -84,6 +84,9 @@ struct Launcher {
     from: [f32; 2] = [0.0, 0.0]
     drag: Option<u64> = .None
     menu: Option<PaneMenu> = .None
+    /// The look's rows before all apps (`[all] menu`), and the pages gone into from one, the last shown.
+    extras: Vec<desk.scene.MenuRow> = []
+    pages: Vec<PanePage> = []
     /// The apps' pictures (their slot plus one), each with where it lies, from the pane's corner.
     icons: Vec<(u32, engine.geom.Rect)> = []
 }
@@ -379,6 +382,9 @@ fn Page.launcher_body(mut p: Page, sizes: desk.launcher.Sizes, mut out: Vec<desk
                 let lines: [Vec<(f32, f32)>] = [[(19.0, 8.0), (11.0, 16.0), (19.0, 24.0)]]
                 parts.push(pane_sign(r.cx(), r.cy(), 16.0, 1.4, bar_strokes(lines)))
             }
+            .Extra(k) => p.launcher_line_row(p.v.front.start.extras[k], r, i, sizes, mut parts)
+            .Row(k) => if p.launcher_paged() is .Some(page) && k < page.rows.len() { p.launcher_line_row(page.rows[k], r, i, sizes, mut parts) }
+            .PageName => if p.launcher_paged() is .Some(page) { parts.push(pane_words(r.x, r.cy(), r.w, page.title, 14.0, 600, engine.palette.INK, 0.0)) }
             .View => {
                 if lit {
                     parts.push(pane_box(r, 4.0, L_PLATE))
@@ -539,6 +545,7 @@ fn Page.launcher_rows(mut p: Page, mut out: Vec<desk.scene.Part>) {
 fn Page.launcher_build(mut p: Page, w: f32, h: f32) {
     p.launcher_gather()
     p.launcher_colours()
+    p.v.front.start.extras = p.launcher_extras()
     let sizes = p.launcher_sizes()
     let floor = p.launcher_floor()
     let panel = desk.launcher.pane(w, floor, sizes, p.launcher_side())
@@ -595,7 +602,11 @@ fn Page.launcher_build(mut p: Page, w: f32, h: f32) {
         let names: Vec<str> = p.v.front.start.all.map { a => a.name.clone() }
         let pinned: Option<u64> = if p.settings.launcher is .Some(b) && b.first(.Grid) is .Some(_) { .Some(p.v.front.start.pins.len()) } else { .None }
         let all = p.launcher_all()
-        let body = desk.launcher.body(panel.w, sizes, pinned, all, names.view_of(), p.v.front.start.groups.view_of())
+        let body = if p.launcher_paged() is .Some(page) {
+            desk.launcher.page(panel.w, sizes, page.rows.len())
+        } else {
+            desk.launcher.body(panel.w, sizes, pinned, all, names.view_of(), p.v.front.start.groups.view_of(), p.v.front.start.extras.len())
+        }
         p.v.front.start.scroll = std.f32.clamp(p.v.front.start.scroll, 0.0, std.f32.max(body.tall - p.v.front.start.view, 0.0))
         if p.v.front.start.chosen is .Some(i) && i >= body.cells.len() { p.v.front.start.chosen = .None }
         if p.v.front.start.seek is .Some(g) {
@@ -760,6 +771,10 @@ fn Page.launcher_run(mut p: Page, does: PaneDo) needs { host.wire.Wire, host.wir
             if p.launcher_pins is .None { p.launcher_change(p.launcher_list()) }
             p.do_(desk.act.call("apps.keep").word("app", id).flag("on", on))
         }
+        .Call(call) => {
+            p.search_hide()
+            p.by_hand(call.clone())
+        }
         .Restart => {
             p.search_hide()
             p.do_(desk.act.call("restart"))
@@ -779,6 +794,8 @@ fn Page.launcher_take(mut p: Page, spot: PaneSpot) needs { host.wire.Wire, host.
             match p.v.front.start.body.cells[i].item {
                 .Tile(g) => p.launcher_open(g)
                 .Back => p.launcher_back()
+                .Extra(k) => { if k < p.v.front.start.extras.len() { p.launcher_into(p.v.front.start.extras[k].clone(), i) } }
+                .Row(k) => { if p.launcher_paged() is .Some(page) && k < page.rows.len() { p.launcher_into(page.rows[k].clone(), i) } }
                 .View => {
                     let rows: Vec<PaneRow> = []
                     for k in 0..3 { rows.push(PaneRow { words: L_VIEWS[k].clone(), does: .View(k), marked: p.v.front.start.way == k }) }
@@ -810,6 +827,11 @@ fn Page.launcher_take(mut p: Page, spot: PaneSpot) needs { host.wire.Wire, host.
                 for line in try { kit.bars.menu(key_menu, "")? } catch { kit.sets.Bad { .. } => [] } {
                     if line.words == "{restart}" { rows.push(PaneRow { words: "Restart omaplane", does: .Restart }) }
                     if line.words == "{quit}" { rows.push(PaneRow { words: "Quit omaplane", does: .Quit }) }
+                    // an entry of Omarchy's menu, in the file's words
+                    let one = if line.line.starts_with("omarchy.row ") { p.bar_rows("${line.words} > ${line.line}") } else { [] }
+                    if !one.is_empty() && one[0].on {
+                        rows.push(PaneRow { words: line.words.clone(), does: .Call(one[0].call.clone()) })
+                    }
                 }
                 if !rows.is_empty() { p.launcher_menu(move rows, r.x + r.w - L_MENU_WIDE, r.y - 4.0) }
             } else if !click.is_empty() {
@@ -832,6 +854,7 @@ fn Page.launcher_open(mut p: Page, g: u64) {
 
 /// Back to the categories, where the body was; the arrows stand on the tile left.
 fn Page.launcher_back(mut p: Page) {
+    if p.launcher_out() { return }
     let .Some(g) = p.v.front.start.opened else { return }
     p.v.front.start.opened = .None
     p.v.front.start.scroll = p.v.front.start.back_scroll
@@ -894,6 +917,7 @@ fn Page.launcher_key(mut p: Page, key: u32, mods: u32) -> Option<bool> needs { h
     }
     if p.launcher_found() && p.launcher_detail() { return p.launcher_found_key(key, mods) }
     if !p.v.front.query.text.is_empty() { return .None }
+    if p.launcher_page_key(key, again) is .Some(taken) { return .Some(taken) }
     if key == outside.XK_ESCAPE && p.v.front.start.opened is .Some(_) {
         if !again { p.launcher_back() }
         return .Some(true)
@@ -1065,6 +1089,7 @@ fn Page.launcher_line(p: Page) -> str {
         out.push(" pins(${std.text.join(pins, "|")})")
         if p.v.front.start.chosen is .Some(i) && p.launcher_at(i) is .Some(a) { out.push(" chosen ${a.name}") }
         out.push(" view ${L_VIEWS[std.num.min(p.v.front.start.way, 2u64)]}")
+        if p.launcher_paged() is .Some(page) { out.push(" page ${page.title}") }
         if p.v.front.start.opened is .Some(g) && g < p.v.front.start.groups.len() { out.push(" opened ${desk.launcher.category_name(p.v.front.start.groups[g].kind)}") }
         for i in 0..p.v.front.start.body.cells.len() {
             let cell = p.v.front.start.body.cells[i]
@@ -1080,6 +1105,9 @@ fn Page.launcher_line(p: Page) -> str {
                 }
                 .Back => out.push(" [back key $at]")
                 .View => out.push(" [view key $at]")
+                .Extra(k) => out.push(" [extra ${p.v.front.start.extras[k].name} $at]")
+                .Row(k) => if p.launcher_paged() is .Some(page) && k < page.rows.len() { out.push(" [row ${row_said(page.rows[k])} $at]") }
+                .PageName => {}
                 _ => {
                     let .Some(a) = p.launcher_at(i) else { continue }
                     let kind: str = if cell.item is .Pin(_) { "pin" } else if cell.item is .Square(_) { "square" } else { "app" }
