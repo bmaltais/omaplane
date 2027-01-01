@@ -1509,7 +1509,13 @@ keeps `page_least`; under a head, narrower still, it has its signs alone (`side_
 `side_away` it is gone, with a key in the head that puts it where the page is (a page pressed, or something typed in
 the search, brings the page back); wide, the boxes go to `page_most` and stay in the middle.
 
-**The account block** (`[window] account`, under a head: Skylight) stands over the column: the person's name as the
+**Where the pages stand** is each look's: Glass has the Mac's column (Network, General with About, Software Update,
+Storage and Fonts, Accessibility, Lock Screen, Users & Groups, Keyboard, Mouse, Trackpad); Skylight has Windows'
+(Home, System, Bluetooth & devices with Printers, Mouse, Touchpad and Keyboard, Network & internet, Personalisation
+with Background, Colours, Themes, Lock screen, Taskbar and Fonts, Apps, Accounts, Time & language, Accessibility,
+Windows Update), with the desk's own settings on the page "omaplane".
+
+**The account block** (`[window] account`) stands at the column's top (Skylight, over it; Glass, under the search field): the person's name as the
 system has it (the full name in `/etc/passwd`, else the login name) with its first letter in a disc. Nothing else of
 the account is read. The hidden sessions say a made-up name (`OMAPLANE_PERSON`).
 
@@ -1614,7 +1620,32 @@ The window also holds some of Omarchy's own settings, on pages that stand where 
 | Energy | Stay awake | `omarchy-toggle-idle status` | `omarchy-toggle-idle stay-awake` or `allow-idle` |
 | Default Apps (Glass: Desktop & Dock) | Default web browser | `omarchy-default-browser` | `omarchy-default-browser NAME` |
 | Software Update | versions, what waits, **Update now** | `omarchy-version`, `omarchy-update-available` | `omarchy-update`, in a terminal |
+| Keyboard | Layouts, input methods, shortcuts | | keys for `omarchy-setup-keyboard`, `omarchy-setup-input`, `omarchy-menu-keybindings` |
+| Keyboard, Mouse, Touchpad | Speed, scrolling, repeat, clicking | | **Edit file**: `omarchy-launch-editor ~/.config/hypr/input.lua`, as Omarchy's menu does |
+| Mouse, Accessibility | Pointer style | `omarchy-cursors current`, `list` | `omarchy-cursors set NAME` |
+| Touchpad | On or off (turning it off asks) | `omarchy-toggle-enabled hypr/touchpad-disabled-name` | `omarchy-device-touchpad on` or `off` |
+| Network | Ethernet (turning it off asks) | `omarchy-network-ethernet status --json` | `omarchy-network-ethernet connect` or `disconnect` |
+| Network | DNS server: DHCP, Cloudflare, Google | `omarchy-dns` | `omarchy-dns NAME` |
+| Network | VPN (shown only) | `nmcli -t -f NAME,TYPE,DEVICE connection show` | |
+| Network | Computer name | | `omarchy-setup-hostname`, in a terminal |
+| Lock screen | Screen saver, and which | `omarchy-toggle-enabled screensaver-off`, `omarchy-screensaver-current`, `-list` | `omarchy-toggle-screensaver`, `omarchy-screensaver-set NAME` |
+| Lock screen | Start it, lock now | | `omarchy-launch-screensaver force`, `omarchy-system-lock` |
+| Energy | Sleep in the power menu | `omarchy-toggle-enabled suspend-off` | `omarchy-toggle-suspend` |
+| Energy | Battery, charge limit | `omarchy-battery-status`, `omarchy-battery-limit status` | `omarchy-battery-limit on` or `off` |
+| Users | Who; password, fingerprint, sign-in without one | | `omarchy-security-password`, `-fingerprint`, `-passwordless-login` |
+| Printers | Printers | | opens `system-config-printer` |
+| About | Name, processor, card, memory | `fastfetch --format json --structure Title:CPU:GPU:Memory` | |
+| Storage | Free room on each disk | `df -P -k -l` | |
+| General (Skylight: Time & language) | Time zone, formats | | `omarchy-menu-timezone`, `omarchy-menu-region-formats` |
+| Default Apps | Terminal, editor | `omarchy-default-terminal`, `-editor` | the same with a name |
+| Fonts | Font | `omarchy-font-current`, `omarchy-font-list` | `omarchy-font-set NAME` |
 | Software Update | Update channel: Stable, Release candidate, Edge, Dev | `omarchy-channel-current` | `omarchy-channel-set NAME`, in a terminal, after a question |
+
+A row that needs a thing the computer may lack (a touchpad, a battery, a fingerprint reader) is gone when
+`omarchy-hw-touchpad`, `omarchy-battery-present` or `omarchy-hw-fingerprint` says no. Keys that open a tool run one
+at a time each, and say under themselves when it ended with a code. Not here, as Omarchy has no command for them:
+pointer speed, key repeat, tap and natural scrolling one by one, the idle times before the screen saver and the lock,
+pointer size, contrast, a proxy.
 
 A row is read when its page is opened (and only then: nothing is asked at rest, so a change made elsewhere shows
 the next time), is dim until it has answered, is read back after it is set, and says under itself why it did not
@@ -1642,7 +1673,8 @@ knows of no window, so another pane can ask a row for its value and set it.
 
 `OMAPLANE_SYSTEM=/a/folder` takes the commands from that folder only, `OMAPLANE_SYSTEM=0` has none of these rows.
 The hidden sessions (`tools/headless.sh`) start with `0`, so a test cannot reach the computer's own commands;
-`tools/system-pages.sh` checks the pages against made-up ones (the channel's switch too, in a made-up terminal and in
+`tools/settings-pages.sh OUT glass` and `OUT sky` check the computer's pages in the two looks against made-up
+commands, and `tools/system-pages.sh` checks the other pages against made-up ones (the channel's switch too, in a made-up terminal and in
 a real window of a hidden session), and with `--outlives` that the update's terminal outlives the desk.
 
 ## Wi-Fi and Bluetooth
