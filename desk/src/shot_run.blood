@@ -39,6 +39,8 @@ struct ShotThumb { send: Vec<u8> = [], w: u32 = 0, h: u32 = 0, until: u64 = 0, v
 /// The one screenshot there can be at a time.
 struct Shooting {
     stage: ShotStage = .Off
+    /// The still picture is a colour's to be picked from (colour_pick_run.blood), and who asked; none: a screenshot.
+    pick: Option<PickFor> = .None
     /// The view it is of, and the kind last chosen.
     view: u64 = 0
     kind: ShotKind = .Area
@@ -71,7 +73,7 @@ struct Shooting {
     leave: bool = false
     /// Something changed that the screen does not show yet.
     stale: bool = false
-    /// The bar's page of the front layer, once made.
+    /// The bar's page of the front layer (a colour's: the loupe's words), once made.
     bar: Vec<ShotPage> = []
     thumb: ShotThumb = ShotThumb {}
 }
@@ -89,7 +91,7 @@ fn Page.shot_up(p: Page) -> bool { p.shot.stage == .Up && p.shot.view == p.at &&
 fn Page.shot_thumb_here(p: Page) -> bool { p.shot.thumb.until != 0 && p.shot.thumb.view == p.at }
 
 /// Whether this view's picture has something of ours on its front layer, or had until now.
-fn Page.shot_drawn(p: Page) -> bool { p.shot.stale || p.shot_up() || p.shot_thumb_here() }
+fn Page.shot_drawn(p: Page) -> bool { p.shot.stale || p.shot_up() || p.shot_thumb_here() || p.loupe.note.is_some() }
 
 /// Whether the front layer stays away: a window is being taken alone.
 fn Page.shot_bare(p: Page) -> bool { p.shot_here() && p.shot.window != 0 }
@@ -102,21 +104,26 @@ fn Page.shot_refused(mut p: Page) -> str {
     ""
 }
 
+/// The text of the file of the look in use under `looks/FOLDER`, `plain` where it has none.
+fn Page.look_file(p: Page, folder: str) -> str needs { std.sys.Fs } {
+    let named: str = p.settings.kept.head.settings.clone()
+    let dir = "${p.settings.store.shelf.folders.path(.Settings)}/../$folder"
+    said_in("$dir/${if named.is_empty() { "plain" } else { named }}.toml") ?? (said_in("$dir/plain.toml") ?? "")
+}
+
 /// The look's layout, read when another look is.
 fn Page.shot_relook(mut p: Page) needs { std.sys.Fs } {
     if p.shot.read && p.shot.of_look == p.named { return }
     p.shot.read = true
     p.shot.of_look = p.named.clone()
-    let named: str = p.settings.kept.head.settings.clone()
-    let dir = "${p.settings.store.shelf.folders.path(.Settings)}/../shot"
-    let text: str = said_in("$dir/${if named.is_empty() { "plain" } else { named }}.toml") ?? (said_in("$dir/plain.toml") ?? "")
-    p.shot.look = shot_look_read(text)
+    p.shot.look = shot_look_read(p.look_file("shot"))
 }
 
 /// The action `shot`: the bar comes up over the screen as it is, on the view with the keyboard, set to `what` (""
 /// for the kind last used). Called while it is up, it chooses the kind.
 fn Page.shot_open(mut p: Page, what: str) -> desk.act.Answer needs { std.sys.Fs } {
     let kind = shot_kind(what) ?? p.shot.kind
+    if p.picking() { return desk.act.no("a colour is being picked") }
     if p.shot.stage != .Off {
         p.shot_kind_set(kind)
         return desk.act.done()
@@ -124,11 +131,17 @@ fn Page.shot_open(mut p: Page, what: str) -> desk.act.Answer needs { std.sys.Fs 
     let why = p.shot_refused()
     if !why.is_empty() { return desk.act.no(why) }
     p.shot_relook()
+    p.still_ask()
+    p.shot.kind = kind
+    desk.act.done()
+}
+
+/// The still picture of the view with the keyboard is asked for: a screenshot's or a colour's.
+fn Page.still_ask(mut p: Page) {
     // the one before is not in the picture
     p.shot_thumb_off()
     p.shot.stage = .Asked
     p.shot.view = p.keys_at
-    p.shot.kind = kind
     p.shot.since = std.perf.now_ns()
     p.shot.area = Area {}
     p.shot.drag = .None
@@ -139,7 +152,6 @@ fn Page.shot_open(mut p: Page, what: str) -> desk.act.Answer needs { std.sys.Fs 
     p.shot.down = false
     p.shot.take = false
     p.shot.leave = false
-    desk.act.done()
 }
 
 fn Page.shot_redraw(mut p: Page) {
@@ -239,6 +251,7 @@ fn shot_pixels(t: ShotTake) -> Vec<u8> needs { std.Unsafe } {
 
 /// The mode ends: what it held is let go of. `why` is said, if there is one. `g` 0: the card has nothing of ours.
 fn Page.shot_end(mut p: Page, g: u64, why: str) needs { engine.ffi.Takes } {
+    let who = std.mem.replace(mut p.shot.pick, .None)
     // a film that has begun meanwhile has the card's buffers: they are not ours to close
     if p.shot.stage == .Reading && !p.rec.on && g != 0 { engine.ffi.Takes.close(g) }
     p.shot.stage = .Off
@@ -249,7 +262,9 @@ fn Page.shot_end(mut p: Page, g: u64, why: str) needs { engine.ffi.Takes } {
     p.shot.take = false
     p.shot.leave = false
     p.shot_redraw()
-    if !why.is_empty() { p.say_words("No screenshot: $why") }
+    if !why.is_empty() { p.say_words("${if who.is_some() { "No colour picked" } else { "No screenshot" }}: $why") }
+    // (a colour taken is handed on before: this one was left)
+    if who is .Some(asker) { p.pick_left(asker) }
 }
 
 fn Page.shot_thumb_off(mut p: Page) {
@@ -262,8 +277,11 @@ fn Page.shot_thumb_off(mut p: Page) {
 }
 
 /// The loop's turn: what waits for the card or for time, and what the hand asked to be done.
-fn Page.shot_turn(mut p: Page, g: u64, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Env, std.sys.Fs, std.sys.Clock, desk.ffi.Proc, launch.Posix, engine.ffi.Gpu, engine.ffi.Takes, std.Unsafe } {
+fn Page.shot_turn(mut p: Page, g: u64, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, desk.ffi.Proc, launch.Posix, engine.ffi.Gpu, engine.ffi.Takes, std.Unsafe } {
     let now = std.perf.now_ns()
+    p.colours_read_once()
+    p.colours_write()
+    p.colour_note_mind(now)
     if p.shot.thumb.until != 0 && now >= p.shot.thumb.until && !p.shot.thumb.held { p.shot_thumb_off() }
     if p.shot.stage == .Off { return }
     if p.shot.view >= p.views.len() {
@@ -301,6 +319,7 @@ fn Page.shot_turn(mut p: Page, g: u64, win: u64) needs { outside.Win, host.wire.
                 p.shot.stage = .Up
                 p.shot.send = true
                 p.shot_redraw()
+                if p.picking() { p.loupe_come() }
             } else {
                 // the buffers are closed already
                 p.shot.stage = .Up
@@ -313,6 +332,11 @@ fn Page.shot_turn(mut p: Page, g: u64, win: u64) needs { outside.Win, host.wire.
         }
     } else if p.shot.take {
         p.shot.take = false
+        if p.picking() {
+            p.loupe_take(g)
+            p.turn_to(p.keys_at)
+            return
+        }
         let all = Area { x1: p.shot.w.to_i64(), y1: p.shot.h.to_i64() }
         if p.shot.kind == .Screen {
             p.shot_keep(g, win, all, 0.0)
@@ -436,8 +460,10 @@ fn Page.shot_upload(mut p: Page, g: u64) needs { engine.ffi.Shows } {
         let (w, h) = (p.shot.thumb.w, p.shot.thumb.h)
         if engine.ffi.Shows.picture(g, SHOT_THUMB, w, h, px.view_of(), 0, 0, w, h) != .Yes { p.shot.thumb.until = 0 }
     }
+    p.loupe_upload(g)
     let keys: Vec<u64> = []
     if p.shot.stage != .Off && !p.shot.pixels.is_empty() { keys.push(SHOT_KEY) }
+    if p.picking() { keys.push(LOUPE_KEY) }
     if p.shot.thumb.until != 0 { keys.push(SHOT_THUMB) }
     p.plane.shot_keys = move keys
 }
@@ -448,6 +474,7 @@ fn Page.shot_wait(p: Page, ms: i32) -> i32 {
     if p.shot.stage == .Asked || p.shot.stage == .Raising { most = 20 }
     if p.shot.stage == .Reading { most = 5 }
     if most < 0 && p.shot.thumb.until != 0 && !p.shot.thumb.held { most = std.num.max(wait_ms(p.shot.thumb.until), 1) }
+    if most < 0 && p.loupe.note is .Some(note) { most = std.num.max(wait_ms(note.until), 1) }
     if most < 0 { ms } else if ms < 0 { most } else { std.num.min(ms, most) }
 }
 
@@ -557,13 +584,16 @@ fn Page.shot_key(mut p: Page, key: u32, mods: u32) {
     }
 }
 
+/// A modifier alone is neither here nor there (Shift_L to Hyper_R, ISO_Level3_Shift, Num_Lock).
+fn shot_modifier(key: u32) -> bool { (key >= 65505 && key <= 65518) || key == 65027 || key == 65407 }
+
 /// What the hand does while the mode is on the view, or on the small picture after: true when it was ours.
 fn Page.shot_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let kind = ev.kind
     if !p.shot_here() { return p.shot_thumb_event(ev) }
+    if p.picking() { return p.loupe_event(ev) }
     if kind == outside.KEY {
-        // a modifier alone is neither here nor there (Shift_L to Hyper_R, ISO_Level3_Shift, Num_Lock)
-        if (ev.key >= 65505 && ev.key <= 65518) || ev.key == 65027 || ev.key == 65407 { return true }
+        if shot_modifier(ev.key) { return true }
         // the logo key's combinations go where they would have gone, and the picture is let go
         if ev.mods & outside.SUPER != 0 {
             p.shot.leave = true
@@ -604,6 +634,7 @@ fn Page.shot_thumb_event(mut p: Page, ev: outside.Event) -> bool needs { host.wi
 fn Page.shot_line(p: Page) -> str {
     if p.shot.stage == .Off { return if p.shot.thumb.until != 0 { "thumb ${p.shot_thumb_at().cx().to_i32()},${p.shot_thumb_at().cy().to_i32()}" } else { "off" } }
     if p.shot.stage != .Up { return "wait" }
+    if p.picking() { return p.loupe_line() }
     let a = p.shot.area
     let out = "up ${p.shot.kind.name()} area ${a.x0},${a.y0} ${a.w()}x${a.h()}"
     let bar = p.shot_bar_here()

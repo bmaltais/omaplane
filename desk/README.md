@@ -933,6 +933,13 @@ window. It is a first version.
   - A look's values: `[page]` `size`, `code_size`, `h1`…`h6`, `line` (a row's height in hundredths), `gap`, `margin`,
     `indent`, `width` (the widest the text is set); `[day.page]`, `[night.page]` `fill`, `words`, `heading`, `muted`,
     `link`, `code_fill`, `code_words`, `line`, `select`. Without any, the look's own colours.
+- **A colour off the screen.** `{"pick_colour":{}}` in `asks` brings the colour picker's loupe (Colour picker, above),
+  and only in the answer to a press or a key in the app's window. The app is then told
+  `{"colour_picked":{"colour":"#1E90FF"}}`, the one colour the person pressed on, or `{"colour_picked":{}}` when they
+  left it: never the picture, the place or anything else of the screen. An ask while another picture or pick is under
+  way, or a password field is up, is told nothing, and so is an app that was closed or started anew meanwhile. No line
+  in `app.toml` is needed: the person's press on the screen is the leave. The answer to `colour_picked` counts as no
+  press, so it can ask for no second colour, copy nothing and set nothing. `tools/pick-app` is the sample.
 - **An app's wallpaper** (`wallpaper = true` in `app.toml`; `apps/ebb`). The app may ask to be the ground's picture,
   `{"wallpaper":{"on":true}}` in `asks`, and only the answer to a press or a key counts: no app sets itself and no
   look can name one. The window is told `{"wallpaper_is":{"on":…}}`.
@@ -1541,7 +1548,7 @@ when a file of the menu has changed, so what Omarchy adds or changes is here the
   profile, update, channel, default browser), that row stands for Omarchy's, if this look has it. Rows that act on
   Omarchy's own bar, dock, workspace layout or windows say "Omarchy's desktop".
 - Omarchy's Screenshot, the entry and the app, starts omaplane's `shot` ("Screenshots"), and the search lists that
-  one alone; an entry the person gave another command runs that, and the app still opens a picture it is given.
+  one alone; an entry the person gave another command runs that, and the app still opens a picture it is given. Its Color starts `colour.pick` ("Colour picker") in the same way.
 - If the menu cannot be read (no Node.js, a file of Omarchy's changed its shape), one row, "Open Omarchy's menu",
   says why and opens it. `OMAPLANE_SYSTEM=0` leaves all of this out (`tools/omarchy-menu.sh` brings a made-up
   Omarchy).
@@ -3776,6 +3783,30 @@ it has the keys would take a row for it in `hypr/omaplane.lua` and the desk answ
 
 `tools/shot.sh` takes all three kinds in a hidden session, in Glass and Skylight, and compares the files with the
 screen and the clipboard.
+
+## Colour picker
+
+`colour.pick` ("Colour picker" in the search; color, eyedropper and hex find it too) holds the view's picture still,
+not darkened, and puts a **loupe** beside the pointer: the pixels round it enlarged with a grid, the one in the middle
+framed, and below a swatch and the value. A press or `Enter` copies it and ends; `Escape` leaves. The arrows move one
+pixel, with Shift ten; the wheel changes the enlargement. `Tab` changes how it is written: HEX, `rgb()`, `hsl()` or
+the CSS `oklch()`; the last one used is kept with your settings (`colour.as`). The value is the pixel of the picture
+as omaplane drew it, not of the enlargement; on a scaled screen that is not the panel's pixel.
+
+A small note with the swatch says what was copied. The last ten colours are kept in `~/.local/state/omaplane/colours`,
+offered under the action in the search ("#1E90FF, copy again"), and forgotten by "Clear the picked colours"
+(`colour.forget`). The loupe's face is the look's (`looks/loupe/`): round in Glass, square with round corners in
+Skylight. As a screenshot: not while a question or a password field is up or the screen is recorded, and no look and
+no `safe` connection may ask for it. An app of one file may (Apps in one file, **A colour off the screen**).
+
+There is no panel for mixing a colour yet. It would be a pane the desk draws in the look's face, for an app, the
+settings or a text style to ask for: a field or wheel with sliders, a box for the hex, the last ten colours and the
+loupe as one of its keys. Its parts that are there: the ways of writing and the last colours
+(`src/colour_pick.blood`), and a pick that ends in a colour for whoever asked (`pick_done`).
+
+The idea is that of the Mac's colour loupe and Digital Colour Meter and of PowerToys' Color Picker (Microsoft, MIT);
+none of their code or pictures is here. `tools/colour-pick.sh` runs it all in a hidden session, in Glass and
+Skylight, against a picture of known colours.
 
 ## A thing from a file
 

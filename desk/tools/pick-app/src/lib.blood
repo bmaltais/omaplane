@@ -1,0 +1,52 @@
+/// The check of an app that asks for a colour off the screen (tools/colour-pick.sh, and the smallest sample of it):
+/// a key asks, a third one says what it was told (a key, so that an agent's `see` tells its words). The other key asks a timer, whose answer asks for a colour with no
+/// hand on anything, which the desk must not heed.
+namespace pick_app
+
+const TOO_MUCH: u32 = 0xffffffff
+const ASK: str = "{\"asks\":[{\"pick_colour\":{}}]}"
+
+/// All zero is the start: nothing told yet. `len` letters of `told`.
+@repr(C)
+pub struct State { len: u32, told: [u8; 32] }
+
+fn answer(text: str, mut out: [u8]) -> u32 {
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() > out.len() { return TOO_MUCH }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+fn keep(mut s: State, words: str) {
+    let bytes = std.bytes.of_str(words)
+    let n = std.num.min(bytes.len(), 32u64)
+    for i in 0..n { s.told[i] = bytes[i] }
+    s.len = n.to_u32()
+}
+
+fn said(s: State, mut out: [u8]) -> u32 {
+    let told: Vec<u8> = []
+    for i in 0..s.len.to_u64() { told.push(s.told[i]) }
+    let words: str = if s.len == 0 { "told nothing yet" } else { std.text.from_utf8_slice(told.view_of()) catch { std.Malformed { .. } => "?" } }
+    answer("{\"parts\":[{\"id\":\"pick\",\"kind\":\"key\",\"words\":\"Pick a colour\"},{\"id\":\"later\",\"kind\":\"key\",\"words\":\"Ask later\"},{\"id\":\"told\",\"kind\":\"key\",\"words\":\"$words\"}]}", mut out)
+}
+
+@export("oa_state_size")
+pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
+
+@export("oa_start")
+pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 { said(s, mut out) }
+
+@export("oa_event")
+pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let text: str = std.text.from_utf8_slice(ev) catch { std.Malformed { .. } => { return said(s, mut out) } }
+    if text.starts_with("{\"press\":{\"id\":\"pick\"") { return answer(ASK, mut out) }
+    if text.starts_with("{\"press\":{\"id\":\"later\"") { return answer("{\"asks\":[{\"timer\":{\"ms\":300}}]}", mut out) }
+    if text.starts_with("{\"tick\":") { return answer(ASK, mut out) }
+    if text.starts_with("{\"colour_picked\":") {
+        // `{"colour_picked":{"colour":"#RRGGBB"}}`, or `{}` inside when it was left
+        let at = try { text.find("#")? } catch { std.NotFound { .. } => text.len() }
+        if at + 7 <= text.len() { keep(mut s, "got ${text[at..at + 7]}") } else { keep(mut s, "you left it") }
+    }
+    said(s, mut out)
+}
