@@ -133,7 +133,8 @@ keys_part() {
   pick b-script.sh
   wtype -M ctrl a -m ctrl
   sleep 0.5
-  if [ "$(desktop | grep -o '\* [0-9]*,' | wc -l)" = "$(desktop | grep -o ' [0-9]*,[0-9]*\]' | wc -l)" ]; then echo "  ok: Ctrl+A chooses all"; else fail "Ctrl+A: $(desktop)"; fi
+  # every file: the bin is no file and stays out
+  if [ "$(desktop | grep -o '\* [0-9]*,' | wc -l)" = "$(desktop | sed 's/\[Recycle Bin [0-9]*,[0-9]*\]//' | grep -o ' [0-9]*,[0-9]*\]' | wc -l)" ]; then echo "  ok: Ctrl+A chooses all"; else fail "Ctrl+A: $(desktop)"; fi
   pick zz.txt
   sleep 0.7
   key Delete
