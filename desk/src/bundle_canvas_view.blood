@@ -1,0 +1,338 @@
+/// A canvas in an app's window: the file in memory its runner paints into, the desk's copy of the picture and its
+/// place on the slab, and the pointer's strokes to the app. The desk never maps what an app had a hand in and
+/// trusts only its own sizes: it reads the file with `pread`.
+namespace desk.app
+
+/// The key of a canvas's picture on the card is this and the window's number.
+const CANVAS_KEY: u64 = 4398046511104
+/// How long a closed window's app has to hear the end of a stroke.
+const CANVAS_LEAVE_NS: u64 = 2000000000
+
+/// The canvas of one window.
+struct CanvasWin {
+    /// The file in memory the runner paints into (-1: none).
+    fd: i32 = -1
+    /// The part's id; "" while the window shows none.
+    id: str = ""
+    w: u32 = 0
+    h: u32 = 0
+    /// The picture as the card takes it, and what of it the card has not got.
+    pixels: Vec<u8> = []
+    dirty: Option<[u32; 4]> = .None
+    /// As last laid: the picture's corner from the part's, the canvas's place there, screen pixels to one of its own.
+    off: [f32; 2] = [0.0; 2]
+    from: [f32; 2] = [0.0; 2]
+    zoom: f32 = 1.0
+    /// The button a stroke is held with (0: none), and the stroke's last point.
+    held: u32 = 0
+    last: [f32; 2] = [0.0; 2]
+    button: str = ""
+    mods: str = ""
+    waiting: Vec<StrokePiece> = []
+    /// Answers still to come up to the one to the stroke's message under way.
+    flight: u64 = 0
+    /// For `--times`: when the pointer moved that the next picture is to show (0: none).
+    moved: u64 = 0
+    sent: u64 = 0
+    shown: u64 = 0
+}
+
+/// A closed window's runner, until it has answered the end of a stroke.
+struct CanvasLeaving { run: Piped, due: u64, app: str }
+
+/// A file in memory of `CANVAS_BYTES` that can neither shrink nor grow; -1 when there is none to be had.
+fn canvas_memory() -> i32 needs { desk.ffi.Proc } {
+    // MFD_CLOEXEC | MFD_ALLOW_SEALING
+    let fd = desk.ffi.Proc.memfd_create(c"omaplane-canvas", 3u32)
+    if fd < 0 { return -1i32 }
+    // F_ADD_SEALS: no more seals, shrinking or growing
+    if desk.ffi.Proc.ftruncate(fd, CANVAS_BYTES) != 0 || desk.ffi.Proc.fcntl(fd, 1033, 7u64) != 0 {
+        let _ = desk.ffi.Proc.close_fd(fd)
+        return -1i32
+    }
+    fd
+}
+
+/// Before an app's program starts: a canvas anew.
+fn Page.bundle_canvas_start(mut p: Page, k: u64) needs { desk.ffi.Proc } {
+    p.bundle_canvas_close(k)
+    let fd = canvas_memory()
+    p.plane.bundles.wins[k].canvas = CanvasWin { fd }
+    p.plane.bundles.wins[k].run.extra = fd
+    p.bundle_canvas_lay(k, .None, .None)
+}
+
+fn Page.bundle_canvas_close(mut p: Page, k: u64) needs { desk.ffi.Proc } {
+    let fd = p.plane.bundles.wins[k].canvas.fd
+    if fd >= 0 { let _ = desk.ffi.Proc.close_fd(fd) }
+    p.plane.bundles.wins[k].canvas.fd = -1
+}
+
+/// The rectangle of the canvas, as the app's file has it, into the desk's picture.
+fn Page.bundle_canvas_read(mut p: Page, k: u64, r: [u32; 4]) needs { desk.ffi.Proc } {
+    let fd = p.plane.bundles.wins[k].canvas.fd
+    let wide = p.plane.bundles.wins[k].canvas.w.to_u64()
+    let line = r[2].to_u64() * 4
+    let row: Vec<u8> = Vec.filled(line, 0u8)
+    for y in r[1]..r[1] + r[3] {
+        let at = (y.to_u64() * wide + r[0].to_u64()) * 4
+        if desk.ffi.Proc.pread(fd, mut row, line, at.to_i64()) != line.to_i64() { return }
+        canvas_convert(row.view_of(), mut p.plane.bundles.wins[k].canvas.pixels.items.slice_mut(at, at + line))
+    }
+}
+
+/// An answer, its parts merged: the canvas is checked, what was painted is read, and the stroke goes on. False:
+/// the app was stopped.
+fn Page.bundle_canvas_heard(mut p: Page, k: u64, paint: Option<CanvasPaint>) -> bool needs { desk.ffi.Proc, launch.Posix, std.sys.Stdio } {
+    let why: str = canvas_wrong(p.plane.bundles.wins[k].parts.view_of(), paint)
+    if !why.is_empty() {
+        p.bundle_stop(k, why)
+        return false
+    }
+    let id: str = ""
+    let spec = CanvasSpec {}
+    for part in p.plane.bundles.wins[k].parts {
+        if part.kind == B_CANVAS {
+            id = part.id.clone()
+            spec = part.canvas
+        }
+    }
+    let c = p.plane.bundles.wins[k].canvas
+    if c.id != id || c.w != spec.w || c.h != spec.h {
+        // a stroke ends with the canvas it began on
+        if c.held != 0 { p.bundle_canvas_end(k, STROKE_UP) }
+        p.plane.bundles.wins[k].canvas.id = id.clone()
+        p.plane.bundles.wins[k].canvas.w = spec.w
+        p.plane.bundles.wins[k].canvas.h = spec.h
+        p.plane.bundles.wins[k].canvas.pixels = Vec.filled(spec.w.to_u64() * spec.h.to_u64() * 4, 0u8)
+        p.plane.bundles.wins[k].canvas.dirty = .None
+    }
+    if paint is .Some(said) {
+        p.bundle_canvas_read(k, said.rect)
+        p.plane.bundles.wins[k].canvas.dirty = .Some(canvas_joined(p.plane.bundles.wins[k].canvas.dirty, said.rect))
+        p.v.apps_old = true
+    }
+    if p.plane.bundles.wins[k].canvas.flight > 0 {
+        p.plane.bundles.wins[k].canvas.flight -= 1
+        p.bundle_canvas_send(k)
+    }
+    true
+}
+
+/// An answer that only painted asks for no new layout of the window.
+fn canvas_only(said: BundleSaid) -> bool {
+    said.paint.is_some() && said.parts.is_empty() && said.gone.is_empty() && said.order.is_empty() && said.title.is_none()
+        && said.menus.is_none() && said.set.is_none() && said.finds.is_empty() && said.focus.is_none() && !said.close
+}
+
+/// The stroke's next message, when none is under way.
+fn Page.bundle_canvas_send(mut p: Page, k: u64) {
+    if p.plane.bundles.wins[k].canvas.flight > 0 || p.plane.bundles.wins[k].canvas.waiting.is_empty() { return }
+    // an app behind with everything else keeps the stroke waiting, whole
+    if p.plane.bundles.wins[k].run.to < 0 || p.plane.bundles.wins[k].waits.len() >= 60 { return }
+    let line: str = stroke_line(p.plane.bundles.wins[k].canvas.waiting[0])
+    let _ = try { p.plane.bundles.wins[k].canvas.waiting.remove(0)? } catch { std.NotFound { .. } => { return } }
+    p.bundle_send(k, line, true)
+    p.plane.bundles.wins[k].canvas.flight = p.plane.bundles.wins[k].waits.len()
+    p.plane.bundles.wins[k].canvas.sent = p.plane.bundles.wins[k].canvas.moved
+    p.plane.bundles.wins[k].canvas.moved = 0
+}
+
+/// The canvas's place of the pointer.
+fn Page.bundle_canvas_at(p: Page, k: u64, x: f32, y: f32) -> Option<[f32; 2]> {
+    let win = p.plane.bundles.wins[k]
+    let c = win.canvas
+    let id = p.id_of("ab:${win.id}:p~${c.id}")
+    if c.id.is_empty() || id == 0 { return .None }
+    let .Some(at) = p.across(id, x, y) else { return .None }
+    let r = p.v.parts[id.to_u64() - 1].r
+    .Some([c.from[0] + (at.0 - r.x - c.off[0]) / c.zoom, c.from[1] + (at.1 - r.y - c.off[1]) / c.zoom])
+}
+
+fn Page.bundle_canvas_point(mut p: Page, k: u64, phase: u32, at: [f32; 2]) {
+    let id: str = p.plane.bundles.wins[k].canvas.id.clone()
+    let button: str = p.plane.bundles.wins[k].canvas.button.clone()
+    let mods: str = p.plane.bundles.wins[k].canvas.mods.clone()
+    p.plane.bundles.wins[k].canvas.last = at
+    if p.plane.bundles.wins[k].canvas.moved == 0 { p.plane.bundles.wins[k].canvas.moved = std.perf.now_ns() }
+    stroke_add(mut p.plane.bundles.wins[k].canvas.waiting, id, phase, [at[0], at[1], 1.0], button, mods)
+    p.bundle_canvas_send(k)
+}
+
+/// The stroke ends where it last was.
+fn Page.bundle_canvas_end(mut p: Page, k: u64, phase: u32) {
+    let last = p.plane.bundles.wins[k].canvas.last
+    p.plane.bundles.wins[k].canvas.held = 0
+    p.bundle_canvas_point(k, phase, last)
+}
+
+/// A button went down on an app's window. True: it began a stroke.
+fn Page.bundle_canvas_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if code != outside.LEFT_BUTTON && code != outside.RIGHT_BUTTON { return false }
+    let on: u32 = match p.under(x, y) {
+        .Slab { win, spot: .Window } | .Slab { win, spot: .Bar } => win
+        _ => 0u32
+    }
+    if on == 0 || !p.plane.is_bundle(on) || p.menu_open_now() { return false }
+    let .Some(k) = p.bundle_index(on) else { return false }
+    let win = p.plane.bundles.wins[k]
+    if !win.why.is_empty() || win.canvas.id.is_empty() || !win.menu.is_empty() { return false }
+    if p.name_of(p.hit(x, y)) != "ab:$on:p~${win.canvas.id}" { return false }
+    let .Some(at) = p.bundle_canvas_at(k, x, y) else { return false }
+    p.pick(on)
+    p.point(on, x, y)
+    p.past.last = .Bar(on)
+    p.plane.bundles.wins[k].focus = ""
+    p.plane.bundles.wins[k].asking = false
+    let held: Vec<str> = []
+    if mods & outside.CTRL != 0 { held.push("\"ctrl\"") }
+    if mods & outside.SHIFT != 0 { held.push("\"shift\"") }
+    if mods & outside.ALT != 0 { held.push("\"alt\"") }
+    p.plane.bundles.wins[k].canvas.mods = std.text.join(held, ",")
+    p.plane.bundles.wins[k].canvas.button = if code == outside.LEFT_BUTTON { "left" } else { "right" }
+    p.plane.bundles.wins[k].canvas.held = code
+    p.v.hands.hold = .Spent
+    p.bundle_canvas_point(k, STROKE_DOWN, at)
+    p.settings_redraw()
+    true
+}
+
+fn Page.bundle_canvas_held(p: Page) -> Option<u64> {
+    for k in 0..p.plane.bundles.wins.len() { if p.plane.bundles.wins[k].canvas.held != 0 { return .Some(k) } }
+    .None
+}
+
+/// The pointer moved. True: a stroke has it.
+fn Page.bundle_canvas_drag(mut p: Page, x: f32, y: f32) -> bool {
+    let .Some(k) = p.bundle_canvas_held() else { return false }
+    if p.bundle_canvas_at(k, x, y) is .Some(at) && at != p.plane.bundles.wins[k].canvas.last { p.bundle_canvas_point(k, STROKE_MOVE, at) }
+    true
+}
+
+/// A button came up. True: a stroke is or was under way.
+fn Page.bundle_canvas_release(mut p: Page, x: f32, y: f32, code: u32) -> bool {
+    let .Some(k) = p.bundle_canvas_held() else { return false }
+    if p.plane.bundles.wins[k].canvas.held == code {
+        let at = p.bundle_canvas_at(k, x, y) ?? p.plane.bundles.wins[k].canvas.last
+        p.plane.bundles.wins[k].canvas.held = 0
+        p.bundle_canvas_point(k, STROKE_UP, at)
+        p.v.hands.hold = .Nothing
+    }
+    true
+}
+
+/// The window lost the pointer: the stroke ends.
+fn Page.bundle_canvas_lost(mut p: Page) {
+    let .Some(k) = p.bundle_canvas_held() else { return }
+    p.bundle_canvas_end(k, STROKE_UP)
+    p.v.hands.hold = .Nothing
+}
+
+/// `Escape` takes back the stroke that is held.
+fn Page.bundle_canvas_key(mut p: Page, k: u64, key: u32) -> bool {
+    if key != KEY_ESCAPE || p.plane.bundles.wins[k].canvas.held == 0 { return false }
+    p.bundle_canvas_end(k, STROKE_CANCEL)
+    p.v.hands.hold = .Nothing
+    true
+}
+
+/// A window closed. With a stroke not yet heard to its end the app gets the rest and a moment to keep what it made.
+fn Page.bundle_canvas_gone(mut p: Page, k: u64) needs { desk.ffi.Proc } {
+    if p.plane.bundles.wins[k].canvas.held != 0 {
+        p.bundle_canvas_end(k, STROKE_UP)
+        p.v.hands.hold = .Nothing
+    }
+    let c = p.plane.bundles.wins[k].canvas
+    if p.plane.bundles.wins[k].run.pid != 0 && (c.flight > 0 || !c.waiting.is_empty()) {
+        let run = std.mem.replace(mut p.plane.bundles.wins[k].run, Piped {})
+        let pieces = std.mem.take(mut p.plane.bundles.wins[k].canvas.waiting)
+        for piece in pieces { run.out.push_bytes(std.bytes.of_str("${stroke_line(piece)}\n").view_of()) }
+        let due = p.plane.bundles.wins[k].waits.len() + pieces.len()
+        p.plane.bundles.leaving.push(CanvasLeaving { run, due, app: p.plane.bundles.wins[k].info.id.clone() })
+        p.plane.bundles.leaving[p.plane.bundles.leaving.len() - 1].run.since = std.perf.now_ns()
+    }
+    p.bundle_canvas_close(k)
+}
+
+/// Once a turn: the pictures the card is to keep, and the closed windows' runners.
+fn Page.bundle_canvas_turn(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    p.plane.canvas_keys.clear()
+    for w in p.plane.bundles.wins { if !w.canvas.id.is_empty() && w.why.is_empty() { p.plane.canvas_keys.push(CANVAS_KEY + w.id.to_u64()) } }
+    for i in 0..p.plane.bundles.leaving.len() {
+        p.plane.bundles.leaving[i].run.flush()
+        let over = p.plane.bundles.leaving[i].run.listen(REPLY_MOST)
+        while p.plane.bundles.leaving[i].due > 0 {
+            let .Some(line) = p.plane.bundles.leaving[i].run.line() else { break }
+            p.plane.bundles.leaving[i].due -= 1
+            if bundle_said(line).state is .Some(state) && bundle_state_file(p.plane.bundles.leaving[i].app) is .Some(file) {
+                let why = write_whole(file, state)
+                if !why.is_empty() { std.sys.Stdio.eprintln("desk: not kept: $why") }
+            }
+        }
+        if over || p.plane.bundles.leaving[i].due == 0 || std.perf.now_ns() - p.plane.bundles.leaving[i].run.since > CANVAS_LEAVE_NS {
+            p.plane.bundles.leaving[i].run.end(mut p.plane.uncollected)
+        }
+    }
+    p.plane.bundles.leaving.retain { l => l.run.pid != 0 }
+}
+
+/// How the part is shown now: by night, and whether it can be pressed.
+@derive(Copy)
+struct CanvasShown { night: bool, live: bool }
+
+/// The part's place: its ground, and where it is pressed.
+fn bundle_canvas_draw(mut l: Laid, theme: BundleTheme, shown: CanvasShown, part: BPart, x: f32, y: f32, w: f32, h: f32) {
+    if theme.colour(part, shown.night, "fill") is .Some(n) { l.fill("g~${part.id}", x, y, w, h, fill_of(n), 0.0) }
+    if shown.live { let _ = l.hit("p~${part.id}", x, y, w, h, 0u32) }
+}
+
+/// The picture on the window's slab: in the part's box `room` (from the window's corner), less what a dropped menu
+/// `over` it takes. No room: no picture.
+fn Page.bundle_canvas_lay(mut p: Page, k: u64, room: Option<[f32; 4]>, over: Option<[f32; 4]>) {
+    let .Some(s) = p.plane.slab_index(p.plane.bundles.wins[k].id) else { return }
+    let c = p.plane.bundles.wins[k].canvas
+    let layers: Vec<Layer> = []
+    let spec = CanvasSpec {}
+    for part in p.plane.bundles.wins[k].parts { if part.kind == B_CANVAS { spec = part.canvas } }
+    if room is .Some(b) && !c.id.is_empty() && spec.w > 0 && spec.h > 0 && p.plane.bundles.wins[k].why.is_empty() {
+        let seen = canvas_seen(spec, std.f32.floor(b[2]), std.f32.floor(b[3]))
+        p.plane.bundles.wins[k].canvas.off = seen.off
+        p.plane.bundles.wins[k].canvas.from = [seen.src[0], seen.src[1]]
+        p.plane.bundles.wins[k].canvas.zoom = spec.zoom
+        let whole: [f32; 4] = [std.f32.round(b[0] + seen.off[0]), std.f32.round(b[1] + seen.off[1]), seen.size[0], seen.size[1]]
+        let pieces: Vec<[f32; 4]> = match over { .Some(menu) => canvas_around(whole, menu), .None => [whole] }
+        for r in pieces {
+            if r[2] < 1.0 || r[3] < 1.0 { continue }
+            let src: [f32; 4] = [seen.src[0] + (r[0] - whole[0]) / whole[2] * seen.src[2], seen.src[1] + (r[1] - whole[1]) / whole[3] * seen.src[3], r[2] / whole[2] * seen.src[2], r[3] / whole[3] * seen.src[3]]
+            layers.push(Layer { surface: CANVAS_KEY + p.plane.bundles.wins[k].id.to_u64(), x: r[0].to_i64(), y: r[1].to_i64(), w: r[2].to_i64(), h: r[3].to_i64(), popup: false, pw: spec.w, ph: spec.h, src, sharp: canvas_sharp(spec.zoom) })
+        }
+    }
+    if layers.is_empty() && p.plane.slabs[s].layers.is_empty() { return }
+    p.plane.slabs[s].layers = move layers
+    p.v.apps_old = true
+}
+
+/// Sends what was painted to the card, once for a picture.
+fn Page.bundle_canvas_upload(mut p: Page, g: u64) needs { engine.ffi.Shows } {
+    for k in 0..p.plane.bundles.wins.len() {
+        let .Some(r) = p.plane.bundles.wins[k].canvas.dirty else { continue }
+        let c = p.plane.bundles.wins[k].canvas
+        // no room on the card: tried again with the next picture
+        if engine.ffi.Shows.picture(g, CANVAS_KEY + p.plane.bundles.wins[k].id.to_u64(), c.w, c.h, c.pixels.view_of(), r[0], r[1], r[2], r[3]) == .Full { continue }
+        p.plane.bundles.wins[k].canvas.dirty = .None
+        p.plane.bundles.wins[k].canvas.shown = p.plane.bundles.wins[k].canvas.sent
+        p.plane.bundles.wins[k].canvas.sent = 0
+    }
+}
+
+/// For `--times`, after a picture was drawn: how long after the pointer moved it shows what that drew.
+fn Page.bundle_canvas_timed(mut p: Page) -> str {
+    let out: str = ""
+    for k in 0..p.plane.bundles.wins.len() {
+        let since = p.plane.bundles.wins[k].canvas.shown
+        if since == 0 { continue }
+        out.push("canvas: ${(std.perf.now_ns() - since) / 1000} us from the pointer to the picture\n")
+        p.plane.bundles.wins[k].canvas.shown = 0
+    }
+    out
+}
