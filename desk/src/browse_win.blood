@@ -130,6 +130,8 @@ struct Browsing {
     drag: Option<FilesDrag> = .None
     /// The listings of the column view's earlier columns.
     trail: Vec<FilesTrail> = []
+    /// The drives not mounted (browse_drives.blood).
+    drives: Drives = Drives {}
 }
 
 fn Plane.is_browse(pl: Plane, id: u32) -> bool { id != 0 && pl.browse.wins.any({ w => w.id == id }) && pl.slab_index(id) is .Some(_) }
@@ -190,9 +192,7 @@ fn Page.browse_open(mut p: Page, folder: str, another: bool) -> desk.act.Answer 
     if !to.is_empty() && !to.starts_with("/") { return desk.act.no("a folder is named by its whole path") }
     while to.len() > 1 && to.ends_with("/") { to = to[0..to.len() - 1].clone() }
     if !another {
-        let front: Option<u64> = p.browse_index(p.plane.browse.front)
-        if front.is_none() && !p.plane.browse.wins.is_empty() { front = .Some(p.plane.browse.wins.len() - 1) }
-        if front is .Some(k) && p.plane.slab_index(p.plane.browse.wins[k].id) is .Some(_) {
+        if p.browse_front() is .Some(k) && p.plane.slab_index(p.plane.browse.wins[k].id) is .Some(_) {
             let id = p.plane.browse.wins[k].id
             if !to.is_empty() { p.browse_go(k, to) }
             p.plane.browse.front = id
@@ -296,7 +296,7 @@ fn Page.browse_show(mut p: Page, k: u64, folder: str) {
 fn Page.browse_titled(mut p: Page, k: u64) {
     let .Some(s) = p.plane.slab_index(p.plane.browse.wins[k].id) else { return }
     let called = p.browse_called(p.plane.browse.wins[k].folder)
-    let title: str = if p.plane.browse.look.bare { "" } else { called.clone() }
+    let title: str = if p.plane.browse.look.bare { "" } else if p.fpicking(p.plane.browse.wins[k].id) is .Some(c) { if p.plane.bundles.files.fpicks[c].save { "Save As" } else { "Open" } } else { called.clone() }
     if p.plane.slabs[s].title == title { return }
     p.plane.slabs[s].title = title
     p.plane.card_slabs()
@@ -304,6 +304,7 @@ fn Page.browse_titled(mut p: Page, k: u64) {
 
 /// The folder of window `k` is asked for (again).
 fn Page.browse_read(mut p: Page, k: u64) {
+    p.plane.browse.drives.wanted = true
     let folder: str = p.plane.browse.wins[k].folder.clone()
     p.plane.browse.wins[k].again = false
     p.plane.browse.wins[k].due = 0
@@ -344,7 +345,7 @@ fn Page.browse_read(mut p: Page, k: u64) {
 /// A reading has come back: for the windows that wait for it, and no other.
 fn Page.browse_got(mut p: Page, got: BrowseRead) {
     p.plane.browse.asked.retain { a => a.0 != got.serial }
-    if !got.places.is_empty() { p.plane.browse.places = got.places.clone() }
+    if !got.places.is_empty() { p.drives_places(got.places.clone()) }
     p.browse_trail_got(got)
     for k in 0..p.plane.browse.wins.len() {
         let w: FilesWin = p.plane.browse.wins[k].clone()
@@ -367,6 +368,7 @@ fn Page.browse_got(mut p: Page, got: BrowseRead) {
 fn Page.browse_arrange(mut p: Page, k: u64) {
     let w: FilesWin = p.plane.browse.wins[k].clone()
     let shown = arranged(w.all.view_of(), w.hidden, w.by, w.turned, p.plane.browse.look.folders_first)
+    p.fpick_filter(w.id, mut shown)
     let names: Map<str, bool> = Map.new()
     for e in shown { names.insert(e.file.clone(), true) }
     // one chosen that is not listed yet stays so: it was just made
@@ -445,6 +447,10 @@ fn Page.browse_rename_keep(mut p: Page, k: u64) {
 /// A folder is gone into, a picture is shown by the viewer (the first of those chosen: it goes on to the others), and
 /// any other file is opened by the person's default program, as the desktop opens it. `theirs`: a picture too.
 fn Page.browse_enter(mut p: Page, k: u64, files: [str], theirs: bool = false) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.fpicking(p.plane.browse.wins[k].id) is .Some(c) {
+        p.fpick_enter(c, k, files)
+        return
+    }
     let viewed = false
     for file in files {
         let .Some(i) = p.browse_entry(k, file) else { continue }
@@ -480,11 +486,12 @@ fn Page.browse_quick(mut p: Page, k: u64) -> str needs { desk.ffi.Proc, std.sys.
     p.quick_show(file)
 }
 
-/// `files.do`: what is done in the window last used.
-fn Page.browse_do(mut p: Page, what: str, app: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    let front: Option<u64> = p.browse_index(p.plane.browse.front)
-    if front.is_none() && !p.plane.browse.wins.is_empty() { front = .Some(p.plane.browse.wins.len() - 1) }
-    let .Some(k) = front else { return desk.act.no("no Files window is open") }
+/// What is done in window `on`, whose press or key it is; `files.do` names none and means the window last used,
+/// never a chooser.
+fn Page.browse_do(mut p: Page, what: str, app: str, on: Option<u64> = .None) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let found: Option<u64> = match on { .Some(k) => Option.Some(k), .None => p.browse_front() }
+    let .Some(k) = found else { return desk.act.no("no Files window is open") }
+    if p.fpicking(p.plane.browse.wins[k].id).is_some() && !fpick_does(what) { return desk.act.no("not while a file is chosen") }
     let w: FilesWin = p.plane.browse.wins[k].brief()
     let chosen = p.browse_chosen(k)
     let paths: Vec<str> = []
@@ -507,7 +514,10 @@ fn Page.browse_do(mut p: Page, what: str, app: str) -> desk.act.Answer needs { h
     } else if what == "open-with" {
         for file in chosen {
             let path = p.browse_path(k, file)
-            if !p.desktop_openers(file).any({ o => o.0 == app }) {
+            // one of omaplane's own apps is named by its file
+            if app.starts_with("/") {
+                why = p.bundle_files_hand(app, path)
+            } else if !p.desktop_openers(file).any({ o => o.0 == app }) {
                 why = "that app does not open this kind of file"
             } else {
                 let answer = p.plane.launch_with(app, [path], p.middle())
@@ -636,6 +646,8 @@ fn Page.browse_turn(mut p: Page, jobs: std.sync.Channel<BrowseJob>, done: std.sy
         if !answer.done { p.looks_show([answer.why.clone()]) }
     }
     for act in std.mem.take(mut p.plane.browse.acts) { let _ = acts.try_send(act.clone()) }
+    // before the windows are asked for: a mount under way is minded with none open too
+    p.drives_turn()
     if p.plane.browse.wins.is_empty() && was == 0 { return }
     p.plane.browse.today = std.i64.div_floor(std.sys.Clock.wall().ns, 1000000000)
     p.browse_relook()
@@ -687,6 +699,8 @@ fn Page.browse_wait(p: Page, ms: i32) -> i32 {
         let waits: i32 = if w.got != w.serial { if w.late { BROWSE_SELDOM } else { BROWSE_SOON } } else { BROWSE_SELDOM }
         if most < 0 || waits < most { most = waits }
     }
+    if !p.plane.browse.drives.listing.is_empty() || !p.plane.browse.drives.pressed.is_empty() { most = BROWSE_SOON }
+    if most < 0 && !p.plane.browse.drives.mounting.is_empty() { most = BROWSE_SELDOM }
     if most < 0 { return ms }
     if ms < 0 { most } else { std.num.min(ms, most) }
 }
