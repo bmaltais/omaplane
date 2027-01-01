@@ -15,6 +15,7 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   [ -x build/desk ] || tools/build.sh
   [ -x build/omaplane-runner ] || ../runner/build.sh build/omaplane-runner || exit 1
   tools/pack-app.sh ../apps/text-editor "$out" >/dev/null || exit 1
+  tools/pack-app.sh tools/bytes-app "$out" >/dev/null || exit 1
   clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer" || exit 1
   exec nice tools/headless.sh timeout 150 "$PWD/tools/files-app.sh" "$out" "${2:-glass}"
 fi
@@ -32,7 +33,10 @@ H=$HOME
 
 D=$H/Documents
 mkdir -p "$H/Applications" "$D/sub" "$XDG_CONFIG_HOME"
-cp "$out/Text Editor.omaplane" "$H/Applications/"
+cp "$out/Bytes.omaplane" "$H/Applications/"
+cp "$out/Text Editor.omaplane" "$H/Applications/TextEditor.omaplane"
+printf 'abc\000\377\r\nxyz' >"$D/b.bin"
+printf 'dropped text' >"$D/drop.txt"
 printf 'first line\r\nsecond\r\n' >"$D/dos.txt"
 echo 'not for the editor' >"$D/picture.png"
 
@@ -80,7 +84,7 @@ start() {
 }
 
 start desk.log
-says "listed" 'apps <Text Editor>'
+says "listed" 'apps <.*Text Editor.*>'
 act 'omaplane.app file=Text Editor'
 says "the editor is there" ' ready id <org.omaplane.text-editor> '
 sleep 0.5
@@ -107,7 +111,7 @@ key Escape
 says "Escape keeps it open" ' ready id <org.omaplane.text-editor> '
 ctrl w
 press 'p~~no'
-says "Don't Save closes" '^bundles: apps <Text Editor>$'
+says "Don't Save closes" '^bundles: apps <Bytes> <Text Editor>$'
 holds "and the file is as it was" "$D/note.txt" 'hello world'
 
 act 'omaplane.app file=Text Editor'
@@ -150,8 +154,45 @@ ctrl w
 says "asked again" '\[p~~yes '
 press 'p~~yes'
 holds "Save, then closed" "$D/note.txt" 'other?'
-says "closed" '^bundles: apps <Text Editor>$'
+says "closed" '^bundles: apps <Bytes> <Text Editor>$'
 [ -e "$XDG_STATE_HOME/omaplane/apps/org.omaplane.text-editor.text" ] && fail "a saved file's text is kept as a loose one" || echo "  ok: nothing loose is kept"
+
+# an app with files and no box of text: the bytes go to it and come back
+act 'omaplane.app file=Bytes'
+says "the app of bytes" '\[p~open '
+press 'p~open'
+says "its chooser" '\[file:b.bin ' files
+read -r x y <<<"$(at file:b.bin files)"
+[ -n "${x:-}" ] && { point "to $x $y"; point down; point up; point down; point up; sleep 1; }
+ctrl s
+says "it asks where" '\[ch-ok ' files
+write 'back'
+key Return
+for _ in $(seq 40); do [ -e "$D/back.bin" ] && break; sleep 0.1; done
+python3 -I -c 'import sys; a=open(sys.argv[1],"rb").read(); b=open(sys.argv[2],"rb").read(); sys.exit(a != b[::-1])' "$D/b.bin" "$D/back.bin" && echo "  ok: the bytes are there and back" || fail "the bytes: $(od -c "$D/back.bin" 2>&1 | head -3)"
+ctrl w
+
+# Open With from the Files window, and a file dropped on the editor
+act 'omaplane.app file=Text Editor'
+says "the editor again" 'text 0 bytes'
+act "files.open folder=$D"
+says "the folder" '\[file:drop.txt ' files
+read -r x y <<<"$(at file:drop.txt files)"
+point "to $x $y"; point rdown; point rup; sleep 0.8
+shot menu
+key Escape
+click "$x" "$y"
+act "files.do what=open-with app=$H/Applications/TextEditor.omaplane"
+says "Open With gives it to the editor" 'text 12 bytes'
+act 'omaplane.app file=Text Editor'
+ctrl n
+says "empty again" 'text 0 bytes'
+act "files.open folder=$D"
+says "the folder again" '\[file:dos.txt ' files
+read -r x y <<<"$(at file:dos.txt files)"
+point "to $x $y"; point down; point "to $((x + 30)) $((y - 30))"; point "to 960 217"; sleep 0.3; point up; sleep 0.8
+says "a file dropped on the editor opens" 'text 19 bytes'
+shot dropped
 
 grep -E 'panic|error:' "$out"/*.log | head -5
 [ "$failed" = 0 ] && echo "files-app: ok ($name), pictures in $out"
