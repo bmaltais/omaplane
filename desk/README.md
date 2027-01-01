@@ -2235,16 +2235,21 @@ system that comes or restarts.
 machines `startdgx` knows, and the paid subscriptions, as one piece that folds (`src/panel.blood`).
 
 - **Running**, on top: each model that runs, starts or stops, on whichever machine, on a raised card with its name,
-  its machine, its state and its **Stop** key (at rest while a start or stop we asked for is under way). Nothing
-  runs: no such part. It is not listed again in its machine's section.
+  its machine and its state. Nothing runs: no such part. In a look with keys the card has its **Stop** key (at rest
+  while a start or stop we asked for is under way); with switches it has none, the model's line being the one switch.
 - **Sections that fold**, one for the subscriptions and one a machine; opening one shuts the others, and a press on
   the open one shuts it. Shut, a section is one line: chevron, name and, at the right, how many run there and how
   many failed, its free memory or why it gives nothing, with a meter of the memory used where the machine says its
   total; for the subscriptions, the fullest of their limits. At first this computer's is open; which one is open is
   kept while omaplane runs.
-- **Models that are stopped** are flat lines: the name, and its kind at the right. Pointed at, or reached by the
-  keys, a line takes a tint and shows its **Start** key there. One that does not fit says what it needs and has no
-  key; one that failed says why under its name until it runs.
+- **Each machine's section lists all its models**, running ones too, in their order, as flat lines: the name, and
+  at the right its kind, or that it is **Running**, **Starting…** or **Stopping…**. Pointed at, or reached by the
+  keys, a line takes a tint and shows its **Start** or **Stop** key there. One that does not fit says what it needs
+  and has no key; one that failed says why under its name until it runs.
+- **Switches** (`list_switches`: Glass and Skylight) stand in place of the keys, always: on when the model runs or
+  starts, at rest while our start or stop is under way, with the word beside it; one that does not fit has a switch
+  at rest and what it needs. They are the switch of the look's Settings window, its `switch_w`, `switch_h`,
+  `switch_off` and `switch_round` (`looks/settings/*.toml`).
 - **Motion:** a section slides open and shut, what is under it and the tab's own edge moving with it, the chevron
   turning; the wheel glides the list by px. Lines are cut at the edge they pass under. It takes the time and curve
   of the tab's opening, and with reduced motion none. A list longer than 70 % of the window's height scrolls
