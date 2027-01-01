@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Snap layouts on a flat desktop, in a hidden sway: the pane under the maximise key, the bar a drag to the top
 # brings, a half at the edge and back to the former size, undo, the action, a look without layouts, and the offer
-# of the other windows for the zones a snap leaves free. Where the zones lie is a unit test
+# of the other windows for the zones a snap leaves free, and the shared edge of a snap group. Where the zones lie is a unit test
 # (kit/src/snap_tests.blood).
 #   tools/snap.sh [OUT]
 # shellcheck disable=SC2329  # the parts are run by name, by window.sh's checks
@@ -373,4 +373,58 @@ part_restore() {
   stands 1 "0,548 960x484" "Win+Down again"
 }
 
-checks snap "$@" -- pane bar night none assist restore close
+# where slab.$1 begins and ends across
+span() { echo "$(of "slab.$1" 1) $(($(of "slab.$1" 1) + $(of "slab.$1" 3)))"; }
+# slab.2 ends where slab.1 begins, and the two fill the screen
+meet() {
+  local a b c d
+  settle
+  read -r a b <<<"$(span 2)"
+  read -r c d <<<"$(span 1)"
+  [ "$a $b $d" = "0 $c 1920" ] || fail "$1: a gap or an overlap: $(place slab.2) and $(place slab.1)"
+}
+
+# two halves are a group: their shared edge sizes both, to the least size of either
+part_group() {
+  local x least
+  open_two "${sky[@]}"
+  carry 2 0 500
+  point up
+  offered "a half"
+  press_card "first words"
+  stands 1 "960,32 960x1000" "the other half from its card"
+  settle
+  # the edge, slowly
+  point "to 959 500"
+  point down
+  for x in 990 1030 1100 1170 1200; do
+    point "to $x 500"
+    sleep 0.2
+    meet "the edge at $x"
+  done
+  shot group-wide
+  point up
+  [ "$(of slab.2 3)" -gt 1180 ] && [ "$(of slab.1 3)" -lt 740 ] || fail "the edge did not size both: $(place slab.2), $(place slab.1)"
+  meet "let go of"
+  # again, and past the least size of each (the rim is outside the window last taken, slab.1)
+  x=$(of slab.1 1)
+  point "to $((x - 1)) 500"
+  point down
+  point "to 10 500"
+  sleep 0.5
+  meet "at the left one's least"
+  least=$(of slab.2 3)
+  [ "$least" -ge 80 ] && [ "$least" -lt 500 ] || fail "the left one's least: $(place slab.2)"
+  shot group-least-left
+  point "to 1915 500"
+  sleep 0.5
+  meet "at the right one's least"
+  [ "$(of slab.1 3)" -ge 80 ] && [ "$(of slab.1 3)" -lt 500 ] || fail "the right one's least: $(place slab.1)"
+  shot group-least-right
+  point "to 960 500"
+  point up
+  meet "back in the middle"
+  rests "a group at rest"
+}
+
+checks snap "$@" -- pane bar night none assist restore group close

@@ -278,6 +278,24 @@ zone are not offered. `[snap]` says the rest: `assist_in` (px a pane stands insi
 `assist_round`, `card_title`, `card_high`, `card_gap`, `card_icon`, `card_ring`, `card_ring_out`, and the colours
 `assist_face`, `assist_line`, `card_face`, `card_line`. Cards that do not fit are made smaller.
 
+**Snap groups** (`src/snap_groups.blood`; `[snap] groups = 1`, of those shipped Skylight). Windows that stand in
+different zones of one layout are a group, from the moment the second is put there. The edge two of them share, dragged
+with the pointer, sizes both, and with them every window of the group on that line: no gap opens, none covers
+another, and it stops where the first of them is at its least size. Any other edge, `Shift`, `Alt` and sizing by the
+keys size one window, which then leaves its group, as does a window moved, minimised or closed. A group of one is
+none, and no group is kept when the desk ends. A third window snapped after a shared edge was moved does not join,
+as the zones are no longer where the others stand.
+
+In All windows with cards in rows (Skylight's Task View) a group is one card beside the single windows, its windows
+in it as they lie on the screen, under one head that says their titles. One ring goes round it, the arrows take it as
+one, and a press on it brings every window of it forward, the pressed one on top with the keys. It has no close key,
+and it is not carried to another desktop. A maximised window of a group has a card of its own. Checked by
+`tools/windows.sh` (`group`).
+
+The cards over an app's key on the bar have one more card for each group a window of the app is in, after the app's
+own: the group's windows as they lie, with their titles and no close key. A press brings all of them forward and
+gives the keys to the app's window among them. Checked by `tools/taskbar.sh` (`group`).
+
 A window standing where tiling put it keeps its corners and shadow unless the look's `[window]` says
 `zoned_square = 1` (square corners) or `zoned_shadow = 0` (none). Skylight squares it and keeps the shadow, as
 measured. What stands where is not kept over a restart.
@@ -373,6 +391,7 @@ Nothing is ever written over, and nothing is deleted.
 | Duplicate | "x copy", "x copy 2", beside the loop | `Ctrl+D` |
 | Compress | "x.zip" for one, "Archive.zip" for more, packed by `bsdtar` in a hidden folder and named when whole; links as links. No row without `/usr/bin/bsdtar` | |
 | Make Alias | a symbolic link "x alias" beside it | |
+| New > Shortcut (`{file:new-shortcut}`: Skylight) | a card asks "Type the location of the item", then the name (the item's own offered, numbered if taken), in a field with a caret and `Ctrl+V`; `Enter` is Next and Finish, `Esc` cancels. A whole path that is there (`~` is the home) becomes a symbolic link on the desktop. Anything else is refused in the card with a sentence, a web address too: the desk starts a desktop entry only as an application, so it has no link file to make. Nothing typed is run, and no name that is there is taken | |
 | New Folder with Selection | "New Folder With Items", the chosen moved into it: all, or each is put back and the folder is gone. Undo moves them out again; the folder goes only when nothing else came into it | |
 | Open With | the apps whose desktop entry (or `mimeapps.list`) names the file's kind and takes a file, the default first; started by the entry's own `Exec` line with the path as one argument, never through a shell | |
 | Sort By, Clean Up | only the icons' places change (by name, kind, date or size; or the gaps closed) | |

@@ -1,0 +1,140 @@
+/// New > Shortcut: a card that asks where the item is and then its name, and makes a link of it on the desktop.
+/// What is typed is only ever a link's target and name: nothing of it is run. A web address is refused: the desk
+/// opens no link file (a desktop entry is started only as an application).
+namespace desk.app
+
+/// The `closing.of` of the card: no object's number.
+const SHORTCUT_QUESTION: u32 = 4294967291
+/// What the card says under its field, when nothing is wrong.
+const SHORTCUT_WHERE: str = "A file or a folder, such as ~/Documents."
+const SHORTCUT_NAMED: str = "The shortcut goes on the desktop."
+
+/// The path a typed location names, or the sentence that refuses it. One pair of quotes round it is not part of
+/// it, and "~" is `home`.
+fn shortcut_target(typed: str, home: str) -> Result<str, str> needs { std.sys.Fs } {
+    let text: str = typed.trim().clone()
+    if text.len() > 1 && text.starts_with("\"") && text.ends_with("\"") { text = text[1..text.len() - 1].clone() }
+    if text.starts_with("file://") { text = desk.scene.plain_path(text) }
+    let low = std.text.ascii_lower_str(text)
+    if low.starts_with("http://") || low.starts_with("https://") { return .Err("A web address cannot be made into a shortcut here.") }
+    if text == "~" || text.starts_with("~/") { text = "$home${text[1..text.len()]}" }
+    if !text.starts_with("/") { return .Err("Type a whole path, one that starts with / or ~.") }
+    if !there(text) { return .Err("There is no file or folder there.") }
+    .Ok(text)
+}
+
+/// The name offered for a shortcut to `target`: its own, numbered where `folder` has that.
+fn shortcut_name(folder: str, target: str) -> str needs { std.sys.Fs } {
+    let name = "Shortcut"
+    for part in std.text.split(target, "/") { if !part.is_empty() && part != "." && part != ".." { name = part.clone() } }
+    let dir = is_folder(target)
+    for n in 0..1000u64 {
+        let free = numbered_name(name, dir, n)
+        if !there("$folder/$free") { return free }
+    }
+    name
+}
+
+/// Makes the link `name` of `folder` to `target`: where it is, or the sentence that says why there is none. A link
+/// is never made over what is there.
+fn shortcut_make(folder: str, name: str, target: str) -> Result<str, str> needs { std.sys.Fs } {
+    let why = name_refused(name)
+    if !why.is_empty() { return .Err("That name cannot be used: $why.") }
+    if !there(target) { return .Err("There is no file or folder there any more.") }
+    let to = "$folder/$name"
+    try { std.sys.Fs.symlink(target, to)? } catch { std.sys.IoError { .. } => {
+        return .Err(if there(to) { "Something on the desktop has that name already." } else { "No shortcut can be made here." })
+    } }
+    .Ok(to)
+}
+
+fn Page.shortcut_up(p: Page) -> bool { p.closing_up() && p.v.front.closing.shortcut != 0 }
+
+/// The card's field holds `text`, all of it chosen, and has the keys.
+fn Page.shortcut_field(mut p: Page, text: str) {
+    p.v.front.query = desk.scene.Editor.new()
+    p.v.front.query.most = desk.scene.PATH_MOST
+    p.v.front.query.insert(text)
+    p.v.front.query.select_all()
+    // what was typed before this question is not an edit of it
+    p.v.front.asked_query = false
+    p.v.front.keys = true
+    p.v.front.old = true
+}
+
+/// The field's text is another: what was said of the old one goes.
+fn Page.shortcut_edited(mut p: Page) {
+    p.v.front.closing.means = if p.v.front.closing.shortcut == 1 { SHORTCUT_WHERE } else { SHORTCUT_NAMED }
+    p.v.front.old = true
+}
+
+/// Puts the card up, at its first question.
+fn Page.shortcut_ask(mut p: Page) -> str needs { host.wire.Wire, host.wire.Server } {
+    if p.plane_holds() { return "a button is held: let go of it first" }
+    if p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 { p.search_hide() }
+    p.leave()
+    p.point_nowhere()
+    p.v.seat.hover = 0
+    p.v.front.menu = Menu {}
+    p.take_keys()
+    let near = engine.geom.rect(p.v.w.to_f32() * 0.5 - 1.0, p.v.h.to_f32() * 0.4, 2.0, 2.0)
+    p.put_question(Closing { of: SHORTCUT_QUESTION, near, question: "Type the location of the item", means: SHORTCUT_WHERE, no: "Cancel", yes: "Next", shortcut: 1 })
+    p.shortcut_field("")
+    ""
+}
+
+/// Enter, or the card's right key: on to the name, or the link is made. What is refused is said in the card.
+fn Page.shortcut_next(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let typed: str = p.v.front.query.text.clone()
+    if typed.trim().is_empty() { return }
+    p.v.front.old = true
+    let folder: str = p.desktop.listing.folder.clone()
+    if p.v.front.closing.shortcut == 1 {
+        match shortcut_target(typed, p.desktop.home) {
+            .Ok(target) => {
+                p.shortcut_field(shortcut_name(folder, target))
+                p.v.front.closing.target = target
+                p.v.front.closing.shortcut = 2
+                p.v.front.closing.question = "Type a name for this shortcut"
+                p.v.front.closing.means = SHORTCUT_NAMED
+                p.v.front.closing.yes = "Finish"
+            }
+            .Err(why) => { p.v.front.closing.means = why }
+        }
+        return
+    }
+    match shortcut_make(folder, typed, p.v.front.closing.target) {
+        .Ok(path) => {
+            p.closing_close()
+            p.desktop_record(true, [DeskDone { to: path }])
+            p.desktop_keys_here()
+            p.desktop.selected = [typed.clone()]
+            p.desktop_reread()
+        }
+        .Err(why) => { p.v.front.closing.means = why }
+    }
+}
+
+/// What a turn's events left for the card: a change of its text, taken before the search would have it, and its
+/// right key pressed.
+fn Page.shortcut_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.shortcut_up() { return }
+    if p.v.front.take_query() is .Some(_) { p.shortcut_edited() }
+    if std.mem.take(mut p.v.front.closing.agreed) { p.shortcut_next() }
+}
+
+/// The card's keys: its field takes them, the clipboard's too, Enter is the right key and Esc cancels. The logo
+/// key's and the pointer are the question's (ask.blood).
+fn Page.shortcut_event(mut p: Page, win: u64, ev: outside.Event) -> bool needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, desk.ffi.Proc, launch.Posix } {
+    if !p.shortcut_up() || ev.kind != outside.KEY || ev.mods & outside.SUPER != 0 { return false }
+    if p.clip_key(win, ev) { return true }
+    let again = ev.mods & outside.REPEAT != 0
+    if ev.key == outside.XK_ESCAPE {
+        if !again { p.closing_close() }
+    } else if ev.key == outside.XK_ENTER || ev.key == outside.XK_KEYPAD_ENTER {
+        if !again { p.shortcut_next() }
+    } else {
+        let _ = p.typed_in(ev.key, ev.mods, ev.ch)
+    }
+    true
+}
