@@ -111,6 +111,12 @@ if [ "$screens" = 1 ]; then
   [ -n "$(pictures)" ] || fail "no picture after the press"
   goes || fail "it does not move"
   shot chosen
+  # what is chosen in the window reaches the wallpaper
+  press pause
+  sleep 1
+  goes && fail "a pause in the window does not stop the wallpaper"
+  press pause
+  goes || fail "it does not go on after the pause"
   ebb=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
   act "app.close slab.$ebb"
   goes || fail "it stops with the window closed"
