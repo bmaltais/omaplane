@@ -316,6 +316,30 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   Change Wallpaper, Sort By and Clean Up where the look lists them (below); a look that lists none has the desk's own
   rows with New Folder, Paste and Get Info among them. See "What is done to the files".
 - A drag puts icons elsewhere on the grid. The places are kept in the desk's state folder (`desktop`), by name.
+  A drag let go on a folder's picture moves the chosen ones into it (see below).
+- **Pictures as themselves** (`src/thumbs.blood`; `[desk] thumbs`, `thumb_edge`, `thumb_shade`, `thumb_soft`, `thumb_tone`). A PNG, JPEG or SVG
+  is its own icon, in its shape, with the look's white edge and soft shadow. The small picture is the freedesktop
+  thumbnail cache's (`$XDG_CACHE_HOME/thumbnails`, named by the MD5 of the file's URI, taken only when its
+  `Thumb::URI` and `Thumb::MTime` are the file's) where one is there; else it is made by the decoder Quick Look
+  uses, upright, 256 px at most, and kept the same way in `$XDG_CACHE_HOME/omaplane/thumbnails`, the only folder
+  written. A thread of its own does it. Bounded: 32 pictures a folder, files of 32 MiB and 40 million pixels (the
+  time is bounded by those, there is no timer). One that cannot be read keeps its type's icon. Films and PDFs
+  keep theirs.
+- **Size** (`app.icon_size`: As the look, Large, Medium, Small; `[desk] icon_large`, `icon_medium`, `icon_small`):
+  Skylight 96, 48 (its own), 32; Glass 96, 64, 48. The cells and the chosen one's plate grow with the picture.
+- **Auto arrange** (`app.auto_arrange`): the icons one after another in the order of their places, no gaps. The
+  places by hand are not written over, and come back when it is off. A drag moves nothing then (but into a folder).
+- **Stacks** (`app.stacks`, `[desk] stack_step`): files piled by kind from the look's corner (Images, Documents,
+  PDF Documents, Movies, Other; a look renames them by `[row_words]` `desktop.stack:pictures` and so on); folders
+  and programs stay. A press opens or closes a pile; `Enter` too. A pile is not a file: nothing can be done to it.
+  Places by hand are not written while stacks are on, and are as they were after.
+- **The bin** (`[desk] bin_icon`: Skylight): an icon of its own, first, full or empty; `[row_words] desktop.bin`
+  names it (else "Trash"). A double click or `Enter` opens the trash as the dock's key does; files dragged onto it go
+  to the Trash, with Undo. It is no file: nothing else is done to it. (One emptied elsewhere shows as full until the
+  desktop folder is next read.)
+- The menu's rows that set these are `setting.set` rows in the look's `desktop_menu`, marked while that is so: Skylight
+  has View (Large, Medium, Small icons, Auto arrange icons, Show desktop icons), Glass has Use Stacks. There is no
+  "Align to grid": places are kept as cells.
 - At most 200 are shown, and no more than the screen has cells for; a line says how many are not.
 - The folder is read in a thread of its own, and again when the kernel says it changed (inotify), which it does not
   for what another machine writes to a network drive. Off, and on a desktop that is not flat, nothing is read.
@@ -336,6 +360,9 @@ Nothing is ever written over, and nothing is deleted.
 | Open With | the apps whose desktop entry (or `mimeapps.list`) names the file's kind and takes a file, the default first; started by the entry's own `Exec` line with the path as one argument, never through a shell | |
 | Sort By, Clean Up | only the icons' places change (by name, kind, date or size; or the gaps closed) | |
 | Copy, Paste | `x-special/gnome-copied-files` and `text/uri-list`, as file managers do. A list cut there is pasted as copies | `Ctrl+C`, `Ctrl+V` |
+| Cut (`[desk] cut_fade`: Skylight) | the icons fade and the clipboard says "cut", so a file manager that pastes them moves them. Here they are moved by Paste on a folder's menu (on the ground they are where they are already); another copy ends the cut | `Ctrl+X` |
+| Move into a folder | by that Paste, or a drag onto the folder: `move_new`, so a name in use gets "x copy", never written over; another drive is refused with a notice. One step of Undo | |
+| Share | `omarchy-menu-share`, as Quick Look does; no row without the command | |
 | Get Info | a window of the desk's own, one per file, with sections that fold: General (kind, size and size on disk by `du`, where, created, modified), More Info (a picture's size, and where a download came from: `user.xdg.origin.url`), Name & Extension, Comments (`user.xdg.comment`, shown, not written here; only where the file system keeps such attributes), Open with, Preview (a PNG or JPEG small, or a text file's first 4 KB, read once and never run), and Sharing & Permissions (who may read and write, shown; nothing changes a file's rights). The Mac's Stationery pad and Locked boxes and its tags are left out: nothing true stands behind them. `[title_bar] doc_icon`, `doc_gap`: the file's sign before the window's title. It follows a rename and closes when the file is gone. `[desk] info_wide`, `info_x`, `info_y`. With `[desk] properties_wide` (Skylight: 362) it is instead a Properties dialog in the middle: the tabs General and Details, and OK, Cancel, Apply (`Esc` and `Enter` close it; nothing in it can be changed, so Apply stays pale); the menu's row says "Properties" | `Ctrl+I`, `Alt+Enter` where the look has it |
 | Undo, Redo | with everything else (`Ctrl+Z`): back out of the trash or to the old name; a new folder or a copy goes to the trash | `Ctrl+Z`, `Ctrl+Shift+Z` |
 
@@ -1264,7 +1291,7 @@ name its glass (`see-through.dock = glass-dock`). `overall.shadows` (percent of 
 place of its base's lines. One that says nothing gets a general rule: no shadows, `overall.depth = 0`, square
 corners, solid panes. A switch that would do nothing in a look is not offered there, and its key says so.
 
-`[switch.tinted]` is no key's: it says what the setting "Liquid Glass" (`app.tinted`, Clear or Tinted) makes of the
+`[switch.tinted]` is no key's: it says what the setting "Glass" (`app.tinted`, Clear or Tinted) makes of the
 numbers, and a look without it (all but Glass) is not offered the setting. Glass switched see-through off is solid,
 tinted or not.
 
@@ -1372,6 +1399,10 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
   box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the
   strokes in a bar over the whole width; the strokes stand until it is loaded.
+  `sign = {wifi.sign}` and `{battery.sign}` have a key only where the computer has Wi-Fi or a battery: the kernel's
+  files are read every 30 s and nothing is run. Wi-Fi's strokes go by its strength (`strokes`, `strokes_mid` under
+  two thirds, `strokes_low` under one third, `strokes_off` with no network); the battery's charge is a thick line
+  over its strokes, `fill = from height to`. `OMAPLANE_MACHINE` is a folder read in place of `/` (the checks).
 - `click` and `right`: an action's line. `open month`, `open sound` and `open models` hang that pane under the key;
   the clock's or the sound's tab is not there then. The wheel over the sound's key is the output's volume.
 - `menu = Words > action | - | Words > action`: a menu the key opens (`-` starts a group). `menu = {app.menu}` is
@@ -1396,6 +1427,12 @@ A row that is only one of these is the desk's own, words and all: `{history}` (U
 in use), `{windows}` (its app's windows, the one in use ticked), `{desks}` (the window to another desktop: `Move to / {desks}`), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
 `{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
+
+`{edit:undo}`, `{edit:redo}`, `{edit:cut}`, `{edit:copy}`, `{edit:paste}` and `{edit:select-all}` are the rows of an
+app's Edit menu (Glass's bar has them): the action `app.edit` sends the app in use the keys it knows. Copy and Paste
+are Ctrl+Insert and Shift+Insert, which terminals take too; Cut is Shift+Delete; Undo, Redo and Select All are Ctrl
+with the layout's own Z and A. A terminal, and an app whose installed entry is not known, has Copy and Paste alone;
+on a layout with no Z or A those rows are left out. A theme's file places the rows and cannot name `app.edit`.
 
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
 `clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
@@ -1655,7 +1692,7 @@ the search, brings the page back); wide, the boxes go to `page_most` and stay in
 Storage and Fonts, Accessibility, Lock Screen, Users & Groups, Keyboard, Mouse, Trackpad); Skylight has Windows'
 (Home, System, Bluetooth & devices with Printers, Mouse, Touchpad and Keyboard, Network & internet, Personalisation
 with Background, Colours, Themes, Lock screen, Taskbar and Fonts, Apps, Accounts, Time & language, Accessibility,
-Windows Update), with the desk's own settings on the page "omaplane".
+System update), with the desk's own settings on the page "omaplane".
 
 **The account block** (`[window] account`) stands at the column's top (Skylight, over it; Glass, under the search field): the person's name as the
 system has it (the full name in `/etc/passwd`, else the login name) with its first letter in a disc. Nothing else of
@@ -1976,6 +2013,8 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `text`, `cap_text` | 13, 0 | the size of a row's words and of a shortcut's (0: as the words) |
 | `plate_in` | 0 | how far the chosen row's plate stands in from the row above and below |
 | `sub_ms` | 150 | how long the pointer rests on a row before its submenu comes |
+| `blink_ms` | 0 | over 0: a chosen row of a list goes dark, then lights once more, this long each, before the list goes and the row's work is done (Glass: 60, not measured) |
+| `cast_ink`, `cast_soft`, `cast_down`, `cast_out` | 0 | `cast_ink` over 0: lists have a shade of their own in place of their material's, as a glass's values of these names say it (Skylight's, measured) |
 
 A list asked for by the pointer may be placed and told so (also under `[menu_row]`):
 
@@ -2338,7 +2377,7 @@ How wide a list is: `[menu_row] end` of the look's set is the room after its lon
 
 `Home` and `End` light the first and last row. While a submenu is open, a pointer going slantwise towards it
 crosses other rows without choosing them; one it stays on is taken after 0.3 s. `tools/menus.sh` checks the looks'
-menus.
+menus, and with its parts `icons` (Skylight) and `icons-glass` what the desktop's icons do.
 
 ## Close, asked first
 

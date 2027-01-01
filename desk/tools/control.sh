@@ -218,6 +218,23 @@ done
 quiet
 shot none
 
+# ---- Wi-Fi and the battery in the bar, from files standing in for the kernel's; a press on Wi-Fi lists the networks
+m=$dir/machine
+mkdir -p "$m/sys/class/net/wlan0/wireless" "$m/sys/class/power_supply/BAT0" "$m/proc/net"
+printf 'Inter-| sta-|\n face | tus |\n wlan0: 0000   35.  -56.  -256\n' >"$m/proc/net/wireless"
+echo 80 >"$m/sys/class/power_supply/BAT0/capacity"
+piece_at() { grep "^top:" "$log" | tail -1 | sed -n "s/.*\[$1 \([0-9]*\)+\([0-9]*\).*/\1 \2/p"; }
+has_piece() { piece_at "$1" | grep -c . || true; }
+OMAPLANE_MACHINE=$m start machine "$dir/bin"
+until_ "Wi-Fi's key in the bar" 1 has_piece wifi
+until_ "the battery's" 1 has_piece battery
+quiet
+shot machine
+read -r x w <<<"$(piece_at wifi)"
+click $((x + w / 2)) 15
+until_ "the page of networks" 1 bash -c "grep '^system:' '$log' | tail -1 | grep -c '^system: wifi '"
+shot machine-wifi
+
 # ---- with it
 start all "$dir/bin"
 until_ "its key" 1 bar_has_key
@@ -374,7 +391,7 @@ for night in 0 1; do
   until_ "the volume's row" 1 has '[tile.volume 1572,900,312,72]'
   until_ "the key in the foot" 1 has '[press.settings 1876,996]'
   # the bar says the sound, so it has no tab of its own at the top edge
-  ! grep '^audio:' "$log" | tail -1 | grep -q 'shown true' || fail "the sound has a tab beside the bar"
+  [[ "$(grep '^audio:' "$log" | tail -1)" != *'shown true'* ]] || fail "the sound has a tab beside the bar"
   quiet
   shot "sky-$night"
 done

@@ -43,6 +43,10 @@ struct MenuAbove { rows: Vec<desk.scene.MenuRow>, at: u64, top: u64 = 0 }
 @derive(Copy)
 struct MenuWait { until: u64, open: Option<u64>, by_pointer: bool, lit: Option<u64> = .None }
 
+/// A chosen row that blinks before its menu goes (`[menu_row] blink_ms`): dark until `until`, then lit again, and
+/// then what it does is done.
+struct Blink { until: u64, dark: bool, call: desk.act.Call }
+
 struct Menu {
     /// There is one: open, or fading away.
     up: bool = false
@@ -81,6 +85,7 @@ struct Menu {
     turned: f32 = 0.0
     sub: MenuSub = MenuSub {}
     wait: Option<MenuWait> = .None
+    blink: Option<Blink> = .None
     rest: [f32; 2] = [0.0, 0.0]
     /// Where the pointer was before, on its way (`heading`).
     last: [f32; 2] = [0.0, 0.0]
@@ -551,8 +556,30 @@ fn Page.menu_finish(mut p: Page, name: str, move call: desk.act.Call) needs { ho
     let kind: str = p.v.front.menu.kind.clone()
     p.v.front.menu_last.retain { l => l.0 != kind }
     p.v.front.menu_last.push((kind, name.clone()))
-    p.menu_close()
-    p.by_hand(move call)
+    let half = p.look.chrome.blink_ms.to_u64() * 1000000
+    // a list alone has a row that is lit
+    if half == 0 || p.v.front.menu.sun {
+        p.menu_close()
+        p.by_hand(move call)
+        return
+    }
+    p.v.front.menu.wait = .None
+    p.v.front.menu.held = .None
+    p.v.front.menu.blink = .Some(Blink { until: p.now() + half, dark: true, call })
+    p.v.front.old = true
+}
+
+/// The next half of a blink: lit again, then the menu goes and the row's work is done.
+fn Page.menu_blink(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let .Some(b) = p.v.front.menu.blink.take() else { return }
+    if b.dark {
+        let until = p.now() + p.look.chrome.blink_ms.to_u64() * 1000000
+        p.v.front.menu.blink = .Some(Blink { until, dark: false, call: b.call.clone() })
+        p.v.front.old = p.v.front.shown
+        return
+    }
+    if p.menu_open_now() { p.menu_close() }
+    p.by_hand(b.call.clone())
 }
 
 /// Takes row `i` of the first level, or of the submenu: opens its submenu, or does it.
@@ -866,6 +893,8 @@ fn Page.menu_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wir
         p.menu_by_key()
         return true
     }
+    // a chosen row that blinks takes no more
+    if p.v.front.menu.blink is .Some(_) { return true }
     // the release of the press on a bar that opened this menu comes here: the bar waits for no other, or it would
     // take the next one, and whatever that press began (a drag of an icon) would never end
     if kind == outside.UP || kind == outside.RIGHT_UP { p.v.hud.bar.down = false }
@@ -905,13 +934,18 @@ fn Page.menu_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wir
 
 /// When the menu next does something by itself (std.perf ns; 0: never).
 fn Page.menu_deadline(p: Page) -> u64 {
+    if p.v.front.menu.blink is .Some(b) { return b.until }
     if p.menu_open_now() && p.v.front.menu.wait is .Some(w) { w.until } else { 0u64 }
 }
 
-fn Page.menu_due(mut p: Page) {
+fn Page.menu_due(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if p.menu_open_now() && p.v.front.menu.left_behind(p.v.camera.to) { p.menu_close() }
     let due = p.menu_deadline()
     if due == 0 || p.now() < due { return }
+    if p.v.front.menu.blink is .Some(_) {
+        p.menu_blink()
+        return
+    }
     if p.v.front.menu.wait is .Some(w) {
         if w.lit is .Some(i) { p.v.front.menu.turn = i.to_i64() }
         if w.open is .Some(i) { p.v.front.menu.show(i) } else { p.v.front.menu.hide() }
@@ -950,14 +984,16 @@ fn Page.menu_build(mut p: Page, w: f32, h: f32) -> engine.geom.Rect needs { engi
     let habit = p.settings.habit
     let look = p.look
     let seat = desk.scene.Seat { hover: 0, pressed: 0, focus: 0, role: 0 }
+    // the dark half of a blink: no row is lit
+    let dark = p.v.front.menu.blink is .Some(b) && b.dark
     let sub: Option<desk.scene.SubShown> = if p.v.front.menu.sub.up {
         let s = p.v.front.menu.sub
-        .Some(desk.scene.SubShown { of: s.of, lit: p.v.front.menu.sub_lit(), turned: s.turned, entered: s.entered, come: s.come, top: s.top })
+        .Some(desk.scene.SubShown { of: s.of, lit: p.v.front.menu.sub_lit(), turned: s.turned, entered: s.entered && !dark, come: s.come, top: s.top })
     } else {
         .None
     }
     let m = p.v.front.menu
-    let shown = desk.scene.MenuShown { title: m.title.clone(), sun: m.sun, at: m.at, floor: m.floor, lit: m.lit(), unlit: m.unlit, turned: m.turned, sub, pointed: m.pointed, night: p.night, tinted: habit.tint > 0.0, over: m.over, side: m.side, tail: m.tail, least: m.least, rise: m.rise, lead: m.lead, hang: m.hang, on_close: m.on_close, places: m.places, assist: m.assist.clone(), top: m.top, above: m.above.map { a => desk.scene.LevelShown { rows: a.rows.clone(), at: a.at, top: a.top } } }
+    let shown = desk.scene.MenuShown { title: m.title.clone(), sun: m.sun, at: m.at, floor: m.floor, lit: m.lit(), unlit: m.unlit || dark, turned: m.turned, sub, pointed: if dark { .None } else { m.pointed }, night: p.night, tinted: habit.tint > 0.0, over: m.over, side: m.side, tail: m.tail, least: m.least, rise: m.rise, lead: m.lead, hang: m.hang, on_close: m.on_close, places: m.places, assist: m.assist.clone(), top: m.top, above: m.above.map { a => desk.scene.LevelShown { rows: a.rows.clone(), at: a.at, top: a.top } } }
     let lift = habit.lift
     let overlap = habit.overlap
     p.v.front.menu.drawn = p.v.front.scene.menu(mut p.text, look, p.v.front.menu.rows, shown, p.plane.model, seat, mut p.v.front.anim, lift, overlap, w, h)

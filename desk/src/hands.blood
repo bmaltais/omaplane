@@ -909,6 +909,43 @@ fn Page.app_key(mut p: Page, key: u32, code: u32, mods: u32) -> bool needs { hos
     true
 }
 
+/// Whether the window `id` can be sent `what` of an Edit menu. A terminal, and what cannot be told from one, takes
+/// copy and paste alone (Ctrl+Insert and Shift+Insert, which both kinds know); undo and select all need the layout's
+/// own z and a.
+fn Page.can_edit(p: Page, id: u32, what: str) -> bool {
+    let .Some(i) = p.plane.slab_index(id) else { return false }
+    if p.plane.slabs[i].phase == .Own || p.plane.slabs[i].win == 0 { return false }
+    if what == "copy" || what == "paste" { return true }
+    let app_id: str = ""
+    for row in p.list().apps { if row.id == id { app_id = row.app_id.clone() } }
+    let .Some(e) = p.entry_of(p.plane.slabs[i].start, app_id) else { return false }
+    if p.plane.launchers[0].apps[e].grid { return false }
+    what == "cut" || (if what == "select-all" { p.plane.letters[1] } else { p.plane.letters[0] }) != 0
+}
+
+/// Sends the window `id` the keys of an Edit menu's row, as if typed into it.
+fn Page.app_edit(mut p: Page, id: u32, what: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.can_edit(id, what) { return desk.act.no("that window takes no $what") }
+    if p.v.hands.keys != id { p.do_(desk.act.call("keys.give").word("app", space.slab_name(id))) }
+    p.tell_keys()
+    // Shift 42, Ctrl 29, Insert 110, Delete 111; the modifiers' bits are Shift 1 and Control 4
+    let held: Vec<u32> = []
+    if what == "paste" { held.push(42u32) } else if what != "cut" { held.push(29u32) }
+    if what == "cut" { held.push(42u32) }
+    if what == "redo" { held.push(42u32) }
+    let bits = 0u32
+    for c in held { bits += if c == 29u32 { 4u32 } else { 1u32 } }
+    let code: u32 = if what == "copy" || what == "paste" { 110 } else if what == "cut" { 111 } else if what == "select-all" { p.plane.letters[1] } else { p.plane.letters[0] }
+    // a drawer that says what the modifiers are says them here too
+    if p.plane.mods is .Some(m) { p.plane.command(.Mods { depressed: bits, latched: 0u32, locked: m.2, group: m.3 }) }
+    for c in held { p.plane.command(.Key { code: c, down: true }) }
+    p.plane.command(.Key { code, down: true })
+    p.plane.command(.Key { code, down: false })
+    for c in held { p.plane.command(.Key { code: c, down: false }) }
+    if p.plane.mods is .Some(m) { p.plane.command(.Mods { depressed: m.0, latched: m.1, locked: m.2, group: m.3 }) }
+    desk.act.done()
+}
+
 fn Page.app_key_up(mut p: Page, code: u32) needs { host.wire.Wire, host.wire.Server } {
     if !p.v.hands.down.contains(code) { return }
     p.v.hands.down.retain { c => c != code }

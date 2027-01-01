@@ -58,7 +58,57 @@ const FIELD_SIGN: f32 = 12.0
 const FIELD_WORDS: f32 = 38.0
 const FIELD_SIDE: f32 = 2.0
 
+/// The computer's Wi-Fi and battery as the bar says them, from small files of the kernel's: Wi-Fi's strength in
+/// percent (-1: no network joined, -2: no Wi-Fi here), the battery's charge (-1: none).
+@derive(Copy)
+struct Machine { wifi: i32 = -2, battery: i32 = -1, due: u64 = 0 }
+
+/// How often they are read again, ns: as the clock's words change, and no more.
+const MACHINE_NS: u64 = 30000000000
+
+/// The strength of the first network in /proc/net/wireless, 0 to 100 (its link is out of 70); none: none is joined.
+fn wifi_strength(said: str) -> Option<u32> {
+    for line in std.text.split(said, "\n") {
+        let words: Vec<str> = []
+        for w in std.text.split(line.trim(), " ") { if !w.is_empty() { words.push(w.clone()) } }
+        if words.len() < 3 || !words[0].ends_with(":") { continue }
+        let link: str = words[2].replace(".", "")
+        let n = std.num.parse_u32(link) catch { std.Malformed { .. } | std.Overflow => { continue } }
+        return .Some(std.num.min(n * 100 / 70, 100u32))
+    }
+    .None
+}
+
+test "Wi-Fi's strength is the link of the joined network, out of 70" {
+    let said = "Inter-| sta-|   Quality\n face | tus | link level noise\n wlan0: 0000   35.  -56.  -256\n"
+    assert wifi_strength(said) == .Some(50u32)
+    assert wifi_strength("Inter-| sta-|   Quality\n face | tus | link level noise\n") is .None
+}
+
+fn folder_there(path: str) -> bool needs { std.sys.Fs } { try { let _ = std.sys.Fs.list(path)?; true } catch { std.sys.IoError { .. } => false } }
+
+fn Page.machine_read(mut p: Page) needs { std.sys.Fs, std.sys.Env } {
+    if !p.bar_on(p.v) || p.now() < p.v.hud.bar.machine.due { return }
+    // (a check stands its own files in for the kernel's)
+    let root: str = std.sys.Env.var("OMAPLANE_MACHINE") ?? ""
+    let m = Machine { due: p.now() + MACHINE_NS }
+    let nets = std.sys.Fs.list("$root/sys/class/net") catch { std.sys.IoError { .. } => { [] } }
+    for e in nets {
+        // (the folder is there for a wireless card, and may be empty)
+        if folder_there("$root/sys/class/net/${e.name}/wireless") { m.wifi = -1 }
+    }
+    if m.wifi != -2 && wifi_strength(proc_text("$root/proc/net/wireless")) is .Some(s) { m.wifi = s.to_i32() }
+    for n in 0..3u32 {
+        let text = std.text.trim(proc_text("$root/sys/class/power_supply/BAT$n/capacity"))
+        if text.is_empty() { continue }
+        m.battery = first_number(text).to_i32()
+        break
+    }
+    p.v.hud.bar.machine = m
+}
+
 struct TopBar {
+    machine: Machine = Machine {}
     keys: Vec<BarKey> = []
     /// The keys' places, as last laid.
     spots: Vec<kit.bars.Spot> = []
@@ -301,6 +351,7 @@ fn Page.menu_rows_of(p: Page, text: str, id: u32, greys: bool) -> Vec<desk.scene
             let words = desk.dock.said_when(part, if call.name == "app.maximize" { p.in_whole(id) } else { p.switched_on(call.name) })
             let made = desk.scene.row(line.group, "", call)
             made.on = can
+            p.desktop_marked(mut made)
             listed_under(mut rows, words, move made)
         } else if part.starts_with("{file:") {
             let what: str = part[6..part.len() - 1].clone()
@@ -320,6 +371,11 @@ fn Page.menu_rows_of(p: Page, text: str, id: u32, greys: bool) -> Vec<desk.scene
             let redo = desk.scene.keyed(line.group, "Redo", "Ctrl+Shift+Z", desk.act.call("redo"))
             redo.on = p.plane.space.history.can(true, p.v.key)
             listed_in(mut rows, line.head, move redo)
+        } else if part.starts_with("{edit:") {
+            // the desk's own words: a theme's file places these rows and cannot say what they send
+            for w in [("undo", "Undo"), ("redo", "Redo"), ("cut", "Cut"), ("copy", "Copy"), ("paste", "Paste"), ("select-all", "Select All")] {
+                if part == "{edit:${w.0}}" && p.can_edit(id, w.0) { listed_in(mut rows, line.head, desk.scene.row(line.group, w.1, desk.act.call("app.edit").word("app", name).word("what", w.0))) }
+            }
         } else if part == "{close}" || part == "{close_short}" {
             let made = desk.scene.row(line.group, if part == "{close}" { "Close Window" } else { "Close" }, desk.act.call("app.close").word("app", name))
             made.on = id != 0
@@ -474,10 +530,29 @@ fn Page.bar_piece(p: Page, b: kit.bars.Bar, piece: kit.bars.Piece, around: kit.b
         } else if sign == "{models.sign}" {
             key.chip = if desk.models.running(p.models.machines) { 2u32 } else { 1u32 }
         }
+        // Wi-Fi and the battery have a key only where the computer has them; Wi-Fi's strokes go by its strength
+        let m = p.v.hud.bar.machine
+        let drawn: str = "strokes"
+        if sign == "{wifi.sign}" {
+            if m.wifi == -2 { return .None }
+            drawn = if m.wifi < 0 { "strokes_off" } else if m.wifi >= 66 { "strokes" } else if m.wifi >= 33 { "strokes_mid" } else { "strokes_low" }
+        } else if sign == "{battery.sign}" && m.battery < 0 {
+            return .None
+        }
         // strokes of its own: beside the speaker's picture both, in place of the models' chip
-        if piece.value("strokes") is .Some(v) {
-            let lines = try { kit.pages.strokes(kit.bars.Raw { key: "strokes", value: piece.text("strokes") ?? "", at: v.at.clone() })? } catch { kit.sets.Bad { .. } => [] }
+        if piece.value(drawn) is .Some(v) {
+            let lines = try { kit.pages.strokes(kit.bars.Raw { key: drawn, value: piece.text(drawn) ?? "", at: v.at.clone() })? } catch { kit.sets.Bad { .. } => [] }
             key.sign = bar_strokes(lines.view_of())
+        }
+        // the charge left: a thick line in the battery, from `fill`'s left end towards its right
+        if sign == "{battery.sign}" {
+            let at: Vec<f32> = []
+            for w in std.text.split(piece.text("fill") ?? "", " ") { at.push(first_number(w)) }
+            if at.len() == 3 {
+                let end = at[0] + (at[2] - at[0]) * std.num.min(m.battery, 100).to_f32() / 100.0
+                let line = try { kit.pages.strokes(kit.bars.Raw { key: "fill", value: "${at[0]} ${at[1] - 2.5} $end ${at[1] - 2.5} | ${at[0]} ${at[1]} $end ${at[1]} | ${at[0]} ${at[1] + 2.5} $end ${at[1] + 2.5}", at: "" })? } catch { kit.sets.Bad { .. } => [] }
+                key.sign.append_cloned(bar_strokes(line.view_of()))
+            }
         }
         key.picture = piece.text("picture") ?? ""
         if key.sign.is_empty() && key.speaker == 0 && key.chip == 0 { return .None }
