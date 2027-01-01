@@ -292,7 +292,9 @@ emptied() {
   is "the bin's menu" "Open|Empty Recycle Bin"
   # shellcheck disable=SC2046
   click $(spot 'Empty Recycle Bin'); sleep 1; grim "$dir/skylight-bin-asks.png"
-  press -k Return; sleep 1
+  # Tab goes to the other key and shows the ring there; and back
+  press -k Tab; sleep 0.4; grim "$dir/skylight-bin-asks-tab.png"
+  press -k Tab; press -k Return; sleep 1
   [ -f "$bin/files/old folder/a" ] || fail "Enter on the question emptied the bin"
   # shellcheck disable=SC2046
   rpress $(icon 'Recycle Bin')

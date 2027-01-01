@@ -554,4 +554,26 @@ part_edge() {
   await "its left edge was dragged" plane "slab.1 running at=862,32 size=1058x1000"
 }
 
-checks windows "$@" -- view group more staysglass stayssky ways plain swapsky swapglass rows edge
+# Skylight's show desktop moves its windows off and back: by the sliver at the far corner, a picture on the way each
+# time
+part_showdesk() {
+  local way
+  run --do 'app.close console' --do 'look Skylight' --do 'app.start test-one' --do 'app.start test-two' --do 'app.move slab.1 500 300' --do 'app.move slab.2 1400 500'
+  until_ "they run" "slab.2 running"
+  sleep 1.5
+  settle
+  shot desk-windows
+  for way in off back; do
+    click 1915 1056
+    sleep 0.07
+    shot "desk-$way-way"
+    sleep 1
+    shot "desk-$way"
+  done
+  [ "$(differ "$out/desk-windows.png" "$out/desk-off.png" 1920x1000+0+0)" -gt 100000 ] || fail "the windows did not go"
+  [ "$(differ "$out/desk-off-way.png" "$out/desk-off.png" 1920x1000+0+0)" -gt 1000 ] || fail "they went without a movement"
+  [ "$(differ "$out/desk-off-way.png" "$out/desk-windows.png" 1920x1000+0+0)" -gt 1000 ] || fail "nothing had moved on the way off"
+  [ "$(differ "$out/desk-back-way.png" "$out/desk-back.png" 1920x1000+0+0)" -gt 1000 ] || fail "they came without a movement"
+}
+
+checks windows "$@" -- view group more staysglass stayssky ways plain swapsky swapglass rows edge showdesk

@@ -57,7 +57,9 @@ part_bar() {
   settle
   grim "$dir/own-menu.png"
   last menu >"$dir/own-menu.txt"
-  wtype -s 100 -k Down -k Return
+  # the activity monitor's row is over it, where that is installed
+  ! command -v btop >/dev/null || has "the activity monitor's row" menu "Task Manager"
+  wtype -s 100 -k Up -k Return
   await "the settings window, on the alignment" system "set:dock.align "
   settle
   grim "$dir/settings.png"
@@ -69,6 +71,14 @@ part_bar() {
   settle
   grim "$dir/settings-left.png"
   grep -qx 'look.Skylight.dock.align = Left' "$XDG_CONFIG_HOME/omaplane/settings.conf" || fail "not kept: $(cat "$XDG_CONFIG_HOME/omaplane/settings.conf")"
+
+  # smaller buttons: a key every 36 in place of 44, the bar as high
+  run --change dock.small=1 "${trial[@]}"
+  await "both apps, smaller" dock "[Bravo:1"
+  settle
+  has "the apps closer together (still at the left)" dock "[Alpha:1 330,1056] [Bravo:1 366,1056]"
+  has "the bar as high" dock "panel 0,1032,1920,48"
+  shot small
 
   # again, at night: the alignment is still the person's
   run --change app.night=1 "${trial[@]}"
