@@ -552,6 +552,11 @@ row widths) is taken from [Scarlet](https://github.com/parthchilwerwar/Scarlet) 
 licence (the notice in [text/LICENSE](text/LICENSE), where each file comes from in [text/README.md](text/README.md)).
 `desk/tools/upstream.sh` says what is new in code taken from others, and merges it in.
 
+PDF documents are read by the engine of [sanguina](https://github.com/rafadc/sanguina) by Rafa de Castro, under the
+MIT licence (the notice in [pdf/LICENSE](pdf/LICENSE), what it holds of others' in
+[pdf/THIRD-PARTY-NOTICES.md](pdf/THIRD-PARTY-NOTICES.md), what was taken and changed in [pdf/README.md](pdf/README.md)).
+The finding of words is its reader's.
+
 Text is drawn with a port of Eric Lengyel's [Slug](https://github.com/EricLengyel/Slug) shaders (MIT). The weather's land is from EOxCloudless 2016 and ESA WorldCover 2021; terms and credits are in [apps/weather/README.md](apps/weather/README.md).
 
 The icons of the Glass and Skylight looks (`looks/icons/glass`, `looks/icons/skylight`) are omaplane's own models and drawings, under the licence below; the scripts beside them make them again.

@@ -1,0 +1,270 @@
+/// `omaplane-pdf FILE`: reads one PDF for omaplane's viewer. It is started in a box (desk/src/pdf_run.blood), since a
+/// PDF is a stranger's file; it writes nothing but its answers, and the desk trusts none of them unchecked.
+///
+/// Its standard input: first a line with the password (empty: none), then one request a line, each answered before the
+/// next is read. Places are in hundredths of a point from a page's upper left corner; numbers in an answer's bytes are
+/// u32, the low byte first.
+///
+///     (start)                          D pages      + a width and a height for each page
+///                                      E locked | E damaged | E large
+///     R page width                     P page w h   + w*h*4 bytes, `b g r a`      |  X page
+///     F page words...                  M page count + 4 numbers a place
+///     S p0 x0 y0 p1 x1 y1 grain copy   B count      + 5 numbers (page, box) a line of the selection
+///                                      (copy 1)     T length + the text
+namespace omaplane_pdf
+
+/// A page drawn takes no longer than this; what is there by then is what is sent.
+const DRAW_NS: u64 = 10000000000
+const MOST_PAGES: u64 = 20000
+/// The longest side and the most pixels of a page's picture.
+const MOST_SIDE: u64 = 4096
+const MOST_PIXELS: u64 = 12000000
+/// Places of a page's finds, lines of a selection and its pages, bytes of a copy: as the desk takes them.
+const MOST_PLACES: u64 = 2000
+const MOST_LINES: u64 = 4000
+const MOST_COPIED_PAGES: u64 = 1000
+const MOST_TEXT: u64 = 1000000
+/// The longest request, and the pages whose text is kept.
+const MOST_LINE: u64 = 4096
+const TEXTS: u64 = 16
+
+/// The requests as they come, a line at a time.
+struct In { heard: Vec<u8> = [], chunk: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+/// The next line, without its end; none: the desk has closed, or sent what is no request.
+fn In.line(mut i: In) -> Option<str> needs { std.sys.Stdio } {
+    while true {
+        for k in 0..i.heard.len() {
+            if i.heard[k] != 10u8 { continue }
+            let line = std.text.from_utf8_lossy(i.heard.view_of()[0..k])
+            i.heard = i.heard.view_of()[k + 1..i.heard.len()].to_vec()
+            return .Some(line)
+        }
+        if i.heard.len() > MOST_LINE { return .None }
+        i.chunk = std.bytes.Bytes.new()
+        let got = std.sys.Stdio.read_in(mut i.chunk) catch { std.sys.IoError { .. } => 0u64 }
+        if got == 0 { return .None }
+        i.heard.push_bytes(i.chunk.view_of())
+    }
+    .None
+}
+
+fn put(mut out: Vec<u8>, v: u32) {
+    out.push_byte(v.to_u8())
+    out.push_byte((v >> 8).to_u8())
+    out.push_byte((v >> 16).to_u8())
+    out.push_byte((v >> 24).to_u8())
+}
+
+/// A length in points as it is sent: hundredths, within what a page may be.
+fn hundredths(v: f64, least: u32) -> u32 {
+    if !(v > 0.0) { return least }
+    std.num.max(std.num.min(v * 100.0, 2000000.0).to_u32(), least)
+}
+
+fn say(head: str, body: [u8]) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str("$head\n"))?
+        std.sys.Stdio.write_out(body)?
+    } catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
+/// The width and height a page `pw` by `ph` is drawn at when `wide` pixels across are asked for, within the limits.
+fn drawn_size(pw: f64, ph: f64, wide: u64) -> (u64, u64) {
+    let w = std.num.clamp<u64>(wide, 16, MOST_SIDE).to_f64()
+    let h = w * ph / pw
+    let k = std.f64.min(1.0, std.f64.min(MOST_SIDE.to_f64() / h, std.f64.sqrt(MOST_PIXELS.to_f64() / (w * h))))
+    (std.num.max((w * k).to_u64(), 1u64), std.num.max((h * k).to_u64(), 1u64))
+}
+
+/// The text of some pages, the newest last.
+struct Texts { kept: Map<u64, sg.PageText> = Map.new(), order: Vec<u64> = [] }
+
+fn Texts.have(mut t: Texts, mut d: sg.Doc, n: u64) needs { std.tasks.Tasks } {
+    if t.kept.contains(n) { return }
+    if t.order.len() >= TEXTS {
+        let _ = t.kept.remove(t.order[0])
+        t.order = t.order.view_of()[1..t.order.len()].to_vec()
+    }
+    let text = d.read_page(n, std.perf.now_ns() + DRAW_NS)
+    t.kept.insert(n, move text)
+    t.order.push(n)
+}
+
+/// A place between two letters: before letter `i` of page `n`.
+@derive(Copy)
+struct Caret { n: u64 = 0, i: u64 = 0 }
+
+fn Caret.before(a: Caret, b: Caret) -> bool { a.n < b.n || (a.n == b.n && a.i < b.i) }
+
+/// What pointing at `x`, `y` takes: nothing yet between two letters (`grain` 1), a word (2) or a line (3). The first
+/// pointing takes only a letter that is near. (As sanguina's reader does, `reader/select.blood`.)
+fn piece_at(t: sg.PageText, n: u64, x: f64, y: f64, grain: u64, far: f64) -> Option<(Caret, Caret)> {
+    let i = t.near(x, y, far)?
+    let (from, to) = if grain == 2 { t.word(i) } else if grain == 3 { t.line(i) } else {
+        let k = if t.letters[i].past(x, y) { i + 1 } else { i }
+        (k, k)
+    }
+    .Some((Caret { n, i: from }, Caret { n, i: to }))
+}
+
+/// The selection from the press to where the pointer is; `ends`: page, x, y of each.
+fn Texts.selected(mut t: Texts, mut d: sg.Doc, ends: [u64], grain: u64) -> Option<(Caret, Caret)> needs { std.tasks.Tasks } {
+    let pages = d.page_count()
+    if ends[0] >= pages || ends[3] >= pages { return .None }
+    let first: Option<(Caret, Caret)> = .None
+    t.have(mut d, ends[0])
+    if t.kept.get_view(ends[0]) is .Some(text) { first = piece_at(text, ends[0], ends[1].to_f64() * 0.01, ends[2].to_f64() * 0.01, grain, 6.0) }
+    let a = first?
+    let to: Option<(Caret, Caret)> = .None
+    t.have(mut d, ends[3])
+    if t.kept.get_view(ends[3]) is .Some(text) { to = piece_at(text, ends[3], ends[4].to_f64() * 0.01, ends[5].to_f64() * 0.01, grain, 1e9) }
+    let b = to ?? a
+    .Some((if b.0.before(a.0) { b.0 } else { a.0 }, if a.1.before(b.1) { b.1 } else { a.1 }))
+}
+
+/// The lines of the selection as boxes (page, box), or its text.
+fn Texts.answer(mut t: Texts, mut d: sg.Doc, sel: Option<(Caret, Caret)>, copy: bool) -> bool needs { std.tasks.Tasks, std.sys.Stdio } {
+    let out: Vec<u8> = []
+    let lines: u64 = 0
+    if sel is .Some(s) {
+        for n in s.0.n..std.num.min(s.1.n + 1, s.0.n + MOST_COPIED_PAGES) {
+            t.have(mut d, n)
+            let .Some(text) = t.kept.get_view(n) else { continue }
+            let from = if n == s.0.n { s.0.i } else { 0u64 }
+            let to = if n == s.1.n { s.1.i } else { text.letters.len() }
+            if copy {
+                if n > s.0.n && !out.is_empty() && out[out.len() - 1] != 10u8 { out.push_byte(10) }
+                let words = text.string(from, to)
+                if out.len() + words.len() > MOST_TEXT { break }
+                out.push_bytes(std.bytes.of_str(words))
+            } else {
+                for b in text.boxes(from, to) {
+                    if lines >= MOST_LINES { break }
+                    lines += 1
+                    put(mut out, n.to_u32())
+                    for v in b { put(mut out, hundredths(v.to_f64(), 0)) }
+                }
+            }
+        }
+    }
+    say(if copy { "T ${out.len()}" } else { "B $lines" }, out.view_of())
+}
+
+fn draw(mut d: sg.Doc, n: u64, wide: u64) -> bool needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+    if n >= d.page_count() { return say("X $n", []) }
+    let (pw, ph) = d.page_size(n)
+    if !(pw > 0.0 && ph > 0.0) { return say("X $n", []) }
+    let (w, h) = drawn_size(pw, ph, wide)
+    let .Some(p) = d.draw_whole(n, std.num.max(w, h), std.perf.now_ns() + DRAW_NS) else { return say("X $n", []) }
+    if p.w == 0 || p.h == 0 || p.w > MOST_SIDE || p.h > MOST_SIDE || p.w * p.h > MOST_PIXELS + MOST_SIDE { return say("X $n", []) }
+    let out: Vec<u8> = Vec.with_capacity(p.w * p.h * 4)
+    for strip in p.px {
+        for c in strip {
+            out.push_byte((c >> 16).to_u8())
+            out.push_byte((c >> 8).to_u8())
+            out.push_byte(c.to_u8())
+            out.push_byte(255)
+        }
+    }
+    if out.len() != p.w * p.h * 4 { return say("X $n", []) }
+    say("P $n ${p.w} ${p.h}", out.view_of())
+}
+
+fn find(mut t: Texts, mut d: sg.Doc, plain: Plain, n: u64, words: str) -> bool needs { std.tasks.Tasks, std.sys.Stdio } {
+    let out: Vec<u8> = []
+    let count: u64 = 0
+    if n < d.page_count() {
+        t.have(mut d, n)
+        if t.kept.get_view(n) is .Some(text) {
+            let all: Vec<u32> = []
+            for l in text.letters { all.push(l.u) }
+            for place in plain.fold(all).places(plain.query(words)) {
+                for b in text.boxes(place.0.to_u64(), place.1.to_u64()) {
+                    if count >= MOST_PLACES { break }
+                    count += 1
+                    for v in b { put(mut out, hundredths(v.to_f64(), 0)) }
+                }
+            }
+        }
+    }
+    say("M $n $count", out.view_of())
+}
+
+/// The numbers after the request's letter; too few or a word that is none: nothing.
+fn numbers(words: [str], many: u64) -> Option<Vec<u64>> {
+    if words.len() < many + 1 { return .None }
+    let out: Vec<u64> = []
+    for i in 1..many + 1 { out.push(std.num.parse_u64(words[i]) catch { std.Malformed { .. } | std.Overflow { .. } => { return .None } }) }
+    .Some(out)
+}
+
+/// One request; false: the end.
+fn asked(mut t: Texts, mut d: sg.Doc, plain: Plain, line: str) -> bool needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+    let words = std.text.split(line, " ")
+    if words.is_empty() { return false }
+    let what: str = words[0].clone()
+    if what == "R" && numbers(words.view_of(), 2) is .Some(v) { return draw(mut d, v[0], v[1]) }
+    if what == "F" && numbers(words.view_of(), 1) is .Some(v) {
+        let rest: str = ""
+        for i in 2..words.len() {
+            if i > 2 { rest.push(" ") }
+            rest.push(words[i])
+        }
+        return find(mut t, mut d, plain, v[0], rest)
+    }
+    if what == "S" && numbers(words.view_of(), 8) is .Some(v) {
+        let sel = t.selected(mut d, v.view_of()[0..6], v[6])
+        return t.answer(mut d, sel, v[7] == 1)
+    }
+    false
+}
+
+/// Opens the file and answers until the desk closes.
+fn serve(file: [u8], mut input: In) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+    let password = input.line() ?? ""
+    let d = sg.Doc.open_with(file, false, std.bytes.of_str(password))
+    if d.st.crypt.locked {
+        let _ = say("E locked", [])
+        return 0
+    }
+    let pages = d.page_count()
+    if pages == 0 || pages > MOST_PAGES {
+        let _ = say(if pages == 0 { "E damaged" } else { "E large" }, [])
+        return 0
+    }
+    let sizes: Vec<u8> = Vec.with_capacity(pages * 8)
+    for n in 0..pages {
+        let (w, h) = d.page_size(n)
+        put(mut sizes, hundredths(w, 100))
+        put(mut sizes, hundredths(h, 100))
+    }
+    if !say("D $pages", sizes.view_of()) { return 1 }
+    let t = Texts {}
+    let plain = Plain.new()
+    let done: u64 = 0
+    while input.line() is .Some(line) {
+        if !asked(mut t, mut d, plain, line) { break }
+        // what the pages read so far had is not all kept
+        done += 1
+        if done % 32 == 0 { d.forget() }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = std.os.args()
+        if a.len() != 1 { return 2 }
+        try {
+            let m = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(a[0]))?
+            defer std.ReadMap.close(move m) ?? ()
+            let input = In {}
+            serve(m.view_of(), mut input)
+        } catch { std.sys.IoError { .. } => {
+            let _ = say("E damaged", [])
+            1
+        } }
+    }
+}
