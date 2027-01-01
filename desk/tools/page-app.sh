@@ -166,7 +166,7 @@ for _ in $(seq 80); do grep -qE '^bundles:.*apps <Markdown> <Text Editor>' "$now
 act 'omaplane.app file=Markdown'
 says "without a file, a start page with a key" '\[p~open '
 shot start
-ctrl o
+act 'app.menu_row app=Markdown id=open'
 for _ in $(seq 40); do seen | grep -q 'ch-ok' && break; sleep 0.1; done
 seen | grep -q 'file:picture' && fail "another kind is offered"
 shot chooser
