@@ -2490,6 +2490,11 @@ size, its right and bottom edges), the arrows step it by 10 (with `Ctrl` by 1), 
 `Esc` puts it back; every other key is swallowed meanwhile. Greyed on a window that is minimised or fills the
 screen. Checked by `tools/menus.sh OUT grab`.
 
+**Send to** (the icon menu): "Documents" (`desktop.file send-documents`) copies the chosen files into
+`XDG_DOCUMENTS_DIR` under the next free name, so nothing is written over; there is no row where that folder is not
+there or is the desktop itself. "Desktop (create shortcut)" (`send-link`) is Make Alias. Removable disks are not
+listed. Checked by `tools/menus.sh OUT send`.
+
 How wide a list is: `[menu_row] end` of the look's set is the room after its longest name (0: the desk's own), and
 `least` the least it is wide (0: the desk's 190), `strip_least` that of a list with a row of keys, `file_least` that of
 the menu of the desktop's icons. `plain:ROW =` in `[row_signs]` (`plain:under:search =`) gives a row that opens to the

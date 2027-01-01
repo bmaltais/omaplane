@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The menus a look says as a whole (`desktop_menu`, `icon_menu`, `title_menu` and the top bar's File), by a right
 # click on a flat desktop, day and night in the pictures.
-#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night] [acts] [icons] [icons-glass] [edit] [dockacts] [grab]]     (no part: all of them)
+#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night] [acts] [icons] [icons-glass] [edit] [dockacts] [grab] [send]]     (no part: all of them)
 # WALL: a picture to stand behind, in place of a made one.
 # shellcheck disable=SC2329,SC2154
 set -euo pipefail
@@ -433,6 +433,28 @@ held_by() { # Move or Size; `at_row` is where the pointer is left
   click $at_row
   sleep 0.5
 }
+# the icon menu's Send to: a copy in Documents, never over what is there, and a link on the desktop
+sent() { # the row of Send to, pressed on beta.txt
+  rpress 40 140
+  # shellcheck disable=SC2046
+  point "to $(spot 'Send to')"; sleep 0.8; grim "$dir/skylight-send.png"
+  # shellcheck disable=SC2046
+  click $(spot "$1"); sleep 1.5
+}
+part_send() {
+  mkdir -p "$HOME/Documents"
+  desk_of Skylight Night
+  sent Documents
+  [ "$(cat "$HOME/Documents/beta.txt" 2>&1)" = 'beans, then basil' ] || fail "sent to Documents: $(ls "$HOME/Documents")"
+  echo 'rice' >"$HOME/Documents/beta.txt"
+  click 900 700; sleep 0.4
+  sent Documents
+  [ "$(cat "$HOME/Documents/beta.txt")" = rice ] || fail "a file that was there is written over"
+  [ "$(find "$HOME/Documents" -type f | wc -l)" = 2 ] || fail "no second copy: $(ls "$HOME/Documents")"
+  click 900 700; sleep 0.4
+  sent 'Desktop (create shortcut)'
+  [ "$(find "$dir/$folder" -type l | wc -l)" = 1 ] || fail "no link on the desktop: $(ls "$dir/$folder")"
+}
 part_grab() {
   local was x y
   desk_of Skylight Day
@@ -490,4 +512,4 @@ part_glass-night() { glass Night; }
 part_skylight() { skylight Day; }
 part_skylight-night() { skylight Night; }
 
-checks menus "$@" -- glass skylight glass-night skylight-night acts icons icons-glass edit dockacts grab
+checks menus "$@" -- glass skylight glass-night skylight-night acts icons icons-glass edit dockacts grab send
