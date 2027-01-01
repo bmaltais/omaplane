@@ -741,10 +741,10 @@ window. It is a first version.
 - **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
-  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample; `apps/calculator` and `apps/text-editor` larger ones.
+  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas; `apps/calculator` and `apps/text-editor` larger ones.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
-  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
+  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
@@ -799,6 +799,27 @@ window. It is a first version.
     `{"focus":{"id"}}` (a field's id: it has the keys; the box's: the box).
   - The text lies in `~/.local/state/omaplane/apps/ID.text`, written half a second after the last change, at the
     latest after two, and when the window or the desk closes. Agents are not told it by `see`.
+- **A canvas** (`"kind":"canvas"`, one in a window; `apps/scribble`): pixels the app drew itself, and the pointer in
+  them.
+  - The part: `id`, `w` and `h` (1 to 4096 each), `zoom` (screen pixels to one of the canvas, 1), `x`, `y` (the canvas
+    place at the part's upper left corner, 0). It takes the room left, as a list does. A canvas smaller than that lies
+    in its middle; a larger one shows from `x`, `y`. At 2, 3, 4… times its pixels stay sharp.
+  - Painting: an answer says `"paint":{"id","w","h","rect":[x,y,w,h]}`, and the runner then calls the optional export
+    `oa_paint(state, x, y, w, h, out)` (in Blood `mut out: [u8]`), in bands of about 1 MB, before the answer goes on.
+    `out` takes the band's rows as RGBA, alpha not multiplied in. Only what was said painted is read, so a canvas
+    new or of a new size is painted whole.
+  - The pointer: `{"stroke":{"id","phase":"down|move|up|cancel","points":[[x,y,pressure],…],"button":"left|right",
+    "mods"}}`, in canvas places, which may lie outside the canvas. One message is under way at a time and the points
+    that come meanwhile go in the next. Every `down` is followed by one `up` or `cancel` (`Escape`): `up` also when
+    the window loses the pointer, the canvas goes or changes size, or the window closes (the app then has 2 s to
+    answer and have its `state` kept; not when omaplane ends).
+  - A rectangle outside, a size past the limits or a `paint` with no `oa_paint` stops the app. The pixels go through a
+    sealed file in memory that the desk makes; the runner has it as descriptor 3, the desk reads it and never maps it.
+
+```
+{"parts":[{"id":"c","kind":"canvas","w":320,"h":200,"zoom":2}],"paint":{"id":"c","w":320,"h":200,"rect":[0,0,320,200]}}
+```
+
 - **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
   opens that menu, the desk's rows in it; a window with such words has no menu sign.
 - **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
@@ -808,7 +829,8 @@ window. It is a first version.
   "Start again".
 - **Not yet:** app windows are not pinned, docked or brought back after a restart, and no compiled copy is kept.
 
-The check: `tools/omaplane-app.sh OUT [glass|sky|plain]`, in a hidden session.
+The checks: `tools/omaplane-app.sh OUT [glass|sky|plain]`, and `tools/canvas-window.sh` (the canvas in a window) and
+`tools/canvas-runner.sh` (the runner against apps that paint wrongly), the windows in hidden sessions.
 
 ## Undo
 
