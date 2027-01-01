@@ -1,0 +1,192 @@
+/// Snap groups, where a look has them (`[snap] groups`): the windows that stand in the zones of one layout are a
+/// group. The edge two of them share resizes both; one moved, sized by itself, minimised or closed leaves it. A
+/// group lives only while the desk runs.
+namespace desk.app
+
+/// One window of a group as a shared edge sees it: what its app was asked for (x, y, w, h) and the sizes it may
+/// have (across, down).
+@derive(Copy)
+struct Member { put: [i64; 4], least: [i64; 2], most: [i64; 2] }
+
+/// How far two edges may be from each other and still be one line.
+const ON_LINE: i64 = 2
+
+/// A member's near (`edge` -1) or far (1) side along `axis` (0 across, 1 down).
+fn member_side(p: Member, axis: u64, edge: i64) -> i64 { if edge < 0 { p.put[axis] } else { p.put[axis] + p.put[axis + 2] } }
+
+/// Side `edge` of pane `held` is taken to `to` along `axis`: every pane that ends on that line goes with it, and
+/// every pane that begins `apart` px across from it gives or takes what they take or give, no further than any of
+/// them has sizes for. None where no pane is across: the edge is that pane's alone.
+fn divided(panes: [Member], held: u64, axis: u64, edge: i64, to: i64, apart: i64) -> Option<Vec<[i64; 4]>> {
+    let line = member_side(panes[held], axis, edge)
+    // a pane on this side grows by what the line moves, one across shrinks by it
+    let on: Vec<i64> = []
+    let across = false
+    let lo: i64 = 0 - 100000
+    let hi: i64 = 100000
+    for p in panes {
+        let size = p.put[axis + 2]
+        if std.num.max(member_side(p, axis, edge) - line, line - member_side(p, axis, edge)) <= ON_LINE {
+            on.push(1)
+            lo = std.num.max(lo, p.least[axis] - size)
+            hi = std.num.min(hi, p.most[axis] - size)
+        } else if std.num.max(member_side(p, axis, 0 - edge) - line - edge * apart, line + edge * apart - member_side(p, axis, 0 - edge)) <= ON_LINE {
+            on.push(-1)
+            across = true
+            lo = std.num.max(lo, size - p.most[axis])
+            hi = std.num.min(hi, size - p.least[axis])
+        } else { on.push(0) }
+    }
+    if !across { return .None }
+    // (one already past its sizes is not forced back to them)
+    let grown = std.num.clamp(edge * (to - line), std.num.min(lo, 0), std.num.max(hi, 0))
+    let out: Vec<[i64; 4]> = []
+    for k in 0..panes.len() {
+        let put = panes[k].put
+        if on[k] != 0 {
+            put[axis + 2] += on[k] * grown
+            // the side that moves is the near one: on this side when the near edge is dragged, across when the far
+            if on[k] * edge < 0 { put[axis] -= on[k] * grown }
+        }
+        out.push(put)
+    }
+    .Some(out)
+}
+
+fn Page.grouping(p: Page) -> bool { p.look.chrome.snap.groups && p.snaps() }
+
+/// `groups` without window `id`; a group of one is none.
+fn left(mut groups: Vec<Vec<u32>>, id: u32) {
+    for g in mut groups { g.retain { x => x != id } }
+    groups.retain { g => g.len() > 1 }
+}
+
+/// `members` leave what they were of and are a group, where they are two or more.
+fn formed(mut groups: Vec<Vec<u32>>, move members: Vec<u32>) {
+    for id in members { left(mut groups, id) }
+    if members.len() > 1 { groups.push(move members) }
+}
+
+/// Window `id` stands in zone `z`: it and who stands `there` (a window a zone, 0 none) in the other zones of that
+/// zone's layout.
+fn of_layout(layouts: [u32], there: [u32], z: u64, id: u32) -> Vec<u32> {
+    let found: Vec<u32> = [id]
+    for k in 0..layouts.len() {
+        if k != z && layouts[k] == layouts[z] && there[k] != 0 && !found.contains(there[k]) { found.push(there[k]) }
+    }
+    found
+}
+
+/// Whether window `id` can be of a group as it is.
+fn Page.groupable(p: Page, id: u32) -> bool {
+    if p.plane.slab_index(id).is_none() { return false }
+    let o = p.plane.space.object(id)
+    !o.gone && !o.parked() && !p.stowed_away(id)
+}
+
+/// Those of the groups that were moved, minimised or closed leave them; a look without groups has none.
+fn Page.groups_prune(mut p: Page) {
+    if p.tiling.groups.is_empty() { return }
+    if !p.grouping() {
+        p.tiling.groups = []
+        return
+    }
+    let gone: Vec<u32> = []
+    for g in p.tiling.groups {
+        for id in g {
+            // a maximised one is of it still: put back, it stands in its zone again
+            let stays = p.groupable(id) && (p.plane.maxed(id) || p.v.of_plane.is_large(id) || p.tiling.done.any({ t => t.id == id && p.stands(t) }))
+            if !stays { gone.push(id) }
+        }
+    }
+    for id in gone { left(mut p.tiling.groups, id) }
+}
+
+/// Window `id` has just been put somewhere: it and the windows that stand in the other zones of a layout are a
+/// group, of the layout that has the most of them.
+fn Page.group_join(mut p: Page, id: u32) {
+    left(mut p.tiling.groups, id)
+    if !p.grouping() { return }
+    let s = p.look.chrome.snap
+    let part = engine.geom.rect(0.0, 0.0, 0.0, 0.0)
+    for t in p.tiling.done { if t.id == id { part = p.part_of(t) } }
+    let desk = p.plane.space.desk_of(p.plane.space.object(id))
+    let layouts: Vec<u32> = []
+    for i in 0..s.count.to_u64() { layouts.push(s.zones[i].layout) }
+    let best: Vec<u32> = []
+    for screen in 0..p.plane.space.screens.len() {
+        if !p.plane.space.screens[screen].has(part.cx(), part.cy()) { continue }
+        // the window put in each zone last
+        let there: Vec<u32> = []
+        for z in 0..s.count.to_u64() {
+            let r = p.snap_zone(screen, z)
+            let last: u32 = 0
+            for t in p.tiling.done {
+                if t.id != id && same_part(p.part_of(t), r) && p.groupable(t.id) && p.stands(t) && p.plane.space.desk_of(p.plane.space.object(t.id)) == desk { last = t.id }
+            }
+            there.push(last)
+        }
+        for z in 0..s.count.to_u64() {
+            if !same_part(p.snap_zone(screen, z), part) { continue }
+            let found = of_layout(layouts.view_of(), there.view_of(), z, id)
+            if found.len() > best.len() { best = move found }
+        }
+    }
+    formed(mut p.tiling.groups, move best)
+}
+
+/// The sides `edge_x`, `edge_y` of window `win` are dragged towards the corner and size `to`: where windows of its
+/// group are across every side that is taken, all of them are sized and true is said. Else it is sized by itself.
+fn Page.group_sized(mut p: Page, win: u32, edge_x: i64, edge_y: i64, to: Sized) -> bool needs { host.wire.Wire, host.wire.Server } {
+    if !p.grouping() { return false }
+    let panes: Vec<Member> = []
+    let ids: Vec<u32> = []
+    let held: Option<u64> = .None
+    for g in p.tiling.groups {
+        if !g.contains(win) { continue }
+        for id in g {
+            if p.plane.maxed(id) || p.v.of_plane.is_large(id) { continue }
+            for t in p.tiling.done {
+                if t.id != id || !p.stands(t) { continue }
+                let least: [i64; 2] = [p.plane.least_w, LEAST_H]
+                let most: [i64; 2] = [MOST, MOST]
+                if p.plane.is_settings(id) {
+                    let low = p.plane.settings_win.bounds.clamp(0, 0)
+                    let high = p.plane.settings_win.bounds.clamp(MOST, MOST)
+                    least = [low.0, low.1]
+                    most = [high.0, high.1]
+                }
+                if id == win { held = .Some(panes.len()) }
+                ids.push(id)
+                panes.push(Member { put: t.put, least, most })
+            }
+        }
+    }
+    let .Some(at) = held else { return false }
+    let frame = std.f32.round(p.look.chrome.frame).to_i64()
+    let gap = std.f32.round(p.settings.tile_gap()).to_i64()
+    let apart: [i64; 2] = [gap + 2 * frame, gap + p.plane.bar.to_i64() + frame]
+    let now = panes.clone()
+    for axis in 0..2u64 {
+        let edge = if axis == 0 { edge_x } else { edge_y }
+        if edge == 0 { continue }
+        let want = if axis == 0 { if edge < 0 { to.x } else { to.x + to.w } } else if edge < 0 { to.y } else { to.y + to.h }
+        let .Some(puts) = divided(now.view_of(), at, axis, edge, want, apart[axis]) else { return false }
+        for k in 0..now.len() { now[k].put = puts[k] }
+    }
+    for k in 0..ids.len() {
+        let was = panes[k].put
+        let put = now[k].put
+        if put[0] == was[0] && put[1] == was[1] && put[2] == was[2] && put[3] == was[3] { continue }
+        let .Some(i) = p.plane.slab_index(ids[k]) else { continue }
+        // where its near side moves its far one stays, once its app has the size (`Slab.right`, `bottom`)
+        if put[0] != was[0] || put[2] != was[2] { p.plane.slabs[i].right = if put[0] != was[0] { .Some(put[0] + put[2]) } else { .None } }
+        if put[1] != was[1] || put[3] != was[3] { p.plane.slabs[i].bottom = if put[1] != was[1] { .Some(put[1] + put[3]) } else { .None } }
+        // the settings window has no app to answer
+        if p.plane.is_settings(ids[k]) { p.plane.move_window(ids[k], put[0], put[1]) }
+        for t in mut p.tiling.done { if t.id == ids[k] { t.put = put } }
+        p.ask_size(i, put[2], put[3])
+        p.redraw(ids[k])
+    }
+    true
+}
