@@ -7,6 +7,11 @@ blood=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood
 mkdir -p build
 # what reads Omarchy's menu, beside the program (src/omarchy_menu_run.blood)
 cp helpers/omarchy-menu.js build/
+# its stand-ins for Omarchy's two pickers, in a folder that goes first on the PATH of what the menu starts
+mkdir -p build/omarchy-ask
+touch build/omarchy-ask/.omaplane-ask
+install -m755 helpers/omarchy-ask.sh build/omarchy-ask/omarchy-menu-select
+install -m755 helpers/omarchy-ask.sh build/omarchy-ask/omarchy-menu-input
 # the Blood packages package.lock names, into ~/.cache/blood; nothing to do once they are there
 "$blood" pkg fetch >/dev/null
 exec nice "$blood" build desk.app.main -o build/desk "$@"
