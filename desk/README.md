@@ -698,7 +698,7 @@ window. It is a first version.
   `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample; `apps/calculator` a larger one.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
-  `choose`, `paste`, `resize`, `values`), and the whole window as JSON goes out (`parts`, `title`, `copy`, `state`;
+  `choose`, `paste`, `resize`, `values`, `tick`, `context`), and the whole window as JSON goes out (`parts`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
@@ -709,18 +709,28 @@ window. It is a first version.
   answer is read strictly, nothing in it becomes an action, a path, a command or markup, and `copy` counts only in
   the answer to a press or a key. Safe connections are refused `omaplane.app`, and a look's file may not name it.
 - **Looks.** With no file at all an app is drawn with the look's own keys, colours and type, by day and night. A
-  look file holds values only: `[app]` (the app's own `[values.*]`), `[window]`, `[window.BOX]` (`width`, `height`,
-  `add_width`), `[box.BOX]` (`gap`, `margin`, `width`, `from`), `[place.BOX]` (`ID = [col, row, wide, high]`,
-  `hide`; `root` is the window), `[role.NAME]` (`shape`, `radius`, `size`, `weight`, `align`, `inset`), `[day]` and
-  `[night]` (`ground`), `[day.role.NAME]` (`fill`, `words`, `on`, `chosen`, `pressed`). Files, the first winning:
-  `~/.config/omaplane/looks/apps/ID/LOOK.toml`, `looks/apps/ID/LOOK.toml` beside the shipped looks, the app's own
-  `looks/LOOK.toml`; LOOK is `glass`, `skylight`, …, else `plain`. A wrong value is said on the terminal and left out.
+  look file holds values only:
+  - `[app]`: the app's own `[values.*]`.
+  - `[window]`: `width`, `height` (the whole window, its title bar counted), `min_width`, `min_height`, `resizable`,
+    `radius`, `title` (`merged`: no bar), `keys = [x, y]` (where the first window key lies with no bar).
+  - `[window.BOX]`: `width`, `height`, `add_width`, while box BOX shows.
+  - `[box.BOX]` (`root` is the window): `gap`, `margin`, `row_height` (also of one part: `[box.ID]`), `width`,
+    `width_share` (of the window, as `0.43`), `max_width`, `from`, `radius`, `in_title = true` (in the row of the
+    window's keys, with a merged title).
+  - `[place.BOX]`: `ID = [col, row, wide, high]`, `hide`.
+  - `[role.NAME]`: `shape`, `radius`, `size`, `weight`, `align`, `inset` (of words; a box's ground stands in by it).
+  - `[day]`, `[night]`: `ground`; `[day.role.NAME]`: `fill`, `hover`, `pressed`, `on`, `chosen`, `words`, `border`,
+    `border_top`, `border_bottom`.
+
+  Files, the first winning: `~/.config/omaplane/looks/apps/ID/LOOK.toml`, `looks/apps/ID/LOOK.toml` beside the
+  shipped looks, the app's own `looks/LOOK.toml`; LOOK is `glass`, `skylight`, …, else `plain`. A wrong value is
+  said on the terminal and left out. What a file places outside the window is cut at its edge.
+- **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
+  a menu part of role `context` has it opened there. A words part's `hint` is drawn pale after its words. `start`
+  says `locale.offset`, the minutes the clock is ahead of UTC.
 - **What an app keeps** is `~/.local/state/omaplane/apps/ID.state`. An app that stops shows a calm message and
   "Start again".
-- **Not drawn yet:** `hover` and `border` colours, `row_height`, `stretch`, `max_width`, `width_share`, a box's
-  `radius`, the window's `radius`, `resizable`, `min_width` and `min_height` from a look, `[type]`; words of a
-  colour of the file's own are drawn in the look's nearest ink. App windows are not pinned, docked or brought back
-  after a restart, and no compiled copy is kept.
+- **Not yet:** app windows are not pinned, docked or brought back after a restart, and no compiled copy is kept.
 
 The check: `tools/omaplane-app.sh OUT [glass|sky|plain]`, in a hidden session.
 
