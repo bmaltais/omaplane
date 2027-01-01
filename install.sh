@@ -227,7 +227,7 @@ doctor_links() {
       continue
     fi
     ours=$((ours + 1))
-    if [ -n "$script" ] && ! cmp -s "$script" "$file"; then
+    if [ -n "$script" ] && [ "$(sha256sum <"$script")" != "$(sha256sum <"$file")" ]; then
       install -m755 "$script" "$file"
       mended "$file was an older omaplane's"
     fi
