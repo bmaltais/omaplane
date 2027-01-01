@@ -57,6 +57,10 @@ start() {
 listed() { [ "$(sed -n '1s/.* desk \([0-9]*\) host .*/\1/p' "$list" 2>/dev/null)" = "$1" ] && grep -q '^end [1-9]' "$list"; }
 host_of() { sed -n '1s/.* host \([0-9]*\)$/\1/p' "$list"; }
 
+# a start that is refused is not tried again
+! build/desk --preset none-such >>"$COMEBACK_OUT/out" 2>&1 || fail "a preset there is none of"
+[ "$(grep -c 'no preset called' "$COMEBACK_OUT/out")" = 1 ] || fail "a refused start was tried again"
+
 start --app foot
 first=$(desk_of)
 holds "no window listed" listed "$first"

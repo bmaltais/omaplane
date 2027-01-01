@@ -62,6 +62,7 @@ tools/console.sh                                                   # the console
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
 tools/open-beside.sh                               # an app opened on one screen while a program is maximised on another
+tools/comeback.sh                                  # started again after a fault, and not after Quit or the session's end (needs foot)
 tools/views.sh                                     # a window on each of three screens: the setting on and off, a camera each, keys, undo, a screen goes, a restart
 tools/reach.sh                                     # a shadow and a lamp that reach into a view from outside, and a far view that draws nothing
 tools/looks.sh                                     # looks and materials edited, broken and mended while the desk runs
@@ -195,13 +196,11 @@ they open come in here, by the one rule the keys have: whether the active window
 
 `tools/open-inside.sh` holds it: the script among made-up commands, then a hidden session.
 
-**What the desk complains of** (its lines that begin `desk: `) also goes to `desk.log` in
+**What the desk complains of** (its lines that begin `desk: `, and the words and backtrace of a trap or crash) also goes to `desk.log` in
 `$XDG_STATE_HOME/omaplane` (else `~/.local/state/omaplane`), each line with its time and the home folder written `~`,
-so that a bug on someone's computer leaves a trace: up to 128 KiB a start (a restart goes on in the same file), the start before kept as `desk.log.old`
+so that a bug on someone's computer leaves a trace: up to 128 KiB a start (a restart, and a start after a fault, go on in the same file), the start before kept as `desk.log.old`
 (`src/desk_log.blood`). No window title or typed text is put there; a line may name a file or a folder that could not
-be read or written, the computer at the far end of a connection, and what `--do` was given. What is said before the
-window is the one desk (about the command line, the settings file and the looks as first read) goes to the terminal
-only.
+be read or written, the computer at the far end of a connection, and what `--do` was given.
 
 ## A flat desktop
 
@@ -2855,6 +2854,30 @@ finds it there.
 `omaplane/told.WORD` beside it, handed back to the app in `Known.told`, and read by the feed's process
 (`thing.kind.told`, the file named in `OMAPLANE_TOLD`), so that it survives a restart.
 
+## After a fault
+
+A desk that ends by a fault of its own (a trap, a signal such as SEGV or ABRT, an error) is started again by itself,
+within about two seconds (longer where the system first writes a core dump), with its apps, windows and places, and
+says "omaplane had to start again". The process you start only stands by (`src/comeback.blood`): it runs the desk
+as its child and sleeps until that ends, so there are two processes of the name. It starts the program now on disk,
+with the arguments of the start but those of one start only (`--do`, `--app` and the like), as *Restart omaplane*
+does.
+
+- **The end:** *Quit*, SIGTERM (also SIGINT, SIGHUP and SIGQUIT), logging out and the compositor's end are not
+  faults. Ending the process that stands by ends the desk with it. Nor is a start that was refused, as for a
+  `--preset` there is none of: an exit of 1 within 5 s of the first start.
+- **Again within a minute:** it comes back without the open apps, which go on at their host, untouched, in case one
+  of their windows is what ends it. *Quit* and start omaplane again to have them back. Reopening apps is left out
+  too. A third fault within the minute and it stays down, says so on standard error and in `desk.log`, and how to
+  start it.
+- **Not brought back:** windows of `.omaplane` apps and of other computers, which end with the desk, and the
+  connection for programs (`--agents`), as after a restart.
+- The process that stands by is the program as it was when you started it; only the desk under it is new after an
+  update, until you quit.
+
+`tools/comeback.sh` holds it: killed by SEGV, a trap, Quit, SIGTERM and the compositor's end, in a hidden session.
+`OMAPLANE_WATCH=0` starts a desk that nothing stands by (the other checks do).
+
 ## Start at login
 
 **Start at login** (search; off as shipped) writes `$XDG_CONFIG_HOME/systemd/user/omaplane.service` and enables it
@@ -2863,8 +2886,9 @@ was changed outside; an `omaplane.service` that omaplane did not write is left a
 It starts the program, published copy's `start.sh` or package this desk was started from (`src/at_login.blood`):
 after that has moved, turn it off and on. Check: `tools/login.sh`, with a systemd of its own.
 
-- **Way back:** *Quit* ends it until the next login, and Omarchy is there underneath. After a crash it comes back
-  with the apps that were running; three starts within a minute and it stays down
+- **Way back:** *Quit* ends it until the next login, and Omarchy is there underneath. A fault of the desk is met
+  as for any start ("After a fault"), and systemd does not start it a second time. The unit starts anew only when
+  the process that stands by is itself gone by a fault; three such starts within a minute and it stays down
   (`systemctl --user reset-failed omaplane` lets it start again).
 - **Omarchy's bars** come up after omaplane and stay under it: Hyprland is told so for the running session
   (`../outside/src/hyprland.blood`, `tools/bars.sh`). `hyprctl reload` forgets it, and an update of Omarchy
@@ -3371,7 +3395,7 @@ On the main computer the same `start.sh` starts the published version, whichever
 ## Apps that stay
 
 The apps run under a process of their own, not under the desk. A desk that crashes or is killed leaves them
-running, and the next one shows the same windows, their pictures as they are now, where and as they were. The quit action and closing the last window ask, when app windows are
+running, and the next one (started by itself after a fault, "After a fault") shows the same windows, their pictures as they are now, where and as they were. The quit action and closing the last window ask, when app windows are
 open, whether to keep them running (as a restart does, without starting again) or to close them; `--do quit` closes
 them without asking, `quit keep` keeps them. `--host-here` has the desk run them itself, so that they end with it.
 
