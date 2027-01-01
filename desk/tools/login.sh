@@ -135,7 +135,27 @@ unit_is() { # what, ActiveState
 # the hosts that have no desk
 waiting() { find "$XDG_RUNTIME_DIR/omaplane" -maxdepth 1 -type s -name 'host-*' 2>/dev/null | wc -l; }
 # the host the unit's desk started
-unit_host() { pgrep -P "$(of_unit MainPID)" -f -- '--host-own' || true; }
+# the unit's process only stands by (src/comeback.blood); the desk is its child. No process is looked for below an
+# empty or zero number
+unit_desk() {
+  local main
+  main=$(of_unit MainPID)
+  [ "${main:-0}" -gt 1 ] || return 0
+  pgrep -P "$main" -x omaplane || true
+}
+unit_host() {
+  local d
+  d=$(unit_desk)
+  [ -z "$d" ] || pgrep -P "$d" -f -- '--host-own' || true
+}
+# kill the unit's desk, and wait for the next one
+crash_desk() {
+  local was
+  was=$(unit_desk)
+  [ -n "$was" ] || { fail "the unit has no desk"; return; }
+  kill -9 "$was"
+  holds "no desk after a crash" eval '[ -n "$(unit_desk)" ] && [ "$(unit_desk)" != '"$was"' ]'
+}
 apps_now() { pgrep -P "$host" | sort | tr '\n' ' '; }
 same() { # what: the same host and apps, and a desk has the host
   holds "$1: the host is not taken up" eval '[ "$(waiting)" = 0 ]'
@@ -211,21 +231,26 @@ part_session() {
   grep -q 'omaplane\.service' "/proc/$pid/cgroup" || fail "the desk is not the unit's"
   grep -q '\.scope$' "/proc/$host/cgroup" || fail "the host has no scope of its own: $(cat "/proc/$host/cgroup")"
 
+  crash_desk
+  same "the desk killed"
+  [ "$(of_unit MainPID) $(of_unit NRestarts)" = "$pid 0" ] || fail "systemd started it too: $(of_unit NRestarts)"
+  # the one that stands by is killed: then systemd starts anew
   kill -9 "$pid"
   holds "killed: not started again" eval '[ "$(of_unit NRestarts)" = 1 ] && [ "$(of_unit ActiveState)" = active ]'
   same "killed -9"
-  [ "$(of_unit MainPID)" != "$pid" ] || fail "the same process after kill -9"
   # the new desk has its host before it has a window that takes keys
   sleep 3
   grim "$dir/after-crash.png"
-  say "started by the target; killed -9, back with the same apps"
+  say "started by the target; the desk or its unit's process killed -9, back with the same apps"
 
   pid=$(of_unit MainPID)
+  n=$(unit_desk)
   ask 'restart omaplane'
-  holds "no restart from within" grep -qa -- --restarted "/proc/$pid/cmdline"
+  holds "no restart from within" grep -qa -- --restarted "/proc/$n/cmdline"
   sleep 1
   [ "$(of_unit MainPID) $(of_unit NRestarts) $(of_unit ActiveState)" = "$pid 1 active" ] || fail "restart: $(of_unit MainPID) $(of_unit NRestarts)"
-  ! grep -qa -- --at-login "/proc/$pid/cmdline" || fail "--at-login kept by a restart"
+  [ "$(unit_desk)" = "$n" ] || fail "restart: another process"
+  ! grep -qa -- --at-login "/proc/$n/cmdline" || fail "--at-login kept by a restart"
   same "restart"
   say "Restart omaplane: the same process of the same unit, still active"
 
@@ -247,20 +272,23 @@ part_session() {
 
   sc reset-failed omaplane.service 2>/dev/null || true
   sc start omaplane.service
-  for n in 1 2 3; do
+  for n in 1 2; do
     unit_is "start $n" active
-    sleep 1
-    pid=$(of_unit MainPID)
-    kill -9 "$pid"
-    holds "kill $n" eval '[ "$(of_unit MainPID)" != "$pid" ]'
+    sleep 2
+    crash_desk
   done
-  unit_is "three crashes" failed
+  sleep 2
+  n=$(unit_desk)
+  [ -n "$n" ] && kill -9 "$n"
+  unit_is "three crashes" inactive
   sleep 3
-  [ "$(of_unit ActiveState)" = failed ] || fail "up again after three crashes"
+  [ "$(of_unit ActiveState)" = inactive ] || fail "up again after three crashes"
   [ "$(apps_now)" = "$apps" ] || fail "three crashes: apps $(apps_now)"
   say "three crashes within a minute: it stays down, the apps wait"
 
-  sc reset-failed omaplane.service
+  # the host of the desk that left the apps alone has none and ends
+  sleep 5
+  sc reset-failed omaplane.service 2>/dev/null || true
   # and a screen that comes after the desk, as a dock's does: it is on every screen as shipped
   sc start omaplane.service
   unit_is "after reset" active
