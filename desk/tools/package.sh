@@ -16,6 +16,8 @@ notices=$OMAPLANE_STAGE/usr/share/licenses/omaplane
 mkdir -p "$lib/looks" "$notices/blood" "$PKGDEST" "$BUILDDIR" "$tmp/recipe"
 install -m755 build/desk "$lib/omaplane"
 install -m644 build/omarchy-menu.js "$lib/"
+install -Dm755 -t "$lib/omarchy-ask" build/omarchy-ask/omarchy-menu-select build/omarchy-ask/omarchy-menu-input
+install -m644 build/omarchy-ask/.omaplane-ask "$lib/omarchy-ask/"
 cp -R ../looks/sets ../looks/materials ../looks/colours ../looks/bars ../looks/settings ../looks/wallpapers ../looks/icons ../looks/fonts ../looks/pictures ../looks/wash*.toml "$lib/looks/"
 # loaded by the person's own key bindings, if they want it
 install -Dm644 hypr/omaplane.lua -t "$OMAPLANE_STAGE/usr/share/omaplane/hypr"

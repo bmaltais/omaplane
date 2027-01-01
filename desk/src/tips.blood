@@ -17,6 +17,8 @@ struct Tips {
     down: Option<(u64, bool)> = .None
     /// It has gone, and the picture that says so is still to come.
     gone: bool = false
+    /// Where the pointer came onto a title bar's key.
+    point: [f32; 2] = [0.0, 0.0]
     /// Shown for the key the keyboard chose, not for the pointer.
     by_keys: bool = false
     /// A word said for a moment (switches.blood), and until when.
@@ -80,7 +82,22 @@ fn Page.tips_name(p: Page, at: desk.tips.On) -> str {
     if at is .Piece(name) && p.settings.dock is .Some(b) {
         for piece in b.pieces { if piece.name == name { return p.bar_said(piece.text("tip") ?? "") } }
     }
+    if at is .Caption(win, key) && p.plane.slab_index(win) is .Some(_) {
+        let said = p.tips_caption()
+        let k = if key == 1 && (p.plane.maxed(win) || p.v.of_plane.is_large(win)) { 3u64 } else { key }
+        if k < said.len() { return said[k].clone() }
+    }
     ""
+}
+
+/// What the keys of a title bar are called, by their places and then the maximise key's other name (the bar's
+/// `caption_tips`; none: they have no names).
+fn Page.tips_caption(p: Page) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.settings.dock is .Some(b) && b.pane.text("caption_tips") is .Some(text) {
+        for w in std.text.split(text, "|") { out.push(w.trim().clone()) }
+    }
+    out
 }
 
 /// The pointer, or the keys, are on `at`.
@@ -96,6 +113,7 @@ fn Page.tips_at(p: Page, x: f32, y: f32) -> desk.tips.On {
     if p.v.tips.laid is .Some(l) && l.panel.has(x, y) { return desk.tips.On.Shown }
     if p.dock_hit(x, y) is .Some(i) { return if p.v.dock.targets[i].more { desk.tips.On.Nothing } else { desk.tips.On.App(p.v.dock.targets[i].item.key.clone()) } }
     if p.full_hit(x, y) is .Some(k) { return desk.tips.On.Piece(p.v.dock.pieces[k].name.clone()) }
+    if !p.tips_caption().is_empty() && !p.hud_covers(x, y) && p.under(x, y) is .Slab { win, spot: .Key(k) } { return desk.tips.On.Caption(win, k) }
     desk.tips.On.Nothing
 }
 
@@ -129,7 +147,9 @@ fn Page.tips_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wir
         p.v.at = [ev.x, ev.y]
         p.v.tips.by_keys = false
         let was = p.v.tips.rest.on == desk.tips.On.Shown
-        p.tips_on(p.tips_at(ev.x, ev.y))
+        let at = p.tips_at(ev.x, ev.y)
+        if at != p.v.tips.rest.on { p.v.tips.point = [ev.x, ev.y] }
+        p.tips_on(at)
         let card = p.tips_card(ev.x, ev.y)
         p.v.tips.pointed = if card is .Some(c) { .Some(c.0) } else { .None }
         p.v.tips.on_close = card is .Some(c) && c.1
@@ -218,6 +238,9 @@ fn Page.tips_mind(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.
     if at is .App(k) { for t in p.v.dock.targets { if !t.more && t.item.key == k { key = .Some(t.r) } } }
     if at is .Piece(n) { for i in 0..std.num.min(p.v.dock.pieces.len(), p.v.dock.piece_spots.len()) { if p.v.dock.pieces[i].name == n { key = .Some(p.v.dock.piece_spots[i].hit) } } }
     let w = p.v.w.to_f32()
+    // a title bar's key: under the pointer
+    let under = at is .Caption(_, _) && !saying
+    if under { key = .Some(engine.geom.rect(p.v.tips.point[0], 0.0, 0.0, 0.0)) }
     // a word said stands in the middle at the foot, over the bar where that is there
     if saying { key = .Some(engine.geom.rect(0.5 * w, 0.0, 0.0, 0.0)) }
     let .Some(over_key) = key else { return }
@@ -236,7 +259,8 @@ fn Page.tips_mind(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.
         let wide = std.f32.ceil(p.text.run(style, name).width * size) + 2.0 * pad
         let tall = p.tips_number("tip_tall", 32.0)
         let x = std.f32.round(std.f32.clamp(over_key.cx() - 0.5 * wide, 4.0, std.f32.max(w - wide - 4.0, 4.0)))
-        panel = engine.geom.rect(x, floor - p.tips_number("tip_over", 12.0) - tall, wide, tall)
+        let y = if under { std.f32.round(p.v.tips.point[1] + 20.0) } else { floor - p.tips_number("tip_over", 12.0) - tall }
+        panel = engine.geom.rect(x, y, wide, tall)
     } else {
         let l = desk.tips.lay(windows.len(), s, over_key.cx(), floor, w)
         panel = l.panel
@@ -366,6 +390,15 @@ fn Page.tips_picture(p: Page, id: u32, room: engine.geom.Rect) -> (engine.geom.R
     let x = std.f32.round(room.cx() - 0.5 * wide)
     let y = std.f32.round(room.cy() - 0.5 * (top + high))
     (engine.geom.rect(x, y, wide, top), engine.geom.rect(x, y + top, wide, high))
+}
+
+/// Whether window `id` is out of sight while another's card is pointed at, which is then seen alone, where the
+/// bar's file says so (`preview_peek`).
+fn Page.tips_clears(p: Page, id: u32) -> bool {
+    let t = p.v.tips
+    let .Some(i) = t.pointed else { return false }
+    if t.tray is .None || t.laid is .None || i >= t.ids.len() || t.ids[i] == id { return false }
+    p.plane.slab_index(id).is_some() && !p.plane.space.object(id).mat && p.tips_number("preview_peek", 0.0) > 0.5
 }
 
 /// What is up on one line, for the checks.

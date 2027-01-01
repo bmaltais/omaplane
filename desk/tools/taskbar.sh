@@ -402,4 +402,95 @@ part_tips() {
   alive
 }
 
-checks taskbar "$@" -- bar tips switch
+# What is near Windows' in details: the jump list, the new window's place, the names of a title bar's keys, its menu,
+# a card that clears the other windows, the bell, and the pointer.
+part_near() {
+  local x y w h ax ay bx by
+  local trial=(--do 'app.close console' --do 'look Skylight' --do 'app.start test-alpha' --do 'app.start test-bravo' --do 'app.start test-bravo')
+  run "${trial[@]}"
+  await "the bar and both apps" dock "[Bravo:2"
+  await "its pieces" dock "{clock "
+  settle
+  # the second window of an app opens 26 right and down of the first
+  read -r ax ay <<<"$(plane | grep -o '| [a-z]*\.[0-9]* running[^|]*' | sed -n '2s/.* at=\([0-9]*\),\([0-9]*\) .*/\1 \2/p')"
+  read -r bx by <<<"$(plane | grep -o '| [a-z]*\.[0-9]* running[^|]*' | sed -n '3s/.* at=\([0-9]*\),\([0-9]*\) .*/\1 \2/p')"
+  [ "$((bx - ax)),$((by - ay))" = "26,26" ] || fail "where a second window opens: $ax,$ay then $bx,$by: $(plane)"
+  # the jump list: the app's picture and name, pin, close
+  read -r x y <<<"$(app Bravo)"
+  point "to $x $y"
+  point rdown
+  point rup
+  await "the jump list" menu "row Close all windows"
+  has "its first row is the app's name" menu "row Bravo "
+  settle
+  grim "$dir/jump.png"
+  last menu >"$dir/jump.txt"
+  press -k Escape
+  # Start's name is 46 wide
+  aside
+  read -r x y <<<"$(piece start)"
+  point "to $x $y"
+  await "Start's name" tips "46x32"
+  settle
+  grim "$dir/start-name.png"
+  # a title bar's key says its name under the pointer
+  aside
+  read -r x y <<<"$(at "$bx" "$by")"
+  w=696
+  point "to $((x + w - 23)) $((y - 16))"
+  await "the name of the close key" tips "name at"
+  settle
+  grim -c "$dir/caption.png"
+  # the pointer itself, white edged black
+  point "to $((x + 200)) $((y - 16))"
+  settle
+  grim -c "$dir/pointer.png"
+  point rdown
+  point rup
+  await "the title bar's menu" menu "row Close "
+  settle
+  grim "$dir/title-menu.png"
+  press -k Escape
+  # a card under the pointer shows its window alone
+  aside
+  read -r x y <<<"$(app Bravo)"
+  point "to $x $y"
+  await "the cards" tips "windows 2 "
+  settle
+  grim "$dir/cards.png"
+  read -r x y <<<"$(last tips | sed -n 's/[^|]*| \([0-9]*\),\([0-9]*\) \([0-9]*\)x\([0-9]*\).*/\1 \2/p')"
+  point "to $((x + 60)) $((y + 80))"
+  settle
+  grim "$dir/peek.png"
+  [ "$(differ "$dir/cards.png" "$dir/peek.png" "1920x820+0+0")" -gt 1000 ] || fail "the other windows stay as they were under a pointed card"
+  aside
+  await "gone" tips "nothing"
+  # a bell by the clock while there are notices, in the made-up home only
+  case $HOME in "$out"/* | /tmp/*) ;; *) fail "not a made-up home: no notices written"; return ;; esac
+  ! grep -q '{notices ' <<<"$(last dock)" || fail "a bell with nothing to say: $(last dock)"
+  mkdir -p "$HOME/.local/state/omarchy/notifications"
+  printf '[{"key":"n1","app":"Mail","summary":"Made-up","body":"Made-up","ts":%s,"closed_ts":%s}]\n' "$(date +%s)" "$(date +%s)" >"$HOME/.local/state/omarchy/notifications/history.json"
+  await "the bell" dock "{notices "
+  settle
+  grim "$dir/bell.png"
+  echo '[]' >"$HOME/.local/state/omarchy/notifications/history.json"
+  for _ in $(seq 80); do grep -q '{notices ' <<<"$(last dock)" || break; sleep 0.1; done
+  ! grep -q '{notices ' <<<"$(last dock)" || fail "the bell stays with no notices: $(last dock)"
+  # Glass: a window's sign before its name in a key's menu
+  run --do 'app.close console' --do 'look Glass' --do 'app.start test-alpha' --do 'app.start test-alpha'
+  await "two windows of Alpha on the dock" dock "[Alpha:2"
+  settle
+  click 960 540
+  settle
+  read -r x y <<<"$(app Alpha)"
+  point "to $x $y"
+  point rdown
+  point rup
+  await "Glass's menu of a key" menu "open true"
+  settle
+  grim "$dir/glass-key-menu.png"
+  grep -q 'marks\[ ✓Alpha\]' <<<"$(last menu)" || fail "the window in use is not ticked: $(last menu)"
+  alive
+}
+
+checks taskbar "$@" -- bar tips switch near

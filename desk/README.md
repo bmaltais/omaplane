@@ -65,7 +65,8 @@ tools/reach.sh                                     # a shadow and a lamp that re
 tools/looks.sh                                     # looks and materials edited, broken and mended while the desk runs
 tools/first-look.sh                                # the card that asks a new install how the desktop should look
 tools/wallpaper.sh                                 # the ground's wallpaper: a look's, a broken one, your own over it
-tools/omarchy-menu.sh                              # Omarchy's menu, searched and browsed, with a made-up Omarchy (needs Node.js and an Omarchy to copy one file from)
+tools/omarchy-menu.sh                              # Omarchy's menu, searched, browsed and asked, with a made-up Omarchy (needs Node.js and an Omarchy to copy two files from)
+tools/omarchy-ask.sh                               # the stand-ins for Omarchy's pickers, no window: never themselves, Omarchy's own when in doubt
 ```
 
 `desk --check-views` (the window checks run with it) builds every resting view anew and names what differs from
@@ -988,9 +989,28 @@ when a file of the menu has changed, so what Omarchy adds or changes is here the
 - Rows are hidden, ticked (`✓`) or dimmed by the menu's conditions, which run as the menu opens (and once at the
   start, so the first opening has answers). The last answers show meanwhile; when new ones come, ticks and dimming
   change but no row comes or goes where you see it.
-- A submenu Omarchy fills while it runs (fonts, screensavers, kernels, languages, snapshots, apps) is one row here,
-  which opens Omarchy's own menu at that place. The questions and "Omarchy's desktop" are as in the search; where
-  omaplane has a row of its own, one row of that name opens its page of Settings.
+- The questions and "Omarchy's desktop" are as in the search; where omaplane has a row of its own, one row of that
+  name opens its page of Settings.
+
+**The submenus Omarchy fills while it runs** (fonts, screensavers, kernels, languages, snapshots) are submenus here
+too, in the search and browsed, the one in use ticked. The lines that list them and what a row runs are Omarchy's
+own, read out of its `shell/plugins/menu/Menu.qml`, so a changed or a new one is here without a new omaplane. The
+lines run beside the desk as the search or the menu opens (8 s each at most), and the last answer shows meanwhile
+("Reading…" before the first). A submenu whose line cannot be read from that file is one row, which opens Omarchy's
+menu at that place. *Apps* is omaplane's own list of apps.
+
+**What Omarchy's menu asks, omaplane asks.** Its commands ask through `omarchy-menu-select` (a list) and
+`omarchy-menu-input` (a line of text); `omarchy-menu-file` is a list too. For what is started from the menu, and for
+nothing else, stand-ins of those two (`omarchy-ask/`, beside the program) are first on `PATH`: the question is
+shown where the search is, in the look's own style, and the command gets the same output and exit status as from
+Omarchy's (`Esc`: 1). Nothing of Omarchy's or of yours is changed. Omarchy's own picker is used instead when
+omaplane is gone or does not answer, and for arguments the stand-in does not know (`--on-change`). The stand-in and
+the desk talk through a folder and a pipe in `$XDG_RUNTIME_DIR/omaplane/ask-PID/`, for you alone; what you type goes
+to the command and is not kept or logged. Neither of Omarchy's pickers has a password mode, so there is none here
+(passwords are asked in the terminal the action opens).
+
+Still Omarchy's own, on its desktop: its panels (`omarchy-shell shell summon …`, such as the interactive reminder),
+its picture pickers, and the file chooser of `omarchy-file-select` (sharing files, a picture for the screensaver).
 
 A look's files say where it stands (`../looks/bars/glass-top.toml`, `skylight-start.toml`, `skylight-dock.toml`):
 the action `omarchy.menu` is the whole menu as a submenu under the file's words, `omarchy.row id=system.suspend` one
@@ -1485,6 +1505,9 @@ off where `[bar]` says no wait:
   smaller cards, and narrower than `preview_least` they are a list of titles. The card pointed at is lit and has a
   key that closes its window (the app's own question comes as usual); a press on it goes to the window, a minimised
   one too. No key is taken from the app that has the keys; a press on the bar or beside, or a key typed, takes them away.
+  With `preview_peek = yes` the card pointed at shows its window alone: the others are clear until the pointer leaves.
+- `caption_tips = Close | Maximize | Minimize | Restore Down`: the keys of a window's title bar say these under the
+  resting pointer (none: they have no names).
 - `tip_after` (ms): any other key says its name on a plate (a piece's `tip`, which may have the {readings} of `say`;
   an app's name), in place of the dock's `label`. A key the dock's keyboard is on shows it, or its cards, at once.
 - `preview_fade`, `tip_fade` (ms; none with reduced movement), and the sizes and colours (`_night`) of the cards
@@ -1492,6 +1515,14 @@ off where `[bar]` says no wait:
   `preview_size`, `preview_round`, `preview_close`, `preview_row`, `preview_fill`, `preview_line`, `preview_lit`,
   `preview_close_fill`, and `preview_strip`: the picture is then the whole window, its title bar a plate of this colour) and of the plate (`tip_tall`, `tip_pad`, `tip_over`, `tip_size`, `tip_round`, `tip_fill`,
   `tip_line`).
+
+Its menus: `jump = yes` of the apps' piece makes a key's menu Windows' jump list (the app's picture and name, which opens one more
+of it; pin or unpin; close window or windows; no rows of its windows and no "Show all windows", which the cards and
+the key already do). The piece's `signs = yes` gives its rows and the bar's own menu their signs (`[row_signs]`),
+`sign_words` is where their words start, and `window_signs = yes` (Glass) gives a window's row alone its sign, after
+its tick. `bar_menu_wide` and `bar_menu_gap` of `[bar]` are the least width of the bar's own menu and how far it
+stands off the bar, its left edge at the pointer. A key with `sign = {notices.sign}` is there only while there are notices or do not disturb is on, with
+`strokes_off` then; the switch is asked once and is then as the desk last read or set it.
 
 `tools/taskbar.sh` tries it.
 
@@ -1996,6 +2027,8 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `filled_resizes` | 0 | 1: a maximised window is resized by its edges too, and is then maximised no longer |
 | `filled_square` | 0 | 1: a window that fills the view has no corner, line, shadow or edge, also where it leaves the bars their room |
 | `[title_bar] size`, `weight` | 13, 700 | the words of a title bar: their size (10 to 16) and weight |
+| `[window] cascade` | 0 | how far right and down of the last one a new window of a flat desktop opens (0: a title bar's height; Skylight 26) |
+| `[pointer] light` | 0 | 1: where the cursor theme's arrow is dark, its greys are turned over, so that a black arrow edged white is white edged black; a light theme stays as it is (Skylight) |
 | `[pointer] hands` | 1 | 0: the pointer stays the arrow on bars, keys, the dock and whatever is dragged, where it is a hand else. Text, resizing and an app's own pointer are as ever |
 | `[title_keys] left` | 0 | 1: the keys are on the left, and icon and title stand beside them |
 | `close`, `maximize`, `minimise`, `fit` | 1, 2, 3, 4 | each key's place, counted from the corner on the keys' side; 0: no such key (its action stays in the window's menu and the search) |

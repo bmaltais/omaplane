@@ -13,6 +13,7 @@ rsync -a --delete ../looks/sets ../looks/materials ../looks/colours ../looks/bar
 rsync -a --delete hypr/ "$to/hypr/"
 rsync -a build/desk "$to/blood/omaplane"
 rsync -a build/omarchy-menu.js "$to/blood/"
+rsync -a --delete build/omarchy-ask/ "$to/blood/omarchy-ask/"
 echo "$(hostname):$to" >"$to/from"
 # last: it is what the others compare
 git log -1 --format='%h of %cd' --date=format:'%Y-%m-%d %H:%M' >"$to/version"
