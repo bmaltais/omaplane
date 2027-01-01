@@ -1822,7 +1822,9 @@ keeps `page_least`; under a head, narrower still, it has its signs alone (`side_
 the search, brings the page back); wide, the boxes go to `page_most` and stay in the middle.
 
 **Where the pages stand** is each look's: Glass has the Mac's column (Network, General with About, Software Update,
-Storage and Fonts, Accessibility, Lock Screen, Users & Groups, Keyboard, Mouse, Trackpad); Skylight has Windows'
+Storage and Fonts, Accessibility, Menu Bar, Search, Lock Screen, Users & Groups, Keyboard, Mouse, Trackpad). The
+Control Centre's tiles that can be left out (`quick.*`) are chosen in a box of Menu Bar, as macOS 26 has it, and
+Search holds "Show recently opened items". Skylight has Windows'
 (Home, System, Bluetooth & devices with Printers, Mouse, Touchpad and Keyboard, Network & internet, Personalisation
 with Background, Colours, Themes, Lock screen, Taskbar and Fonts, Apps, Accounts, Time & language, Accessibility,
 System update), with the desk's own settings on the page "omaplane".
