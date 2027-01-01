@@ -1475,6 +1475,8 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
   box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the
   strokes in a bar over the whole width; the strokes stand until it is loaded.
+  `off_ink` (0 to 1; Glass: 0.75): with no sound output the speaker and its cross are that share of the bar's own ink,
+  white or black with its words, and not the theme's pale grey.
   `sign = {wifi.sign}` and `{battery.sign}` have a key only where the computer has Wi-Fi or a battery: the kernel's
   files are read every 30 s and nothing is run. Wi-Fi's strokes go by its strength (`strokes`, `strokes_mid` under
   two thirds, `strokes_low` under one third, `strokes_off` with no network); the battery's charge is a thick line
