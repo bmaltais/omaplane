@@ -1,0 +1,160 @@
+/// The recent things of the pane of apps (`[bar] recent`): the apps the launcher's history says were started, and
+/// the files of the desktop's own list of recently used ones (`recently-used.xbel` in the data folder, which
+/// programs write as they open files). Both are only read.
+namespace desk.app
+
+/// The most files kept from the list, and the largest list that is read.
+const RECENT_FILES: u64 = 40
+const RECENT_BYTES: u64 = 4194304
+
+struct RecentFile { path: str, when: u64 = 0, folder: bool = false }
+
+/// One recent thing: an app, by its place in the pane's list of all, or a file.
+struct Recent { name: str, when: u64, app: Option<u64> = .None, path: str = "", folder: bool = false }
+
+/// The whole number that begins `t`.
+fn digits(t: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c < '0' || c > '9' || n > 100000000 { break }
+        n = n * 10 + (c.to_u32() - 48).to_u64()
+    }
+    n
+}
+
+/// `2026-12-30T10:20:30…Z` as seconds since 1970; 0 for what is none.
+fn listed_time(t: str) -> u64 {
+    if t.len() < 19 { return 0 }
+    for i in [4u64, 7, 10, 13, 16] { let c = t.byte(i); if c != '-' && c != ':' && c != 'T' { return 0 } }
+    let year = digits(t[0..4].clone())
+    let month = digits(t[5..7].clone())
+    let day = digits(t[8..10].clone())
+    if year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 { return 0 }
+    // the days before this one, with the year begun in March so that the leap day comes last
+    let y = if month <= 2 { year - 1 } else { year }
+    let m = (month + 9) % 12
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1
+    (days - 719468) * 86400 + digits(t[11..13].clone()) * 3600 + digits(t[14..16].clone()) * 60 + digits(t[17..19].clone())
+}
+
+fn hex(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some(c.to_u32() - 48) }
+    let low = c.to_u32() | 32
+    if low >= 97 && low <= 102 { .Some(low - 87) } else { .None }
+}
+
+/// A `file://` address as a path: the list's escapes of XML undone, then the percent codes. "" for any other.
+fn address_path(address: str) -> str {
+    let text: str = address.replace("&apos;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    if !text.starts_with("file:///") { return "" }
+    let out: Vec<u8> = []
+    let i: u64 = 7
+    while i < text.len() {
+        if text.byte(i) == '%' && i + 2 < text.len() && hex(text.byte(i + 1)) is .Some(a) && hex(text.byte(i + 2)) is .Some(b) {
+            if a == 0 && b == 0 { return "" }
+            out.push((a * 16 + b).to_u8())
+            i += 3
+        } else {
+            out.push(text.byte(i))
+            i += 1
+        }
+    }
+    std.bytes.to_str(out.view_of()) catch { std.Malformed { .. } => "" }
+}
+
+/// The value of attribute `key` in the tag `tag`.
+fn attribute(tag: str, key: str) -> str {
+    let parts = tag.split(" $key=\"")
+    if parts.len() < 2 { return "" }
+    let rest = parts[1].split("\"")
+    if rest.is_empty() { "" } else { rest[0].clone() }
+}
+
+/// The files of the list's text, the latest first. Hidden ones and apps' entries are left out.
+fn recent_listed(text: str) -> Vec<RecentFile> {
+    let out: Vec<RecentFile> = []
+    let tags = text.split("<bookmark ")
+    for k in 1..tags.len() {
+        let ends = tags[k].split(">")
+        let tag: str = " ${ends[0]}"
+        let path = address_path(attribute(tag, "href"))
+        if path.is_empty() || path.ends_with(".desktop") || path.contains("/.") || path.contains("\n") { continue }
+        let when = std.num.max(listed_time(attribute(tag, "visited")), listed_time(attribute(tag, "modified")))
+        out.push(RecentFile { path: move path, when: std.num.max(when, listed_time(attribute(tag, "added"))) })
+    }
+    out.sort_by { a, b => b.when.cmp(a.when) }
+    out
+}
+
+/// How long ago, in the look's words: `now|{n} min|{n} h|yesterday|{n} days`.
+fn recent_when(ago: u64, words: str) -> str {
+    let said = words.split("|")
+    let (k, n): (u64, u64) = if ago < 60 { (0u64, 0u64) } else if ago < 3600 { (1u64, ago / 60) } else if ago < 86400 { (2u64, ago / 3600) } else if ago < 172800 { (3u64, 1u64) } else { (4u64, ago / 86400) }
+    if k < said.len() { said[k].replace("{n}", "$n") } else { "" }
+}
+
+/// The list is read once each time the pane comes, where its file asks for recent things.
+fn Page.launcher_recent_read(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
+    if !p.v.front.start.up || p.v.front.start.files_read || p.launcher_value("recent", (0.0, 60.0), 0.0) < 1.0 { return }
+    p.v.front.start.files_read = true
+    let .Some(data) = data_home() else { return }
+    let list = "$data/recently-used.xbel"
+    let text: str = try {
+        if std.sys.Fs.stat(list)?.len > RECENT_BYTES { "" } else { std.sys.Fs.read_text(list)? }
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+    let files: Vec<RecentFile> = []
+    for f in recent_listed(text) {
+        if files.len() >= RECENT_FILES { break }
+        // a file that is gone is not shown
+        if there(f.path) { files.push(RecentFile { path: f.path.clone(), when: f.when, folder: is_folder(f.path) }) }
+    }
+    if files.is_empty() { return }
+    p.v.front.start.files = files
+    p.v.front.old = true
+}
+
+/// Apps and files together, the latest first.
+fn Page.launcher_recent_gather(mut p: Page) {
+    let out: Vec<Recent> = []
+    if !p.plane.launchers.is_empty() {
+        for used in p.plane.launchers[0].history.recent() {
+            for k in 0..p.v.front.start.all.len() {
+                if p.v.front.start.all[k].id == used.0 { out.push(Recent { name: p.v.front.start.all[k].name.clone(), when: used.1, app: .Some(k) }) }
+            }
+        }
+    }
+    for f in p.v.front.start.files { out.push(Recent { name: file_name(f.path), when: f.when, path: f.path.clone(), folder: f.folder }) }
+    out.sort_by { a, b => b.when.cmp(a.when) }
+    p.v.front.start.recents = out
+}
+
+/// A recent thing in its cell: picture or sign, name, and when under it.
+fn Page.launcher_recent_cell(mut p: Page, k: u64, r: engine.geom.Rect, side: f32, mut parts: Vec<desk.scene.Part>, mut drawn: Vec<(u32, engine.geom.Rect)>) {
+    if k >= p.v.front.start.recents.len() { return }
+    let item = p.v.front.start.recents[k].clone()
+    let room = engine.geom.rect(r.x + 32.0, std.f32.round(r.cy() - 0.5 * side), side, side)
+    let x = room.x + side + 12.0
+    let wide = std.f32.max(r.x + r.w - x - 8.0, 1.0)
+    parts.push(pane_words(x, r.cy() - 9.0, wide, item.name, 13.0, 400, engine.palette.INK, 0.0))
+    let words: str = if p.pane_bar() is .Some(b) { b.pane.text("recent_when") ?? "" } else { "" }
+    let now = p.plane.now()
+    parts.push(pane_words(x, r.cy() + 9.0, wide, recent_when(if now > item.when { now - item.when } else { 0u64 }, words), 11.0, 400, engine.palette.MUTE, 0.0))
+    if item.app is .Some(a) && a < p.v.front.start.all.len() {
+        let app = p.v.front.start.all[a].clone()
+        p.launcher_picture(app.icon, app.name, room, mut parts, mut drawn)
+    } else {
+        parts.push(pane_sign(room.cx(), room.cy(), std.f32.round(side * 0.8), 1.4, p.pane_strokes(if item.folder { "sign_folder" } else { "sign_file" })))
+    }
+}
+
+/// A press on a recent thing opens it.
+fn Page.launcher_recent_open(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
+    if k >= p.v.front.start.recents.len() { return }
+    let item = p.v.front.start.recents[k].clone()
+    if item.app is .Some(a) && a < p.v.front.start.all.len() {
+        p.search_start(p.v.front.start.all[a].at)
+    } else {
+        p.file_open(item.path, item.folder)
+    }
+}

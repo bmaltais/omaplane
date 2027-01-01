@@ -33,10 +33,11 @@ struct PaneApp { at: u64, id: str, name: str, icon: str }
 struct PaneKey { r: engine.geom.Rect, sign: Vec<thing.kind.Stroke> = [], stroke: f32 = 1.5, icon: f32 = 16.0, click: str = "", menu: str = "" }
 
 /// What a row of the small menu does.
-enum PaneDo { Start(u64), Pin(str), Unpin(str), Taskbar(str, bool), View(u64), Take(u64, bool), Restart, Quit, Call(desk.act.Call), Folder(str), Uninstall(str) }
+enum PaneDo { Start(u64), Pin(str), Unpin(str), Taskbar(str, bool), View(u64), Take(u64, bool), Restart, Quit, Call(desk.act.Call), Folder(str), Uninstall(str), Shift(str, desk.launcher.Way), Rename(u64) }
 
-/// `marked`: the one in use of rows that are choices. `sign`: the key of its sign in the pane's file.
-struct PaneRow { words: str, does: PaneDo, marked: bool = false, sign: str = "" }
+/// `marked`: the one in use of rows that are choices. `sign`: the key of its sign in the pane's file. `line`: a
+/// line parts it from the rows above.
+struct PaneRow { words: str, does: PaneDo, marked: bool = false, sign: str = "", line: bool = false }
 
 /// The small menu over the pane; `r` from the pane's corner.
 struct PaneMenu { r: engine.geom.Rect, rows: Vec<PaneRow>, row: f32, pad: f32, lit: Option<u64> = .None }
@@ -57,6 +58,15 @@ struct Launcher {
     view: f32 = 0.0
     body: desk.launcher.Body = desk.launcher.Body {}
     pins: Vec<PaneApp> = []
+    /// What the cells of the pins hold (start_pins.blood), the folder opened, and its name while it is typed.
+    slots: Vec<desk.launcher.Slot> = []
+    folder: Option<u64> = .None
+    naming: Option<desk.scene.Editor> = .None
+    /// The recent files as read, the recent things as shown, and whether the page of them all is open.
+    files: Vec<RecentFile> = []
+    files_read: bool = false
+    recents: Vec<Recent> = []
+    all_recent: bool = false
     all: Vec<PaneApp> = []
     keys: Vec<PaneKey> = []
     /// How all apps are shown (`VIEWS`), the categories, the one opened and where the body was scrolled before.
@@ -147,6 +157,10 @@ fn Page.launcher_sizes(p: Page) -> desk.launcher.Sizes {
         s.gap = launcher_number(b, x, "gap", around, (0.0, 128.0), d.gap)
         s.label = launcher_number(b, x, "label", around, (0.0, 128.0), d.label)
         s.view_key = launcher_number(b, x, "view_key", around, (64.0, 512.0), d.view_key)
+    }
+    if p.launcher_value("recent", (0.0, 60.0), d.recent) >= 1.0 {
+        s.recent = p.launcher_value("recent_tall", (32.0, 128.0), 48.0)
+        s.more = p.launcher_value("more", (32.0, 256.0), d.more)
     }
     s
 }
@@ -283,8 +297,37 @@ fn Page.launcher_gather(mut p: Page) {
             }
         }
     }
+    let keys: Vec<str> = pins.map { a => a.id.clone() }
+    let folders: Vec<desk.launcher.Folder> = if p.launcher_value("folders", (0.0, 1.0), 0.0) > 0.5 { p.launcher_folders.map { f => desk.launcher.Folder { name: f.name.clone(), keys: f.keys.map { k => k.clone() } } } } else { [] }
+    p.v.front.start.slots = desk.launcher.slots(keys.view_of(), folders.view_of())
     p.v.front.start.all = all
     p.v.front.start.pins = pins
+    // a folder that is none any more is closed
+    if p.v.front.start.folder is .Some(f) && !p.v.front.start.slots.any({ s => s == .Held(f) }) {
+        p.v.front.start.folder = .None
+        p.v.front.start.naming = .None
+    }
+    p.launcher_recent_gather()
+}
+
+/// The places among the pinned apps shown of the opened folder's.
+fn Page.launcher_members(p: Page, f: u64) -> Vec<u64> {
+    let keys: Vec<str> = p.v.front.start.pins.map { a => a.id.clone() }
+    if f < p.launcher_folders.len() { desk.launcher.members(keys.view_of(), p.launcher_folders[f]) } else { [] }
+}
+
+/// The plate an opened folder's apps lie on (window px): a press let go outside it takes one out.
+fn Page.launcher_plate(p: Page) -> Option<engine.geom.Rect> {
+    let out: Option<engine.geom.Rect> = .None
+    for c in p.v.front.start.body.cells {
+        if !(c.item is .Pin(_)) { continue }
+        let r = p.launcher_cell(c.r)
+        out = if out is .Some(o) {
+            let (x, y) = (std.f32.min(o.x, r.x), std.f32.min(o.y, r.y))
+            .Some(engine.geom.rect(x, y, std.f32.max(o.x + o.w, r.x + r.w) - x, std.f32.max(o.y + o.h, r.y + r.h) - y))
+        } else { .Some(r) }
+    }
+    if out is .Some(o) { .Some(engine.geom.rect(o.x - 12.0, o.y - 12.0, o.w + 24.0, o.h + 24.0)) } else { .None }
 }
 
 fn Page.launcher_keys(p: Page, panel: engine.geom.Rect, sizes: desk.launcher.Sizes) -> Vec<PaneKey> {
@@ -374,12 +417,16 @@ fn Page.launcher_body(mut p: Page, sizes: desk.launcher.Sizes, mut out: Vec<desk
     let top = panel.y + p.v.front.start.top
     let cut: [f32; 2] = [top, top + p.v.front.start.view]
     let .Some(b) = p.settings.launcher else { return }
-    let titles: [str; 2] = [if b.first(.Grid) is .Some(g) { g.text("name") ?? "" } else { "" }, if b.first(.Index) is .Some(x) { x.text("name") ?? "" } else { "" }]
+    let titles: [str; 3] = [if b.first(.Grid) is .Some(g) { g.text("name") ?? "" } else { "" }, if b.first(.Index) is .Some(x) { x.text("name") ?? "" } else { "" }, b.pane.text("recent_words") ?? ""]
     let none: str = if b.first(.Grid) is .Some(g) { g.text("none") ?? "" } else { "" }
     let drawn: Vec<(u32, engine.geom.Rect)> = []
     let chosen = p.v.front.start.chosen
     let hover = p.v.front.start.hover
     let drag = p.v.front.start.drag
+    if p.v.front.start.folder is .Some(_) && p.launcher_plate() is .Some(plate) {
+        out.push(desk.scene.Part { cut, ..pane_box(plate, 8.0, L_PLATE) })
+        out.push(desk.scene.Part { cut, ..pane_ring(plate, 8.0, L_EDGE) })
+    }
     for i in 0..p.v.front.start.body.cells.len() {
         let cell = p.v.front.start.body.cells[i]
         let r = p.launcher_cell(cell.r)
@@ -430,6 +477,37 @@ fn Page.launcher_body(mut p: Page, sizes: desk.launcher.Sizes, mut out: Vec<desk
                 }
                 let app = p.v.front.start.all[k].clone()
                 p.launcher_square(app, r, sizes, mut parts, mut drawn)
+            }
+            .Folder(f) => {
+                if lit {
+                    parts.push(pane_box(r, 4.0, L_PLATE))
+                    if chosen == .Some(i) { parts.push(pane_ring(r, 4.0, engine.palette.INK)) }
+                }
+                p.launcher_folder_cell(f, r, sizes, mut parts, mut drawn)
+            }
+            .FolderName(f) => {
+                let naming = p.v.front.start.naming.clone()
+                let said: str = if naming is .Some(e) { "${e.text[0..e.caret]}|${e.text[e.caret..e.text.len()]}" } else { p.launcher_folder_name(f) }
+                let room = engine.geom.rect(r.x - 8.0, r.y, std.f32.min(r.w, 240.0), r.h)
+                if lit || naming is .Some(_) {
+                    parts.push(pane_box(room, 4.0, L_PLATE))
+                    parts.push(pane_ring(room, 4.0, if naming is .Some(_) || chosen == .Some(i) { engine.palette.INK } else { L_EDGE }))
+                }
+                parts.push(pane_words(r.x, r.cy(), std.f32.max(room.w - 16.0, 1.0), said, 14.0, 600, engine.palette.INK, 0.0))
+            }
+            .Recent(k) => {
+                if lit {
+                    parts.push(pane_box(r, 4.0, L_PLATE))
+                    if chosen == .Some(i) { parts.push(pane_ring(r, 4.0, engine.palette.INK)) }
+                }
+                p.launcher_recent_cell(k, r, sizes.row_icon, mut parts, mut drawn)
+            }
+            .More => {
+                parts.push(pane_box(r, 4.0, if lit { L_BAND } else { L_PLATE }))
+                parts.push(pane_ring(r, 4.0, if chosen == .Some(i) { engine.palette.INK } else { L_EDGE }))
+                parts.push(pane_words(r.x + 12.0, r.cy(), std.f32.max(r.w - 30.0, 1.0), b.pane.text("more_words") ?? "", 12.0, 400, engine.palette.INK, 0.0))
+                let lines: [Vec<(f32, f32)>] = [[(12.0, 8.0), (20.0, 16.0), (12.0, 24.0)]]
+                parts.push(pane_sign(r.x + r.w - 12.0, r.cy(), 10.0, 1.1, bar_strokes(lines)))
             }
             .Empty => parts.push(pane_words(r.x + 32.0, r.y + 20.0, std.f32.max(r.w - 64.0, 1.0), none, 12.0, 400, engine.palette.MUTE, 0.0))
             .Letter(k) => parts.push(pane_words(r.x + 32.0, r.cy(), 40.0, p.v.front.start.body.letters[k], 13.0, 600, engine.palette.MUTE, 0.0))
@@ -634,12 +712,25 @@ fn Page.launcher_build(mut p: Page, w: f32, h: f32) {
         if !p.v.front.note.is_empty() { out.push(pane_words(panel.cx(), foot_top - 16.0, panel.w - 64.0, p.v.front.note, 12.0, 400, engine.palette.MUTE, 1.0)) }
     } else {
         let names: Vec<str> = p.v.front.start.all.map { a => a.name.clone() }
-        let pinned: Option<u64> = if p.settings.launcher is .Some(b) && b.first(.Grid) is .Some(_) { .Some(p.v.front.start.pins.len()) } else { .None }
+        let pinned: Option<u64> = if p.settings.launcher is .Some(b) && b.first(.Grid) is .Some(_) { .Some(p.v.front.start.slots.len()) } else { .None }
         let all = p.launcher_all()
+        let recents = p.v.front.start.recents.len()
+        let most = p.launcher_value("recent", (0.0, 60.0), 0.0).to_u32().to_u64()
         let body = if p.launcher_paged() is .Some(page) {
             desk.launcher.page(panel.w, sizes, page.rows.len())
+        } else if p.v.front.start.folder is .Some(f) {
+            desk.launcher.folder_page(panel.w, sizes, f, p.launcher_members(f).view_of())
+        } else if p.v.front.start.all_recent {
+            desk.launcher.recent_page(panel.w, sizes, recents)
         } else {
-            desk.launcher.body(panel.w, sizes, pinned, all, names.view_of(), p.v.front.start.groups.view_of(), p.v.front.start.extras.len())
+            let out = desk.launcher.body(panel.w, sizes, pinned, all, names.view_of(), p.v.front.start.groups.view_of(), p.v.front.start.extras.len(), std.num.min(recents, most), recents > most)
+            // a cell of the pins holds an app or a folder of them; in an opened category there are none
+            if p.v.front.start.opened is .None {
+                for c in mut out.cells {
+                    if c.item is .Pin(i) { c.item = match p.v.front.start.slots[i] { .One(k) => desk.launcher.Item.Pin(k), .Held(f) => desk.launcher.Item.Folder(f) } }
+                }
+            }
+            out
         }
         p.v.front.start.scroll = std.f32.clamp(p.v.front.start.scroll, 0.0, std.f32.max(body.tall - p.v.front.start.view, 0.0))
         if p.v.front.start.chosen is .Some(i) && i >= body.cells.len() { p.v.front.start.chosen = .None }
@@ -681,7 +772,12 @@ fn Page.launcher_build(mut p: Page, w: f32, h: f32) {
                 out.push(if veil > 0.0 { desk.scene.Part { extra: veil, ..pane_box(row, c.row_radius, engine.palette.INK) } } else { pane_box(row, c.row_radius, L_BAND) })
             }
             if m.rows[i].marked { out.push(pane_box(engine.geom.rect(row.x + 1.0, row.cy() - 7.0, 3.0, 14.0), 1.5, engine.palette.ACCENT_TEXT)) }
-            out.push(pane_words(row.x + 10.0, row.cy(), row.w - 20.0, m.rows[i].words, c.row_text, c.row_weight.to_u32(), engine.palette.INK, 0.0))
+            if m.rows[i].line { out.push(pane_box(engine.geom.rect(r.x, r.y + m.pad + i.to_f32() * m.row, r.w, 1.0), 0.0, L_EDGE)) }
+            // a sign before the words, where the pane's file has its rows so
+            let sign = if p.launcher_value("menu_signs", (0.0, 1.0), 0.0) > 0.5 { p.pane_strokes(m.rows[i].sign) } else { [] }
+            let indent: f32 = if p.launcher_value("menu_signs", (0.0, 1.0), 0.0) > 0.5 { 38.0 } else { 10.0 }
+            if !sign.is_empty() { out.push(pane_sign(row.x + 18.0, row.cy(), 16.0, 1.2, sign)) }
+            out.push(pane_words(row.x + indent, row.cy(), row.w - indent - 10.0, m.rows[i].words, c.row_text, c.row_weight.to_u32(), engine.palette.INK, 0.0))
         }
     }
     p.v.front.parts = out
@@ -741,6 +837,7 @@ fn Page.launcher_at(p: Page, i: u64) -> Option<PaneApp> {
     match p.v.front.start.body.cells[i].item {
         .Pin(k) => .Some(p.v.front.start.pins[k].clone())
         .App(k) | .Square(k) => .Some(p.v.front.start.all[k].clone())
+        .Recent(k) => if k < p.v.front.start.recents.len() && p.v.front.start.recents[k].app is .Some(a) && a < p.v.front.start.all.len() { .Some(p.v.front.start.all[a].clone()) } else { .None }
         _ => .None
     }
 }
@@ -750,20 +847,72 @@ fn Page.launcher_menu(mut p: Page, move rows: Vec<PaneRow>, x: f32, y: f32) {
     let panel = p.v.front.layout.panel
     let (row, pad) = (p.look.chrome.row_height, p.look.chrome.row_inset)
     let tall = rows.len().to_f32() * row + 2.0 * pad
-    let left = std.f32.clamp(x - panel.x, 4.0, std.f32.max(panel.w - L_MENU_WIDE - 4.0, 4.0))
+    let wide = p.launcher_value("menu_wide", (120.0, 480.0), L_MENU_WIDE)
+    let left = std.f32.clamp(x - panel.x, 4.0, std.f32.max(panel.w - wide - 4.0, 4.0))
     let top = if y - panel.y + tall > panel.h - 4.0 { y - panel.y - tall } else { y - panel.y }
-    p.v.front.start.menu = .Some(PaneMenu { r: engine.geom.rect(std.f32.round(left), std.f32.round(std.f32.max(top, 4.0)), L_MENU_WIDE, tall), rows: move rows, row, pad })
+    p.v.front.start.menu = .Some(PaneMenu { r: engine.geom.rect(std.f32.round(left), std.f32.round(std.f32.max(top, 4.0)), wide, tall), rows: move rows, row, pad })
     p.v.front.start.hover = .None
     p.v.front.old = true
 }
 
-/// An app's menu: start it, pin or unpin it, keep it in the bar or take it from there.
+/// An app's menu: start it, pin or unpin it, keep it in the bar or take it from there. Where the pane's file has
+/// `pin_words` (`front|left|right|rename|location`), a pinned app's is parted into groups: where it is moved and
+/// unpinning; its file; the bar; and the app's own actions. A folder's: where it is moved, and its name.
 fn Page.launcher_app_menu(mut p: Page, i: u64, x: f32, y: f32) {
-    let .Some(app) = p.launcher_at(i) else { return }
+    if i >= p.v.front.start.body.cells.len() { return }
+    let said: str = if p.pane_bar() is .Some(b) { b.pane.text("pin_words") ?? "" } else { "" }
+    let words = said.split("|")
     let title: str = if p.settings.launcher is .Some(b) { b.pane.text("title") ?? "" } else { "" }
-    let rows: Vec<PaneRow> = [PaneRow { words: "Open", does: .Start(app.at) }]
-    p.launcher_pin_rows(app.id, title, mut rows)
+    let rows: Vec<PaneRow> = []
+    let item = p.v.front.start.body.cells[i].item
+    if item is .Folder(f) && words.len() == 5 && p.launcher_members(f).len() > 0 {
+        p.launcher_move_rows(p.v.front.start.pins[p.launcher_members(f)[0]].id, words.view_of(), mut rows)
+        rows.push(PaneRow { words: words[3].clone(), does: .Rename(f), sign: "sign_rename", line: !rows.is_empty() })
+        p.launcher_menu(move rows, x, y)
+        return
+    }
+    let .Some(app) = p.launcher_at(i) else { return }
+    if !(item is .Pin(_)) || words.len() != 5 {
+        rows.push(PaneRow { words: "Open", does: .Start(app.at), sign: "sign_open" })
+        p.launcher_pin_rows(app.id, title, mut rows)
+        p.launcher_menu(move rows, x, y)
+        return
+    }
+    // in an opened folder the apps are moved by dragging
+    if p.v.front.start.folder is .None { p.launcher_move_rows(app.id, words.view_of(), mut rows) }
+    let pin: Vec<PaneRow> = []
+    p.launcher_pin_rows(app.id, title, mut pin)
+    let apps: Vec<(u64, str, str)> = []
+    if !p.plane.launchers.is_empty() {
+        for j in 0..p.plane.launchers[0].apps.len() {
+            if p.plane.launchers[0].apps[j].id.starts_with("${app.id}:") { apps.push((j, p.plane.launchers[0].apps[j].name.clone(), "")) }
+        }
+    }
+    if !pin.is_empty() { rows.push(PaneRow { words: pin[0].words.clone(), does: pin[0].does.clone(), sign: "sign_unpin" }) }
+    if app.at < p.plane.launchers[0].apps.len() && !p.plane.launchers[0].apps[app.at].file.is_empty() {
+        rows.push(PaneRow { words: words[4].clone(), does: .Folder(file_parent(p.plane.launchers[0].apps[app.at].file)), sign: "sign_folder", line: true })
+    }
+    for k in 1..pin.len() { rows.push(PaneRow { words: pin[k].words.clone(), does: pin[k].does.clone(), sign: pin[k].sign.clone(), line: true }) }
+    for k in 0..apps.len() { rows.push(PaneRow { words: apps[k].1.clone(), does: .Start(apps[k].0), sign: "sign_window", line: k == 0 }) }
     p.launcher_menu(move rows, x, y)
+}
+
+/// The rows that move the cell of the pinned app `id`, those that would move it nowhere left out.
+fn Page.launcher_move_rows(p: Page, id: str, words: [str], mut rows: Vec<PaneRow>) {
+    let slots = p.v.front.start.slots
+    let at: Option<u64> = .None
+    for c in 0..slots.len() {
+        match slots[c] {
+            .One(k) => if p.v.front.start.pins[k].id == id { at = .Some(c) }
+            .Held(f) => if p.launcher_folders[f].keys.any({ k => k == id }) { at = .Some(c) }
+        }
+    }
+    let .Some(c) = at else { return }
+    if c > 0 {
+        rows.push(PaneRow { words: words[0].clone(), does: .Shift(id.clone(), .Front), sign: "sign_front" })
+        rows.push(PaneRow { words: words[1].clone(), does: .Shift(id.clone(), .Left), sign: "sign_left" })
+    }
+    if c + 1 < slots.len() { rows.push(PaneRow { words: words[2].clone(), does: .Shift(id.clone(), .Right), sign: "sign_right" }) }
 }
 
 /// The rows that pin the app `id` to the pane (named `title`) and keep it in the bar, or take it from there.
@@ -806,7 +955,17 @@ fn Page.launcher_run(mut p: Page, does: PaneDo) needs { host.wire.Wire, host.wir
         .Unpin(id) => {
             let list = p.launcher_list()
             desk.launcher.unpin(mut list, id)
+            desk.launcher.take_out(mut p.launcher_folders, id)
             p.launcher_change(move list)
+        }
+        .Shift(id, way) => {
+            let list = p.launcher_list()
+            desk.launcher.shift(mut list, p.launcher_folders.view_of(), id, way)
+            p.launcher_change(move list)
+        }
+        .Rename(f) => {
+            p.launcher_into_folder(f)
+            p.launcher_name()
         }
         .Taskbar(id, on) => {
             // the pinned list was the bar's until now: it stays as it is seen
@@ -844,6 +1003,16 @@ fn Page.launcher_take(mut p: Page, spot: PaneSpot) needs { host.wire.Wire, host.
             match p.v.front.start.body.cells[i].item {
                 .Tile(g) => p.launcher_open(g)
                 .Back => p.launcher_back()
+                .Folder(f) => p.launcher_into_folder(f)
+                .FolderName(_) => p.launcher_name()
+                .Recent(k) => p.launcher_recent_open(k)
+                .More => {
+                    p.v.front.start.all_recent = true
+                    p.v.front.start.back_scroll = p.v.front.start.scroll
+                    p.v.front.start.scroll = 0.0
+                    p.v.front.start.chosen = .None
+                    p.v.front.start.hover = .None
+                }
                 .Extra(k) => { if k < p.v.front.start.extras.len() { p.launcher_into(p.v.front.start.extras[k].clone(), i) } }
                 .Row(k) => { if p.launcher_paged() is .Some(page) && k < page.rows.len() { p.launcher_into(page.rows[k].clone(), i) } }
                 .View => {
@@ -905,6 +1074,16 @@ fn Page.launcher_open(mut p: Page, g: u64) {
 /// Back to the categories, where the body was; the arrows stand on the tile left.
 fn Page.launcher_back(mut p: Page) {
     if p.launcher_out() { return }
+    if p.v.front.start.folder is .Some(_) || p.v.front.start.all_recent {
+        p.launcher_named(true)
+        p.v.front.start.folder = .None
+        p.v.front.start.all_recent = false
+        p.v.front.start.scroll = p.v.front.start.back_scroll
+        p.v.front.start.chosen = .None
+        p.v.front.start.hover = .None
+        p.v.front.old = true
+        return
+    }
     let .Some(g) = p.v.front.start.opened else { return }
     p.v.front.start.opened = .None
     p.v.front.start.scroll = p.v.front.start.back_scroll
@@ -913,6 +1092,64 @@ fn Page.launcher_back(mut p: Page) {
     p.v.front.old = true
     // the body is made again before the arrows can move: the tile's cell is found then
     p.v.front.start.seek = .Some(g)
+}
+
+/// The folder `f` is opened: its apps stand alone under its name.
+fn Page.launcher_into_folder(mut p: Page, f: u64) {
+    p.v.front.start.folder = .Some(f)
+    p.v.front.start.back_scroll = p.v.front.start.scroll
+    p.v.front.start.scroll = 0.0
+    p.v.front.start.chosen = .None
+    p.v.front.start.hover = .None
+    p.v.front.old = true
+}
+
+fn Page.launcher_folder_name(p: Page, f: u64) -> str {
+    let name: str = if f < p.launcher_folders.len() { p.launcher_folders[f].name.clone() } else { "" }
+    if !name.is_empty() { return name }
+    if p.pane_bar() is .Some(b) { b.pane.text("folder_words") ?? "" } else { "" }
+}
+
+/// The opened folder's name is typed from now on.
+fn Page.launcher_name(mut p: Page) {
+    let .Some(f) = p.v.front.start.folder else { return }
+    if f >= p.launcher_folders.len() { return }
+    let e = desk.scene.Editor.new()
+    e.most = 40
+    e.insert(p.launcher_folders[f].name)
+    e.select_all()
+    p.v.front.start.naming = .Some(move e)
+    p.v.front.old = true
+}
+
+/// The name being typed is kept, or with `keep` false dropped.
+fn Page.launcher_named(mut p: Page, keep: bool) {
+    let typed = std.mem.replace(mut p.v.front.start.naming, .None)
+    p.v.front.old = true
+    let .Some(e) = typed else { return }
+    let .Some(f) = p.v.front.start.folder else { return }
+    if !keep || f >= p.launcher_folders.len() { return }
+    p.launcher_folders[f].name = e.text.replace("\t", " ").replace("\n", " ").trim().clone()
+    // the names are kept with the person's list
+    p.launcher_change(p.launcher_list())
+}
+
+/// A folder in its cell: its first four apps' pictures on a plate, its name under it.
+fn Page.launcher_folder_cell(mut p: Page, f: u64, r: engine.geom.Rect, sizes: desk.launcher.Sizes, mut parts: Vec<desk.scene.Part>, mut drawn: Vec<(u32, engine.geom.Rect)>) {
+    let side = p.launcher_value("folder_tile", (16.0, 96.0), 40.0)
+    let mini = std.f32.floor((side - 10.0) * 0.5)
+    // its middle where a pin's picture has its own, its name where a pin's name stands (`launcher_square`)
+    let iy = r.y + std.f32.floor(std.f32.max(r.h - sizes.cell_icon - 30.0, 0.0) * 0.5)
+    let box = engine.geom.rect(std.f32.round(r.cx() - 0.5 * side), std.f32.round(iy + 0.5 * (sizes.cell_icon - side)), side, side)
+    parts.push(pane_box(box, 8.0, L_BAND))
+    parts.push(pane_ring(box, 8.0, L_EDGE))
+    let held = p.launcher_members(f)
+    for k in 0..std.num.min(held.len(), 4u64) {
+        let app = p.v.front.start.pins[held[k]].clone()
+        let at = engine.geom.rect(box.x + 4.0 + (k % 2).to_f32() * (mini + 2.0), box.y + 4.0 + (k / 2).to_f32() * (mini + 2.0), mini, mini)
+        p.launcher_picture(app.icon, app.name, at, mut parts, mut drawn)
+    }
+    parts.push(pane_words(r.cx(), iy + sizes.cell_icon + 12.0, r.w - 4.0, p.launcher_folder_name(f), 12.0, 400, engine.palette.INK, 1.0))
 }
 
 /// All apps are shown in the way `way` of `L_VIEWS` from now on, in this look.
@@ -926,13 +1163,35 @@ fn Page.launcher_show_as(mut p: Page, way: u64) {
     p.launcher_unsaved = true
 }
 
-/// The pinned app being dragged is let go at `x y`.
+/// The pinned app being dragged is let go at `x y`: in the middle of another, or of a folder, the two are one
+/// folder (`folder_join`: that share of a cell's width; 0: no folders); toward a side it takes that place. Let go
+/// beside an opened folder's plate, it leaves the folder.
 fn Page.launcher_let_go(mut p: Page, k: u64, x: f32, y: f32) {
-    if p.launcher_spot(x, y) is .Some(.Cell(i)) && i < p.v.front.start.body.cells.len() && p.v.front.start.body.cells[i].item is .Pin(to) {
+    let drag: str = p.v.front.start.pins[k].id.clone()
+    if p.v.front.start.folder is .Some(_) && p.launcher_plate() is .Some(plate) && !plate.has(x, y) {
         let list = p.launcher_list()
-        desk.launcher.moved(mut list, p.v.front.start.pins[k].id, p.v.front.start.pins[to].id)
+        desk.launcher.out_of(mut list, mut p.launcher_folders, drag)
         p.launcher_change(move list)
+        return
     }
+    let .Some(.Cell(i)) = p.launcher_spot(x, y) else { return }
+    if i >= p.v.front.start.body.cells.len() { return }
+    let cell = p.v.front.start.body.cells[i]
+    let onto: str = match cell.item {
+        .Pin(to) => p.v.front.start.pins[to].id.clone()
+        .Folder(f) => if p.launcher_members(f).is_empty() { "" } else { p.v.front.start.pins[p.launcher_members(f)[0]].id.clone() }
+        _ => ""
+    }
+    if onto.is_empty() || onto == drag { return }
+    let r = p.launcher_cell(cell.r)
+    let share = p.launcher_value("folder_join", (0.0, 1.0), 0.0)
+    let list = p.launcher_list()
+    if p.v.front.start.folder is .None && p.launcher_value("folders", (0.0, 1.0), 0.0) > 0.5 && std.f32.abs(x - r.cx()) < 0.5 * share * r.w {
+        desk.launcher.join(mut list, mut p.launcher_folders, drag, onto)
+    } else {
+        desk.launcher.moved(mut list, drag, onto)
+    }
+    p.launcher_change(move list)
 }
 
 /// The arrows move in the body, which follows.
@@ -948,7 +1207,20 @@ fn Page.launcher_step(mut p: Page, dx: i32, dy: i32) {
 }
 
 /// A key while the pane is up: none, and it is the field's and the search rows' (front.blood).
-fn Page.launcher_key(mut p: Page, key: u32, mods: u32) -> Option<bool> needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
+fn Page.launcher_key(mut p: Page, key: u32, mods: u32, ch: u32) -> Option<bool> needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
+    // a folder's name being typed has the keys
+    if p.v.front.start.naming.clone() is .Some(e) && p.v.front.keys {
+        if key == outside.XK_ESCAPE {
+            p.launcher_named(false)
+        } else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER {
+            p.launcher_named(true)
+        } else {
+            let next = e.clone()
+            if next.key(key, mods, ch) { p.v.front.start.naming = .Some(move next) }
+            p.v.front.old = true
+        }
+        return .Some(true)
+    }
     if !p.v.front.keys || mods & (outside.SUPER | outside.ALT | outside.CTRL) != 0 { return .None }
     let again = mods & outside.REPEAT != 0
     let enter = key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER
@@ -969,7 +1241,7 @@ fn Page.launcher_key(mut p: Page, key: u32, mods: u32) -> Option<bool> needs { h
     if p.v.front.start.finder { return p.finder_rest_key(key, mods) }
     if !p.v.front.query.text.is_empty() { return .None }
     if p.launcher_page_key(key, again) is .Some(taken) { return .Some(taken) }
-    if key == outside.XK_ESCAPE && p.v.front.start.opened is .Some(_) {
+    if key == outside.XK_ESCAPE && (p.v.front.start.opened is .Some(_) || p.v.front.start.folder is .Some(_) || p.v.front.start.all_recent) {
         if !again { p.launcher_back() }
         return .Some(true)
     }
@@ -1006,7 +1278,7 @@ fn Page.layer_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wi
 /// a press beside it).
 fn Page.launcher_event(mut p: Page, ev: outside.Event) -> Option<bool> needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
     let kind = ev.kind
-    if kind == outside.KEY { return p.launcher_key(ev.key, ev.mods) }
+    if kind == outside.KEY { return p.launcher_key(ev.key, ev.mods, ev.ch) }
     if p.plane_holds() { return .None }
     if kind == outside.MOTION { p.v.front.at = [ev.x, ev.y] }
     let at = p.v.front.at
@@ -1033,6 +1305,9 @@ fn Page.launcher_event(mut p: Page, ev: outside.Event) -> Option<bool> needs { h
     if kind == outside.DOWN || kind == outside.RIGHT_DOWN {
         let right = kind == outside.RIGHT_DOWN
         let spot: Option<PaneSpot> = if inside { p.launcher_spot(at[0], at[1] - dy) } else { .None }
+        // a press elsewhere keeps the name as typed
+        let on_name = if spot is .Some(.Cell(i)) && i < p.v.front.start.body.cells.len() { p.v.front.start.body.cells[i].item is .FolderName(_) } else { false }
+        if p.v.front.start.naming is .Some(_) && !on_name { p.launcher_named(true) }
         if p.v.front.start.menu is .Some(_) && !(spot is .Some(.Line(_))) {
             // a press beside the small menu only closes it
             p.v.front.start.menu = .None
@@ -1107,14 +1382,16 @@ fn Page.launcher_read(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
     let .Some(file) = state_file(LAUNCHER) else { return }
     let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return } }
     p.launcher_pins = .Some(desk.dock.read(text))
+    p.launcher_folders = desk.launcher.folders_read(text)
 }
 
 /// Writes the person's list and views when they were changed. Why it could not, else "".
-fn Page.launcher_keep(mut p: Page) -> str needs { std.sys.Env, std.os.Libc } {
+fn Page.launcher_keep(mut p: Page) -> str needs { std.sys.Env, std.os.Libc, std.sys.Fs } {
+    p.launcher_recent_read()
     if !std.mem.replace(mut p.launcher_unsaved, false) { return "" }
     let why: str = ""
     let files: Vec<(str, str)> = []
-    if p.launcher_pins is .Some(list) { files.push((LAUNCHER, desk.dock.written(list))) }
+    if p.launcher_pins is .Some(list) { files.push((LAUNCHER, "${desk.dock.written(list)}${desk.launcher.folders_written(p.launcher_folders.view_of())}")) }
     if !p.launcher_ways.is_empty() {
         let text = ""
         for kept in p.launcher_ways { text.push("${kept.1}\t${kept.0}\n") }
@@ -1145,8 +1422,18 @@ fn Page.launcher_line(p: Page) -> str {
     if !p.launcher_found() && !p.v.front.start.finder {
         let pins: Vec<str> = p.v.front.start.pins.map { a => a.name.clone() }
         out.push(" pins(${std.text.join(pins, "|")})")
+        for s in p.v.front.start.slots {
+            if s is .Held(f) {
+                let held: Vec<str> = p.launcher_members(f).map { k => p.v.front.start.pins[k].name.clone() }
+                out.push(" folder(${p.launcher_folder_name(f)}: ${std.text.join(held, "|")})")
+            }
+        }
+        if p.v.front.start.folder is .Some(f) { out.push(" in ${p.launcher_folder_name(f)}") }
+        if p.v.front.start.naming is .Some(e) { out.push(" naming ${e.text}") }
         if p.v.front.start.chosen is .Some(i) && p.launcher_at(i) is .Some(a) { out.push(" chosen ${a.name}") }
         out.push(" view ${L_VIEWS[std.num.min(p.v.front.start.way, 2u64)]}")
+        let recent: Vec<str> = p.v.front.start.recents.map { r => r.name.clone() }
+        if !recent.is_empty() { out.push(" recent(${std.text.join(recent, "|")})") }
         if p.launcher_paged() is .Some(page) { out.push(" page ${page.title}") }
         if p.v.front.start.opened is .Some(g) && g < p.v.front.start.groups.len() { out.push(" opened ${desk.launcher.category_name(p.v.front.start.groups[g].kind)}") }
         for i in 0..p.v.front.start.body.cells.len() {
@@ -1166,6 +1453,10 @@ fn Page.launcher_line(p: Page) -> str {
                 .Extra(k) => out.push(" [extra ${p.v.front.start.extras[k].name} $at]")
                 .Row(k) => if p.launcher_paged() is .Some(page) && k < page.rows.len() { out.push(" [row ${row_said(page.rows[k])} $at]") }
                 .PageName => {}
+                .Folder(f) => out.push(" [folder ${p.launcher_folder_name(f)} $at]")
+                .FolderName(_) => out.push(" [name key $at]")
+                .Recent(k) => if k < p.v.front.start.recents.len() { out.push(" [recent ${p.v.front.start.recents[k].name} $at]") }
+                .More => out.push(" [more key $at]")
                 _ => {
                     let .Some(a) = p.launcher_at(i) else { continue }
                     let kind: str = if cell.item is .Pin(_) { "pin" } else if cell.item is .Square(_) { "square" } else { "app" }

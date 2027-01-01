@@ -1428,6 +1428,23 @@ bar: the action `open launcher`, which that bar's Start key does. A look without
 
 `tools/start.sh` tries it with made-up apps.
 
+**Recent things** (`[bar] recent`, how many are seen; Skylight, `Recommended`): between the pinned apps and all, two
+in a row, the latest first, each with how long ago (`recent_when`). They are the apps the search's and the pane's
+history says were started (`$XDG_STATE_HOME/omaplane/launch-history`) and the files of the desktop's list of recently
+used ones (`$XDG_DATA_HOME/recently-used.xbel`, which programs write as they open files): both are only read, the
+list once each time the pane comes, files that are gone or hidden left out. With more than are seen, a key shows all
+of them. `recent = 0` in the person's own file takes the section away.
+
+**Folders of pins** (`[bar] folders`): a pin dropped in the middle of another (`folder_join`, that share of its width)
+makes a folder of the two, and one dropped on a folder goes in; toward a cell's side it only moves there. A press
+opens it under its name, which a press lets be typed (Enter keeps it, Esc drops it); an app dragged off its plate
+leaves, and a folder with one app left is none. They are kept in the pinned list's file, one line each that begins with
+an empty field, which an omaplane without folders passes over.
+
+**A pinned app's rows** (`[bar] pin_words`, Skylight): Move to front, left and right where that moves it; Unpin from
+Start; Open file location; Pin to or Unpin from taskbar; the app's own actions. Each group has a line over it and each
+row its sign (`menu_signs`, `sign_*`), `menu_wide` wide. A folder's rows move it and rename it.
+
 ### A pane of tiles: the Control Centre
 
 A look that names one (`[bars] control`, Glass: `looks/bars/glass-control.toml`) has a pane of tiles, opened by a key of
