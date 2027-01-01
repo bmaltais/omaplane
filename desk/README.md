@@ -644,7 +644,7 @@ every 2 s. Only at the start does it end, saying how much it needs. To see it wi
 
 ## Files
 
-omaplane has a file window of its own: `files.open`, or "Files" in the search (`files.open ~/Documents` for a
+omaplane has a file window of its own: `files.open`, or the app "Files" (`files.open ~/Documents` for a
 folder). The dock's file key and the person's default file manager are as they were. It is a first version.
 
 - **Looks.** `../looks/files/NAME.toml` lays it out, NAME as the look names its settings pages, `plain` otherwise:
@@ -1390,6 +1390,13 @@ beside it to close.
   open in a copy running outside says so.
 - **Settings** show their value. `Enter` turns one that is on or off, and the search stays open; `←` `→` change a
   number (`Shift`: five steps), seen at once. `Ctrl+Z` takes it back, `Ctrl+Shift+Z` does it again.
+- **omaplane's own apps**, Files, Settings and Viewer (`src/own_apps.blood`, one line each), are apps like the
+  installed ones: found by their names and words, with their icons and the word an installed app has, and listed
+  wherever apps are (with nothing typed, under the applications key, in Start, the pane of apps and the flyout's
+  suggestions), with the apps of one file, by name. One with an open window is that window's row where an installed
+  app would be. An installed app of the same name ("Files") is listed too, ours first unless that one was picked for
+  the same letters, and the two say their IDs. They can be pinned to Start and kept in the dock or taskbar; an app of
+  one file can be pinned to Start only.
 - **Actions** (`Go home`, `Look: ...`, `Full screen`, `Quit`) say `Run`, and the search goes as they run; `Undo`
   and `Redo` too (one that cannot be done says why, and the search stays).
 
