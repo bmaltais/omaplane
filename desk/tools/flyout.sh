@@ -96,10 +96,12 @@ part_flyout() {
   # shellcheck disable=SC2046
   click $(last launcher | grep -o '\[back [0-9]*,[0-9]*' | grep -o '[0-9]*,[0-9]*' | tr ',' ' ')
   await "back to the rest" launcher "[item Alpha "
-  # a setting is found by its name, never as a row of one bar or thing
+  # a setting is found by its name, never as a row of one bar or thing, nor one of the desk's inner ones
   wtype -s 100 -d 20 bright
+  await "no inner setting (Glow brightness, Glowing cube brightness)" launcher " found 0 "
+  wtype -s 100 -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace
+  wtype -s 100 -d 20 seconds
   await "a setting" launcher "detail("
-  [[ "$(last launcher)" != *"[row Glow brightness "* ]] || fail "an inner row is listed: $(last launcher)"
   settle
   aside
   shot day-setting
