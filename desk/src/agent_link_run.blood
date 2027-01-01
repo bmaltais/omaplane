@@ -1,0 +1,301 @@
+/// The agent connection on the desk's side: programs of this person's see what is on the desk and ask for actions of
+/// the table, while it is on (`--agents safe|all`, or `agents.let`, safe only). Off, there is no socket. A safe
+/// connection is held to the table's allow list (agent_link_line.blood). Served by the desk's own loop: what it waits
+/// on is among the loop's files, and no read or write waits.
+namespace desk.app
+
+/// What is asked of the connection, by the start option or `agents.let` (`AgentLink.asked`).
+const LINK_SAFE: u32 = 1
+const LINK_ALL: u32 = 2
+const LINK_ON: u32 = 3
+const LINK_OFF: u32 = 4
+const LINK_OTHER: u32 = 5
+
+/// Requests answered in one turn of the loop, so that a flood does not hold the desk.
+const LINK_A_TURN: u64 = 8
+
+struct AgentLink {
+    /// What is asked for and not done yet (0: nothing).
+    asked: u32 = 0
+    /// 0: off; `LINK_SAFE` or `LINK_ALL`.
+    mode: u32 = 0
+    listener: i32 = -1
+    folder: str = ""
+    path: str = ""
+    joined: Vec<Joined> = []
+    made: u32 = 0
+    /// Not listened to until then: one could not be taken in.
+    deaf: u64 = 0
+}
+
+/// `--agents`' word.
+fn link_asked(word: str) -> u32 { if word == "safe" { LINK_SAFE } else if word == "all" { LINK_ALL } else { 0u32 } }
+
+/// Opens the socket, safe or all; "" or why not.
+fn Page.link_on(mut p: Page, mode: u32) -> str needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+    let runtime: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if !runtime.starts_with("/") { return "there is no XDG_RUNTIME_DIR" }
+    let folder = link_folder_in(runtime)
+    let why = link_folder_ready(folder)
+    if !why.is_empty() { return why }
+    link_tidy(folder)
+    let path = "$folder/${launch.Posix.getpid()}.sock"
+    let fd = link_listen(path)
+    if fd < 0 { return "$path cannot be listened at" }
+    p.agent_link.mode = mode
+    p.agent_link.listener = fd
+    p.agent_link.folder = folder
+    p.agent_link.path = path
+    ""
+}
+
+/// The socket and every connection go, at once.
+fn Page.link_off(mut p: Page) needs { desk.ffi.Proc } {
+    if p.agent_link.mode == 0 { return }
+    for j in p.agent_link.joined { j.close() }
+    p.agent_link.joined = []
+    let _ = desk.ffi.Proc.close(p.agent_link.listener)
+    let _ = desk.ffi.Proc.unlink(c_string(p.agent_link.path))
+    p.agent_link.listener = -1
+    p.agent_link.mode = 0
+}
+
+/// Does what was asked of the connection itself.
+fn Page.link_switch(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, launch.Posix } {
+    let asked = std.mem.replace(mut p.agent_link.asked, 0u32)
+    if asked == 0 { return }
+    let on = p.agent_link.mode != 0
+    if asked == LINK_OFF || (asked == LINK_OTHER && on) {
+        if !on { return }
+        p.link_off()
+        p.say_words("Agents can no longer connect")
+    } else if !on {
+        let why = p.link_on(if asked == LINK_ALL { LINK_ALL } else { LINK_SAFE })
+        if why.is_empty() {
+            p.say_words("Agents can connect now; the violet dot stops them")
+        } else {
+            std.sys.Stdio.eprintln("desk: agents cannot connect: $why")
+            p.say_words("Agents cannot connect: $why")
+        }
+    }
+    p.link_show()
+}
+
+/// Every view is drawn anew: the sign has come, gone or changed.
+fn Page.link_show(mut p: Page) {
+    for i in 0..p.views.len() { p.views[i].dirty = true }
+}
+
+/// Takes in those that wait at the door.
+fn Page.link_accept(mut p: Page, now: u64) needs { desk.ffi.Proc } {
+    if now < p.agent_link.deaf { return }
+    for _ in 0..LINK_MOST * 2 {
+        if !link_ready(p.agent_link.listener, 1u64, 0) { return }
+        // SOCK_CLOEXEC | SOCK_NONBLOCK
+        let fd = desk.ffi.Proc.accept(p.agent_link.listener, 0u64, 0u64, 524288 | 2048)
+        if fd < 0 {
+            // no room for it: it stays waiting, so it is not listened for a while
+            p.agent_link.deaf = now + 1000000000
+            return
+        }
+        if !link_ours(fd) || p.agent_link.joined.len() >= LINK_MOST {
+            let _ = desk.ffi.Proc.close(fd)
+            continue
+        }
+        p.agent_link.made += 1
+        p.agent_link.joined.push(Joined { fd, number: p.agent_link.made })
+        p.link_show()
+    }
+}
+
+/// The loop's turn for the connection: who comes, what is asked, what is answered.
+fn Page.link_turn(mut p: Page, g: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } fails { std.sys.IoError } {
+    p.link_switch()
+    if p.agent_link.mode == 0 { return }
+    let now = std.perf.now_ns()
+    p.link_accept(now)
+    let room: u64 = LINK_A_TURN
+    for k in 0..p.agent_link.joined.len() {
+        p.agent_link.joined[k].hear()
+        while room > 0 && !p.agent_link.joined[k].gone {
+            let line = match p.agent_link.joined[k].inbox.take() {
+                .Ok(found) => {
+                    let .Some(line) = found else { break }
+                    line
+                }
+                .Err(_) => {
+                    p.agent_link.joined[k].gone = true
+                    break
+                }
+            }
+            room -= 1
+            let .Some(ask) = link_ask(line) else {
+                p.agent_link.joined[k].gone = true
+                break
+            }
+            let answer = p.link_answer(k, ask)?
+            if !answer.is_empty() { p.agent_link.joined[k].say(answer) }
+        }
+    }
+    p.link_send(now)
+}
+
+/// Sends the answers, and closes those that are done with.
+fn Page.link_send(mut p: Page, now: u64) needs { desk.ffi.Proc } {
+    let k: u64 = 0
+    while k < p.agent_link.joined.len() {
+        p.agent_link.joined[k].flush(now)
+        let done = p.agent_link.joined[k].gone || (p.agent_link.joined[k].over && p.agent_link.joined[k].out.is_empty() && !p.agent_link.joined[k].inbox.waits() && p.agent_link.joined[k].waits.is_none())
+        if !done {
+            k += 1
+            continue
+        }
+        let j = p.agent_link.joined.remove(k) catch { std.NotFound { .. } => { return } }
+        j.close()
+        p.link_show()
+    }
+}
+
+/// The answer to one request of connection `k`.
+fn Page.link_answer(mut p: Page, k: u64, ask: LinkAsk) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } fails { std.sys.IoError } {
+    let what: str = ask.what.clone()
+    if what == "hello" {
+        std.json.encode(HelloSaid { id: ask.id, done: true, version: 1u32, agents: if p.agent_link.mode == LINK_ALL { "all" } else { "safe" } })
+    } else if what == "list" {
+        p.link_list(ask.id)
+    } else if what == "actions" {
+        link_actions(ask.id, p.actions)
+    } else if what == "do" {
+        link_done(ask.id, p.link_do(ask.line)?)
+    } else {
+        link_plain(ask.id, "there is no request called '$what' (hello, list, actions, do)")
+    }
+}
+
+/// Does a line as `--do` takes it, if the connection may.
+fn Page.link_do(mut p: Page, line: str) -> desk.act.Answer needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } fails { std.sys.IoError } {
+    if link_controls(line) { return desk.act.no("a line has no control characters") }
+    let call: desk.act.Call = match desk.act.parse(p.actions, line) {
+        .Ok(c) => c.clone()
+        .Err(why) => { return desk.act.no(why) }
+    }
+    let safe = p.agent_link.mode != LINK_ALL
+    let why = link_refused(p.actions, safe, call.name)
+    if !why.is_empty() { return desk.act.no(why) }
+    if safe {
+        // a question before the person is theirs: the search would take its place
+        if call.name == "search" && p.v.front.shown && (p.v.front.closing.of != 0 || p.omenu.pick.is_some() || p.v.front.choose.up) { return desk.act.no("a question is before the person") }
+        // without a name the field asks the person for one and takes their keys
+        if call.name == "group.name" && call.text("name").is_none() { return desk.act.no("group.name needs the new name here") }
+        if call.name == "app.start" {
+            call = match p.link_installed(call) {
+                .Ok(c) => c.clone()
+                .Err(why) => { return desk.act.no(why) }
+            }
+        }
+    }
+    p.turn_to(p.keys_at)
+    let answer = p.act(call)
+    // the person's Ctrl+Z takes it back, also while an app has the keys
+    if answer.undoable { p.past.last = .Plane }
+    p.quit_mind()
+    p.front_done()?
+    answer
+}
+
+/// `app.start` of a safe connection: only an installed app, by its desktop ID or its name, never a command line.
+/// The call comes back naming the entry itself, which is never run as a line.
+fn Page.link_installed(mut p: Page, call: desk.act.Call) -> Result<desk.act.Call, str> needs { std.sys.Fs } {
+    let what: str = (call.text("what") ?? "").trim().clone()
+    // one the desk keeps on hand comes back
+    if p.on_hand(what).is_some() { return .Ok(desk.act.call("app.start").word("what", what)) }
+    let none = "there is no installed app called '$what' (a safe connection starts no command line)"
+    if p.plane.launchers.is_empty() || what.contains("/") { return .Err(none) }
+    let _ = p.plane.launchers[0].refresh()
+    let found: Option<u64> = p.plane.launchers[0].place(what)
+    if found.is_none() {
+        let name = what.lower()
+        for i in 0..p.plane.launchers[0].apps.len() {
+            if !p.plane.launchers[0].apps[i].loose && p.plane.launchers[0].apps[i].name.lower() == name {
+                found = .Some(i)
+                break
+            }
+        }
+    }
+    let .Some(i) = found else { return .Err(none) }
+    let id: str = p.plane.launchers[0].apps[i].id.clone()
+    // (an entry that has gone meanwhile is then refused, not taken for a program's name)
+    if !id.ends_with(".desktop") && !id.contains(".desktop:") { return .Err(none) }
+    .Ok(desk.act.call("app.start").word("what", id))
+}
+
+/// What is before the person, without what stands in it.
+fn Page.link_front(p: Page) -> str {
+    if !p.v.front.shown { "" } else if p.v.front.choose.up { "choose" } else if p.v.front.menu.up { "menu" } else if p.v.front.closing.of != 0 || p.omenu.pick.is_some() { "question" } else { "search" }
+}
+
+/// A part's name as it is told: a network's or a device's own (after `=`) is not.
+fn link_part_name(name: str) -> str {
+    if !(name.contains("wifi.") || name.contains("bluetooth.")) { return name.clone() }
+    std.text.split(name, "=")[0].clone()
+}
+
+/// The parts of our own windows and pages, each where it is on the screen. Nothing of what is typed is told: not the
+/// search's or a question's words, and none of the Settings window while its search field holds some.
+fn Page.link_parts(p: Page) -> Vec<PartSaid> {
+    let out: Vec<PartSaid> = []
+    let typed = p.plane.settings_win.typing || !p.plane.settings_win.query.text.is_empty()
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    for i in 0..p.v.parts.len() {
+        let part = p.v.parts[i]
+        if part.name.is_empty() || (typed && part.name.starts_with("set:")) { continue }
+        let id = (i + 1).to_u32()
+        let role = role_name(desk.scene.does(part.kind))
+        let at: [i64; 4] = [0, 0, 0, 0]
+        let seen = p.v.scene.seen_box(id, w, h, p.v.camera.at)
+        if seen is .Some(b) && std.f32.is_finite(b[0]) && std.f32.is_finite(b[1]) && std.f32.is_finite(b[2]) && std.f32.is_finite(b[3]) {
+            at = [std.f32.round(b[0]).to_i64(), std.f32.round(b[1]).to_i64(), std.f32.round(b[2] - b[0]).to_i64(), std.f32.round(b[3] - b[1]).to_i64()]
+        }
+        // what only lies behind is not told
+        if role.is_empty() && seen.is_none() { continue }
+        let value = part.value(p.plane.model)
+        out.push(PartSaid { name: link_part_name(part.name), role, state: state_name(part.state(id, p.plane.model, p.v.seat)), value: if std.f32.is_finite(value) { value } else { 0.0 }, x: at[0], y: at[1], w: at[2], h: at[3] })
+    }
+    out
+}
+
+/// What is on the desk, as the view with the keyboard has it.
+fn Page.link_list(mut p: Page, id: i64) -> str {
+    p.turn_to(p.keys_at)
+    let l = p.list()
+    let apps: Vec<AppSaid> = []
+    for a in l.apps { apps.push(AppSaid { id: a.id, name: a.name.clone(), app_id: a.app_id.clone(), title: a.title.clone(), x: a.x, y: a.y, w: a.w, h: a.h, state: a.state.clone(), floating: a.floating, asks: a.asks }) }
+    std.json.encode(ListSaid {
+        id, done: true, page: l.page.clone(), focus: l.focus.clone(), keys: l.keys.clone(), large: l.large.clone(), front: p.link_front()
+        x: l.x, y: l.y, tilt: l.tilt, turn: l.turn, zoom: l.zoom, width: p.v.w, height: p.v.h
+        look: kit.shelf.title(p.based), looks: p.settings.store.shelf.names(), night: p.night, flat: p.settings.flat()
+        desktop: p.plane.space.desks.at + 1, desktops: p.plane.space.desks.count, apps, parts: p.link_parts()
+    })
+}
+
+/// The loop wakes for these.
+fn Page.link_files(p: Page, mut files: Vec<i32>) {
+    if p.agent_link.mode == 0 { return }
+    if std.perf.now_ns() >= p.agent_link.deaf { files.push(p.agent_link.listener) }
+    // one that has said its last stays readable for ever, and one whose line waits is come to by `link_due`
+    for j in p.agent_link.joined { if !j.over && !j.inbox.waits() { files.push(j.fd) } }
+}
+
+/// When the loop is to come round for the connection, std.perf ns (0: no need).
+fn Page.link_due(p: Page) -> u64 {
+    if p.agent_link.asked != 0 { return std.perf.now_ns() }
+    let due: u64 = 0
+    let now = std.perf.now_ns()
+    if p.agent_link.deaf > now { due = p.agent_link.deaf }
+    for j in p.agent_link.joined {
+        if j.inbox.waits() || j.gone { due = sooner(due, now) }
+        if !j.out.is_empty() { due = sooner(due, now + 10000000) }
+    }
+    due
+}

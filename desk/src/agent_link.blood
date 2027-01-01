@@ -1,0 +1,147 @@
+/// The socket of the agent connection: a folder of this person's alone, one stream socket a desk, and reads and
+/// writes that never wait. Whoever connects has to be of this user (SO_PEERCRED).
+namespace desk.app
+
+/// Most connections at once.
+const LINK_MOST: u64 = 4
+/// What may be left unread by one that does not read, bytes, and for how long nothing of it may go out, ns.
+const LINK_UNREAD_MOST: u64 = 2000000
+const LINK_STUCK_NS: u64 = 10000000000
+
+/// The folder of the sockets in `runtime`.
+fn link_folder_in(runtime: str) -> str { "$runtime/omaplane-agents" }
+
+/// Makes the folder, or finds it, and sees that it is a folder of ours that no other can look into; "" or why not.
+fn link_folder_ready(folder: str) -> str needs { std.sys.Fs, desk.ffi.Proc } {
+    let path = c_string(folder)
+    // (0700; that it is there already is no matter)
+    let _ = desk.ffi.Proc.mkdir(path, 448u32)
+    let closed = try {
+        // the entry itself: a link put there by another is refused, not followed
+        if std.sys.Fs.stat(folder)?.kind != .Dir { return "$folder is not a folder" }
+        // only its owner can do this
+        if desk.ffi.Proc.chmod(path, 448u32) != 0 { return "$folder is not yours" }
+        std.sys.Fs.stat(folder)?.mode & 63u16 == 0u16
+    } catch { std.sys.IoError { .. } => { return "$folder cannot be made" } }
+    if closed { "" } else { "$folder cannot be closed to others" }
+}
+
+/// Takes away what desks that are gone left in the folder: `PID.sock` and `PID.N.png`.
+fn link_tidy(folder: str) needs { std.sys.Fs, desk.ffi.Proc } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => { return } }
+    for e in entries {
+        let head: str = std.text.split(e.name, ".")[0].clone()
+        let pid = std.num.parse_u32(head) catch { std.Malformed { .. } | std.Overflow { .. } => { continue } }
+        if pid == 0 || desk.ffi.Proc.kill(pid.to_i32(), 0) == 0 { continue }
+        let _ = desk.ffi.Proc.unlink(c_string("$folder/${e.name}"))
+    }
+}
+
+/// `struct sockaddr_un` of `path`; none when it is too long.
+fn link_address(path: str) -> Option<Vec<u8>> {
+    if path.len() == 0 || path.len() > 107 { return .None }
+    // AF_UNIX
+    let out: Vec<u8> = [1u8, 0u8]
+    for i in 0..path.len() { out.push(path.byte(i)) }
+    while out.len() < 110 { out.push(0u8) }
+    .Some(move out)
+}
+
+/// A socket that listens at `path` for its owner (0600); -1 when it cannot. SOCK_STREAM, SOCK_CLOEXEC and
+/// SOCK_NONBLOCK.
+fn link_listen(path: str) -> i32 needs { desk.ffi.Proc } {
+    let .Some(address) = link_address(path) else { return -1i32 }
+    let fd = desk.ffi.Proc.socket(1, 1 | 524288 | 2048, 0)
+    if fd < 0 { return -1i32 }
+    let name = c_string(path)
+    let _ = desk.ffi.Proc.unlink(name)
+    if desk.ffi.Proc.bind(fd, address, 110u32) != 0 || desk.ffi.Proc.chmod(name, 384u32) != 0 || desk.ffi.Proc.listen(fd, 4) != 0 {
+        let _ = desk.ffi.Proc.close(fd)
+        return -1i32
+    }
+    fd
+}
+
+/// Whether the other end of `fd` is this user (SOL_SOCKET, SO_PEERCRED: `struct ucred` is pid, uid, gid).
+fn link_ours(fd: i32) -> bool needs { desk.ffi.Proc } {
+    let who: Vec<u32> = [0u32, 0u32, 0u32]
+    let size: Vec<u32> = [12u32]
+    desk.ffi.Proc.peer(fd, 1, 17, mut who, mut size) == 0 && who[1] == desk.ffi.Proc.getuid()
+}
+
+/// Whether `fd` is ready for `what` (POLLIN 1, POLLOUT 4; an end or an error counts), waiting `ms` for it.
+fn link_ready(fd: i32, what: u64, ms: i32) -> bool needs { desk.ffi.Proc } {
+    let fds: Vec<u64> = [fd.to_u32().to_u64() + (what << 32)]
+    desk.ffi.Proc.poll(mut fds, 1u64, ms) > 0
+}
+
+/// One that connected.
+struct Joined {
+    fd: i32
+    /// Its number, for its picture's name.
+    number: u32
+    inbox: Inbox = Inbox {}
+    /// What is still to go out, and since when none of it has (0: it goes).
+    out: Vec<u8> = []
+    stuck: u64 = 0
+    /// It has no more to say; what is left is said to it and then it is closed.
+    over: bool = false
+    /// To be closed now.
+    gone: bool = false
+    /// A `settled` that waits: its id, when it was asked and until when (std.perf ns).
+    waits: Option<(i64, u64, u64)> = .None
+    /// The picture made for it ("": none).
+    picture: str = ""
+}
+
+/// Takes in what has come, never waiting, unless a line still waits to be answered.
+fn Joined.hear(mut j: Joined) needs { desk.ffi.Proc } {
+    if j.over || j.gone || j.inbox.waits() || !link_ready(j.fd, 1u64, 0) { return }
+    let room: Vec<u8> = Vec.filled(4096u64, 0u8)
+    // not past what a line may be, and what is read in one go with it
+    while j.inbox.bytes.len() <= LINK_LINE_MOST {
+        // MSG_DONTWAIT
+        let n = desk.ffi.Proc.recv(j.fd, mut room.slice_mut(0, 4096u64), 4096u64, 64)
+        if n > 0 {
+            j.inbox.put(room[0..n.to_u64()])
+        } else {
+            if n == 0 { j.over = true } else if link_ready(j.fd, 1u64, 0) { j.gone = true }
+            return
+        }
+    }
+}
+
+/// Puts a line into what goes out.
+fn Joined.say(mut j: Joined, line: str) {
+    for i in 0..line.len() { j.out.push(line.byte(i)) }
+    j.out.push(10u8)
+}
+
+/// Sends what can be sent without waiting; one that leaves too much unread, or takes nothing for long, is dropped.
+fn Joined.flush(mut j: Joined, now: u64) needs { desk.ffi.Proc } {
+    if j.gone || j.out.is_empty() { return }
+    let sent: u64 = 0
+    while sent < j.out.len() && link_ready(j.fd, 4u64, 0) {
+        // MSG_DONTWAIT | MSG_NOSIGNAL
+        let n = desk.ffi.Proc.send(j.fd, j.out[sent..j.out.len()], j.out.len() - sent, 64 | 16384)
+        if n <= 0 {
+            j.gone = true
+            return
+        }
+        sent += n.to_u64()
+    }
+    if sent > 0 {
+        let rest: Vec<u8> = []
+        for i in sent..j.out.len() { rest.push(j.out[i]) }
+        j.out = move rest
+        j.stuck = 0
+    }
+    if !j.out.is_empty() && j.stuck == 0 { j.stuck = now }
+    if j.out.len() > LINK_UNREAD_MOST || (!j.out.is_empty() && now - j.stuck > LINK_STUCK_NS) { j.gone = true }
+}
+
+/// Closes it and takes its picture away.
+fn Joined.close(j: Joined) needs { desk.ffi.Proc } {
+    if !j.picture.is_empty() { let _ = desk.ffi.Proc.unlink(c_string(j.picture)) }
+    let _ = desk.ffi.Proc.close(j.fd)
+}

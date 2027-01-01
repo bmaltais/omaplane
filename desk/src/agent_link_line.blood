@@ -1,0 +1,158 @@
+/// What the agent connection hears and says: one JSON object a line, both ways, and what a safe connection may have
+/// done. Nothing here reads or does anything (agent_link.blood is the socket, agent_link_run.blood the desk's side).
+namespace desk.app
+
+/// A longer line, without its end, ends its connection.
+const LINK_LINE_MOST: u64 = 65536
+
+/// What one connection has sent and is not taken as lines yet.
+struct Inbox { bytes: Vec<u8> = [] }
+
+fn Inbox.put(mut b: Inbox, data: [u8]) { for c in data { b.bytes.push(c) } }
+
+fn Inbox.end(b: Inbox) -> Option<u64> {
+    for i in 0..b.bytes.len() { if b.bytes[i] == 10u8 { return .Some(i) } }
+    .None
+}
+
+/// Whether there is something to take: a whole line, or a line that is too long already.
+fn Inbox.waits(b: Inbox) -> bool { b.end().is_some() || b.bytes.len() > LINK_LINE_MOST }
+
+/// The next whole line, without its end; none while it is not whole. An error ends the connection: too long, or
+/// not UTF-8.
+fn Inbox.take(mut b: Inbox) -> Result<Option<str>, str> {
+    let found = b.end()
+    if (found ?? b.bytes.len()) > LINK_LINE_MOST { return .Err("a line is too long") }
+    let .Some(end) = found else { return .Ok(.None) }
+    let line: Vec<u8> = []
+    let rest: Vec<u8> = []
+    for i in 0..end { line.push(b.bytes[i]) }
+    for i in end + 1..b.bytes.len() { rest.push(b.bytes[i]) }
+    b.bytes = move rest
+    let text = std.text.from_utf8(line) catch { std.Malformed { .. } => { return .Err("a line is not UTF-8") } }
+    .Ok(.Some(text))
+}
+
+/// One request. `line` and `ms` are `do`'s and `settled`'s.
+struct LinkAsk { id: i64 = 0, what: str = "", line: str = "", ms: u64 = 0 }
+
+fn json_member(v: std.json.Value, key: str) -> std.json.Value {
+    try { v.get(key)? } catch { std.NotFound { .. } => std.json.Value.Null }
+}
+
+/// The request a line is; none when it is no JSON object, which ends the connection.
+fn link_ask(text: str) -> Option<LinkAsk> {
+    let v: std.json.Value = try { std.json.decode<std.json.Value>(text)? } catch { std.json.Bad { .. } => { return .None } }
+    if !(v is .Object { .. }) { return .None }
+    let ms = json_member(v, "ms").as_i64() ?? 0i64
+    .Some(LinkAsk {
+        id: json_member(v, "id").as_i64() ?? 0i64
+        what: json_member(v, "ask").as_str() ?? ""
+        line: json_member(v, "line").as_str() ?? ""
+        ms: if ms > 0i64 { ms.to_u64() } else { 0u64 }
+    })
+}
+
+@derive(std.Json)
+struct PlainSaid { id: i64, done: bool, why: str }
+
+@derive(std.Json)
+struct DoSaid { id: i64, done: bool, why: str, undoable: bool, name: str, note: str }
+
+@derive(std.Json)
+struct HelloSaid { id: i64, done: bool, version: u32, agents: str }
+
+@derive(std.Json)
+struct PictureSaid { id: i64, done: bool, path: str, width: u32, height: u32 }
+
+@derive(std.Json)
+struct ParamSaid { name: str, kind: str, what: str, needed: bool, lo: f32, hi: f32, choices: str }
+
+@derive(std.Json)
+struct SpecSaid { name: str, what: str, safe: bool, params: Vec<ParamSaid> }
+
+@derive(std.Json)
+struct ActionsSaid { id: i64, done: bool, actions: Vec<SpecSaid> }
+
+/// An app, its window's place and size on the plane.
+@derive(std.Json)
+struct AppSaid { id: u32, name: str, app_id: str, title: str, x: i64, y: i64, w: i64, h: i64, state: str, floating: bool, asks: bool }
+
+/// A part of a window of ours, and where it is on the screen, px.
+@derive(std.Json)
+struct PartSaid { name: str, role: str, state: str, value: f32, x: i64, y: i64, w: i64, h: i64 }
+
+/// `x y tilt turn zoom`: the view; `width height`: the desk's window; `front`: what is before the person ("",
+/// "search", "menu", "question", "choose"), never what stands in it.
+@derive(std.Json)
+struct ListSaid {
+    id: i64
+    done: bool
+    page: str
+    focus: str
+    keys: str
+    large: str
+    front: str
+    x: f32
+    y: f32
+    tilt: f32
+    turn: f32
+    zoom: f32
+    width: u32
+    height: u32
+    look: str
+    looks: Vec<str>
+    night: bool
+    flat: bool
+    desktop: u32
+    desktops: u32
+    apps: Vec<AppSaid>
+    parts: Vec<PartSaid>
+}
+
+/// `{"id":.., "done":true}`, or not done and why.
+fn link_plain(id: i64, why: str) -> str { std.json.encode(PlainSaid { id, done: why.is_empty(), why: why.clone() }) }
+
+fn link_done(id: i64, a: desk.act.Answer) -> str {
+    std.json.encode(DoSaid { id, done: a.done, why: a.why.clone(), undoable: a.undoable, name: a.name.clone(), note: a.note.clone() })
+}
+
+fn kind_word(k: desk.act.Kind) -> str {
+    match k {
+        .Text => "text"
+        .Line => "line"
+        .Number => "number"
+        .Whole => "whole"
+        .Flag => "flag"
+    }
+}
+
+/// The table of actions as data, each name once.
+fn link_actions(id: i64, table: [desk.act.Spec]) -> str {
+    let out: Vec<SpecSaid> = []
+    let seen: Set<str> = Set.new()
+    for s in table {
+        if seen.contains(s.name) { continue }
+        let _ = seen.insert(s.name.clone())
+        let params: Vec<ParamSaid> = []
+        for x in s.params { params.push(ParamSaid { name: x.name.clone(), kind: kind_word(x.kind), what: x.what.clone(), needed: x.needed, lo: x.lo, hi: x.hi, choices: x.choices.clone() }) }
+        out.push(SpecSaid { name: s.name.clone(), what: s.what.clone(), safe: s.safe, params })
+    }
+    std.json.encode(ActionsSaid { id, done: true, actions: out })
+}
+
+/// Why a connection may not have the action `name` done, "" where it may. `safe`: it is a safe one. No connection
+/// turns the connection itself on, off or up. What the table does not mark `safe`, and what it does not know, is
+/// refused to a safe one.
+fn link_refused(table: [desk.act.Spec], safe: bool, name: str) -> str {
+    let .Some(at) = desk.act.find(table, name) else { return "there is no action called '$name'" }
+    if table[at].verb == .AgentsLet { return "only the person turns the connection of agents on or off" }
+    if safe && !table[at].safe { return "a safe connection may not '$name': only what is seen is its to change (--agents all allows it)" }
+    ""
+}
+
+/// Whether a line has a byte that no typed line has.
+fn link_controls(line: str) -> bool {
+    for i in 0..line.len() { if line.byte(i) < 32u8 { return true } }
+    false
+}
