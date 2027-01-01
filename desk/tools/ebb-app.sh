@@ -131,6 +131,15 @@ act 'app.maximize slab.1 on'
 sleep 2
 if [ "${3:-1}" = 1 ]; then goes && fail "pictures are asked while a maximised window covers it"; fi
 shot covered
+if [ "${3:-1}" = 1 ]; then
+  # and with a second window over the maximised one
+  act "omaplane.app file=$HOME/Applications/Ebb.omaplane"
+  sleep 2
+  goes && fail "pictures are asked with a window over a maximised one"
+  shot covered-over
+  over=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
+  act "app.close slab.$over"
+fi
 if [ "${4:-}" = measure ]; then measure covered; measure covered; fi
 act 'app.maximize slab.1 off'
 sleep 1

@@ -25,6 +25,8 @@ struct BundleWin {
     right_asked: bool = false
     /// Where a yes to its terminal is kept.
     yes_file: str = ""
+    /// Its page, while it shows one: none or one (bundle_page_view.blood).
+    page: Vec<PageBox> = []
     /// Its canvas (bundle_canvas_view.blood).
     canvas: CanvasWin = CanvasWin {}
     /// Where it was before its maximise key had it fill the room.
@@ -43,6 +45,8 @@ struct BundleWin {
     scrolls: Vec<(str, f32)> = []
     /// The field to tick at (0: none).
     timer: u64 = 0
+    /// Not read before this time, after an answer that was long in the reading (0: none).
+    rest: u64 = 0
     view: [u32; 2] = [0; 2]
     theme: BundleTheme = BundleTheme {}
     of_look: str = ""
@@ -284,6 +288,8 @@ fn Page.bundle_relook(mut p: Page, k: u64) needs { std.sys.Fs, std.sys.Env, std.
         if val.section == "app" && !p.plane.bundles.wins[k].info.values.any({ v => v.name == val.key }) { said.push("no such value of the app: [app] ${bundle_words(val.key, 40)}") }
     }
     p.plane.bundles.wins[k].theme = move theme
+    // another look may have another font: a page is measured again
+    p.bundle_page_anew(k)
     if !said.is_empty() {
         let why: str = "${p.plane.bundles.wins[k].info.name}'s look: ${said[0]}"
         std.sys.Stdio.eprintln("desk: $why")
@@ -420,6 +426,7 @@ fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, s
     p.plane.bundles.wins[k].menu = ""
     p.plane.bundles.wins[k].menus = []
     p.plane.bundles.wins[k].timer = 0
+    p.plane.bundles.wins[k].page = []
     p.bundle_canvas_start(k)
     p.bundle_files_anew(p.plane.bundles.wins[k].id)
     let folder = own_folder()
@@ -432,7 +439,7 @@ fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, s
     if !p.plane.bundles.wins[k].why.is_empty() { return }
     let why: str = ""
     p.plane.bundles.wins[k].kept = bundle_kept_stem(p.plane.bundles.wins[k].info.id, p.plane.bundles.wins[k].info.path)
-    p.plane.bundles.wins[k].run.start(runner_argv(runner, p.plane.bundles.wins[k].info.path), true, mut why)
+    p.plane.bundles.wins[k].run.start(runner_argv(runner, p.plane.bundles.wins[k].info.path, p.plane.bundles.wins[k].info.page), true, mut why)
     if !why.is_empty() {
         p.plane.bundles.wins[k].why = why
         return
@@ -502,7 +509,14 @@ fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, laun
         p.bundle_stop(k, "it shows a terminal beside another, a field or a box of text")
         return
     }
+    let pages: u64 = 0
+    for part in p.plane.bundles.wins[k].parts { if part.kind == B_PAGE { pages += 1 } }
+    if pages > 1 {
+        p.bundle_stop(k, "it shows more than one page")
+        return
+    }
     if !p.bundle_canvas_heard(k, said.paint) { return }
+    p.bundle_page_heard(k, std.mem.take(mut said.page), said.shows.view_of())
     p.bundle_edit_heard(k, said)
     p.bundle_files_heard(k, said.files.view_of(), by_hand)
     p.bundle_fonts_heard(k, said.fonts)
@@ -560,7 +574,7 @@ fn bundle_info_copy(a: BundleInfo) -> BundleInfo {
     for l in a.looks { looks.push(BundleLook { name: l.name.clone(), text: l.text.clone() }) }
     let boxes: Vec<BundleBox> = []
     for b in a.boxes { boxes.push(BundleBox { name: b.name.clone(), wide: b.wide, tall: b.tall, add: b.add }) }
-    BundleInfo { path: a.path.clone(), id: a.id.clone(), files: a.files, opens: a.opens.clone(), name: a.name.clone(), maker: a.maker.clone(), icon: a.icon.clone(), why: a.why.clone(), wide: a.wide, tall: a.tall, least_wide: a.least_wide, least_tall: a.least_tall, fixed: a.fixed, menus_shown: a.menus_shown, wallpaper: a.wallpaper, terminal: a.terminal, hash: a.hash.clone(), values, looks, boxes }
+    BundleInfo { path: a.path.clone(), id: a.id.clone(), files: a.files, opens: a.opens.clone(), name: a.name.clone(), maker: a.maker.clone(), icon: a.icon.clone(), why: a.why.clone(), wide: a.wide, tall: a.tall, least_wide: a.least_wide, least_tall: a.least_tall, fixed: a.fixed, menus_shown: a.menus_shown, wallpaper: a.wallpaper, page: a.page, terminal: a.terminal, hash: a.hash.clone(), values, looks, boxes }
 }
 
 /// Once a turn of the loop.
@@ -614,18 +628,27 @@ fn Page.bundle_turn(mut p: Page) needs { DeskWatch, host.wire.Wire, host.wire.Se
     for k in 0..p.plane.bundles.wins.len() {
         p.bundle_relook(k)
         p.bundle_edit_turn(k)
+        p.bundle_page_turn(k)
         p.term_turn(k)
+        // before the one with no process goes on: a time gone by would wake the loop at once for ever
+        if std.perf.now_ns() >= p.plane.bundles.wins[k].rest { p.plane.bundles.wins[k].rest = 0 }
         if p.plane.bundles.wins[k].run.pid == 0 {
             // started once its room is known (bundle_draw.blood), and again only when asked
             if p.plane.bundles.wins[k].why.is_empty() && p.plane.bundles.wins[k].view[0] > 0 && !p.plane.bundles.wins[k].answered { p.bundle_start(k) }
             continue
         }
         p.plane.bundles.wins[k].run.flush()
-        let over = p.plane.bundles.wins[k].run.listen(p.bundle_files_most(k))
-        while p.plane.bundles.wins[k].why.is_empty() {
+        let resting = p.plane.bundles.wins[k].rest != 0
+        let over = !resting && p.plane.bundles.wins[k].run.listen(p.bundle_files_most(k))
+        let from = std.perf.now_ns()
+        while !resting && p.plane.bundles.wins[k].why.is_empty() {
             let .Some(line) = p.bundle_files_line(k) else { break }
             p.bundle_heard(k, line)
         }
+        // an app cannot hold the loop with one long answer after another (a tick or an ask brings them). All that is
+        // heard is still taken: what waits unread is then never more than one answer.
+        let to = std.perf.now_ns()
+        if !resting && to - from > ANSWER_SLOW_NS { p.plane.bundles.wins[k].rest = to + 4 * (to - from) }
         if !p.plane.bundles.wins[k].why.is_empty() { continue }
         p.bundle_size(k)
         p.bundle_hold(k)
@@ -649,6 +672,10 @@ fn Page.bundle_turn(mut p: Page) needs { DeskWatch, host.wire.Wire, host.wire.Se
     }
 }
 
+/// An answer longer in the reading is followed by a rest of four times as long: the app then holds the loop a fifth
+/// of the time at most.
+const ANSWER_SLOW_NS: u64 = 15000000
+
 /// An app without an answer has its window after this long.
 const APP_SHOW_NS: u64 = 1500000000
 
@@ -656,15 +683,17 @@ const APP_SHOW_NS: u64 = 1500000000
 fn Page.bundle_busy(p: Page) -> bool {
     !p.plane.bundles.calls.is_empty() || !p.plane.bundles.scans.is_empty() || p.plane.bundles.stale
         || !p.plane.bundles.fonts.wanted.is_empty() || !p.plane.bundles.files.queue.is_empty() || !p.plane.bundles.files.takes.is_empty() || p.plane.bundles.files.fpicks.any({ c => c.asked || c.done })
-        || p.plane.bundles.wins.any({ w => !w.waits.is_empty() || w.why.is_empty() && !w.answered })
+        || p.plane.bundles.wins.any({ w => !w.waits.is_empty() || w.why.is_empty() && !w.answered || !w.page.is_empty() && w.page[0].stale && w.page[0].w > 0.0 })
 }
 
 fn Page.bundle_wait(p: Page, ms: i32) -> i32 {
+    // a page drawn for another room is laid at once
+    if p.plane.bundles.wins.any({ w => !w.page.is_empty() && w.page[0].stale && w.page[0].w > 0.0 }) { return 0 }
     let most: i64 = if p.plane.bundles.wins.any({ w => !w.run.out.is_empty() || !w.term.is_empty() && !w.term[0].out.is_empty() }) { 5 } else if p.bundle_busy() || !p.plane.bundles.leaving.is_empty() { 100 } else { -1 }
     let now = std.perf.now_ns()
     for k in 0..p.plane.bundles.wins.len() {
         let w = p.plane.bundles.wins[k]
-        for due in [w.timer, w.flashed, p.bundle_edit_due(k), p.term_due(k)] {
+        for due in [w.timer, w.rest, w.flashed, p.bundle_edit_due(k), p.term_due(k)] {
             if due == 0 { continue }
             let left: i64 = if due <= now { 0 } else { ((due - now) / 1000000 + 1).to_i64() }
             if most < 0 || left < most { most = left }
@@ -681,7 +710,7 @@ fn Page.bundle_files(p: Page, mut files: Vec<i32>) {
     for s in p.plane.bundles.scans { files.push(s.run.from) }
     if p.plane.bundles.wall.run.from >= 0 { files.push(p.plane.bundles.wall.run.from) }
     for w in p.plane.bundles.wins {
-        if w.run.from >= 0 { files.push(w.run.from) }
+        if w.run.from >= 0 && w.rest == 0 { files.push(w.run.from) }
         // one that is not allowed yet is not read, which would wake the loop for ever
         if w.allowed && !w.term.is_empty() && w.term[0].fd >= 0 { files.push(w.term[0].fd) }
     }
@@ -705,6 +734,12 @@ fn Page.bundle_line(p: Page) -> str {
         if !w.canvas.id.is_empty() { out.push(" canvas ${w.canvas.w}x${w.canvas.h} zoom ${w.canvas.zoom} held ${w.canvas.held} at ${w.canvas.last[0]},${w.canvas.last[1]}") }
         for e in w.edit { out.push(" text ${e.doc.buf.len()} bytes caret ${e.doc.sel.caret} from ${e.doc.sel.anchor}") }
         // a terminal's size and state, never a letter of it
+        // how far a page is scrolled and how much of it is chosen, never its letters
+        for g in w.page {
+            let (a, z) = page_ordered(g.anchor, g.caret)
+            out.push(" page ${g.doc.len()} blocks top ${g.top} off ${g.off.to_i64()} chosen ${a.block}.${a.at}-${z.block}.${z.at} wide ${g.column.to_i64()}")
+            page_said(g, mut out)
+        }
         for t in w.term { out.push(" terminal ${t.cols}x${t.rows} ${if !w.allowed { "not-given" } else if t.fd >= 0 { "on" } else { "off" }} back ${t.back} at ${t.at} title <${t.title}>") }
         out.push("}")
         out.push(p.parts_said("ab:${w.id}:"))
