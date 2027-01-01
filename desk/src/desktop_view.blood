@@ -1,0 +1,237 @@
+/// How the desktop's icons are seen: their size, arranged by the desk or by hand, in stacks by kind, a picture as
+/// itself (thumbs.blood); and moving files: by a cut and a paste, or by a drag onto a folder.
+namespace desk.app
+
+/// The sides of Large, Medium and Small icons where a look says none, px (Windows' at a scale of 1).
+const ICON_LARGE: f32 = 96.0
+const ICON_MEDIUM: f32 = 48.0
+const ICON_SMALL: f32 = 32.0
+
+/// What the name of a stack's icon begins with: no file's name has a slash.
+const STACK: str = "/stack/"
+/// The stacks in their order: their kind, the desk's word (a look's `[row_words]` `desktop.stack:KIND` goes before
+/// it) and the icon where none of its files has one.
+const STACKS: [(str, str, str); 5] = [("pictures", "Images", "image-x-generic"), ("documents", "Documents", "x-office-document"), ("pdf", "PDF Documents", "application-pdf"), ("movies", "Movies", "video-x-generic"), ("other", "Other", "text-x-generic")]
+
+// The size.
+
+/// The side of an icon of each size, as the look has it: 1 Large, 2 Medium, 3 Small.
+fn Page.desktop_side_of(p: Page, size: u32) -> f32 {
+    if size == 1 { return p.settings.desk_value(kit.hold.ICON_LARGE, ICON_LARGE) }
+    if size == 2 { return p.settings.desk_value(kit.hold.ICON_MEDIUM, ICON_MEDIUM) }
+    p.settings.desk_value(kit.hold.ICON_SMALL, ICON_SMALL)
+}
+
+/// A picture's side: the person's size, else the look's.
+fn Page.desktop_picture_side(p: Page) -> f32 {
+    let size = std.f32.round(p.settings.habit.desk_size).to_u32()
+    if size == 0 { p.settings.desk_value(kit.hold.ICON_SIZE, DESK_PICTURE) } else { p.desktop_side_of(size) }
+}
+
+/// How much larger than the look's own the icons are, px: their cells and plates grow by it.
+fn Page.desktop_grown(p: Page) -> f32 { p.desktop_picture_side() - p.settings.desk_value(kit.hold.ICON_SIZE, DESK_PICTURE) }
+
+// The menu's rows that set how the icons are seen.
+
+/// A menu's row that sets one of them is marked while that is how it is; a marked switch turns it off again.
+fn Page.desktop_marked(p: Page, mut r: desk.scene.MenuRow) {
+    if r.call.name != "setting.set" { return }
+    let id: str = r.call.text("id") ?? ""
+    let v = r.call.number("value") ?? 0.0
+    let h = p.settings.habit
+    if id == "app.icon_size" {
+        r.mark = p.desktop_side_of(v.to_u32()) == p.desktop_picture_side()
+        return
+    }
+    let off: f32 = if id == "app.desktop_icons" { 1.0 } else { 0.0 }
+    let now: f32 = if id == "app.desktop_icons" {
+        if p.settings.desk_icons() { 2.0 } else { 1.0 }
+    } else if id == "app.auto_arrange" {
+        if h.desk_arrange { 1.0 } else { 0.0 }
+    } else if id == "app.stacks" {
+        if h.desk_stacks { 1.0 } else { 0.0 }
+    } else {
+        return
+    }
+    r.mark = now == v
+    if r.mark { r.call = desk.act.call("setting.set").word("id", id).num("value", off) }
+}
+
+// Stacks.
+
+/// The stack a file goes into ("": it stays by itself: a folder, a program).
+fn stack_of(item: DeskItem) -> str {
+    if item.entry || item.icon == "folder" || item.file.starts_with(STACK) { return "" }
+    let low: str = std.text.ascii_lower_str(item.file)
+    if item.icon == "image-x-generic" { return "pictures" }
+    if item.icon == "video-x-generic" { return "movies" }
+    if item.icon == "application-pdf" { return "pdf" }
+    if item.icon.starts_with("x-office-") || low.ends_with(".txt") || low.ends_with(".md") { return "documents" }
+    "other"
+}
+
+fn a_stack(file: str) -> bool { file.starts_with(STACK) }
+
+/// What is shown of what was found: with stacks each kind's pile first, in their order, an open one's files after
+/// it; then what stays by itself. `words`: each stack's name.
+fn stacked_listing(found: DeskListing, on: bool, open: [str], words: [str]) -> DeskListing {
+    let out = DeskListing { folder: found.folder.clone(), more: found.more, opens: found.opens, over: found.over, missing: found.missing.clone() }
+    if !on {
+        for item in found.items { out.items.push(item.clone()) }
+        return out
+    }
+    for k in 0..STACKS.len() {
+        let kind: str = STACKS[k].0
+        let of: Vec<DeskItem> = []
+        for item in found.items { if stack_of(item) == kind { of.push(item.clone()) } }
+        if of.is_empty() { continue }
+        // the pile shows the newest picture it has, else its kind
+        let pile = DeskItem { file: "$STACK$kind", name: words[k].clone(), icon: STACKS[k].2 }
+        for item in of {
+            if item.changed > pile.changed {
+                pile.changed = item.changed
+                pile.of = item.file.clone()
+            }
+        }
+        out.items.push(move pile)
+        if open.any({ k => k == kind }) { for item in of { out.items.push(item.clone()) } }
+    }
+    for item in found.items { if stack_of(item).is_empty() { out.items.push(item.clone()) } }
+    out
+}
+
+/// What is shown is worked out anew from what was found.
+fn Page.desktop_restack(mut p: Page) {
+    let pages = p.settings.store.shelf.pages_of(p.settings.kept)
+    let words: Vec<str> = []
+    for s in STACKS {
+        let said: str = pages.row_word("desktop.stack:${s.0}")
+        words.push(if said.is_empty() { s.1.clone() } else { said })
+    }
+    p.desktop.stacked = p.settings.habit.desk_stacks
+    p.desktop.listing = stacked_listing(p.desktop.found, p.desktop.stacked, p.desktop.open_stacks.view_of(), words.view_of())
+    p.desktop.stale = true
+}
+
+/// A press on a pile opens it, or closes it.
+fn Page.desktop_stack_press(mut p: Page, file: str) {
+    let kind: str = file[STACK.len()..file.len()].clone()
+    if p.desktop.open_stacks.contains(kind) { p.desktop.open_stacks.retain { k => k != kind } } else { p.desktop.open_stacks.push(move kind) }
+    p.desktop_restack()
+}
+
+// Where they lie.
+
+/// A cell for each shown item. By hand: where it was put, else the first free. Arranged by the desk: one after
+/// another in the order they were put in, with no gaps. Stacks and their files always are. Only what is put by hand
+/// with neither is kept, so that a person's places are as they were when both are off again.
+fn Page.desktop_cells(mut p: Page, grid: Grid) {
+    let n = p.desktop.listing.items.len()
+    let arrange = p.settings.habit.desk_arrange
+    let order: Vec<u64> = []
+    for i in 0..n { order.push(i) }
+    if arrange {
+        let keys: Vec<(u64, u64)> = []
+        for i in 0..n {
+            let at = p.desktop_place(p.desktop.listing.items[i].file)
+            keys.push((if at is .Some(c) { c.0 * 100000 + c.1 } else { std.u64.MAX }, i))
+        }
+        keys.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+        order.clear()
+        for k in keys { order.push(k.1) }
+    }
+    let wanted: Vec<Option<(u64, u64)>> = []
+    for i in order {
+        let loose = !arrange && !(p.desktop.stacked && (a_stack(p.desktop.listing.items[i].file) || !stack_of(p.desktop.listing.items[i]).is_empty()))
+        wanted.push(if loose { p.desktop_place(p.desktop.listing.items[i].file) } else { .None })
+    }
+    let laid = grid.lay(wanted.view_of())
+    let cells: Vec<Option<(u64, u64)>> = Vec.filled(n, .None)
+    for k in 0..n {
+        cells[order[k]] = laid[k]
+        // one placed for the first time stays there while others come and go
+        if arrange || p.desktop.stacked || wanted[k].is_some() { continue }
+        if laid[k] is .Some(at) {
+            let file: str = p.desktop.listing.items[order[k]].file.clone()
+            p.desktop_put(file, at.0, at.1)
+        }
+    }
+    p.desktop.cells = move cells
+}
+
+// A picture as itself.
+
+/// The picture on the card of item `i` at `side` px: the file's own where it is a picture and the look shows that
+/// (`desk.thumbs`), else its kind's.
+fn Page.desktop_slot(mut p: Page, i: u64, side: f32) -> u32 {
+    let item = p.desktop.listing.items[i].clone()
+    if item.changed != 0 && p.settings.desk_value(kit.hold.THUMBS, 0.0) > 0.0 {
+        let style = ThumbStyle { shown: side, edge: p.settings.desk_value(kit.hold.THUMB_EDGE, 0.0), shade: p.settings.desk_value(kit.hold.THUMB_SHADE, 0.0) }
+        let file: str = if item.of.is_empty() { item.file.clone() } else { item.of.clone() }
+        let slot = p.icons.get(thumb_name(style, item.changed, p.desktop_path(file)), side)
+        if slot != 0 { return slot }
+    }
+    p.icons.get(item.icon, side)
+}
+
+// Moving files.
+
+/// Whether this file waits to be moved: it was cut here and nothing else has been copied since.
+fn Page.desktop_is_cut(p: Page, file: str) -> bool { p.clip.by == .Desk && p.clip.cut && p.clip.files.contains(p.desktop_path(file)) }
+
+/// Moves `paths` into `into`, each under its own name or, where that is taken, one like it. Nothing is written
+/// over, and the whole is one step to take back. One that is there already stays; one that cannot be moved (another
+/// drive, its own folder) stays too, and a notice says why.
+fn Page.desktop_move_into(mut p: Page, paths: [str], into: str) -> str needs { desk.ffi.Proc, std.sys.Fs } {
+    let items: Vec<DeskDone> = []
+    let why: str = ""
+    for path in paths {
+        let name = last_name(path)
+        if folder_of(path) == into { continue }
+        if into == path || into.starts_with("$path/") {
+            why = "${shown_name(name)} was not moved: a folder cannot go into itself"
+            continue
+        }
+        let folder = is_folder(path)
+        let said: str = TAKEN
+        let to: str = ""
+        for n in 0..100u64 {
+            to = "$into/${if n == 0 { name.clone() } else { copy_name(name, folder, n - 1) }}"
+            said = move_new(path, to)
+            if said != TAKEN { break }
+        }
+        if said.is_empty() { items.push(DeskDone { from: path.clone(), to: to.clone() }) } else { why = "${shown_name(name)} was not moved: $said" }
+    }
+    p.desktop_record(false, move items)
+    p.desktop_reread()
+    why
+}
+
+/// The folder the chosen icons are dragged onto: the item under the pointer, a folder and not one of them.
+fn Page.desktop_drop_folder(p: Page, at: [f32; 2]) -> Option<str> needs { std.sys.Fs } {
+    let folder: str = ""
+    for i in 0..p.desktop.listing.items.len() {
+        let .Some(cell) = p.desktop_cell_rest(i) else { continue }
+        let item = p.desktop.listing.items[i].clone()
+        if item.icon != "folder" || p.desktop.selected.contains(item.file) || !p.desktop_picture(cell).has(at[0], at[1]) { continue }
+        folder = p.desktop_path(item.file)
+    }
+    if folder.is_empty() || !is_folder(folder) { .None } else { .Some(move folder) }
+}
+
+/// What is shared by the computer's own command, as Quick Look does it.
+fn Page.desktop_share(mut p: Page, file: str) -> str needs { desk.ffi.Proc, std.sys.Fs, launch.Posix } {
+    let program = p.system_program(SHARE)
+    if program.is_empty() { return "there is no command here that shares a file" }
+    if p.desktop.files.quick.sharing is .Some(_) { return "something is being shared" }
+    let env: Vec<str> = []
+    for v in p.restarting.env { env.push(v.clone()) }
+    let path = p.desktop_path(file)
+    match job_start(program, [program.clone(), if is_folder(path) { "folder" } else { "file" }, path], move env, SHARE_NS, false) {
+        .Ok(job) => {
+            p.desktop.files.quick.sharing = .Some(move job)
+            ""
+        }
+        .Err(why) => why.clone()
+    }
+}

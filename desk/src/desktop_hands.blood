@@ -38,6 +38,14 @@ struct Desktop {
     over: i32 = -1
     missing: str = ""
     listing: DeskListing = DeskListing {}
+    /// What was read, before stacks; whether what is shown is in stacks; and the open ones' kinds.
+    found: DeskListing = DeskListing {}
+    stacked: bool = false
+    open_stacks: Vec<str> = []
+    /// Files cut here were drawn faded.
+    faded: bool = false
+    /// The cells were last worked out as the desk arranges them.
+    arranged: bool = false
     /// Where files were put, and the file of the state folder that keeps it ("": none yet).
     places: Vec<Place> = []
     file: str = ""
@@ -74,7 +82,6 @@ struct Desktop {
     files: DeskFiles = DeskFiles {}
 }
 
-fn Page.desktop_picture_side(p: Page) -> f32 { p.settings.desk_value(kit.hold.ICON_SIZE, DESK_PICTURE) }
 fn Page.desktop_text(p: Page) -> f32 { p.settings.desk_value(kit.hold.ICON_TEXT, DESK_TEXT) }
 
 /// Whether the bare ground of the icons is what is under this point, with nothing over it.
@@ -179,14 +186,27 @@ fn Page.desktop_mind(mut p: Page, jobs: std.sync.Channel<i32>, done: std.sync.Ch
                     p.desktop.over = found.over
                     p.desktop.missing = found.missing.clone()
                 }
-                if found != p.desktop.listing {
-                    p.desktop.listing = move found
-                    p.desktop.stale = true
+                if found != p.desktop.found {
+                    p.desktop.found = move found
+                    p.desktop_restack()
                 }
             }
             .Err(_) => { break }
         }
     }
+    if p.desktop.stacked != p.settings.habit.desk_stacks {
+        p.desktop.open_stacks.clear()
+        p.desktop.selected.clear()
+        p.desktop_restack()
+        p.desktop_redraw()
+    }
+    // cut files fade, and are whole again when something else is copied
+    let cut = p.clip.by == .Desk && p.clip.cut
+    if cut != p.desktop.faded {
+        p.desktop.faded = cut
+        p.desktop_redraw()
+    }
+    if p.desktop.on { p.system_look() }
     // a copy under way goes on with the icons off too
     p.desktop_work()
     if !p.desktop.on { return }
@@ -255,25 +275,15 @@ fn Page.desktop_lay(mut p: Page) {
     // (and clear of a dock that stands at a side)
     let bars = p.bar_room(p.v)
     let area = engine.geom.rect(s.x + bars.left + gap, top, s.w - bars.left - bars.right - 2.0 * gap, p.desktop.low - gap - top)
-    let grid = grid_of(area, p.settings.desk_value(kit.hold.ICON_WIDTH, DESK_WIDTH), p.settings.desk_value(kit.hold.ICON_HEIGHT, DESK_HEIGHT), p.settings.desk_value(kit.hold.ICON_CORNER, 0.0).to_u32())
-    if !p.desktop.stale && p.desktop.grid == .Some(grid) { return }
+    let grown = p.desktop_grown()
+    let grid = grid_of(area, p.settings.desk_value(kit.hold.ICON_WIDTH, DESK_WIDTH) + std.f32.max(grown, 0.0), p.settings.desk_value(kit.hold.ICON_HEIGHT, DESK_HEIGHT) + grown, p.settings.desk_value(kit.hold.ICON_CORNER, 0.0).to_u32())
+    if !p.desktop.stale && p.desktop.grid == .Some(grid) && p.desktop.arranged == p.settings.habit.desk_arrange { return }
+    p.desktop.arranged = p.settings.habit.desk_arrange
     p.desktop.stale = false
     p.desktop.grid = .Some(grid)
-    let wanted: Vec<Option<(u64, u64)>> = []
-    for item in p.desktop.listing.items { wanted.push(p.desktop_place(item.file)) }
-    p.desktop.cells = grid.lay(wanted.view_of())
+    p.desktop_cells(grid)
     let more = p.desktop.listing.more
-    for i in 0..p.desktop.cells.len() {
-        let .Some(at) = p.desktop.cells[i] else {
-            more += 1
-            continue
-        }
-        // one placed for the first time stays there while others come and go
-        if wanted[i].is_none() {
-            let file: str = p.desktop.listing.items[i].file.clone()
-            p.desktop_put(file, at.0, at.1)
-        }
-    }
+    for cell in p.desktop.cells { if cell is .None { more += 1 } }
     let kept: Vec<str> = []
     for name in p.desktop.selected { for item in p.desktop.listing.items { if item.file == name { kept.push(name.clone()) } } }
     p.desktop.selected = kept
@@ -295,6 +305,14 @@ fn Page.desktop_copies(p: Page) -> Vec<f32> {
     let on = d.of(p.desktop.screen.cx())
     for n in 0..d.count { if n != on { out.push(d.offset(n) - d.offset(on)) } }
     out
+}
+
+/// Item `i`'s cell where it lies, whether dragged or not.
+fn Page.desktop_cell_rest(p: Page, i: u64) -> Option<engine.geom.Rect> {
+    let .Some(grid) = p.desktop.grid else { return .None }
+    if i >= p.desktop.cells.len() { return .None }
+    let .Some(at) = p.desktop.cells[i] else { return .None }
+    .Some(grid.cell(at.0, at.1))
 }
 
 /// Where item `i`'s cell is now, dragged ones where they are held.
@@ -378,14 +396,13 @@ fn Page.desktop_paint(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.
         let picture = p.desktop_picture(cell)
         let file: str = p.desktop.listing.items[i].file.clone()
         let name: str = p.desktop.listing.items[i].name.clone()
-        let icon: str = p.desktop.listing.items[i].icon.clone()
         let typed = p.desktop.files.renaming is .Some(r) && r.file == file
         let chosen = p.desktop.selected.contains(file)
         let lines: Vec<str> = if typed { [] } else { p.desktop_lines(name, cell.w - 14.0, chosen) }
         let further: Vec<str> = []
         for k in 2..lines.len() { further.push(lines[k].clone()) }
         if !further.is_empty() { long.push(engine.geom.rect(cell.x, picture.y + picture.h + p.look.chrome.names.name_down, cell.w, desk.scene.desk_line(p.desktop_text()) * lines.len().to_f32())) }
-        let letter = if p.icons.get(icon, picture.w) == 0 { desk.scene.first_letter(name) } else { "" }
+        let letter = if p.desktop_slot(i, picture.w) == 0 { desk.scene.first_letter(name) } else { "" }
         shown.push(desk.scene.DeskShown { picture, first: if lines.len() > 0 { lines[0].clone() } else { "" }, second: if lines.len() > 1 { lines[1].clone() } else { "" }, letter, selected: chosen && !(typed && p.look.chrome.names.field_line.is_some()), hovered: p.desktop.hovered == file, more: further })
     }
     p.desktop.long = move long
@@ -401,7 +418,13 @@ fn Page.desktop_paint(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.
     let frame: Option<engine.geom.Rect> = .None
     if p.desktop.held is .Some(h) && h.frame && h.moved { frame = .Some(desk_frame(h.from, h.to)) }
     let size = p.desktop_text()
-    p.v.scene.desktop_ink(mut p.text, p.look.chrome, shown.view_of(), frame, !p.desktop.files.active, size)
+    // a look's plate is measured round its own size of icon
+    let chrome = p.look.chrome
+    if chrome.names.plate_wide > 0.0 {
+        chrome.names.plate_wide += std.f32.max(p.desktop_grown(), 0.0)
+        chrome.names.plate_high += p.desktop_grown()
+    }
+    p.v.scene.desktop_ink(mut p.text, chrome, shown.view_of(), frame, !p.desktop.files.active, size)
     p.desktop_box()
 }
 
@@ -540,13 +563,23 @@ fn Page.desktop_badges(mut p: Page) -> Vec<engine.ffi.ShowVertex> {
     for i in 0..p.desktop.listing.items.len() {
         let .Some(cell) = p.desktop_cell(i) else { continue }
         let picture = p.desktop_picture(cell)
-        let icon: str = p.desktop.listing.items[i].icon.clone()
-        let slot = p.icons.get(icon, picture.w)
+        let slot = p.desktop_slot(i, picture.w)
         let cut: f32 = if typed is .Some(over) { covered_top(picture, over) } else { 0.0 }
         for over in p.desktop.long { cut = std.f32.max(cut, covered_top(picture, over)) }
         if slot == 0 || cut >= 1.0 { continue }
-        badge_cut(mut out, m, w, h, picture, slot - 1, 0.0, cut)
-        for dx in p.desktop_copies() { badge_cut(mut out, m, w, h, picture.moved(dx, 0.0), slot - 1, 0.0, cut) }
+        let file: str = p.desktop.listing.items[i].file.clone()
+        let faded: f32 = if p.desktop_is_cut(file) { 1.0 } else { 0.0 }
+        // a pile: two more of it stand out from under the top one
+        let step = if a_stack(file) { p.settings.desk_value(kit.hold.STACK_STEP, 0.0) } else { 0.0 }
+        if step > 0.0 && cut <= 0.0 {
+            for k in [(-1.0f32, -1.0f32), (1.0, -0.5)] {
+                let under = picture.moved(std.f32.round(k.0 * step), std.f32.round(k.1 * step))
+                badge_cut(mut out, m, w, h, under, slot - 1, 0.6, 0.0)
+                for dx in p.desktop_copies() { badge_cut(mut out, m, w, h, under.moved(dx, 0.0), slot - 1, 0.6, 0.0) }
+            }
+        }
+        badge_cut(mut out, m, w, h, picture, slot - 1, faded, cut)
+        for dx in p.desktop_copies() { badge_cut(mut out, m, w, h, picture.moved(dx, 0.0), slot - 1, faded, cut) }
     }
     out
 }
@@ -587,8 +620,18 @@ fn Page.desktop_menu(mut p: Page, i: u64, x: f32, y: f32) needs { std.sys.Fs, ho
 }
 
 /// What the drag of the chosen ones ends in: each goes to the free cell nearest to where it was let go.
-fn Page.desktop_drop(mut p: Page, h: DeskHeld) needs { std.os.Libc } {
+fn Page.desktop_drop(mut p: Page, h: DeskHeld) needs { std.os.Libc, std.sys.Fs, desk.ffi.Proc, host.wire.Wire, host.wire.Server, launch.Posix } {
     let .Some(grid) = p.desktop.grid else { return }
+    // onto a folder: the files go into it
+    if p.desktop_drop_folder(h.to) is .Some(folder) {
+        let paths: Vec<str> = []
+        for file in p.desktop_chosen() { paths.push(p.desktop_path(file)) }
+        let why = p.desktop_move_into(paths.view_of(), folder)
+        if !why.is_empty() { p.looks_show([why.clone()]) }
+        return
+    }
+    // the desk's own order stands; so does a pile
+    if p.settings.habit.desk_arrange || p.desktop.stacked && p.desktop.selected.any({ f => p.desktop_item(f) is .Some(i) && (a_stack(f) || !stack_of(p.desktop.listing.items[i]).is_empty()) }) { return }
     let dx = h.to[0] - h.from[0]
     let dy = h.to[1] - h.from[1]
     let taken: Vec<bool> = Vec.filled(grid.cols * grid.rows, false)
@@ -643,6 +686,13 @@ fn Page.desktop_press(mut p: Page, ev: outside.Event) -> bool needs { host.wire.
     let file: str = p.desktop.listing.items[i].file.clone()
     // the desktop takes the keys, as from bare ground: the window in use greys
     if p.v.hands.keys != 0 { p.do_(desk.act.call("keys.take")) }
+    if a_stack(file) {
+        p.desktop.selected.clear()
+        p.desktop.last = ""
+        if !right { p.desktop_stack_press(file) }
+        p.desktop_redraw()
+        return true
+    }
     let now = std.perf.now_ns()
     if !right && !add && file == p.desktop.last && now - p.desktop.last_at <= DOUBLE_NS && std.f32.hypot(ev.x - p.desktop.last_x, ev.y - p.desktop.last_y) <= DOUBLE_PX {
         p.desktop.last = ""
@@ -707,7 +757,7 @@ fn Page.desktop_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.
                 if p.desktop_cell(i) is .Some(cell) {
                     let b = p.desktop_body(cell)
                     let file: str = p.desktop.listing.items[i].file.clone()
-                    if b.x < frame.x + frame.w && b.x + b.w > frame.x && b.y < frame.y + frame.h && b.y + b.h > frame.y && !chosen.contains(file) { chosen.push(move file) }
+                    if b.x < frame.x + frame.w && b.x + b.w > frame.x && b.y < frame.y + frame.h && b.y + b.h > frame.y && !chosen.contains(file) && !a_stack(file) { chosen.push(move file) }
                 }
             }
             p.desktop.selected = chosen

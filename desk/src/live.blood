@@ -167,7 +167,7 @@ const RETRY_PERIOD: u64 = 2000000000
 /// The loop, with the thread that loads the front layer's icons beside it.
 /// The threads that only read (pictures, skins, icons, the desktop folder, Quick Look's three), and how long the
 /// desk's end waits for them, ms.
-const READERS: u32 = 7
+const READERS: u32 = 8
 const READERS_MS: u32 = 500
 
 extern service Leave {
@@ -213,6 +213,7 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
     let peeks: std.sync.Channel<QuickJob> = std.sync.Channel.new(0)
     let looks_at: std.sync.Channel<QuickRead> = std.sync.Channel.new(0)
     let over: std.sync.Channel<u32> = std.sync.Channel.new(0)
+    let thumbs: std.sync.Channel<IconJob> = std.sync.Channel.new(0)
     // for the check of the desk's end only (tools/quicklook.sh): Quick Look's reader stays at a file of this name
     let held: str = std.sys.Env.var("OMAPLANE_CHECK_HELD") ?? ""
     scope {
@@ -229,7 +230,13 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
         let writer = fork { engine.record.writer(orders, notes, env) }
         let found = launch.settings_from(std.sys.Env.vars())
         let loader = fork {
-            load_icons(jobs, done, found.home.clone(), found.data_dirs.clone(), found.icon_theme.clone())
+            load_icons(jobs, thumbs, done, found.home.clone(), found.data_dirs.clone(), found.icon_theme.clone())
+            let _ = over.try_send(1)
+        }
+        let cached: str = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+        if !cached.starts_with("/") { cached = "${found.home}/.cache" }
+        let thumber = fork {
+            load_thumbs(thumbs, done, cached)
             let _ = over.try_send(1)
         }
         let config: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
@@ -254,6 +261,7 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
         let player = fork { play_sounds(voices, server) }
         try { live(mut p, o, move films, jobs, done, voices, orders, notes, walls, walled, skins, skinned, looked, listed, peeks, looks_at)? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: the window's loop ended on an input or output error") } }
         std.sync.Channel.close(jobs)
+        std.sync.Channel.close(thumbs)
         std.sync.Channel.close(voices)
         std.sync.Channel.close(orders)
         std.sync.Channel.close(walls)
@@ -277,8 +285,10 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
         peek_a.join_ok()
         peek_b.join_ok()
         peek_c.join_ok()
+        thumber.join_ok()
     }
     std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move thumbs)
     std.sync.Channel.release(move done)
     std.sync.Channel.release(move voices)
     std.sync.Channel.release(move orders)

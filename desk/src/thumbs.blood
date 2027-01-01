@@ -1,0 +1,275 @@
+/// A picture on the desktop as its own icon. The icons' loader takes a name `thumb:LOOK:PATH` and answers with a
+/// square of the sheet: the picture in its own shape, framed and shaded as the look says. The small picture comes
+/// from the freedesktop thumbnail cache (https://specifications.freedesktop.org/thumbnail-spec/) where one is there
+/// for the file as it now is, else from omaplane's own cache folder, else the file is decoded as Quick Look does and
+/// kept there; nothing else is written. A thread of its own does it (`load_thumbs`), so that a large picture or a
+/// slow drive holds up no other icon.
+namespace desk.app
+
+const THUMB_NAME: str = "thumb:"
+/// The most pictures of a folder shown as themselves, and the largest file read for one.
+const THUMB_MOST: u64 = 48
+const THUMB_FILE: u64 = 33554432
+/// The longer side of a small picture as it is kept, and the most a kept one's file is read.
+const THUMB_KEPT: u32 = 256
+const THUMB_CACHED: u64 = 4194304
+/// The freedesktop cache's folders, the smallest that is large enough first.
+const THUMB_SIZES: [str; 4] = ["large", "x-large", "xx-large", "normal"]
+
+/// The name's endings that are shown as themselves: what Quick Look decodes.
+fn thumb_kind(file: str) -> bool {
+    let low: str = std.text.ascii_lower_str(file)
+    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".svg")
+}
+
+/// A path as the cache names it: `file://` and what GLib leaves unescaped in a file's URI.
+fn thumb_uri(path: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out: str = "file://"
+    let plain = "-._~!$$&'()*+,;=:@/"
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        let kept = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        for k in 0..plain.len() { if plain.byte(k) == b { kept = true } }
+        if kept {
+            out.push(path[i..i + 1])
+        } else {
+            let hi = (b / 16u8).to_u64()
+            let lo = (b % 16u8).to_u64()
+            out.push("%")
+            out.push(hex[hi..hi + 1])
+            out.push(hex[lo..lo + 1])
+        }
+    }
+    out
+}
+
+/// MD5 (RFC 1321) of a text, as 32 small hex letters: the name the cache gives a picture.
+fn thumb_md5(text: str) -> str {
+    let shifts: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
+    let adds: [u32; 64] = [0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1, 0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391]
+    let data: Vec<u8> = []
+    for i in 0..text.len() { data.push(text.byte(i)) }
+    data.push(128u8)
+    while data.len() % 64 != 56 { data.push(0u8) }
+    let bits = text.len() * 8
+    for i in 0..8u64 { data.push(((bits >> (8 * i)) & 255).to_u8()) }
+    let state: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]
+    let block: u64 = 0
+    while block < data.len() {
+        let a = state[0]
+        let b = state[1]
+        let c = state[2]
+        let d = state[3]
+        for i in 0..64u64 {
+            let (f, g) = if i < 16 { ((b & c) | ((b ^ 0xffffffffu32) & d), i) } else if i < 32 { ((d & b) | ((d ^ 0xffffffffu32) & c), (5 * i + 1) % 16) } else if i < 48 { (b ^ c ^ d, (3 * i + 5) % 16) } else { (c ^ (b | (d ^ 0xffffffffu32)), (7 * i) % 16) }
+            let at = block + g * 4
+            let word = data[at].to_u32() | (data[at + 1].to_u32() << 8) | (data[at + 2].to_u32() << 16) | (data[at + 3].to_u32() << 24)
+            let sum = std.u32.wrapping_add(std.u32.wrapping_add(a, f), std.u32.wrapping_add(adds[i], word))
+            a = d
+            d = c
+            c = b
+            b = std.u32.wrapping_add(b, std.u32.rotate_left(sum, shifts[i / 16 * 4 + i % 4]))
+        }
+        state[0] = std.u32.wrapping_add(state[0], a)
+        state[1] = std.u32.wrapping_add(state[1], b)
+        state[2] = std.u32.wrapping_add(state[2], c)
+        state[3] = std.u32.wrapping_add(state[3], d)
+        block += 64
+    }
+    let hex = "0123456789abcdef"
+    let out: str = ""
+    for w in 0..4u64 {
+        for k in 0..4u64 {
+            let byte = (state[w] >> (8 * k.to_u32())) & 255
+            let hi = (byte / 16).to_u64()
+            let lo = (byte % 16).to_u64()
+            out.push(hex[hi..hi + 1])
+            out.push(hex[lo..lo + 1])
+        }
+    }
+    out
+}
+
+/// The check of a PNG chunk.
+fn thumb_crc(bytes: [u8]) -> u32 {
+    let c: u32 = 0xffffffff
+    for b in bytes {
+        c = c ^ b.to_u32()
+        for _ in 0..8 { c = (c >> 1) ^ (0xedb88320u32 * (c & 1)) }
+    }
+    c ^ 0xffffffffu32
+}
+
+fn thumb_word(bytes: [u8], at: u64) -> u64 { (bytes[at].to_u64() << 24) | (bytes[at + 1].to_u64() << 16) | (bytes[at + 2].to_u64() << 8) | bytes[at + 3].to_u64() }
+
+/// What a PNG's text chunk says for `key` ("": nothing).
+fn thumb_said(png: [u8], key: str) -> str {
+    let at: u64 = 8
+    while at + 12 <= png.len() {
+        let len = thumb_word(png, at)
+        if at + 12 + len > png.len() { break }
+        let data = at + 8
+        if png[at + 4] == 't' && png[at + 5] == 'E' && png[at + 6] == 'X' && png[at + 7] == 't' && len > key.len() && png[data + key.len()] == 0 {
+            let same = true
+            for i in 0..key.len() { if png[data + i] != key.byte(i) { same = false } }
+            if same { return std.text.from_utf8(png[data + key.len() + 1..data + len].to_vec()) ?? "" }
+        }
+        at += 12 + len
+    }
+    ""
+}
+
+/// `png` with the text `key` `value` before its end chunk (which is its last 12 bytes).
+fn thumb_noted(png: [u8], key: str, value: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if png.len() < 20 { return out }
+    for i in 0..png.len() - 12 { out.push(png[i]) }
+    let body: Vec<u8> = ['t', 'E', 'X', 't']
+    for i in 0..key.len() { body.push(key.byte(i)) }
+    body.push(0u8)
+    for i in 0..value.len() { body.push(value.byte(i)) }
+    let len = body.len() - 4
+    for k in 0..4u64 { out.push(((len >> (24 - 8 * k)) & 255).to_u8()) }
+    for b in body { out.push(b) }
+    let crc = thumb_crc(body.view_of())
+    for k in 0..4u32 { out.push(((crc >> (24 - 8 * k)) & 255).to_u8()) }
+    for i in png.len() - 12..png.len() { out.push(png[i]) }
+    out
+}
+
+/// A decoded PNG, where `bytes` are one of this file as it was written at `when` (s).
+fn thumb_cached(bytes: [u8], uri: str, when: i64) -> Option<image.Image> {
+    if thumb_said(bytes, "Thumb::URI") != uri || thumb_said(bytes, "Thumb::MTime") != "$when" { return .None }
+    let caps = image.Caps { max_pixels: 1048576 }
+    let made = image.decode(bytes, caps) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
+    .Some(made)
+}
+
+/// No larger than `w` by `h`, in its own shape; none where it cannot be.
+fn thumb_sized(move source: image.Image, w: u32, h: u32) -> Option<image.Image> {
+    if source.w == 0 || source.h == 0 || w == 0 || h == 0 { return .None }
+    if source.w <= w && source.h <= h { return .Some(source) }
+    let to_w = w
+    let to_h = std.num.max((source.h.to_u64() * w.to_u64() / source.w.to_u64()).to_u32(), 1u32)
+    if to_h > h {
+        to_h = h
+        to_w = std.num.max((source.w.to_u64() * h.to_u64() / source.h.to_u64()).to_u32(), 1u32)
+    }
+    let made = image.resize(source, to_w, to_h) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
+    .Some(made)
+}
+
+/// The small picture of the file at `path`, from a cache or made now and kept in `own` ("": kept nowhere).
+fn thumb_source(path: str, cache: str, own: str) -> Option<image.Image> needs { QuickFile, std.sys.Fs, std.os.Libc } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => { return .None } }
+    if st.kind != .File { return .None }
+    let when = std.i64.div_floor(st.modified.ns, 1000000000)
+    let uri = thumb_uri(path)
+    let name = "${thumb_md5(uri)}.png"
+    if !cache.is_empty() {
+        for size in THUMB_SIZES {
+            if quick_bytes("$cache/thumbnails/$size/$name", THUMB_CACHED) is .Some(bytes) && thumb_cached(bytes.view_of(), uri, when) is .Some(made) { return .Some(made) }
+        }
+    }
+    if !own.is_empty() && quick_bytes("$own/$name", THUMB_CACHED) is .Some(bytes) && thumb_cached(bytes.view_of(), uri, when) is .Some(made) { return .Some(made) }
+    if st.len > THUMB_FILE { return .None }
+    let .Some(bytes) = quick_bytes(path, THUMB_FILE) else { return .None }
+    let caps = image.Caps { max_pixels: QUICK_PIXELS }
+    let decoded = image.decode(bytes.view_of(), caps) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
+    let way = engine.wallpaper.turned(bytes.view_of())
+    let .Some(small) = thumb_sized(engine.wallpaper.upright(move decoded, way), THUMB_KEPT, THUMB_KEPT) else { return .None }
+    if !own.is_empty() {
+        let png: Vec<u8> = image.png.encode(small) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => [] }
+        let noted = thumb_noted(thumb_noted(png.view_of(), "Thumb::URI", uri).view_of(), "Thumb::MTime", "$when")
+        if !noted.is_empty() {
+            try {
+                std.fs_ops.ensure_parent("$own/$name")?
+                std.fs_ops.write_atomic("$own/$name", noted.view_of())?
+            } catch {
+                std.os.Errno { .. } => {}
+            }
+        }
+    }
+    .Some(small)
+}
+
+/// How a look frames a picture, in px of the icon as it is shown `shown` large: a white edge and a soft shadow.
+struct ThumbStyle { shown: f32, edge: f32, shade: f32 }
+
+/// The name the loader takes for the file at `path`, written at `ns`, shown as the look says.
+fn thumb_name(style: ThumbStyle, ns: i64, path: str) -> str { "$THUMB_NAME${style.shown.to_i32()},${(style.edge * 10.0).to_i32()},${(style.shade * 100.0).to_i32()},$ns:$path" }
+
+fn thumb_asked(name: str) -> Option<(ThumbStyle, str)> {
+    if !name.starts_with(THUMB_NAME) { return .None }
+    let rest: str = name[THUMB_NAME.len()..name.len()].clone()
+    let at = rest.find(":") catch { NotFound => { return .None } }
+    let head: str = rest[0..at].clone()
+    let said: Vec<f32> = []
+    for part in head.split(",") { said.push((part.parse_i64() ?? 0).to_f32()) }
+    if said.len() < 3 { return .None }
+    .Some((ThumbStyle { shown: said[0], edge: said[1] / 10.0, shade: said[2] / 100.0 }, rest[at + 1..rest.len()].clone()))
+}
+
+/// `source` in a square `side` large as the sheet takes it (`r g b a`, the colours times the alpha): fitted inside
+/// the edge and the shadow's room, on a white edge where the look has one, the shadow under it.
+fn thumb_framed(move source: image.Image, side: u32, style: ThumbStyle) -> Vec<u8> {
+    let scale = side.to_f32() / std.f32.max(style.shown, 1.0)
+    let edge = std.f32.round(style.edge * scale).to_u32()
+    let soft = if style.shade > 0.0 { std.f32.round(3.0 * scale).to_u32() } else { 0u32 }
+    let down = if soft > 0 { std.num.max(std.f32.round(scale).to_u32(), 1u32) } else { 0u32 }
+    let margin = edge + soft
+    if side <= 2 * margin + 2 { return [] }
+    let room = side - 2 * margin
+    let .Some(small) = thumb_sized(move source, room, room) else { return [] }
+    let w = small.w + 2 * edge
+    let h = small.h + 2 * edge
+    let left = (side - w) / 2
+    let top = (side - h) / 2
+    let out: Vec<u8> = Vec.filled((side * side * 4).to_u64(), 0u8)
+    for y in 0..side {
+        for x in 0..side {
+            let to = ((y * side + x) * 4).to_u64()
+            if x >= left && x < left + w && y >= top && y < top + h {
+                let inside = x >= left + edge && x < left + w - edge && y >= top + edge && y < top + h - edge
+                let under: u32 = if edge > 0 { 255 } else { 0 }
+                if !inside {
+                    for c in 0..4u64 { out[to + c] = 255u8 }
+                    continue
+                }
+                let from = (((y - top - edge) * small.w + (x - left - edge)) * 4).to_u64()
+                let a = small.pixels[from + 3].to_u32()
+                for c in 0..3u64 { out[to + c] = ((small.pixels[from + c].to_u32() * a + under * (255 - a) + 127) / 255).to_u8() }
+                out[to + 3] = if edge > 0 { 255u8 } else { a.to_u8() }
+            } else if soft > 0 {
+                let dx = std.f32.max(std.f32.max(left.to_f32() - x.to_f32(), x.to_f32() - (left + w - 1).to_f32()), 0.0)
+                let dy = std.f32.max(std.f32.max((top + down).to_f32() - y.to_f32(), y.to_f32() - (top + down + h - 1).to_f32()), 0.0)
+                let far = std.f32.hypot(dx, dy) / (soft.to_f32() + 1.0)
+                if far < 1.0 { out[to + 3] = std.f32.round(255.0 * style.shade * (1.0 - far) * (1.0 - far)).to_u8() }
+            }
+        }
+    }
+    out
+}
+
+/// What the loader answers to a thumbnail's name: no pixels where the picture cannot be read.
+fn thumb_loaded(want: IconJob, cache: str, own: str) -> Loaded needs { QuickFile, std.sys.Fs, std.os.Libc, engine.ffi.Svg } {
+    let out = Loaded { name: want.name.clone(), side: want.side, pixels: [] }
+    let .Some(asked) = thumb_asked(want.name) else { return out }
+    if std.text.ascii_lower_str(asked.1).ends_with(".svg") {
+        // drawn by the desk's reader of icons, which fetches nothing
+        if is_file_at(asked.1) { out.pixels = engine.ffi.icon_picture(asked.1, want.side) }
+    } else if thumb_source(asked.1, cache, own) is .Some(source) {
+        out.pixels = thumb_framed(move source, want.side, asked.0)
+    }
+    out
+}
+
+/// The thumbnails' thread, until the jobs' channel is closed. `cache`: the person's cache folder ("": none).
+fn load_thumbs(jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, cache: str) needs { QuickFile, std.sys.Fs, std.os.Libc, engine.ffi.Svg } {
+    let own = if cache.is_empty() { "" } else { "$cache/omaplane/thumbnails" }
+    while true {
+        let want: IconJob = jobs.recv() catch { std.sync.ChannelClosed => { break } }
+        let _ = done.try_send(thumb_loaded(want, cache, own))
+    }
+}
