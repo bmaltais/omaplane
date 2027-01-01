@@ -20,6 +20,9 @@ const QUICK_SEEN: u64 = 200
 const QUICK_COUNTED: u64 = 100000
 /// The window opens with what it knows when the reading takes longer than this, ns.
 const QUICK_WAIT_NS: u64 = 150000000
+/// Omarchy's command that shares a file, and how long it is let run, ns.
+const SHARE: str = "omarchy-menu-share"
+const SHARE_NS: u64 = 600000000000
 const PAGE_MAKER: str = "/usr/bin/pdftoppm"
 /// A PDF may be a stranger's, so its page is made in a box (bubblewrap): it sees the system's programs, this one
 /// file and an empty folder for the page, no network and nothing of the person's; with bounds on its memory and
@@ -104,6 +107,9 @@ struct Quick {
     jobs: Vec<QuickJob> = []
     page: Option<Job> = .None
     page_at: str = ""
+    /// The key of the whole screen has been pressed; and the command that shares the file, while it runs.
+    full: bool = false
+    sharing: Option<Job> = .None
     /// The folder has been read again since the file was.
     reread: bool = false
 }
@@ -275,6 +281,7 @@ fn Page.quick_most(p: Page) -> (f32, f32) {
     let screen: f32 = if p.plane.space.screens.is_empty() { p.v.w.to_f32() } else { p.plane.space.screens[0].w }
     let high = std.f32.max(p.above_dock() - p.plane.space.top - p.look.chrome.bar, 300.0)
     let tall = p.quick_value(kit.hold.QUICK_TALL, share * 100.0) / 100.0
+    if p.desktop.files.quick.full { return (screen, high) }
     (std.f32.floor(screen * share), std.f32.floor(high * tall))
 }
 
@@ -371,6 +378,7 @@ fn Page.quick_show(mut p: Page, file: str) -> str needs { desk.ffi.Proc, std.sys
     let opener: Option<(str, str)> = if openers.is_empty() { .None } else { .Some((openers[0].0.clone(), openers[0].1.clone())) }
     p.quick_stop()
     p.desktop.files.quick.serial = serial
+    if !p.desktop.files.quick.open { p.desktop.files.quick.full = false }
     p.desktop.files.quick.open = true
     p.desktop.files.quick.file = file.clone()
     p.desktop.files.quick.path = path.clone()
@@ -449,6 +457,7 @@ fn Page.quick_size(p: Page) -> (f32, f32) {
     let least_h = p.quick_value(kit.hold.QUICK_LEAST_H, QUICK_LEAST_H)
     let wide = std.f32.max(most.0, least_w)
     let tall = std.f32.max(most.1, least_h)
+    if p.desktop.files.quick.full { return most }
     if kind == Q_PICTURE {
         let around = 2.0 * p.quick_value(kit.hold.QUICK_INSET, QUICK_INSET)
         let w = p.desktop.files.quick.got.w.to_f32() + around
@@ -617,6 +626,11 @@ fn Page.quick_turn(mut p: Page, jobs: std.sync.Channel<QuickJob>, done: std.sync
         p.desktop.files.quick.open = false
         p.plane.quick_keys.clear()
     }
+    // which commands the computer has, looked for once
+    if p.desktop.files.quick.open { p.system_look() }
+    if std.mem.take(mut p.desktop.files.quick.sharing) is .Some(job) {
+        if job.mind(std.perf.now_ns(), mut p.plane.uncollected) is .None { p.desktop.files.quick.sharing = .Some(move job) }
+    }
     let going = p.desktop.files.quick.going
     if going != 0 && !p.stow.flights.any({ f => f.id == going }) { p.quick_drop() }
     if p.desktop.files.quick.open {
@@ -700,6 +714,19 @@ fn Page.quick_parts(mut p: Page, id: u32, at: [f32; 2]) {
         out.push(move key)
         out.push(info_words("ql:opens", w - wide - 2.0, -bar * 0.5, wide - 12.0, label, 13.0, 400u32, false, 1.0))
     }
+    // sharing, where the look has its sign and the computer the command, left of the key that opens
+    if kind != Q_WAIT && !p.system_program(SHARE).is_empty() {
+        let pages = p.settings.store.shelf.pages_of(p.settings.kept)
+        if pages.sign("share") is .Some(sign) {
+            let right: f32 = w - 8.0
+            for part in out { if part.name == "ql:open" { right = part.r.x - 6.0 } }
+            let mark = info_part(desk.scene.SET_MARK, "ql:shared", engine.geom.rect(right - 22.0, -bar * 0.5 - 8.0, 16.0, 16.0), "", 1u32)
+            mark.sign = desk.scene.strokes_of(sign)
+            mark.colour = engine.palette.MUTE
+            out.push(move mark)
+            out.push(info_part(desk.scene.SET_HIT, "ql:share", engine.geom.rect(right - 28.0, 4.0 - bar, 28.0, bar - 8.0), "", 0u32))
+        }
+    }
     if kind == Q_TEXT {
         let cut = p.desktop.files.quick.got.cut
         let foot: f32 = if cut { 24.0 } else { 0.0 }
@@ -755,12 +782,40 @@ fn Page.quick_parts(mut p: Page, id: u32, at: [f32; 2]) {
 /// A button on the window: true when it was on what the window has of its own. The icons keep the keys.
 fn Page.quick_press(mut p: Page, name: str) -> bool needs { desk.ffi.Proc, std.sys.Fs, std.os.Libc, host.wire.Wire, host.wire.Server, launch.Posix } {
     p.desktop.files.active = true
+    if name == "ql:share" {
+        p.quick_share_it()
+        return true
+    }
     if !name.starts_with("ql:open") { return false }
     if p.desktop.files.quick.opener is .Some(app) {
         let why = p.desktop_open_with(p.desktop.files.quick.file.clone(), app.0)
         if why.is_empty() { p.quick_close() } else { p.looks_show([why.clone()]) }
     }
     true
+}
+
+/// Hands the file to the computer's own command for sharing, as its menu does.
+fn Page.quick_share_it(mut p: Page) needs { desk.ffi.Proc, std.sys.Fs, host.wire.Wire, host.wire.Server, launch.Posix } {
+    let program = p.system_program(SHARE)
+    if program.is_empty() || p.desktop.files.quick.sharing is .Some(_) { return }
+    let env: Vec<str> = []
+    for v in p.restarting.env { env.push(v.clone()) }
+    let what: str = if p.desktop.files.quick.got.kind == Q_FOLDER { "folder" } else { "file" }
+    match job_start(program.clone(), [program.clone(), what, p.desktop.files.quick.path.clone()], move env, SHARE_NS, false) {
+        .Ok(job) => {
+            p.desktop.files.quick.sharing = .Some(move job)
+            p.quick_close()
+        }
+        .Err(why) => p.looks_show([why.clone()])
+    }
+}
+
+/// The key of the whole screen: the window takes what the bar and the dock leave, and back.
+fn Page.quick_whole(mut p: Page) needs { desk.ffi.Proc, std.sys.Fs, host.wire.Wire, host.wire.Server, launch.Posix } {
+    p.desktop.files.quick.full = !p.desktop.files.quick.full
+    // read again: a picture is made for the room it has
+    let _ = p.quick_show(p.desktop.files.quick.file.clone())
+    p.quick_fit()
 }
 
 /// A turn of the wheel over a text.

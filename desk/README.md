@@ -355,6 +355,9 @@ empty the field first.
 own. It grows out of the icon and goes back into it (with reduced motion: at once). `Space`, `Esc` or the close key
 close it; the arrows, or a press on another icon, show that one instead. "Open with <app>" at the top right starts
 the app that opens it, as Open With does. While a name is being typed, `Space` is a letter.
+A second round key (`[desk] quick_full`) gives the window what the bar and the dock leave, and back. Left of
+"Open with" is a share key where the look has a `share` sign and the computer has Omarchy's
+`omarchy-menu-share`, which is handed the file (LocalSend).
 
 | The file | What is shown |
 |---|---|
