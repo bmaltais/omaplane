@@ -548,6 +548,9 @@ Earlier trials (light, text, navigation, menus, materials, hosting) stay on thei
 
 ## Credits
 
+The wallpaper app Ebb (`apps/ebb`): the idea is from Drift for the Mac ([driftwallpaper.com](https://driftwallpaper.com/));
+no code or artwork of it. Its formula is from the `omarchy-drift` plugin.
+
 The text engine of the text editor (`text/`: its buffer, undo and redo, caret and word moves, finding, typing and
 row widths) is taken from [Scarlet](https://github.com/parthchilwerwar/Scarlet) by parthchilwerwar, under the MIT
 licence (the notice in [text/LICENSE](text/LICENSE), where each file comes from in [text/README.md](text/README.md)).

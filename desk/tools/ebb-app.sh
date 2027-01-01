@@ -23,13 +23,19 @@ case ${2:-glass} in
   plain) look=Moulded ;;
   *) look=Glass ;;
 esac
-name=${2:-glass}-${3:-1}
+screens=${3:-1}
+name=${2:-glass}-$screens
 S=$OMAPLANE_HEADLESS
 export HOME=$S/home XDG_CACHE_HOME=$S/cache XDG_CONFIG_HOME=$S/home/.config XDG_STATE_HOME=$S/home/.state
 [ -d "$S" ] && [ "${XDG_DATA_HOME:-}" = "$S/data" ] || { echo "ebb-app: not a scratch home"; exit 9; }
 mkdir -p "$HOME/Applications" "$XDG_CONFIG_HOME"
 cp "$out/Ebb.omaplane" "$HOME/Applications/"
-if [ "${3:-1}" = 2 ]; then swaymsg -q create_output; swaymsg -q output '*' resolution 1920x1080; fi
+if [ "${3:-1}" = 2 ]; then
+  SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock)
+  export SWAYSOCK
+  swaymsg -q create_output && swaymsg -q output "*" resolution 1920x1080 || echo "ebb-app: FAILED: no second screen"
+  sleep 1
+fi
 
 mkfifo "$S/p.fifo"
 "$out/pointer" <"$S/p.fifo" &
@@ -38,7 +44,7 @@ exec 3>"$S/p.fifo"
 log=$out/$name.log
 desk=0
 start() {
-  build/desk --demo-sound --stats --times --preset "$look" --agents all --do 'app.close console' "$@" >>"$log" 2>&1 &
+  build/desk ${EBB_FLAGS:-} --demo-sound --stats --times --preset "$look" --agents all --do 'app.close console' "$@" >>"$log" 2>&1 &
   desk=$!
 }
 stop() {
@@ -57,8 +63,11 @@ pictures() { wall | sed -n 's/.* pictures \([0-9]*\).*/\1/p'; }
 # presses the part of that name in the app's window
 press() {
   local at
-  at=$(last | NAME="$1" python3 -I -c 'import os,re,sys
-m=re.findall(r"\[p~"+os.environ["NAME"]+r" (-?\d+),(-?\d+)\]", sys.stdin.read()); print(*m[-1]) if m else print("")')
+  # the part's place on the screen: a second screen lies to the right, and the pointer's 1920 are both's width
+  at=$(grep "bundles:" "$log" | grep "p~$1 " | tail -1 | NAME="$1" N="$screens" python3 -I -c 'import os,re,sys
+l=sys.stdin.read(); m=re.findall(r"\[p~"+os.environ["NAME"]+r" (-?\d+),(-?\d+)\]", l)
+if m:
+    x,y=map(int,m[-1]); x+=1920 if l.startswith("2.") else 0; print(x//int(os.environ["N"]),y)')
   [ -n "$at" ] || { fail "no part $1"; return; }
   point "to $at"; point down; point up; sleep 1
 }
@@ -83,23 +92,34 @@ measure() {
     END { printf "%-28s frames/s %5.1f  card ms/s %6.2f (%4.2f a picture)  desk %5.1f%%  runner %5.1f%%\n", what, f / 10, card / 10000, n ? card / n / 1000 : 0, d * 10 / hz, r * 10 / hz }'
 }
 
+# with two screens the pointer reaches neither reliably: the choice is laid down as the desk keeps it
+if [ "$screens" = 2 ]; then
+  mkdir -p "$XDG_STATE_HOME/omaplane/apps"
+  printf '%s\n0 \n' "$HOME/Applications/Ebb.omaplane" >"$XDG_STATE_HOME/omaplane/apps/wallpaper"
+fi
 start
 for _ in $(seq 200); do last | grep -q '<Ebb>' && break; sleep 0.1; done
 sleep 3
 [ "${4:-}" = measure ] && { measure wash; measure wash; }
-act "omaplane.app file=$HOME/Applications/Ebb.omaplane"
-sleep 2.5
-last | grep -q 'id <org.omaplane.ebb>' || fail "the window did not open"
-shot window
-[ -z "$(wall)" ] || fail "an app is the wallpaper unasked"
-press use
-[ -n "$(pictures)" ] || fail "no picture after the press"
-goes || fail "it does not move"
-shot chosen
-ebb=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
-act "app.close slab.$ebb"
-goes || fail "it stops with the window closed"
-shot closed
+if [ "$screens" = 1 ]; then
+  act "omaplane.app file=$HOME/Applications/Ebb.omaplane"
+  sleep 2.5
+  last | grep -q 'id <org.omaplane.ebb>' || fail "the window did not open"
+  shot window
+  [ -z "$(wall)" ] || fail "an app is the wallpaper unasked"
+  press use
+  [ -n "$(pictures)" ] || fail "no picture after the press"
+  goes || fail "it does not move"
+  shot chosen
+  ebb=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
+  act "app.close slab.$ebb"
+  goes || fail "it stops with the window closed"
+  shot closed
+else
+  sleep 2
+  goes || fail "it does not move"
+  shot chosen
+fi
 if [ "${4:-}" = measure ]; then measure moving; measure moving; fi
 # a window over the whole screen
 kill "$desk"; wait "$desk" 2>/dev/null

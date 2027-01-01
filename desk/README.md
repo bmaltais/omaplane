@@ -888,6 +888,26 @@ window. It is a first version.
 {"parts":[{"id":"c","kind":"canvas","w":320,"h":200,"zoom":2}],"paint":{"id":"c","w":320,"h":200,"rect":[0,0,320,200]}}
 ```
 
+- **An app's wallpaper** (`wallpaper = true` in `app.toml`; `apps/ebb`). The app may ask to be the ground's picture,
+  `{"wallpaper":{"on":true}}` in `asks`, and only the answer to a press or a key counts: no app sets itself and no
+  look can name one. The window is told `{"wallpaper_is":{"on":…}}`.
+  - It then runs a second time with no window, in a runner and a box of its own as ever, and goes on when the window
+    is closed. It gets `start` (with what the app kept; the answer's parts are dropped), then
+    `{"wallpaper":{"w":240,"h":135,"ms":N}}`, `ms` the time gone by, and `state` when the window's app kept another.
+    It answers with `paint` of a canvas `wallpaper` of that size, whole, and `oa_paint` paints it. A `timer` ask says
+    when the next picture is worth asking; with no `paint` the last one stays.
+  - At most 12 pictures a second. None while no screen shows the wallpaper (a maximised or full-screen window over
+    each, another program over omaplane, screens asleep); with reduced motion only a still one.
+  - It lies over the wallpaper as a picture that fills the screen, dithered at full size. One that ends, hangs or
+    answers wrongly leaves its last picture, or the wallpaper there was if it had none.
+  - It comes back after a restart. Only an app in `~/Applications` can be one. Turned off, or with another wallpaper
+    chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
+  - The check: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`.
+
+  What Ebb costs on an RTX 3090, a still desktop at 1920x1080 (`measure`; processor as a share of one core):
+
+  TABLE
+
 - **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
   opens that menu, the desk's rows in it; a window with such words has no menu sign.
 - **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
@@ -2577,6 +2597,8 @@ The keys **Forget**, **Disconnect** and **Cancel** are reached by the pointer on
 `Enter` too).
 
 ## Wallpaper
+
+An app of one file may be the wallpaper too (Apps in one file, An app's wallpaper).
 
 The ground can show a wash of colour or a picture of your own in place of its one colour. It is fixed to the screen
 (each screen fits it for itself) and does not move with the camera; shadows fall on it and panes of glass blur it.
