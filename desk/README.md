@@ -858,6 +858,20 @@ typed, a click takes a row, the wheel scrolls. `Ctrl+W` or `Ctrl+Backspace` empt
 The field copies and pastes with the same clipboard as the apps and the desktop ("Copy and paste"), and a copied
 file pastes as its path.
 
+**Files** are found by their names (two letters or more) in your Documents, Downloads, Pictures, Music, Videos and
+Desktop (`user-dirs.dirs`; one set to the home itself is left out), by `fd`, which Omarchy's base brings. Hidden
+files and what a `.gitignore` leaves out are not looked at, nothing is indexed or kept, each letter ends the run
+before it, and a run has 2 s and 60 results. A row opens the file with the program that takes its kind, `Shift+Enter`
+(or "Show in folder") its folder; the name is only ever an argument. They stand under what else the words find.
+`OMAPLANE_FILES=0` leaves them out, as the checks do (`tools/flyout.sh` brings a made-up home).
+
+**A flyout of the search's own.** A look that names `[bars] finder` (Skylight: `looks/bars/skylight-find.toml`)
+opens it from its bar's box (`open finder`) and by `Super+Space`, over the box, which holds the words typed (a field
+of its own where the bar shows no box). At rest it has Suggested apps, Quick searches (pills, the file's) and Top
+apps; with words typed, tabs, the best match over groups, and what can be done with it at the right: Open, pin to
+Start or the taskbar, Open file location, Uninstall (Omarchy's own Remove row, which asks first). Words typed in
+Start's field go on there. Its place, size, tabs, words and signs are the file's.
+
 **Omarchy's menu** (on Omarchy, in every look). Every action of `Super+Space`'s menu there is found here too, your
 own entries with it (`~/.config/omarchy/extensions/omarchy-menu.jsonc`). There is no list of ours:
 `omarchy-menu.js`, beside the program, reads the menu with Omarchy's own `MenuModel.js` (it needs Node.js), again
