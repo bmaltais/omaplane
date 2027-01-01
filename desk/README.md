@@ -923,6 +923,15 @@ Omarchy, whose launcher hides it.
 An app wholly outside the window, or wholly under an app that fills it, gets no frame callbacks: it goes on
 running (a film plays on) but draws nothing until it is seen again.
 
+**Round keys beside the field** (`[search] scope_gap`, over 0: this far apart; Glass): with the bare field, once the
+pointer moves the field gives up room at its right to three round keys, applications, files and actions. One pressed,
+or Ctrl+1 to 3 at any time, narrows the results to its kind, and the field says which; with nothing typed they list
+the installed apps, the recently used files (`$XDG_DATA_HOME/recently-used.xbel`, only read) and every action. Esc or
+Backspace in the emptied field, or the same key again, leaves. Their signs are `[signs] scope_*` of the look's
+settings file, their words `[search_words] apps`, `files`, `actions`. There is no key for a clipboard's history: the
+desk keeps none. Where a look's app rows are of one line (`app_second = 0`), an open window's says no more either,
+unless two have one name.
+
 ## The glowing cube
 
 A thing is an app that is not a window: it stands on the plane, here a cube that turns, goes from cube to ball

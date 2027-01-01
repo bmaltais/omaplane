@@ -157,7 +157,52 @@ part_flyout() {
   await "the files in Glass" search "zebra.png"
   settle
   shot glass-files
+  glass_scopes "${trial[@]}"
   alive
+}
+# Glass's round keys beside the bare field: they come as the pointer moves, and a press or Ctrl+1 to 3 narrows
+glass_scopes() {
+  local f
+  for f in "Budget.ods" "Holiday.jpg"; do : >"$HOME/Documents/$f"; done
+  mkdir -p "$XDG_DATA_HOME"
+  printf '<xbel version="1.0">\n <bookmark href="file://%s/Documents/Budget.ods" modified="2026-12-30T10:00:00Z"/>\n <bookmark href="file://%s/Documents/Holiday.jpg" modified="2026-12-29T10:00:00Z"/>\n</xbel>\n' "$HOME" "$HOME" >"$XDG_DATA_HOME/recently-used.xbel"
+  local night
+  for night in 0 1; do
+    run --change app.night=$night --do 'app.close console' --do 'look Glass'
+    await "Glass's dock" dock "[Trash"
+    settle
+    wtype -s 100 /
+    await "the field alone" search "0 rows"
+    settle
+    [[ "$(last search)" != *"{scope"* ]] || fail "keys before the pointer moved: $(last search)"
+    point "to 1700 300"
+    point "to 1690 310"
+    await "the keys" search "{scope2 "
+    settle
+    shot "glass-$night-keys"
+    # shellcheck disable=SC2046
+    click $(last search | grep -o '{scope0 [0-9]*,[0-9]*' | grep -o '[0-9]*,[0-9]*' | tr ',' ' ')
+    await "applications" search ", only 1"
+    has "apps are listed" search "| Alpha ("
+    settle
+    shot "glass-$night-apps"
+    wtype -s 100 -M ctrl -k 2 -m ctrl
+    await "files" search ", only 2"
+    has "the recently used ones" search "| Budget.ods ("
+    settle
+    shot "glass-$night-recent"
+    wtype -s 100 -M ctrl -k 3 -m ctrl
+    await "actions" search ", only 3"
+    settle
+    [[ "$(last search)" != *": 0 rows"* ]] || fail "no actions listed"
+    [[ "$(last search)" != *"| Alpha ("* ]] || fail "an app among the actions: $(last search)"
+    shot "glass-$night-actions"
+    wtype -s 100 -k Escape
+    await "back to the field alone" search "0 rows"
+    [[ "$(last search)" != *", only "* ]] || fail "still narrowed: $(last search)"
+    wtype -s 100 -k Escape
+    settle
+  done
 }
 
 checks flyout "$@" -- flyout

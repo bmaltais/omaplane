@@ -1,0 +1,137 @@
+/// The round keys beside the search's bare field, where a look has them (`[search] scope_gap`): applications,
+/// files and actions. They show once the pointer moves; one pressed, or Ctrl+1 to 3, narrows the results to its
+/// kind until the field is emptied of it. Their signs are `[signs] scope_*` of the look's settings file, their
+/// words `[search_words]`. There is no key for a clipboard's history: the desk keeps none.
+namespace desk.app
+
+const SCOPE_APPS: u32 = 1
+const SCOPE_FILES: u32 = 2
+const SCOPE_ACTIONS: u32 = 3
+
+struct Scopes {
+    /// The kind the results are narrowed to (0: none).
+    on: u32 = 0
+    /// The pointer has moved since the search came, and the key it is on.
+    moved: bool = false
+    lit: u32 = 0
+    /// The keys as drawn (before the pane's movement), in order.
+    keys: Vec<engine.geom.Rect> = []
+    words: Vec<str> = []
+    signs: Vec<Vec<thing.kind.Stroke>> = []
+    /// The recently used files, for the files' key with nothing typed.
+    recent: Vec<RecentFile> = []
+}
+
+/// Whether the look's search has the keys, and it is the search that is up.
+fn Page.scopes_on(p: Page) -> bool { p.look.chrome.search.scope_gap > 0.0 && p.v.front.naming == 0 && !p.launcher_up() && p.search.scopes.signs.len() == 3 }
+
+/// The search has just come.
+fn Page.search_scopes_new(mut p: Page) needs { std.sys.Fs } {
+    // the recently used files are read as the search comes (files_run.blood)
+    p.search.scopes = Scopes { recent: p.search.scopes.recent.clone() }
+    if p.look.chrome.search.scope_gap <= 0.0 { return }
+    let said: Vec<str> = []
+    let pages = desk.settings_page.pages(p.settings, mut said)
+    for name in ["apps", "files", "actions"] {
+        p.search.scopes.words.push(pages.word_for(name))
+        if pages.sign("scope_$name") is .Some(s) { p.search.scopes.signs.push(bar_strokes(s.strokes.view_of())) }
+    }
+}
+
+/// The recently used files as the search lists files.
+fn Page.scope_recent(p: Page) -> Vec<FoundFile> {
+    if p.search.scopes.on != SCOPE_FILES { return [] }
+    p.search.scopes.recent.map { f => FoundFile { path: f.path.clone(), folder: f.folder } }
+}
+
+/// The results are narrowed to `kind` (the same again, or 0: to none).
+fn Page.search_scope(mut p: Page, kind: u32) {
+    p.search.scopes.on = if kind == p.search.scopes.on { 0u32 } else { kind }
+    p.v.front.asked_query = true
+    p.v.front.chosen = 0
+    p.v.front.first = 0
+    p.v.front.old = true
+}
+
+/// Of `order`, what the key pressed leaves. With nothing typed (`empty`) files and actions are not among the
+/// rows to go to next: the files' and the actions' keys take them all as `found` has them.
+fn Page.scope_kept(p: Page, found: [desk.find.Found], order: [u64], empty: bool) -> Vec<u64> {
+    let on = p.search.scopes.on
+    let all: Vec<u64> = []
+    if empty && on >= SCOPE_FILES {
+        for i in 0..found.len() { all.push(i) }
+    } else {
+        for at in order { all.push(at) }
+    }
+    let out: Vec<u64> = []
+    for at in all {
+        let what = found[at].what
+        let keep = if on == 0 { true } else if on == SCOPE_APPS { what is .App(_) } else if on == SCOPE_FILES { what is .File(_) } else { p.found_group(what) == 2 }
+        if keep { out.push(at) }
+    }
+    out
+}
+
+/// How many of the open windows are listed as `name`.
+fn Page.scope_alike(p: Page, open: [OpenApp], name: str) -> u64 {
+    let n: u64 = 0
+    for a in open {
+        let same = if a.entry is .Some(i) && !p.plane.launchers.is_empty() { p.plane.launchers[0].apps[i].name == name } else { a.title == name || a.app_id == name }
+        if same { n += 1 }
+    }
+    n
+}
+
+/// The field's words: the kind's while the results are narrowed.
+fn Page.scope_field(p: Page) -> str {
+    let on = p.search.scopes.on.to_u64()
+    if on > 0 && on <= p.search.scopes.words.len() { p.search.scopes.words[on - 1].clone() } else { p.search.words.field.clone() }
+}
+
+/// The bare field gives up room at its right for the keys, once the pointer has moved; together they are as wide
+/// as the field was.
+fn Page.scopes_room(mut p: Page, l: desk.scene.SearchLayout) -> desk.scene.SearchLayout {
+    p.search.scopes.keys = []
+    if !p.scopes_on() || !p.search.scopes.moved { return l }
+    let gap = p.look.chrome.search.scope_gap
+    let side = l.panel.h
+    let taken = 3.0 * (side + gap)
+    let narrow = engine.geom.rect(l.panel.x, l.panel.y, std.f32.max(l.panel.w - taken, side), l.panel.h)
+    for k in 0..3 { p.search.scopes.keys.push(engine.geom.rect(narrow.x + narrow.w + gap + k.to_f32() * (side + gap), l.panel.y, side, side)) }
+    desk.scene.SearchLayout { panel: narrow, field: engine.geom.rect(l.field.x, l.field.y, std.f32.max(l.field.w - taken, 1.0), l.field.h), ..l }
+}
+
+/// The keys drawn: each a round pane of the search's glass with its sign.
+fn Page.scope_parts(mut p: Page) {
+    for k in 0..p.search.scopes.keys.len() {
+        let r = p.search.scopes.keys[k]
+        p.v.front.parts.push(desk.scene.Part { extra: 0.5 * r.w, ..desk.scene.part(desk.scene.SLAB, "", r, 0) })
+        if p.search.scopes.lit == k.to_u32() + 1 {
+            let veil = p.look.chrome.row_veil[if p.night { 1u64 } else { 0u64 }]
+            p.v.front.parts.push(desk.scene.Part { extra: veil, ..pane_box(engine.geom.rect(r.x + 4.0, r.y + 4.0, r.w - 8.0, r.h - 8.0), 0.5 * r.w - 4.0, engine.palette.INK) })
+        }
+        if k < p.search.scopes.signs.len() { p.v.front.parts.push(pane_sign(r.cx(), r.cy(), std.f32.round(0.42 * r.w), 1.5, p.search.scopes.signs[k].clone())) }
+    }
+}
+
+/// The key at `x y` of the window, by its kind.
+fn Page.scope_key_at(p: Page, x: f32, y: f32) -> Option<u32> {
+    if !p.v.front.shown || p.launcher_up() { return .None }
+    let dy = p.front_place().1
+    for k in 0..p.search.scopes.keys.len() { if p.search.scopes.keys[k].has(x, y - dy) { return .Some(k.to_u32() + 1) } }
+    .None
+}
+
+/// The pointer moved: the keys show from now on, and the one under it lights.
+fn Page.scope_pointed(mut p: Page, x: f32, y: f32) {
+    if !p.v.front.shown || !p.scopes_on() { return }
+    if !p.search.scopes.moved {
+        p.search.scopes.moved = true
+        p.v.front.old = true
+    }
+    let lit = p.scope_key_at(x, y) ?? 0
+    if lit != p.search.scopes.lit {
+        p.search.scopes.lit = lit
+        p.v.front.old = true
+    }
+}
