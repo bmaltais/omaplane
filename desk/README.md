@@ -656,6 +656,10 @@ folder). The dock's file key and the person's default file manager are as they w
   moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
   another of the column's drives. What takes them is marked (`drop`) and the pointer says copy or no; `Esc` ends it.
   It is one step of Undo. No picture of the files follows the pointer, and nothing is dragged to or from another app.
+- **Apps of one file** (`src/file_icons.blood`). A `Name.omaplane` shows the icon it carries, in Files and among the
+  desktop's icons; without one, or a broken one, the look's general app icon. Glass and Skylight show the name without
+  `.omaplane` (`hide_app_ending` of the look's file), and a rename keeps it. One lying outside `~/Applications` is read
+  by the same boxed child as the listing's, off the loop: the desk never opens the file.
 - **Pictures.** Among the icons a picture shows itself, as on the desktop ("Pictures as themselves" above, the same
   thread and caches), 32 at once in a window.
 - **A long copy** says in every Files window what is copied, where to and how far (`du` beside the loop), with a key

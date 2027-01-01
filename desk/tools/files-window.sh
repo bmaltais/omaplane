@@ -12,8 +12,10 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   out=$(realpath -m "${1:-$(fresh_out files-window)}")
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh
+  # a made-up app of one file, built once
+  [ -f "$out/apps/Counter.omaplane" ] || tools/pack-app.sh ../apps/counter "$out/apps" >/dev/null || exit 1
   clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer" || exit 1
-  exec nice tools/headless.sh timeout 150 "$PWD/tools/files-window.sh" "$out" "${2:-glass}"
+  exec nice tools/headless.sh timeout 200 "$PWD/tools/files-window.sh" "$out" "${2:-glass}"
 fi
 out=$1
 case ${2:-glass} in
@@ -259,6 +261,27 @@ ctrl 2; says "list by night" ' view list '
 shot night-list
 ctrl 1
 
-grep -E 'panic|refused|error:' "$out/desk.log" "$out/night.log" | head -5
+# apps of one file, lying outside ~/Applications: their own icons and names, and one that is no app
+mkdir -p "$H/Apps"
+cp "$out/apps/Counter.omaplane" "$H/Apps/"
+cp "$out/apps/Counter.omaplane" "$S/desktop/"
+printf 'not an app' >"$H/Apps/broken.omaplane"
+folder=$H/Apps
+start apps.log
+says "the icons of apps lying elsewhere are read" "app-icons 2[^0-9]"
+sleep 0.5; shot apps
+ctrl 2; says "and in the list" ' view list '
+shot apps-list
+press "file:Counter.omaplane"
+key F2
+says "F2 renames an app" 'renaming <Counter.omaplane>'
+wtype "Tally"; key Return
+there "its ending is kept" "$H/Apps/Tally.omaplane"
+shown="Counter"
+[ "$name" != plain ] || shown="Counter.omaplane"
+grep -q "^desktop:.*\[$shown " "$now" || fail "the desktop says no $shown: $(grep '^desktop:' "$now" | tail -1 | cut -c1-300)"
+ctrl 1
+
+grep -E 'panic|refused|error:' "$out/desk.log" "$out/night.log" "$out/apps.log" | head -5
 [ "$failed" = 0 ] && echo "files-window: ok ($name), pictures in $out"
 exit "$failed"
