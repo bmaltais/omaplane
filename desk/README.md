@@ -262,8 +262,9 @@ the top (`app.snap_bar`), each on as shipped.
 `[layouts]` has a line a layout, `name = x y w h, x y w h`: each zone's corner and size as shares (`0.5` or `1/2`) of
 the room the bars leave; at most 8 layouts and 24 zones. A look that lists some replaces its base's. `[snap]` says
 the pictures: `columns` of the pane, `pad`, `wide` by `high` of one, `apart`, `zone_apart`, `round`, `zone_round`,
-`bar_top`, `bar_reach`, and the colours `face`, `line`, `zone`, `zone_line`, each `_day` and `_night`. Where a
-dragged window would go is `[window]`'s: `preview_ink` (1: in the ink, not white), `preview_face` (1: a frost of the
+`bar_top`, `bar_reach`, `held_wide` (a window dragged onto the bar is drawn this wide under it, no higher than half
+that, so the zones are seen; 0: as it is), and the colours `face`, `line`, `zone`, `zone_line`, each `_day` and
+`_night`. Where a dragged window would go is `[window]`'s: `preview_ink` (1: in the ink, not white), `preview_face` (1: a frost of the
 look's face, light by day and dark by night, with its line in the ink: Skylight), `preview_line_share` (the line's
 own strength) and `preview_in` (px in from the room's edges). `tools/snap.sh` tries it all.
 
@@ -1006,6 +1007,23 @@ when a file of the menu has changed, so what Omarchy adds or changes is here the
 - The questions and "Omarchy's desktop" are as in the search; where omaplane has a row of its own, one row of that
   name opens its page of Settings.
 
+**In Settings** too (every look, in its own form). A group of the menu that holds a state, a row with a tick
+somewhere in it, is a page under one page, **Omarchy**, at the end of the column; today that is Appearance, Trigger,
+Setup and Update, while Install, Remove, Learn and System (the power rows) stay in the menu and the search. Each
+submenu is a page below, as deep as Omarchy's go. No group or row is named for this in omaplane.
+
+- A submenu whose rows all have a tick is a choice, a list with the one in use (a list of Omarchy's that says which
+  is in use, as the fonts, too). A row with a tick is a switch. Any other is a key that runs it. A condition hides or
+  dims as in the menu, and where omaplane has a row of its own it is that row, with its control.
+- A press is the menu's own (`omarchy.row`), with its questions. The arrow keys do not step through a choice, as
+  each step would run a command.
+- The menu is read again, if its files changed, when such a page or the window's search comes to be used, with the
+  conditions (at most once in 10 seconds), and once more when what was run from there has ended, so that a tick
+  follows. Nothing runs while the page just stands there. The window's search finds the rows.
+- A look's settings file may place and title the pages (`[page.omarchy]`, `[page.omarchy:appearance]`: `title`,
+  `sign`, `tint`, `group`); their signs are those `[finds]` has for the menu's rows. It cannot add, name or change a
+  row.
+
 **The submenus Omarchy fills while it runs** (fonts, screensavers, kernels, languages, snapshots) are submenus here
 too, in the search and browsed, the one in use ticked. The lines that list them and what a row runs are Omarchy's
 own, read out of its `shell/plugins/menu/Menu.qml`, so a changed or a new one is here without a new omaplane. The
@@ -1634,7 +1652,9 @@ open. The wheel moves it a row at a time. Forgetting a saved network is on the s
 A file may give the pane another shape (`looks/bars/skylight-quick.toml`, Skylight's quick settings):
 
 - `radius`: all lies on one plate with this corner, `padding` in from its edges. `foot` is a strip at its foot; a
-  `piece = key` stands in it (`strokes`, `click`).
+  `piece = key` stands in it (`strokes`, `click`). One called `edit` is the pencil: on, a press on a tile leaves it
+  out (a line at its corner) or takes it back (a cross), which is the setting `quick.wifi`, `quick.bluetooth`,
+  `quick.power`, `quick.nightlight`, `quick.dnd` or `quick.night`; kept, and heeded by every look's pane.
 - `tall` a tile's height where it is not `cell`, `under` the room under it for its name (a `round`, `wide` or `list`
   tile is then one cell and switches by a press anywhere on it), `corner` the tile's corner.
 - `slider_tall`: each slider has a row of this height, without name and state; `knob` is its knob.

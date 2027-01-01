@@ -215,6 +215,9 @@ fn Page.settings_line(p: Page) -> str {
     for r in p.settings_networks() { rows.push(r.clone()) }
     for r in p.settings_devices() { rows.push(r.clone()) }
     for r in p.settings_displays() { rows.push(r.clone()) }
+    if desk.settings_page.is_menu_page(p.plane.settings_win.page) || !p.plane.settings_win.query.text.is_empty() {
+        for page in p.omenu.pages { for b in page.boxes { for r in b.rows { if r.id.starts_with(desk.settings_page.MENU_ROW) { rows.push(r.clone()) } } } }
+    }
     for r in rows {
         if r.way == .Screens {
             out.push(" ${screens_said(r)}")
@@ -309,7 +312,7 @@ fn Page.settings_shown(p: Page) -> (kit.pages.Pages, Vec<desk.settings_page.Show
     for row in p.settings_devices() { system.push(row.clone()) }
     for row in p.settings_displays() { system.push(row.clone()) }
     for row in p.settings_apps() { system.push(row.clone()) }
-    let shown = desk.settings_page.shown(pages, p.settings, system.view_of(), mut said)
+    let shown = desk.settings_page.shown(pages, p.settings, system.view_of(), mut said, p.omenu.pages.view_of())
     (pages, shown)
 }
 
@@ -434,7 +437,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
         column = desk.settings_page.column_of(shown)
     }
     // the column's place of the page shown, or of the one it is a part of
-    let above: str = if page.under.is_empty() { page.name.clone() } else { page.under.clone() }
+    let above = desk.settings_page.column_name(shown.view_of(), page.name)
     let ci = page_at(column, above)
     // Omarchy's rows on the page are read once it is shown (omarchy_run.blood); a search is no page of theirs
     let at_page: str = if searching { "" } else { page.name.clone() }
@@ -903,6 +906,8 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
                         let sw = desk.scene.part(desk.scene.SWITCH, "set:${row.id}", control, face)
                         sw.fixed = row.value
                         if light { sw.colour = engine.palette.INK }
+                        // a row of Omarchy's menu that is there already
+                        if row.dim && row.id.starts_with(desk.settings_page.MENU_ROW) { sw.held = desk.scene.HELD_DISABLED }
                         if z.switch_w > 0.0 {
                             sw.extra = 1.0
                             sw.at = [z.switch_off, z.switch_round]
@@ -995,7 +1000,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
                     key.extra = z.side_pill
                     key.rank = 0
                     key.fixed = 1.0
-                    key.at = [0.0, z.key_shade]
+                    key.at = if row.dim && row.id.starts_with(desk.settings_page.MENU_ROW) { [1.0, 0.0] } else { [0.0, z.key_shade] }
                     made.push(move key)
                 } else if row.way == .Status {
                     let said = words("set:status:${row.id}", control, face, row.says, z.size, engine.palette.MUTE)
@@ -1255,6 +1260,10 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
             p.settings_redraw()
             return
         }
+        if what.starts_with(desk.settings_page.MENU_ROW) {
+            p.settings_menu_press(what)
+            return
+        }
         p.setting_switch(what.clone(), on)
     } else if kind == desk.scene.SLIDER {
         p.plane.settings_win.slide = what.clone()
@@ -1273,7 +1282,9 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
 
 /// The key of a row of its own was pressed.
 fn Page.settings_key_row(mut p: Page, id: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    if id.starts_with("display.") {
+    if id.starts_with(desk.settings_page.MENU_ROW) {
+        p.settings_menu_press(id)
+    } else if id.starts_with("display.") {
         p.displays_key(id)
     } else if id == desk.settings_page.RESTORE {
         p.do_(desk.act.call("look.own_values").flag("back", p.settings.just_restored() && p.settings.own_count() == 0))
@@ -1383,7 +1394,10 @@ fn Page.settings_list(mut p: Page) needs { host.wire.Wire, host.wire.Server, eng
     if id.is_empty() { return }
     let .Some(row) = p.settings_row(id) else { return }
     let rows: Vec<desk.scene.MenuRow> = []
-    for k in 0..row.choices.len() {
+    let menus = id.starts_with(desk.settings_page.MENU_ROW)
+    // a choice of Omarchy's menu is the menu's own rows
+    if menus { for one in row.kept { if p.omenu_named(one) is .Some(r) { rows.push(r) } } }
+    for k in 0..if menus { 0u64 } else { row.choices.len() } {
         let call = if id == desk.settings_page.LOOK { desk.act.call("look").word("which", row.choices[k]) } else { desk.act.call("setting.set").word("id", id).num("value", k.to_f32()) }
         let r = desk.scene.row(0, row.choices[k], move call)
         r.mark = k.to_f32() == row.value
@@ -1767,6 +1781,19 @@ fn Page.settings_use(mut p: Page, name: str, way: i32) needs { host.wire.Wire, h
     let id: str = if what.starts_with("dots:") { what[5..what.len()].clone() } else { what.clone() }
     let .Some(row) = p.settings_row(id) else { return }
     if row.dim { return }
+    // a step left or right runs nothing of Omarchy's
+    if id.starts_with(desk.settings_page.MENU_ROW) {
+        if way != 0 { return }
+        if row.way == .Switch {
+            p.settings_menu_press(id)
+        } else if row.way == .List {
+            let at = p.id_of(name)
+            if at != 0 && p.v.scene.middle(at, p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at) is .Some(middle) { p.v.at = [middle.0, middle.1] }
+            p.plane.settings_win.list = id
+            p.settings_opened()
+        }
+        return
+    }
     if row.way == .Switch {
         if id.starts_with("mixer.") { p.loud_mute(mixer_side(id)) } else { p.setting_switch(id.clone(), row.value != 0.0) }
     } else if row.way == .Slider {
