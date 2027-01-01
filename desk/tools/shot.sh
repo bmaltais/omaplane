@@ -124,13 +124,13 @@ same "the screen" "$out/$n-before.png" "$whole" 1500
 # the clipboard: another program gets the file's very bytes, outside the desk and from an app on it
 timeout 10 wl-paste -t image/png >"$out/$n-pasted.png" || fail "nothing to paste"
 cmp -s "$whole" "$out/$n-pasted.png" || fail "what is pasted is not the file"
-ask do "app.start sh -c 'wl-paste -t image/png >$S/made/inside.png'" >/dev/null || fail "no program started on the plane"
+ask 'do' "app.start sh -c 'wl-paste -t image/png >$S/made/inside.png'" >/dev/null || fail "no program started on the plane"
 until_ cmp -s "$whole" "$S/made/inside.png" || fail "a program on the plane does not paste the picture"
-ask do 'app.close slab.2' >/dev/null 2>&1
+ask 'do' 'app.close slab.2' >/dev/null 2>&1
 settle
 
 # the small picture opens it in the viewer: a new one, the other has gone by now
-ask do 'shot screen' >/dev/null || fail "shot screen refused"
+ask 'do' 'shot screen' >/dev/null || fail "shot screen refused"
 wait_said 'up screen'
 key Return
 wait_said '^shot: thumb'
@@ -138,14 +138,14 @@ last=$(newest)
 read -r x y <<<"$(said | sed -n 's/^shot: thumb \([0-9]*\),\([0-9]*\)/\1 \2/p')"
 click "$x" "$y"
 until_ grep -qF "$(basename "$last")" "$log" || fail "the viewer does not show the one pressed"
-ask do "viewer.open $S/made/colours.png" >/dev/null
+ask 'do' "viewer.open $S/made/colours.png" >/dev/null
 settle
 
 # an area: drawn, moved by its middle, pulled by a corner, taken with Enter
 point "to 40 500"
 settle
 seen before-area
-ask do 'shot area' >/dev/null || fail "shot area refused"
+ask 'do' 'shot area' >/dev/null || fail "shot area refused"
 wait_said 'up area area 0,0 0x0'
 drag 300 200 700 500
 wait_said 'area 300,200 400x300'
@@ -166,14 +166,13 @@ magick "$out/$n-before-area.png" -crop 460x320+400+280 +repage "$out/$n-before-a
 same "the area" "$out/$n-before-area-cut.png" "$area" 200
 
 # a window that another lies over: brought to the front, then alone, its corners round
-ask do 'settings' >/dev/null
+ask 'do' 'settings' >/dev/null
 settle
-ask do 'app.move slab.2 500 250' >/dev/null 2>&1 || ask do 'app.move app=slab.2 x=500 y=250' >/dev/null
 settle
 point "to 40 500"
 settle
 seen overlap
-ask do 'shot window' >/dev/null || fail "shot window refused"
+ask 'do' 'shot window' >/dev/null || fail "shot window refused"
 wait_said 'up window'
 # over what is seen of the viewer, right of the other
 vx=1330 vy=500
@@ -202,7 +201,7 @@ corner=$(magick "$win" -format '%[fx:p{0,0}.a]' info:)
 
 # Escape leaves, and nothing is taken
 had=$(count)
-ask do 'shot' >/dev/null || fail "shot refused"
+ask 'do' 'shot' >/dev/null || fail "shot refused"
 wait_said 'up window'
 key Escape
 until_ is_said 'shot: \(off\|thumb\)' || fail "Escape does not leave: $(said)"

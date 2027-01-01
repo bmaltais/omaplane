@@ -262,7 +262,7 @@ fn Page.shot_thumb_off(mut p: Page) {
 }
 
 /// The loop's turn: what waits for the card or for time, and what the hand asked to be done.
-fn Page.shot_turn(mut p: Page, g: u64, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, desk.ffi.Proc, launch.Posix, engine.ffi.Gpu, engine.ffi.Takes, std.Unsafe } {
+fn Page.shot_turn(mut p: Page, g: u64, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Env, std.sys.Fs, std.sys.Clock, desk.ffi.Proc, launch.Posix, engine.ffi.Gpu, engine.ffi.Takes, std.Unsafe } {
     let now = std.perf.now_ns()
     if p.shot.thumb.until != 0 && now >= p.shot.thumb.until && !p.shot.thumb.held { p.shot_thumb_off() }
     if p.shot.stage == .Off { return }
@@ -342,28 +342,27 @@ fn Page.shot_raise(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Serve
 fn shot_save(png: Vec<u8>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, desk.ffi.Proc } {
     let pictures = xdg_dir("PICTURES", "Pictures")
     if pictures.is_empty() { return .Err("there is no home folder") }
-    let dir = "$pictures/$SHOTS"
+    let local = std.time.local(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => return .Err("the time cannot be read") }
+    shot_put("$pictures/$SHOTS", png, local)
+}
+
+/// `png` under a name of the moment `t` in the folder `dir`, made if it is not there.
+fn shot_put(dir: str, png: Vec<u8>, t: std.time.DateTime) -> Result<str, str> needs { std.sys.Fs, desk.ffi.Proc } {
     let part = "$dir/.omaplane-shot-${std.perf.now_ns()}.part"
     let written = try {
         std.sys.Fs.make_dir_all(dir)?
         std.sys.Fs.write(part, png)?
         true
     } catch { std.sys.IoError { .. } => false }
-    if !written {
-        let _ = desk.ffi.Proc.unlink(c_string(part))
-        return .Err("$dir cannot be written")
-    }
-    let local = std.time.local(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => {
-        let _ = desk.ffi.Proc.unlink(c_string(part))
-        return .Err("the time cannot be read")
-    } }
-    for k in 1..1000u64 {
-        let path = shot_name(dir, local, k)
-        // in one step that fails where anything has the name
-        if move_new(part, path).is_empty() { return .Ok(path) }
+    if written {
+        for k in 1..1000u64 {
+            let path = shot_name(dir, t, k)
+            // in one step that fails where anything has the name
+            if move_new(part, path).is_empty() { return .Ok(path) }
+        }
     }
     let _ = desk.ffi.Proc.unlink(c_string(part))
-    .Err("$dir takes no new file")
+    .Err(if written { "$dir takes no new file" } else { "$dir cannot be written" })
 }
 
 /// `rgba`, `w` by `h`, made `tw` by `th` by the mean of the pixels each stands for, `b g r a` with alpha multiplied
@@ -397,7 +396,7 @@ fn shot_small(rgba: [u8], w: u64, h: u64, tw: u64, th: u64) -> Vec<u8> {
 
 /// Takes the part `a` of the picture held: to its file, to the clipboard, and shown small for a while. The mode
 /// ends.
-fn Page.shot_keep(mut p: Page, g: u64, win: u64, a: Area, corner: f32) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, desk.ffi.Proc, launch.Posix, engine.ffi.Takes } {
+fn Page.shot_keep(mut p: Page, g: u64, win: u64, a: Area, corner: f32) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Env, std.sys.Fs, std.sys.Clock, desk.ffi.Proc, launch.Posix, engine.ffi.Takes } {
     let rgba = cut_picture(p.shot.pixels.view_of(), p.shot.w, a, corner)
     let (aw, ah) = (a.w().to_u64(), a.h().to_u64())
     let tw = std.num.max(std.num.min(p.shot.look.thumb_w.to_u64(), aw), 1u64)
@@ -410,7 +409,7 @@ fn Page.shot_keep(mut p: Page, g: u64, win: u64, a: Area, corner: f32) needs { o
         p.shot_end(g, "the picture could not be made into a PNG")
         return
     }
-    let saved = shot_save(png.clone())
+    let saved = shot_save(png)
     p.picture_copy(win, move png)
     p.shot_end(g, "")
     match saved {
