@@ -1,0 +1,192 @@
+/// The desktops of a flat desk (../../space/src/desktops.blood has the rules): switching, one more, one less,
+/// a window to another, and what is moved along when a screen comes or goes. With one desktop none of this does
+/// anything.
+namespace desk.app
+
+/// Moves each object `by` names across by that many px, and with it what is remembered of its place.
+fn Page.desk_shift(mut p: Page, by: [(u32, f32)]) {
+    let moved = false
+    for m in by {
+        if m.1 == 0.0 || space.object_index(p.plane.space.objects, m.0) is .None { continue }
+        moved = true
+        p.plane.space.put(p.plane.space.object(m.0).moved([m.1, 0.0]))
+        for i in 0..p.flat.brought.len() {
+            let b = p.flat.brought[i]
+            if b.id == m.0 { p.flat.brought[i] = Brought { from: [b.from[0] + m.1, b.from[1]], to: [b.to[0] + m.1, b.to[1]], ..b } }
+        }
+        if p.plane.slab_index(m.0) is .Some(i) && p.plane.slabs[i].maxed is .Some(mx) && mx.over is .Some(v) {
+            let dx = std.f32.round(m.1).to_i64()
+            p.plane.slabs[i].maxed = .Some(Maxed { over: .Some(Over { home: (v.home.0 + dx, v.home.1), at: (v.at.0 + dx, v.at.1), ..v }), ..mx })
+        }
+        p.redraw(m.0)
+    }
+    if moved { p.slabs_moved() }
+}
+
+/// The pieces of the desktop in use, of the screens' own pieces `base`; when a screen has come or gone, every
+/// desktop's objects move to where their desktop now is.
+fn Page.desk_fit(mut p: Page, base: [engine.geom.Rect]) -> Vec<engine.geom.Rect> {
+    let was = p.plane.space.desks
+    let now = was.over(base)
+    if was.count > 1 && was.stride > 0.0 && (now.stride != was.stride || now.span != was.span) {
+        let by: Vec<(u32, f32)> = []
+        for o in p.plane.space.objects { by.push((o.id, was.restride(now, o.outline().cx()))) }
+        p.desk_shift(by.view_of())
+    }
+    p.plane.space.desks = now
+    let at = now.offset(now.at)
+    let out: Vec<engine.geom.Rect> = []
+    for s in base { out.push(if at == 0.0 { s } else { s.moved(at, 0.0) }) }
+    out
+}
+
+fn Page.desk_seconds(p: Page) -> f32 {
+    if p.v.anim.reduced || p.look.motion.speed <= 0.0 { 0.0 } else { p.look.chrome.desktops.ms / 1000.0 / p.look.motion.speed }
+}
+
+/// Puts desktop `n` of `count` in use: the screens' pieces and every view move over, the views in the look's time.
+fn Page.desk_show(mut p: Page, count: u32, n: u32, seconds: f32) {
+    let d = p.plane.space.desks
+    let by = d.offset(n) - d.offset(d.at)
+    let pieces = d.pieces(p.plane.space.screens, n)
+    p.plane.space.desks = space.Desks { count, at: n, ..d }
+    p.plane.space.screens = pieces
+    let back = p.at
+    for i in 0..std.num.max(p.views.len(), 1) {
+        p.turn_to(i)
+        if by != 0.0 {
+            // one leaned over looks at the new desktop from the same side
+            if p.v.sideways is .Some(s) { p.v.sideways = .Some(engine.geom.View { pan_x: s.pan_x + by, ..s }) }
+            let from = p.v.camera.at
+            p.v.camera.go(engine.geom.View { pan_x: p.v.camera.to.pan_x + by, ..p.v.camera.to }, 0.0)
+            if seconds > 0.0 { p.v.camera.glide(from, seconds, p.look.chrome.desktops.curve) }
+        }
+        p.all_old()
+        if i < p.views.len() { p.views[i].dirty = true }
+    }
+    p.turn_to(back)
+    p.dock_marked()
+}
+
+/// Every view lets go of what fills it and of the keys: what is on the desktop being left.
+fn Page.desk_leave(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    let back = p.at
+    for i in 0..std.num.max(p.views.len(), 1) {
+        p.turn_to(i)
+        let _ = p.restore_large()
+        p.app_leave()
+        p.take_keys()
+    }
+    p.turn_to(back)
+}
+
+/// What lies over all of a desktop goes as it is left by its own action.
+fn Page.desk_clear(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    p.spread_end(0)
+    p.windows_back()
+    if p.menu_open_now() { p.menu_close() }
+    p.desk_leave()
+}
+
+/// The keys go to the window used last on the desktop in use.
+fn Page.desk_keys(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let best = 0u32
+    let used = 0u32
+    for slab in p.plane.slabs {
+        let o = p.plane.space.object(slab.id)
+        if o.gone || o.parked() || p.plane.space.desk_of(o) != p.plane.space.desks.at || (best != 0 && o.used < used) { continue }
+        best = slab.id
+        used = o.used
+    }
+    if best != 0 { let _ = p.go_to(best) }
+}
+
+/// `desktop.go`: to desktop `n`, counted from 0.
+fn Page.desk_go(mut p: Page, n: u32) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let d = p.plane.space.desks
+    if n >= d.count { return desk.act.no("there is no desktop ${n + 1}") }
+    if n == d.at { return desk.act.done() }
+    if p.v.board || p.v.inside.is_some() { return desk.act.no("the desktops are not in view here") }
+    p.desk_clear()
+    p.desk_show(d.count, n, p.desk_seconds())
+    p.desk_keys()
+    desk.act.done()
+}
+
+/// Going to `id` on a flat desktop goes to its desktop.
+fn Page.desk_follow(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
+    let d = p.plane.space.desks
+    if d.count <= 1 || !p.plane.space.flat || space.object_index(p.plane.space.objects, id) is .None { return }
+    let n = p.plane.space.desk_of(p.plane.space.object(id))
+    if n == d.at { return }
+    p.desk_leave()
+    p.desk_show(d.count, n, p.desk_seconds())
+}
+
+/// `desktop.new`: one more, after the last; `go`: and to it.
+fn Page.desk_new(mut p: Page, go: bool) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let d = p.plane.space.desks
+    if !p.plane.space.flat || d.stride <= 0.0 { return desk.act.no("desktops are a flat desk's") }
+    let more = d.more()
+    if more.count == d.count { return desk.act.no("there are ${d.count} desktops, and no more fit") }
+    p.plane.space.desks = space.Desks { count: more.count, ..d }
+    if !go { return desk.act.done() }
+    p.desk_go(d.count)
+}
+
+/// `desktop.close`: desktop `n` goes, its windows to the one on its left.
+fn Page.desk_close(mut p: Page, n: u32) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let d = p.plane.space.desks
+    if d.count <= 1 { return desk.act.no("there is one desktop only") }
+    if n >= d.count { return desk.act.no("there is no desktop ${n + 1}") }
+    if p.v.board || p.v.inside.is_some() { return desk.act.no("the desktops are not in view here") }
+    p.desk_clear()
+    let by: Vec<(u32, f32)> = []
+    for o in p.plane.space.objects {
+        let strides = space.closed_by(p.plane.space.desk_of(o), n)
+        if strides != 0 { by.push((o.id, strides.to_f32() * d.stride)) }
+    }
+    p.desk_shift(by.view_of())
+    let less = d.less(n)
+    p.desk_show(less.count, less.at, 0.0)
+    p.desk_keys()
+    desk.act.done()
+}
+
+/// `app.desktop`: window `id`, and what stands on it, to desktop `n`, at the same place of the screens there.
+fn Page.desk_move(mut p: Page, id: u32, n: u32) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let d = p.plane.space.desks
+    if n >= d.count { return desk.act.no("there is no desktop ${n + 1}") }
+    let from = p.plane.space.desk_of(p.plane.space.object(id))
+    if from == n { return p.answer(id) }
+    let back = p.at
+    let had = false
+    for i in 0..std.num.max(p.views.len(), 1) {
+        p.turn_to(i)
+        if p.v.of_plane.is_large(id) { let _ = p.restore_large() }
+        if p.v.hands.keys == id {
+            had = true
+            p.app_leave()
+            p.take_keys()
+        }
+    }
+    p.turn_to(back)
+    let by = d.offset(n) - d.offset(from)
+    let moved: Vec<(u32, f32)> = [(id, by)]
+    for r in space.riders_of(p.plane.space.objects, id, p.plane.space.floor) { moved.push((r, by)) }
+    p.desk_shift(moved.view_of())
+    // (the keys stay on the desktop in use)
+    if had && from == d.at { p.desk_keys() }
+    p.answer(id)
+}
+
+/// The desktops' actions but `app.desktop`.
+fn Page.desk_act(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let d = p.plane.space.desks
+    let n: u32 = if c.number("n") is .Some(v) { v.to_u32() - 1 } else { d.at }
+    if verb == .DeskNext { return p.desk_go(std.num.min(d.at + 1, d.count - 1)) }
+    if verb == .DeskPrevious { return p.desk_go(if d.at == 0 { 0u32 } else { d.at - 1 }) }
+    if verb == .DeskGo { return p.desk_go(n) }
+    if verb == .DeskNew { return p.desk_new(c.is_on("go") ?? true) }
+    p.desk_close(n)
+}
