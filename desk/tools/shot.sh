@@ -67,6 +67,13 @@ settle() { ask settled 8000 >/dev/null; sleep 0.3; }
 # where the shot line has the key `$1`, as "X Y"
 at() { said | sed -n "s/.* $1 \([0-9]*\),\([0-9]*\).*/\1 \2/p"; }
 seen() { grim "$out/$n-$1.png"; }
+# the chosen kind's key is drawn, in the accent: more blue than red beside its sign
+chosen() { # picture, kind
+  local x y c
+  read -r x y <<<"$(at "$2")"
+  c=$(magick "$1" -format "%[fx:int(255*p{$((x - 14)),$y}.b)-int(255*p{$((x - 14)),$y}.r)]" info:)
+  [ "$c" -gt 60 ] || fail "the bar: the key '$2' does not show as chosen in $(basename "$1") ($c)"
+}
 newest() { find "$shots" -maxdepth 1 -name '*.png' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-; }
 count() { find "$shots" -maxdepth 1 -type f 2>/dev/null | wc -l; }
 has_count() { [ "$(count)" = "$1" ]; }
@@ -103,6 +110,7 @@ read -r x y <<<"$(at screen)"
 click "$x" "$y"
 wait_said 'up screen'
 seen screen-mode
+chosen "$out/$n-screen-mode.png" screen
 click 300 400
 until_ has_count 1 || fail "no file for the screen: $(said)"
 wait_said '^shot: thumb'
@@ -148,6 +156,7 @@ wait_said 'area 360,240 500x360'
 drag 360 240 400 280
 wait_said 'area 400,280 460x320'
 seen area-mode
+chosen "$out/$n-area-mode.png" area
 had=$(count)
 key Return
 until_ has_count $((had + 1)) || fail "no file for the area: $(said)"
@@ -171,6 +180,7 @@ vx=1330 vy=500
 point "to $vx $vy"
 wait_said ' lit '
 seen window-mode
+chosen "$out/$n-window-mode.png" window
 had=$(count)
 lit=$(said | sed -n 's/.* lit \([0-9,]* [0-9]*x[0-9]*\).*/\1/p')
 click $vx $vy

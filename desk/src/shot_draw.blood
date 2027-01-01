@@ -13,10 +13,11 @@ struct ShotPage {
     /// Of which glass it is, by one over its number (kit.glass); 0: solid.
     of: u32 = 0
     old: bool = true
-    unsent: bool = false
+    /// The atlas of letters was emptied while it was built.
+    again: bool = false
 }
 
-/// The three kinds' signs, lines in a box of 32 (settings_draw.blood): a dashed corner for an area, a window with
+/// The three kinds' signs, lines in a box of 32 (`Scene.key_sign`): a dashed corner for an area, a window with
 /// its title bar, a screen on its foot.
 fn shot_sign(kind: ShotKind) -> str {
     match kind {
@@ -33,19 +34,50 @@ fn shot_parts(l: ShotLook, bar: ShotBar, on: ShotKind, plate: kit.look.Plate) ->
     out.push(desk.scene.Part { text: "✕", plate, ..desk.scene.part(desk.scene.KEY, "shot:close", bar.close, 1) })
     for m in bar.modes {
         let chosen = m.0 == on
-        out.push(desk.scene.Part { plate, ..desk.scene.part(if chosen { desk.scene.PRIMARY } else { desk.scene.KEY }, "shot:${m.0.name()}", m.1, 1) })
-        let side = std.f32.round(std.f32.min(m.1.h, m.1.w) * 0.62)
-        let mark = desk.scene.part(desk.scene.SETTING, "shot:sign:${m.0.name()}", engine.geom.rect(std.f32.round(m.1.cx() - side * 0.5), std.f32.round(m.1.cy() - side * 0.5), side, side), 1)
-        out.push(desk.scene.Part { item: desk.scene.SET_MARK, sign: browse_strokes(shot_sign(m.0)), colour: if chosen { engine.palette.ON_FILL } else { engine.palette.INK }, ..mark })
+        out.push(desk.scene.Part { plate, sign: browse_strokes(shot_sign(m.0)), ..desk.scene.part(if chosen { desk.scene.PRIMARY } else { desk.scene.KEY }, "shot:${m.0.name()}", m.1, 1) })
     }
     if bar.go.w > 0.0 { out.push(desk.scene.Part { text: l.go.clone(), plate, ..desk.scene.part(desk.scene.KEY, "shot:go", bar.go, 1) }) }
     out
 }
 
+/// How the page is lit: the night, the accent and its tint, whether things move, and the view's size.
+struct ShotLit { night: bool, accent: kit.colour.Accent, tint: f32, reduced: bool, lettering: bool, w: f32, h: f32 }
+
+/// The parts made into solids, ink, shade and the shaders' numbers.
+fn ShotPage.build(mut b: ShotPage, mut text: engine.text.Type, look: kit.look.Look, model: desk.scene.Model, seat: desk.scene.Seat, move parts: Vec<desk.scene.Part>, lit: ShotLit) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let (w, h) = (lit.w, lit.h)
+    let view = front_view()
+    let edit = desk.scene.Editor.new()
+    let of = look.panes[kit.glass.DIALOGS]
+    if b.parts.len() != parts.len() { b.anim = engine.anim.Anim.new(2 * parts.len()) }
+    b.anim.reduced = lit.reduced
+    b.parts = move parts
+    b.of = of
+    b.scene.glass = of != 0
+    b.scene.card.view = view
+    b.scene.card.lettering = lit.lettering
+    b.scene.solid(look, b.parts, model, seat, mut b.anim, w, h)
+    b.scene.front_ink(mut text, look, b.parts, model, seat, edit)
+    // the atlas ran full and was emptied while this was built: once more
+    b.again = text.refilled()
+    if b.again { b.scene.front_ink(mut text, look, b.parts, model, seat, edit) }
+    b.scene.shade(look, w, h)
+    kit.look.globals(mut b.globals, look, lit.night, lit.accent, w, h, view, b.scene.card.sheets.len())
+    kit.look.sections(mut b.globals, look.paint.theme(lit.night), lit.accent, lit.tint)
+    if of != 0 { kit.glass.words(mut b.globals, look.glasses[(of - 1).to_u64()], look.paint.theme(lit.night), lit.accent, lit.night) }
+    b.old = false
+}
+
+/// This page to the card, in the slot of the search and the menus.
+fn ShotPage.send(b: ShotPage, g: u64) needs { engine.ffi.Front } {
+    engine.ffi.Front.mesh(g, engine.ffi.OVER, b.scene.card.mesh.verts, b.scene.card.mesh.index)
+    engine.ffi.Front.shade(g, engine.ffi.OVER, b.scene.card.elems, b.scene.card.surfs, b.scene.card.cells, b.scene.card.near, b.scene.card.covers)
+    engine.ffi.Front.ink(g, engine.ffi.OVER, b.scene.card.inks)
+    engine.ffi.Front.globals(g, engine.ffi.OVER, b.globals)
+}
+
 /// Builds the bar's page for the view at hand.
 fn Page.shot_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
-    let w = p.v.w.to_f32()
-    let h = p.v.h.to_f32()
     if p.shot.bar.is_empty() {
         let scene = desk.scene.Scene.new()
         scene.bare = true
@@ -55,48 +87,27 @@ fn Page.shot_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
     let flat = look.chrome.dialog.plate
     let n = if p.night { 1u64 } else { 0u64 }
     let plate = kit.look.Plate { radius: flat.radius, fill: [flat.fill[n]; 2], line: [flat.line[n]; 2], top: [flat.top[n]; 2], foot: [flat.foot[n]; 2] }
-    let bar = shot_bar(p.shot.look, w, h)
-    let parts = shot_parts(p.shot.look, bar, p.shot.kind, plate)
-    let hover: u32 = 0
-    let pressed: u32 = 0
+    let parts = shot_parts(p.shot.look, p.shot_bar_here(), p.shot.kind, plate)
     let named: str = match p.shot.hover {
         .Close => "shot:close"
         .Go => "shot:go"
         .Mode(k) => "shot:${k.name()}"
         _ => ""
     }
+    let hover: u32 = 0
+    let pressed: u32 = 0
     for i in 0..parts.len() {
         if named.is_empty() || parts[i].name != named { continue }
         hover = (i + 1).to_u32()
         if p.shot.held == p.shot.hover { pressed = hover }
     }
-    let seat = desk.scene.Seat { hover, pressed, focus: 0, role: 0 }
-    let view = front_view()
-    let edit = desk.scene.Editor.new()
-    let of = look.panes[kit.glass.DIALOGS]
-    let b = p.shot.bar[0]
-    if b.parts.len() != parts.len() { b.anim = engine.anim.Anim.new(2 * parts.len()) }
-    b.anim.reduced = p.v.anim.reduced
-    b.parts = move parts
-    b.of = of
-    b.scene.glass = of != 0
-    b.scene.card.view = view
-    b.scene.card.lettering = p.v.scene.card.lettering
-    b.scene.solid(look, b.parts, p.plane.model, seat, mut b.anim, w, h)
-    b.scene.front_ink(mut p.text, look, b.parts, p.plane.model, seat, edit)
-    // the atlas ran full and was emptied while this was built: once more, and the plane's text too
-    if p.text.refilled() {
+    let lit = ShotLit { night: p.night, accent: p.accented, tint: p.settings.habit.tint / 100.0, reduced: p.v.anim.reduced, lettering: p.v.scene.card.lettering, w: p.v.w.to_f32(), h: p.v.h.to_f32() }
+    p.shot.bar[0].build(mut p.text, look, p.plane.model, desk.scene.Seat { hover, pressed, focus: 0, role: 0 }, move parts, lit)
+    // the plane's names were in the atlas that was emptied
+    if p.shot.bar[0].again {
         p.v.ink_old = true
         p.pictures_old()
-        b.scene.front_ink(mut p.text, look, b.parts, p.plane.model, seat, edit)
     }
-    b.scene.shade(look, w, h)
-    let accent = p.accented
-    kit.look.globals(mut b.globals, look, p.night, accent, w, h, view, b.scene.card.sheets.len())
-    kit.look.sections(mut b.globals, look.paint.theme(p.night), accent, p.settings.habit.tint / 100.0)
-    if of != 0 { kit.glass.words(mut b.globals, look.glasses[(of - 1).to_u64()], look.paint.theme(p.night), accent, p.night) }
-    b.old = false
-    b.unsent = true
 }
 
 /// The bar as the page the search and the menus draw on: sends it if it is new, adds its quads and says what the
@@ -105,21 +116,15 @@ fn Page.shot_page(mut p: Page, g: u64, mut quads: Vec<engine.ffi.FrontVertex>) -
     if p.shot.bar.is_empty() || p.shot.bar[0].old { p.shot_build() }
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
-    if p.shot.bar[0].unsent {
-        p.text.upload(g)
-        let b = p.shot.bar[0]
-        engine.ffi.Front.mesh(g, engine.ffi.OVER, b.scene.card.mesh.verts, b.scene.card.mesh.index)
-        engine.ffi.Front.shade(g, engine.ffi.OVER, b.scene.card.elems, b.scene.card.surfs, b.scene.card.cells, b.scene.card.near, b.scene.card.covers)
-        engine.ffi.Front.ink(g, engine.ffi.OVER, b.scene.card.inks)
-        engine.ffi.Front.globals(g, engine.ffi.OVER, b.globals)
-        b.unsent = false
-        // the search's page goes to the card again when it comes
-        p.v.front.unsent = p.v.front.used
-    }
+    // sent with every frame that has it: the slot is the search's and the menus' too
+    p.text.upload(g)
+    p.shot.bar[0].send(g)
+    // and theirs goes again when they come
+    p.v.front.unsent = p.v.front.used
     let of = p.shot.bar[0].of
     let numbers: [f32; 42] = p.look.glasses[(std.num.max(of, 1) - 1).to_u64()]
     let strength = (if p.night { SHADOW_NIGHT } else { SHADOW_DAY }) * if of != 0 { kit.glass.shadow(numbers) } else { 1.0 } * p.look.shadows
-    let panel = shot_bar(p.shot.look, w, h).panel
+    let panel = p.shot_bar_here().panel
     let radius = std.f32.min(p.shot.look.radius, panel.half_least())
     let shadows: u32 = 0
     if of != 0 {
