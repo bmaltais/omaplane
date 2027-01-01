@@ -706,7 +706,7 @@ The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in
 
 ## Viewer
 
-omaplane has a picture viewer of its own: one window, "Viewer", that shows one picture file. A picture opened in the
+omaplane has a viewer of its own for pictures and PDF documents: one window, "Viewer", that shows one file. A picture opened in the
 Files window (double click, `Ctrl+O`, Skylight's `Enter`) or from an icon on the desktop shows there, and so does
 `viewer.open file=…` (a whole path, or one from `~/`). The person's default program for pictures is as it was:
 "Open in default program" in the Files menu and in the viewer starts it. It is a first version.
@@ -727,10 +727,25 @@ Files window (double click, `Ctrl+O`, Skylight's `Enter`) or from an icon on the
 - **Safe connections** are refused `viewer.open` and `viewer.do`, and a look's file may not name them.
 - **For other kinds of page.** The window asks only how many pages a file has, how large a page is and for its
   pixels at a scale (`src/viewer_pages.blood`); a picture is one page.
+- **PDF documents** open in it from the Files window's menu ("Open in viewer") and by `viewer.open file=…`; a double
+  click goes on opening them in the person's default program. The pages lie under each other and scroll; the toolbar
+  has the zoom, the fits, the page number (a press on it, then the number and `Enter`) and the box to find in
+  (`Ctrl+F`, `Enter` and `Shift+Enter` to the next and the one before). The wheel scrolls, with `Ctrl` it zooms; a
+  drag selects text, a double press a word, a third a line, `Ctrl+C` copies. A document with a password asks for it in
+  a masked field; it is given to the reader on its standard input and not kept. Scripts, attachments, links and
+  actions in a PDF do nothing.
+- **A PDF is read only by `omaplane-pdf`** (`../pdf/reader`, its engine taken from
+  [sanguina](https://github.com/rafadc/sanguina) by Rafa de Castro, `../pdf/README.md`), in a bubblewrap box: no
+  network, no home, no environment, that one file to read, bounds on memory and processor time, gone with the desk.
+  The desk checks every answer (`src/pdf_wire.blood`) and keeps the pixels of seven pages at most. Without `bwrap`
+  no PDF is read. From `--do` and agents: `viewer.do what=page|find with=…`, `width`, `whole`, `copy`.
+- **Not yet in a PDF:** the column of small pages and contents, links, turning a page, notes, forms, printing,
+  selecting all, pasting into its boxes.
 - **Not yet:** maximise, full screen and snapping of the window, a second window, thumbnails, a slide show, the
   picture shown again after a restart, and noticing that the folder changed while a picture is shown.
 
-The check: `tools/viewer-window.sh [OUT [glass|sky|plain]]`, on made-up pictures in a hidden session.
+The checks: `tools/viewer-window.sh [OUT [glass|sky|plain]]` on made-up pictures and `tools/viewer-pdf.sh` (the same
+arguments) on made-up PDFs, in a hidden session.
 
 ## Apps in one file
 

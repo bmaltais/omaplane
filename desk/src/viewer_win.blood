@@ -1,6 +1,7 @@
-/// The viewer: a slab of the desk's own (`Phase.Own`) that shows one picture file, laid out as the look's file says
-/// (viewer_look.blood). There is one; another file is shown in it. The file is read by the viewer's own threads
-/// (viewer_pages.blood) under a serial, and an answer for a file no longer wanted is dropped. Nothing is written.
+/// The viewer: a slab of the desk's own (`Phase.Own`) that shows one picture file or one PDF, laid out as the look's
+/// file says (viewer_look.blood). There is one; another file is shown in it. A picture is read by the viewer's own
+/// threads (viewer_pages.blood) under a serial, and an answer for a file no longer wanted is dropped; a PDF by a
+/// program of its own in a box (pdf_run.blood). Nothing is written.
 namespace desk.app
 
 pub const VIEWER_APP: str = "omaplane.viewer"
@@ -43,6 +44,7 @@ struct Viewing {
     flying: Vec<u64> = []
     look: ViewerLook = ViewerLook {}
     of_look: str = ""
+    pdf: PdfDoc = PdfDoc {}
 }
 
 fn Plane.is_viewer(pl: Plane, id: u32) -> bool { id != 0 && pl.viewer.id == id && pl.slab_index(id) is .Some(_) }
@@ -65,20 +67,22 @@ fn viewer_path(path: str, home: str) -> (str, str) {
     let to: str = path.clone()
     if to.starts_with("~/") { to = "$home${to[1..to.len()]}" }
     if !to.is_empty() && !to.starts_with("/") { return (to, "a file is named by its whole path") }
-    if !to.is_empty() && !viewer_takes(to) { return (to, "the viewer shows PNG, JPEG, WebP and BMP pictures") }
+    if !to.is_empty() && !viewer_takes(to) && !viewer_pdf(to) { return (to, "the viewer shows PDF documents and PNG, JPEG, WebP and BMP pictures") }
     (to, "")
 }
 
 /// Shows `path` in the viewer's window, which is opened if there is none; "": the window as it is, or an empty one.
-fn Page.viewer_open(mut p: Page, path: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
+fn Page.viewer_open(mut p: Page, path: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
     let (to, why) = viewer_path(path, p.plane.browse.home)
     if !why.is_empty() { return desk.act.no(why) }
     p.viewer_relook()
     if !p.plane.is_viewer(p.plane.viewer.id) {
         if p.plane.slabs.len() + p.plane.coming.len() >= SLABS { return desk.act.no("there are $SLABS apps on the plane; close one first") }
         let look = p.plane.viewer.look.clone()
-        let wide = std.f32.min(look.wide, p.v.w.to_f32() - 32.0)
-        let tall = std.f32.min(look.tall, p.v.h.to_f32() - 96.0)
+        // a page is taller than a picture mostly is
+        let pdf = viewer_pdf(to)
+        let wide = std.f32.min(if pdf { look.pdf_wide } else { look.wide }, p.v.w.to_f32() - 32.0)
+        let tall = std.f32.min(if pdf { look.pdf_tall } else { look.tall }, p.v.h.to_f32() - 96.0)
         let k = p.plane.add_slab(0u32, wide.to_i64(), tall.to_i64(), p.middle(), p.aspect())
         p.plane.slabs[k].phase = .Own
         p.plane.slabs[k].app_id = VIEWER_APP
@@ -101,7 +105,8 @@ fn Page.viewer_open(mut p: Page, path: str) -> desk.act.Answer needs { host.wire
 }
 
 /// What the window had of a file is let go of.
-fn Page.viewer_gone(mut p: Page) {
+fn Page.viewer_gone(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    p.pdf_stop()
     p.plane.viewer.id = 0
     p.plane.viewer.path = ""
     p.plane.viewer.beside = []
@@ -117,10 +122,15 @@ fn Page.viewer_gone(mut p: Page) {
 }
 
 /// The window is to show the file at `path`, fitted and as it is.
-fn Page.viewer_show(mut p: Page, path: str) {
+fn Page.viewer_show(mut p: Page, path: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
     p.plane.viewer.path = path.clone()
     p.plane.viewer.turns = 0
-    p.viewer_ask()
+    if viewer_pdf(path) {
+        p.pdf_open()
+    } else {
+        p.pdf_stop()
+        p.viewer_ask()
+    }
     p.viewer_titled()
 }
 
@@ -150,8 +160,9 @@ fn Page.viewer_at(p: Page) -> Option<u64> {
     .None
 }
 
-/// "3 of 7", "" where it is not known.
+/// "3 of 7", "" where it is not known: a picture's place in its folder, a PDF's page.
 fn Page.viewer_position(p: Page) -> str {
+    if p.plane.viewer.pdf.on { return if p.pdf_reading() { "Page ${p.pdf_page() + 1} of ${p.plane.viewer.pdf.sizes.len()}" } else { "" } }
     let .Some(i) = p.viewer_at() else { return "" }
     "${i + 1} of ${p.plane.viewer.beside.len()}"
 }
@@ -190,6 +201,7 @@ fn Page.viewer_got(mut p: Page, move got: PageRead) {
 
 /// Sends the picture that waits to the card.
 fn Page.viewer_upload(mut p: Page, g: u64) needs { engine.ffi.Shows } {
+    p.pdf_upload(g)
     if p.plane.viewer.send.is_empty() { return }
     let px = std.mem.take(mut p.plane.viewer.send)
     let key = VIEWER_KEY + p.plane.viewer.got
@@ -209,6 +221,12 @@ fn Page.viewer_upload(mut p: Page, g: u64) needs { engine.ffi.Shows } {
 /// The picture is the window's, as large and as far along as it is now, cut to its room.
 fn Page.viewer_lay(mut p: Page) {
     let .Some(s) = p.plane.slab_index(p.plane.viewer.id) else { return }
+    if p.plane.viewer.pdf.on {
+        p.pdf_settle()
+        p.plane.slabs[s].layers = p.pdf_layers()
+        p.v.apps_old = true
+        return
+    }
     let v: (u32, u32, u32, u32) = (p.plane.viewer.pw, p.plane.viewer.ph, p.plane.viewer.w, p.plane.viewer.h)
     let room: [f32; 4] = p.plane.viewer.room
     let key = p.plane.viewer.key
@@ -227,13 +245,18 @@ fn Page.viewer_lay(mut p: Page) {
     p.v.apps_old = true
 }
 
-/// Whether there is a picture that can be zoomed and turned.
-fn Page.viewer_seeing(p: Page) -> bool { !p.plane.viewer.path.is_empty() && p.plane.viewer.got == p.plane.viewer.serial && p.plane.viewer.why.is_empty() }
+/// Whether there is a picture that can be zoomed and turned, or pages that can be zoomed.
+fn Page.viewer_seeing(p: Page) -> bool { if p.plane.viewer.pdf.on { return p.pdf_reading() }
+    !p.plane.viewer.path.is_empty() && p.plane.viewer.got == p.plane.viewer.serial && p.plane.viewer.why.is_empty() }
 
 /// Zoomed `by` times, the point `at` (from the room's middle) staying where it is.
 fn Page.viewer_zoom(mut p: Page, by: f32, at: (f32, f32)) {
     if !p.viewer_seeing() { return }
     let room: [f32; 4] = p.plane.viewer.room
+    if p.plane.viewer.pdf.on {
+        p.pdf_zoom(p.plane.viewer.pdf.zoom * by, (at.0 + room[2] * 0.5, at.1 + room[3] * 0.5))
+        return
+    }
     let fit = viewer_fit(p.plane.viewer.pw.to_f32(), p.plane.viewer.ph.to_f32(), room[2], room[3])
     p.viewer_scaled(viewer_zoomed(p.plane.viewer.scale, by, fit), at)
 }
@@ -248,8 +271,12 @@ fn Page.viewer_scaled(mut p: Page, to: f32, at: (f32, f32)) {
     p.settings_redraw()
 }
 
-/// To the picture `by` on in the folder.
-fn Page.viewer_step(mut p: Page, by: i64) {
+/// To the picture `by` on in the folder; in a PDF, to the page `by` on.
+fn Page.viewer_step(mut p: Page, by: i64) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    if p.plane.viewer.pdf.on {
+        if p.pdf_reading() { p.pdf_goto(viewer_place(p.pdf_page(), p.plane.viewer.pdf.sizes.len(), by)) }
+        return
+    }
     let n = p.plane.viewer.beside.len()
     if n == 0 { return }
     // one that has gone from the folder: on from where its name would stand
@@ -263,8 +290,9 @@ fn Page.viewer_step(mut p: Page, by: i64) {
 }
 
 /// `viewer.do`, the toolbar's keys and the keyboard's.
-fn Page.viewer_do(mut p: Page, what: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+fn Page.viewer_do(mut p: Page, what: str, with: str = "") -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if !p.plane.is_viewer(p.plane.viewer.id) { return desk.act.no("no viewer is open") }
+    if p.plane.viewer.pdf.on && p.pdf_do(what, with) { return desk.act.done() }
     if what == "previous" { p.viewer_step(-1) }
     else if what == "next" { p.viewer_step(1) }
     else if what == "first" { p.viewer_step(-1000000) }
@@ -283,7 +311,7 @@ fn Page.viewer_do(mut p: Page, what: str) -> desk.act.Answer needs { host.wire.W
             p.viewer_ask()
         }
     } else if what == "open-default" {
-        if p.plane.viewer.path.is_empty() { return desk.act.no("no picture is open") }
+        if p.plane.viewer.path.is_empty() { return desk.act.no("no file is open") }
         let answer = p.act_by_hand(desk.act.call("app.start").word("what", "xdg-open ${shell_quoted(p.plane.viewer.path)}"))
         if !answer.done { p.looks_show([answer.why.clone()]) }
         return answer
@@ -294,11 +322,11 @@ fn Page.viewer_do(mut p: Page, what: str) -> desk.act.Answer needs { host.wire.W
 }
 
 /// Once a turn of the loop.
-fn Page.viewer_turn(mut p: Page, jobs: std.sync.Channel<PageJob>, done: std.sync.Channel<PageRead>) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+fn Page.viewer_turn(mut p: Page, win: u64, jobs: std.sync.Channel<PageJob>, done: std.sync.Channel<PageRead>) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     // closed by whatever way
     if p.plane.viewer.id != 0 && p.plane.slab_index(p.plane.viewer.id) is .None { p.viewer_gone() }
     for c in std.mem.take(mut p.plane.viewer.calls) {
-        let answer = if c.name == "viewer.open" { p.viewer_open(c.text("file") ?? "") } else { p.viewer_do(c.text("what") ?? "") }
+        let answer = if c.name == "viewer.open" { p.viewer_open(c.text("file") ?? "") } else { p.viewer_do(c.text("what") ?? "", c.text("with") ?? "") }
         if !answer.done { p.looks_show([answer.why.clone()]) }
     }
     while true {
@@ -309,13 +337,15 @@ fn Page.viewer_turn(mut p: Page, jobs: std.sync.Channel<PageJob>, done: std.sync
     }
     if p.plane.viewer.id == 0 { return }
     p.viewer_relook()
+    p.pdf_turn(win)
     // the ground behind a see-through picture is another by night
-    if p.viewer_seeing() && p.plane.viewer.back != p.viewer_back() { p.viewer_ask() }
+    if !p.plane.viewer.pdf.on && p.viewer_seeing() && p.plane.viewer.back != p.viewer_back() { p.viewer_ask() }
     if p.plane.viewer.flying.len() < 2 && std.mem.take(mut p.plane.viewer.pending) is .Some(job) {
         p.plane.viewer.flying.push(job.serial)
         let _ = jobs.try_send(move job)
     }
-    if p.plane.viewer.got != p.plane.viewer.serial && !p.plane.viewer.late && std.perf.now_ns() - p.plane.viewer.asked > BROWSE_LATE_NS {
+    let waiting = p.plane.viewer.got != p.plane.viewer.serial || p.plane.viewer.pdf.on && p.plane.viewer.pdf.state == .Opening
+    if waiting && !p.plane.viewer.late && std.perf.now_ns() - p.plane.viewer.asked > BROWSE_LATE_NS {
         p.plane.viewer.late = true
         p.viewer_lay()
         p.settings_redraw()
@@ -323,10 +353,11 @@ fn Page.viewer_turn(mut p: Page, jobs: std.sync.Channel<PageJob>, done: std.sync
 }
 
 /// Something is still to be read or sent to the card.
-fn Page.viewer_busy(p: Page) -> bool { !p.plane.viewer.calls.is_empty() || !p.plane.viewer.send.is_empty() || p.plane.viewer.got != p.plane.viewer.serial }
+fn Page.viewer_busy(p: Page) -> bool { !p.plane.viewer.calls.is_empty() || !p.plane.viewer.send.is_empty() || p.plane.viewer.got != p.plane.viewer.serial || p.pdf_busy() }
 
 /// How long the loop may wait, `ms` being what else allows.
 fn Page.viewer_wait(p: Page, ms: i32) -> i32 {
+    if p.plane.viewer.pdf.on { return p.pdf_wait(ms) }
     if !p.viewer_busy() { return ms }
     let most: i32 = if p.plane.viewer.late { BROWSE_SELDOM } else { BROWSE_SOON }
     if ms < 0 { most } else { std.num.min(ms, most) }
@@ -343,6 +374,7 @@ fn Page.viewer_line(p: Page) -> str {
         shown = "${l.w}x${l.h}"
     }
     let out = "{${v.id} $state file <${last_name(v.path)}> at <${p.viewer_position()}> page ${v.pw}x${v.ph} pixels ${v.w}x${v.h} scale ${std.f32.round(v.scale * 1000.0).to_i32()} off ${v.off[0].to_i32()},${v.off[1].to_i32()} fit ${v.fit} turns ${v.turns} shown <$shown> why <${v.why}>}"
+    if p.plane.viewer.pdf.on { out = "{${v.id} ${p.pdf_line()}" }
     out.push(p.parts_said("pv:${v.id}:"))
     out
 }

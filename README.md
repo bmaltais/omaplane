@@ -553,6 +553,11 @@ row widths) is taken from [Scarlet](https://github.com/parthchilwerwar/Scarlet) 
 licence (the notice in [text/LICENSE](text/LICENSE), where each file comes from in [text/README.md](text/README.md)).
 `desk/tools/upstream.sh` says what is new in code taken from others, and merges it in.
 
+PDF documents are read by the engine of [sanguina](https://github.com/rafadc/sanguina) by Rafa de Castro, under the
+MIT licence (the notice in [pdf/LICENSE](pdf/LICENSE), what it holds of others' in
+[pdf/THIRD-PARTY-NOTICES.md](pdf/THIRD-PARTY-NOTICES.md), what was taken and changed in [pdf/README.md](pdf/README.md)).
+The finding of words is its reader's.
+
 The terminal's screen (`vt`) and shell (`pty`) are [Blood](https://github.com/anomalyco/blood)'s own packages, by
 anomalyco, under the MIT licence. The compiler carries them (`source: .Blood` in [term/package.blood](term/package.blood));
 no copy lies here.
