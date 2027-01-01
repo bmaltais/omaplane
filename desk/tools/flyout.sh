@@ -159,7 +159,28 @@ part_flyout() {
   shot glass-files
   glass_scopes "${trial[@]}"
   by_the_hour
+  dock_keeps_its_blur
   alive
+}
+# The soft picture is made once, with the strongest pane's blur. The dock's is weaker than a menu's and stays its own
+# while a menu is open: stripes behind it look the same with the menu and without.
+dock_keeps_its_blur() {
+  magick -size 1920x1080 xc:white -fill black -draw "$(for x in $(seq 0 24 1900); do printf 'rectangle %d,0 %d,1080 ' "$x" $((x + 11)); done)" "$dir/stripes.png"
+  run --do 'app.close console' --do 'look Glass' --do 'night off' --do "wallpaper.set $dir/stripes.png"
+  aside
+  sleep 1
+  shot dock-alone
+  # View, in the bar
+  click 234 15
+  await "a menu" menu "row "
+  settle
+  sleep 1
+  shot dock-menu
+  local off
+  off=$(magick compare -metric MAE <(magick "$dir/dock-alone.png" -crop 150x80+885+991 +repage png:-) <(magick "$dir/dock-menu.png" -crop 150x80+885+991 +repage png:-) null: 2>&1) || true
+  off=$(sed 's/.*(\(.*\))/\1/' <<<"$off")
+  say "the dock's glass with a menu open is $off off"
+  awk -v off="$off" 'BEGIN { exit !(off + 0 < 0.02) }' || fail "the dock's blur changes with a menu open: $off"
 }
 # Appearance Auto: dark or light by the hours, whatever the hour of the run is; a press of Light or Dark ends it
 by_the_hour() {
