@@ -2315,7 +2315,7 @@ How wide a list is: `[menu_row] end` of the look's set is the room after its lon
 
 `Home` and `End` light the first and last row. While a submenu is open, a pointer going slantwise towards it
 crosses other rows without choosing them; one it stays on is taken after 0.3 s. `tools/menus.sh` checks the looks'
-menus.
+menus, and with its parts `icons` (Skylight) and `icons-glass` what the desktop's icons do.
 
 ## Close, asked first
 
