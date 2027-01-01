@@ -58,6 +58,8 @@ struct DeskFiles {
     copied: Vec<DeskDone> = []
     /// For the loop, which has the window: files to put on the clipboard, and a paste asked for.
     offer: Vec<str> = []
+    /// Words to hold on the clipboard ("": none).
+    said: str = ""
     paste: bool = false
     /// The release of a press that was the box's or the card's.
     eats_up: bool = false
@@ -257,9 +259,9 @@ fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { de
 fn Page.desktop_file(mut p: Page, what: str, app: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if !p.desktop.on || p.desktop.listing.folder.is_empty() { return desk.act.no("there are no icons on a desktop here") }
     let chosen = p.desktop_chosen()
-    let asks = what == "new-folder" || what == "paste" || what == "duplicate" || what == "compress" || what == "alias"
+    let asks = what == "new-folder" || what == "new-file" || what == "paste" || what == "duplicate" || what == "compress" || what == "alias"
     if asks { p.desktop.files.asked_at = p.desktop.files.acted }
-    let alone = what == "new-folder" || what == "paste" || what == "info" || what == "clean-up" || what.starts_with("sort-")
+    let alone = what == "new-folder" || what == "paste" || what == "info" || what == "clean-up" || what.starts_with("sort-") || what == "new-file" || what == "window" || what == "terminal" || what == "refresh"
     if chosen.is_empty() && !alone { return desk.act.no("no icon is chosen") }
     let why: str = ""
     if what == "open" {
@@ -279,6 +281,18 @@ fn Page.desktop_file(mut p: Page, what: str, app: str) -> desk.act.Answer needs 
         why = p.quick_toggle()
     } else if what == "new-folder" {
         why = p.desktop_new_folder()
+    } else if what == "new-file" {
+        why = p.desktop_new_file()
+    } else if what == "window" {
+        p.desktop_start_in("xdg-open ")
+    } else if what == "terminal" {
+        p.desktop_start_in(if there("/usr/bin/xdg-terminal-exec") { "xdg-terminal-exec --dir=" } else { "foot -D " })
+    } else if what == "refresh" {
+        p.desktop_reread()
+    } else if what == "copy-path" {
+        let paths: Vec<str> = []
+        for file in chosen { paths.push(p.desktop_path(file)) }
+        p.desktop.files.said = files_offered(paths.view_of(), "")
     } else if what == "folder-of" {
         why = p.desktop_gather(chosen.view_of())
     } else if what == "duplicate" {
@@ -405,7 +419,7 @@ fn Page.desktop_order(mut p: Page, how: str) needs { std.sys.Fs, std.os.Libc } {
 
 /// The keys are the desktop's, as after a press on it.
 fn Page.desktop_keys_here(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    p.desktop.files.active = true
+    p.desktop_keys_to(true)
     if p.keys_app() != 0 { p.do_(desk.act.call("keys.take")) }
 }
 
@@ -423,6 +437,27 @@ fn Page.desktop_trash(mut p: Page, files: [str]) -> str needs { desk.ffi.Proc, s
     p.desktop_record(false, move items)
     p.desktop_reread()
     why
+}
+
+/// An empty text file under a name that is free.
+fn Page.desktop_new_file(mut p: Page) -> str needs { std.sys.Fs } {
+    for n in 0..1000u64 {
+        let name: str = if n == 0 { "New Text Document.txt" } else { "New Text Document (${n + 1}).txt" }
+        let path = p.desktop_path(name)
+        if there(path) { continue }
+        try { std.sys.Fs.write(path, [])? } catch { std.sys.IoError { .. } => { return "no file can be made here" } }
+        p.desktop_record(true, [DeskDone { to: path.clone() }])
+        p.desktop.selected = [name.clone()]
+        p.desktop_reread()
+        return ""
+    }
+    "there are too many new text documents"
+}
+
+/// A program started in the desktop's folder: `line` with the folder, quoted, at its end.
+fn Page.desktop_start_in(mut p: Page, line: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let folder: str = std.text.join(std.text.split(p.desktop.listing.folder, "'"), "'\\''")
+    let _ = p.perform(.AppStart, desk.act.call("app.start").word("what", "$line'$folder'"))
 }
 
 fn Page.desktop_new_folder(mut p: Page) -> str needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
@@ -498,7 +533,7 @@ fn Page.desktop_typing(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.
     // a press anywhere but with its menu up takes the keys from the icons, until it proves to be on the desktop
     if (kind == outside.DOWN || kind == outside.RIGHT_DOWN) && !p.menu_open_now() {
         p.desktop.files.was = p.desktop.files.active
-        p.desktop.files.active = false
+        p.desktop_keys_to(false)
         p.desktop.files.slow_due = 0
     }
     if kind == outside.KEY { p.desktop.files.slow_due = 0 }
@@ -531,7 +566,7 @@ fn Page.desktop_typing(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.
     if kind != outside.DOWN && kind != outside.RIGHT_DOWN { return false }
     let at: [f32; 2] = [ev.x + p.v.camera.to.pan_x, ev.y + p.v.camera.to.pan_y]
     if p.desktop_bare(ev.x, ev.y) && r.box_.has(at[0], at[1]) && !p.menu_open_now() {
-        p.desktop.files.active = true
+        p.desktop_keys_to(true)
         if kind == outside.DOWN {
             let caret: u64 = r.edit.text.len()
             let best = std.f32.MAX
@@ -625,6 +660,43 @@ fn Page.desktop_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wi
 
 fn desk_file(what: str) -> desk.act.Call { desk.act.call("desktop.file").word("what", what) }
 
+/// The desk's row that does `what` to the desktop's files, where it can be done now (`{file:…}` of a look's menu).
+/// What must be read from the disk for it is `menu_filled`'s.
+fn Page.desktop_file_row(p: Page, what: str) -> Option<desk.scene.MenuRow> {
+    if !p.desktop_here() || p.desktop.listing.folder.is_empty() { return .None }
+    let chosen = p.desktop_chosen()
+    let n = chosen.len()
+    let ground = what == "new-folder" || what == "new-file" || what == "info" || what == "clean-up" || what == "window" || what == "terminal" || what == "refresh" || what.starts_with("sort-")
+    if !ground {
+        if n == 0 || (what == "folder-of" && n < 2) { return .None }
+        if what == "rename" && (n != 1 || (p.desktop_item(chosen[0]) is .Some(i) && p.desktop.listing.items[i].entry)) { return .None }
+    }
+    let row = desk.scene.row(0, desk.scene.file_words(what), desk_file(what))
+    // the key that does the same, where the look has one
+    let keys = p.look.chrome.names
+    if what == "open" && keys.enter_opens { row.cap = "Enter" }
+    if what == "info" && keys.info_alt_enter { row.cap = "Alt+Enter" }
+    .Some(row)
+}
+
+/// A look's menu of files as it can be shown: "Open With" gets its apps (none: no row), and without a packer
+/// there is no "Compress".
+fn Page.menu_filled(p: Page, mut rows: Vec<desk.scene.MenuRow>) needs { std.sys.Fs } {
+    let packs = there(PACKER)
+    let opens: Vec<desk.scene.MenuRow> = []
+    let chosen = p.desktop_chosen()
+    if !chosen.is_empty() && p.desktop_item(chosen[0]) is .Some(i) {
+        for r in p.desktop_rows(i) { if r.call.name.is_empty() && !r.sub.is_empty() { opens = r.sub.clone() } }
+    }
+    for r in mut rows {
+        if r.call.text("what") == .Some("open-with") {
+            r.sub = opens.clone()
+            r.call = desk.act.call("")
+        }
+    }
+    rows.retain { r => !(r.call.name.is_empty() && r.sub.is_empty()) && (packs || r.call.text("what") != .Some("compress")) }
+}
+
 /// The rows of the chosen icons' menu, in the Mac's order and words, for what we can do.
 fn Page.desktop_rows(p: Page, i: u64) -> Vec<desk.scene.MenuRow> needs { std.sys.Fs } {
     let chosen = p.desktop_chosen()
@@ -701,6 +773,17 @@ fn Page.desktop_clip(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire,
         let types: Vec<str> = [GNOME_FILES.clone(), URI_LIST.clone()]
         p.clip_held(.Desk, types.clone(), files_offered(paths.view_of(), ""))
         p.clip.files = move paths
+        if !p.plane.selected.is_empty() { p.plane.selected[0] = types.clone() }
+        outside.Win.clip(win, .Offer { board: 0, types: types.clone() })
+        if p.plane.apps is .Some(apps) {
+            apps.clip(.Offer { board: 0, types })
+            apps.flush()
+        }
+    }
+    if !p.desktop.files.said.is_empty() {
+        let text = std.mem.take(mut p.desktop.files.said)
+        let types: Vec<str> = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"]
+        p.clip_held(.Desk, types.clone(), text)
         if !p.plane.selected.is_empty() { p.plane.selected[0] = types.clone() }
         outside.Win.clip(win, .Offer { board: 0, types: types.clone() })
         if p.plane.apps is .Some(apps) {
@@ -814,7 +897,7 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
         p.desktop_redraw()
     }
     if p.keys_app() != 0 {
-        p.desktop.files.active = false
+        p.desktop_keys_to(false)
         p.desktop.files.slow_due = 0
         p.desktop_rename_cancel()
     }
