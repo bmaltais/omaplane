@@ -130,6 +130,8 @@ struct Browsing {
     drag: Option<FilesDrag> = .None
     /// The listings of the column view's earlier columns.
     trail: Vec<FilesTrail> = []
+    /// The drives not mounted (browse_drives.blood).
+    drives: Drives = Drives {}
 }
 
 fn Plane.is_browse(pl: Plane, id: u32) -> bool { id != 0 && pl.browse.wins.any({ w => w.id == id }) && pl.slab_index(id) is .Some(_) }
@@ -302,6 +304,7 @@ fn Page.browse_titled(mut p: Page, k: u64) {
 
 /// The folder of window `k` is asked for (again).
 fn Page.browse_read(mut p: Page, k: u64) {
+    p.plane.browse.drives.wanted = true
     let folder: str = p.plane.browse.wins[k].folder.clone()
     p.plane.browse.wins[k].again = false
     p.plane.browse.wins[k].due = 0
@@ -342,7 +345,7 @@ fn Page.browse_read(mut p: Page, k: u64) {
 /// A reading has come back: for the windows that wait for it, and no other.
 fn Page.browse_got(mut p: Page, got: BrowseRead) {
     p.plane.browse.asked.retain { a => a.0 != got.serial }
-    if !got.places.is_empty() { p.plane.browse.places = got.places.clone() }
+    if !got.places.is_empty() { p.drives_places(got.places.clone()) }
     p.browse_trail_got(got)
     for k in 0..p.plane.browse.wins.len() {
         let w: FilesWin = p.plane.browse.wins[k].clone()
@@ -498,13 +501,16 @@ fn Page.browse_do(mut p: Page, what: str, app: str, on: Option<u64> = .None) -> 
     let writes = what == "compress" || what == "alias" || what == "new-folder" || what == "rename" || what == "trash" || what == "cut" || what == "paste" || what == "duplicate"
     if writes && (w.got != w.serial && p.plane.browse.wins[k].all.is_empty() || !w.failed.is_empty()) { return desk.act.no("the folder has not been read") }
     if writes && (p.browse_trashed(w.folder) || binned && what != "rename" && what != "new-folder" && what != "paste") { return desk.act.no("what is in the Trash is not changed here; Undo puts back what went there") }
-    let needs_one = what == "compress" || what == "alias" || what == "copy-path" || what == "open" || what == "open-default" || what == "open-with" || what == "rename" || what == "trash" || what == "copy" || what == "cut" || what == "duplicate"
+    let needs_one = what == "compress" || what == "alias" || what == "copy-path" || what == "open" || what == "open-default" || what == "open-viewer" || what == "open-with" || what == "rename" || what == "trash" || what == "copy" || what == "cut" || what == "duplicate"
     if needs_one && chosen.is_empty() { return desk.act.no("nothing is chosen") }
     let why: str = ""
     if what == "open" {
         p.browse_enter(k, chosen.view_of())
     } else if what == "open-default" {
         p.browse_enter(k, chosen.view_of(), true)
+    } else if what == "open-viewer" {
+        let answer = p.viewer_open(p.browse_path(k, chosen[0]))
+        if !answer.done { why = answer.why.clone() }
     } else if what == "open-with" {
         for file in chosen {
             let path = p.browse_path(k, file)
@@ -549,8 +555,8 @@ fn Page.browse_do(mut p: Page, what: str, app: str, on: Option<u64> = .None) -> 
     } else if what == "duplicate" {
         for path in paths { p.desktop.files.queue.push(CopyAsked { from: path.clone(), into: folder_of(path), name: last_name(path) }) }
     } else if what == "info" {
-        if chosen.is_empty() { why = p.info_open(last_name(w.folder), w.folder, true) }
-        for file in chosen { if why.is_empty() { why = p.info_open(file, p.browse_path(k, file), true) } }
+        if chosen.is_empty() { why = p.info_open(last_name(w.folder), w.folder, w.id) }
+        for file in chosen { if why.is_empty() { why = p.info_open(file, p.browse_path(k, file), w.id) } }
     } else if what == "quick-look" {
         why = p.browse_quick(k)
     } else if what == "back" || what == "forward" {
@@ -640,6 +646,8 @@ fn Page.browse_turn(mut p: Page, jobs: std.sync.Channel<BrowseJob>, done: std.sy
         if !answer.done { p.looks_show([answer.why.clone()]) }
     }
     for act in std.mem.take(mut p.plane.browse.acts) { let _ = acts.try_send(act.clone()) }
+    // before the windows are asked for: a mount under way is minded with none open too
+    p.drives_turn()
     if p.plane.browse.wins.is_empty() && was == 0 { return }
     p.plane.browse.today = std.i64.div_floor(std.sys.Clock.wall().ns, 1000000000)
     p.browse_relook()
@@ -691,6 +699,8 @@ fn Page.browse_wait(p: Page, ms: i32) -> i32 {
         let waits: i32 = if w.got != w.serial { if w.late { BROWSE_SELDOM } else { BROWSE_SOON } } else { BROWSE_SELDOM }
         if most < 0 || waits < most { most = waits }
     }
+    if !p.plane.browse.drives.listing.is_empty() || !p.plane.browse.drives.pressed.is_empty() { most = BROWSE_SOON }
+    if most < 0 && !p.plane.browse.drives.mounting.is_empty() { most = BROWSE_SELDOM }
     if most < 0 { return ms }
     if ms < 0 { most } else { std.num.min(ms, most) }
 }
