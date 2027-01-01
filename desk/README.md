@@ -233,7 +233,8 @@ off its zone has its former size, and undo takes a snap back like any move. They
 the room the bars leave; at most 8 layouts and 24 zones. A look that lists some replaces its base's. `[snap]` says
 the pictures: `columns` of the pane, `pad`, `wide` by `high` of one, `apart`, `zone_apart`, `round`, `zone_round`,
 `bar_top`, `bar_reach`, and the colours `face`, `line`, `zone`, `zone_line`, each `_day` and `_night`. Where a
-dragged window would go is `[window]`'s: `preview_ink` (1: in the ink, not white), `preview_line_share` (the line's
+dragged window would go is `[window]`'s: `preview_ink` (1: in the ink, not white), `preview_face` (1: a frost of the
+look's face, light by day and dark by night, with its line in the ink: Skylight), `preview_line_share` (the line's
 own strength) and `preview_in` (px in from the room's edges). `tools/snap.sh` tries it all.
 
 **Snap Assist** (`src/snap_assist.blood`; `[snap] assist = 1`, of those shipped Skylight). After a window goes into a
@@ -1071,7 +1072,8 @@ under "Other looks". The desk behind and the card itself have the first of them 
 It is asked once: however the card goes, `chooser.asked = On` is written into the settings file. Until then nothing is
 written, and a desk ended with the card up asks again. The card changes the look and nothing else (a new desk's console is there or closed
 as the chosen look has it). With several screens it is on one, and the look changes on all. It comes again by
-**Choose a look** in the search (`--do look.choose`) and by the key under the look's row in Settings.
+**Choose a look** in the search (`--do look.choose`) and by the key under the look's row in Settings
+(Skylight's Personalisation has the pictures themselves instead).
 
 **Checks and scripts are not asked:** not when the command line says what is to be done (`--do`, `--app`, `--keys`,
 `--set`, `--preset`, `--change` and the like), nor in a hidden session (`tools/headless.sh`), unless it sets
@@ -1252,7 +1254,7 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
   say it (`[set.align]` with `choices = Left | Middle`, and `at = align`; the person's `dock.align` wins). The
   middle is the middle of the screen. The apps' row stands among the pieces in the order written.
 - `[bar]`: `room = yes` has filled and tiled windows end at its top edge; `line = yes` draws a line of 1 px along
-  that edge; `drop` is how far over the bar the pane a key opens (`open month`, `open sound`) hangs. It has no
+  that edge (`line_colour`, `line_colour_night`: its own colour); `drop` is how far over the bar the pane a key opens (`open month`, `open sound`) hangs. It has no
   `margin` and throws no shadow. It stands at the bottom wherever `dock.place` has put a dock, is not carried, and
   `dock.show` hides it as a dock.
 - Of `apps`: `button` (a key's side; `gap` is what is between two), `icon`, and the running mark, a short line at
@@ -1263,7 +1265,8 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
   `mark_wide_asks` is the mark under an app that asks. `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
   (each also `_night`) are colours of the bar's own; `keep` and `unkeep` are the words of the app menu's row.
 - `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
-  let go on it, by `click` and `right`; `menu` is not opened there.
+  let go on it, by `click` and `right`; `menu` is not opened there. A `key` with `only_pointed = 1` draws its sign
+  only while the pointer is on it (the show-desktop line).
 - A right click beside all of them opens the bar's menu (`menu` of `apps`) over it.
 
 **What shows over a key the pointer rests on** (`src/tips.blood`; its rules on plain data, `src/tips_lay.blood`), each
@@ -1431,8 +1434,16 @@ fills the room between the bars (with `height`, the height alone) and puts it ba
 apps are: to the edges, by the layouts at the key and by `app.arrange`. A size given by hand is kept by look (the
 line `look.NAME.window.settings = WIDExHIGH`), is cut to a smaller screen without being forgotten, is one step of
 Ctrl+Z, and is dropped by "Restore NAME". Narrow, the column of pages gives way to `side_least` so that the page
-keeps `page_least`; under a head, narrower still, it has its signs alone (`side_rail`); wide, the boxes go to
-`page_most` and stay in the middle.
+keeps `page_least`; under a head, narrower still, it has its signs alone (`side_rail`), and narrower than
+`side_away` it is gone, with a key in the head that puts it where the page is (a page pressed, or something typed in
+the search, brings the page back); wide, the boxes go to `page_most` and stay in the middle.
+
+**The account block** (`[window] account`, under a head: Skylight) stands over the column: the person's name as the
+system has it (the full name in `/etc/passwd`, else the login name) with its first letter in a disc. Nothing else of
+the account is read. The hidden sessions say a made-up name (`OMAPLANE_PERSON`).
+
+**The looks as pictures**: a box that names `look.pictures` (Skylight, at the top of Personalisation) shows each
+look that has a picture for the first start's card, the one in use ringed; a press puts that look on.
 
 **By keys.** `Tab` goes from the search field to the column to the page and round; the arrows move through pages or
 rows and, `Left` and `Right`, move a slider or a list; `Space` and `Enter` use the row in hand, which has a ring.
@@ -1481,7 +1492,7 @@ and they are taken up while the desk runs.
 
 | Section | Says |
 |---|---|
-| `[window]` | sizes in points, plain numbers, and `resize = both`, `height` or `none` (`resize wide_least tall_least wide_most tall_most side_least side_rail page_least page_most`: "Its size", above; `box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark back keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
+| `[window]` | sizes in points, plain numbers, and `resize = both`, `height` or `none` (`resize wide_least tall_least wide_most tall_most side_least side_rail side_away page_least page_most account`: "Its size", above; `box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark back keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[finds]` | the signs the search gives what has no picture of its own: a setting has its page's, the rest `kind = page or sign`, a kind being `setting`, `action` (or an action's name, or its first part), `look`, `wallpaper`, `device`; `tint = "#rrggbb"` for what has no colour of its own. None: no signs |
 | `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus (and a window's, with `[menu_row] sign_windows`): `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head. Drawn where the look's `[menu_row] sign_words` says where the words then start |
