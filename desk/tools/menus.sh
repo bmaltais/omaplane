@@ -12,6 +12,7 @@ keeper=("${no_keeper[@]}")
 
 # two apps that keep what is typed at them: one the desk takes for no terminal, and one that says it is
 entries() {
+  # shellcheck disable=SC2016
   printf '#!/bin/sh\nstty raw -echo\nexec cat >"$TYPED/$1"\n' >"$out/typed.sh"; chmod +x "$out/typed.sh"
   entry pad Pad "foot -a pad $out/typed.sh pad"
   entry term Term "foot -a term $out/typed.sh term"
