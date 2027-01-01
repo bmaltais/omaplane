@@ -278,6 +278,14 @@ zone are not offered. `[snap]` says the rest: `assist_in` (px a pane stands insi
 `assist_round`, `card_title`, `card_high`, `card_gap`, `card_icon`, `card_ring`, `card_ring_out`, and the colours
 `assist_face`, `assist_line`, `card_face`, `card_line`. Cards that do not fit are made smaller.
 
+**Snap groups** (`src/snap_groups.blood`; `[snap] groups = 1`, of those shipped Skylight). Windows that stand in
+different zones of one layout are a group, from the moment the second is put there. The edge two of them share, dragged
+with the pointer, sizes both, and with them every window of the group on that line: no gap opens, none covers
+another, and it stops where the first of them is at its least size. Any other edge, `Shift`, `Alt` and sizing by the
+keys size one window, which then leaves its group, as does a window moved, minimised or closed. A group of one is
+none, and no group is kept when the desk ends. A third window snapped after a shared edge was moved does not join,
+as the zones are no longer where the others stand.
+
 A window standing where tiling put it keeps its corners and shadow unless the look's `[window]` says
 `zoned_square = 1` (square corners) or `zoned_shadow = 0` (none). Skylight squares it and keeps the shadow, as
 measured. What stands where is not kept over a restart.
