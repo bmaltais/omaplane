@@ -27,6 +27,8 @@
 /// --agents safe|all lets programs of the same user connect to this run (agent_link_run.blood); `omaplane do 'LINE'`,
 /// `list`, `actions`, `settled` and `picture FILE` are their way from a shell (agent_link_client.blood).
 ///
+/// A desk with a window is the child of the process that was started, which starts it again after a fault
+/// (comeback.blood).
 /// `desk --windows-demo` is no desk: the window layer alone, a window on every screen, for checks (windows_demo.blood).
 /// `desk --far` is no desk either: it runs apps for a desk on another computer (far_end.blood).
 /// A desk with a window has a host for its apps: the apps' Wayland server in a process of its own
@@ -98,9 +100,14 @@ struct Opts {
     agents: u32 = 0
     /// `--at-login`: started by the unit, so not over a desk that runs (at_login.blood).
     at_login: bool = false
+    /// `--came-back N`: started again after the Nth fault of a minute (comeback.blood; 0: not).
+    came_back: u32 = 0
     /// The check of several targets on the card (targets_check.blood).
     targets: str = ""
 }
+
+/// Whether it opens a window, and is no picture.
+fn Opts.window(o: Opts) -> bool { o.shot.is_empty() && o.targets.is_empty() && o.where_is.is_empty() && !o.front_demo && !o.front_icons && !o.windows_demo }
 
 /// An accent by its name in the list, or as `#rrggbb`: its number and, past the list, its colour.
 fn accent_of(text: str) -> Option<(u32, u32)> {
@@ -197,6 +204,8 @@ fn options(args: [str]) -> Opts {
         } else if a == "--restarted" {
             let pid = std.num.parse_u32(next) catch { std.Malformed { .. } | std.Overflow { .. } => { 0u32 } }
             o.restarted = pid.to_i32()
+        } else if a == "--came-back" {
+            o.came_back = std.num.parse_u32(next) catch { std.Malformed { .. } | std.Overflow { .. } => { 0u32 } }
         } else if a == "--app-wait" {
             let seconds = std.num.parse_u64_radix(next, 10) catch { std.Malformed { .. } | std.Overflow => { 0 } }
             if seconds == 0 { o.bad = "--app-wait takes whole seconds" } else { o.app_wait = seconds }
@@ -725,6 +734,14 @@ pub fn main() -> u8 needs { std.sys.Host } {
             provide { launch.Posix } { return feed_child(args[1]) }
         }
     }
+    // a desk with a window is run as a child, and started again after a fault (comeback.blood)
+    provide { desk.ffi.Proc } {
+        provide { std.os.Libc } {
+            provide { launch.Posix } {
+                if watch_over(options(args), args) is .Some(code) { return code }
+            }
+        }
+    }
     // `std.Unsafe` is for the files that read and write the C libraries' memory (the window, the text)
     provide { std.Unsafe } {
         provide { desk.ffi.H264, DeskWatch, QuickFile, Leave, engine.ffi.Graphics, outside.Window, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, desk.ffi.Proc, desk.ffi.Worker, host.wire.Native, std.tasks.PoolTasks, engine.film.Pipes, engine.record.Tape, Zone } {
@@ -782,7 +799,7 @@ fn run() needs { DeskWatch, QuickFile, Leave, engine.ffi.Wallpaper, engine.ffi.S
         return
     }
     // a window starts as the person left it; a picture is as shipped and as asked
-    let window = o.shot.is_empty() && o.targets.is_empty() && o.where_is.is_empty() && !o.front_demo && !o.front_icons
+    let window = o.window()
     // asked of a new install only, and not where the command line says what is to be done (choose.blood); looked
     // for before anything is written
     let new_here = window && o.movie.is_empty() && o.ops.is_empty() && o.set == 0 && o.todo.is_empty() && o.keys.is_empty() && first_look_due()
@@ -818,8 +835,11 @@ fn run() needs { DeskWatch, QuickFile, Leave, engine.ffi.Wallpaper, engine.ffi.S
         std.sys.Stdio.eprintln("desk: omaplane runs already")
         return
     }
-    // from here on the complaints are kept too
-    if window && o.movie.is_empty() { keep_complaints(o.restarted > 1) }
+    // from here on the complaints are kept too, by the one that stands by us where there is one; a keeper that is gone
+    // must not end us either way (SIGPIPE ignored)
+    if window && o.movie.is_empty() {
+        if stood_by() { let _ = desk.ffi.Proc.signal(13, 1u64) } else { keep_complaints(o.restarted > 1) }
+    }
     if window && o.movie.is_empty() {
         p.keys_start()
         p.links_start()
@@ -829,7 +849,10 @@ fn run() needs { DeskWatch, QuickFile, Leave, engine.ffi.Wallpaper, engine.ffi.S
         // the apps of a desk that is gone, else a host of our own: started at once, it comes up while the window
         // does (live.blood asks for its hello)
         if o.restarted > 1 { p.plane.find_left(o.restarted) }
-        if p.plane.apps.is_none() && !p.plane.find_host(0) { p.plane.start_host() }
+        // after a second fault a window of the apps may be what ends us: their host is left waiting
+        // and so may what a terminal shows: those are left running too
+        if o.came_back > 1 { p.plane.bundles.looked = true }
+        if p.plane.apps.is_none() && (o.came_back > 1 || !p.plane.find_host(0)) { p.plane.start_host() }
         p.restarting.older = p.plane.older_pid != 0
     }
     p.actions = desk.act.actions_of(p.plane.kinds)

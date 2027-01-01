@@ -1,0 +1,621 @@
+/// Many opaque shapes seen through clips that are one inside another, in a band. Each pixel has 64 points, and a clip is a bit for each of
+/// them, so what several sides leave of a pixel is known and not guessed from their coverages.
+///
+/// What is painted under a whole clip is only noted. A point takes the colour when a later clip leaves it out, or at the end: so a clip
+/// takes work only along its sides, and not in all that it lets through.
+namespace sg
+
+/// Points across and down each pixel. A row of them is a byte of the 64 bits, from the lowest one.
+const POINTS: u64 = 8
+const ALL: u64 = 0xffffffffffffffff
+/// Sides that a row of points may cross.
+const CROSSINGS: u64 = 16
+/// Shapes under clips one inside another from which a band is painted like this.
+const NESTED: u64 = 64
+/// Other shapes that may go before those.
+const FEW_BEFORE: u64 = 64
+/// The widest page, as each pixel of a band may need its 64 colours.
+const WIDEST_NEST: i32 = 4096
+const SPLIT_PIXEL: u32 = 0x80000000
+
+/// Sides that go together in `Heights`, and rows of pixels that are looked at together.
+const BUNDLE: u64 = 16
+const SLICE: u64 = 4
+const SLICES: u64 = 8
+
+/// Of the sides of a page, how high each few of them go, so that a band goes over its own and not over all; and of each clip, whether it is as
+/// thick as a point. Every band asks the same of the same clips.
+struct Heights { spans: Vec<(f32, f32)> = [], thick: Vec<bool> = [] }
+
+fn Scene.heights(s: Scene) -> Heights needs { std.tasks.Tasks } {
+    let q = Heights { spans: Vec.filled((s.edges.len() + BUNDLE - 1) / BUNDLE, (0.0, 0.0)), thick: Vec.filled(s.clips.len(), false) }
+    std.tasks.par_for_chunks_mut(mut q.spans, 4096) { i, mut out =>
+        for j in 0..out.len() {
+            let a = (i * 4096 + j) * BUNDLE
+            let lo: f32 = 1e30
+            let hi: f32 = -1e30
+            for e in s.edges.view_of()[a..std.num.min<u64>(a + BUNDLE, s.edges.len())] {
+                lo = min32(lo, min32(e.y0, e.y1))
+                hi = max32(hi, max32(e.y0, e.y1))
+            }
+            out[j] = (lo, hi)
+        }
+    }
+    std.tasks.par_for_chunks_mut(mut q.thick, 1024) { i, mut out =>
+        for j in 0..out.len() {
+            let c = s.clips[i * 1024 + j]
+            if c.b > c.a { out[j] = thick(s.edges.view_of()[c.a.to_u64()..c.b.to_u64()], POINTS.to_f32()) }
+        }
+    }
+    q
+}
+
+struct Nest {
+    w: u64
+    y0: i32
+    rows: u64
+    /// The colour of each pixel, or where the 64 colours of its points are, with `SPLIT_PIXEL` while they are in use.
+    px: Vec<u32>
+    slot: Vec<u32>
+    points: Vec<u32> = []
+    /// The clip in use, the points it lets through, and in each row the pixels that have some.
+    node: u32 = 0
+    /// Its sides that are in the band.
+    close: Vec<Edge> = []
+    mask: Vec<u64>
+    lo: Vec<u64>
+    hi: Vec<u64>
+    /// The colour that all those points have and has not been given to them yet.
+    noted: Option<u32> = .None
+    /// The sides that each row of points crosses: twice the point where, and one more if it goes down.
+    count: Vec<u32>
+    cross: Vec<u32>
+    /// In a row of pixels, the bits that change in a pixel and those that change from the next one on, and the pixels that have some.
+    here: Vec<u64>
+    after: Vec<u64>
+    touched: Vec<u64> = []
+}
+
+/// `px` is what is below, with `k` by `k` colours for each pixel: 1, 2, 4 or 8.
+fn Nest.new(w: u64, r: Rect, move px: Vec<u32>, k: u64) -> Nest {
+    let rows = (r.y1 - r.y0).to_u64()
+    let n = Nest { w, y0: r.y0, rows, px: [], slot: Vec.filled(w * rows, 0), mask: Vec.filled(w * rows, ALL), lo: Vec.filled(rows, 0), hi: Vec.filled(rows, w),
+        count: Vec.filled(rows * POINTS, 0), cross: Vec.filled(rows * POINTS * CROSSINGS, 0), here: Vec.filled(w + 1, 0), after: Vec.filled(w + 1, 0) }
+    if k == 1 { n.px = px } else {
+        n.px = Vec.with_capacity(w * rows)
+        for y in 0..rows { for x in 0..w {
+            let at = (y * w * k + x) * k
+            let c = px[at]
+            let one = true
+            for j in 0..k { for i in 0..k { if px[at + j * w * k + i] != c { one = false } } }
+            n.px.push(c)
+            if one { continue }
+            for j in 0..POINTS { for i in 0..POINTS { n.points.push(px[at + j * k / POINTS * w * k + i * k / POINTS]) } }
+            n.slot[y * w + x] = (n.points.len() / 64).to_u32() | SPLIT_PIXEL
+        } }
+    }
+    n
+}
+
+/// Gives a colour to some points of a pixel.
+@inline
+fn Nest.give(mut n: Nest, at: u64, bits: u64, c: u32) {
+    if bits == ALL {
+        n.px[at] = c
+        n.slot[at] &= ~SPLIT_PIXEL
+        return
+    }
+    if n.slot[at] & SPLIT_PIXEL == 0 {
+        if n.px[at] == c { return }
+        if n.slot[at] == 0 {
+            for _i in 0..64 { n.points.push(0) }
+            n.slot[at] = (n.points.len() / 64).to_u32()
+        }
+        let p = (n.slot[at].to_u64() - 1) * 64
+        for i in p..p + 64 { n.points[i] = n.px[at] }
+        n.slot[at] |= SPLIT_PIXEL
+    }
+    let p = ((n.slot[at] & ~SPLIT_PIXEL).to_u64() - 1) * 64
+    let b = bits
+    while b != 0 {
+        n.points[p + b.trailing_zeros()] = c
+        b &= b - 1
+    }
+}
+
+/// The points that a clip leaves out: they stay with the colour that was noted.
+@inline
+fn Nest.drop(mut n: Nest, at: u64, keep: u64) {
+    let out = n.mask[at] & ~keep
+    if out == 0 { return }
+    if n.noted is .Some(c) { n.give(at, out, c) }
+    n.mask[at] &= keep
+}
+
+fn Nest.settle(mut n: Nest) {
+    let .Some(c) = n.noted else { return }
+    for y in 0..n.rows { for x in n.lo[y]..n.hi[y] {
+        let m = n.mask[y * n.w + x]
+        if m != 0 { n.give(y * n.w + x, m, c) }
+    } }
+    n.noted = .None
+}
+
+/// Notes where the sides of a shape cross the rows of points. It says no if some row has too many.
+fn Nest.sides(mut n: Nest, edges: [Edge]) -> bool {
+    let all = n.rows * POINTS
+    note(edges, n.y0.to_f32(), n.rows.to_f32(), (n.w * POINTS).to_f32(), [true; 8], mut n.count.slice_mut(0, all), mut n.cross.slice_mut(0, all * CROSSINGS))
+}
+
+/// The sides from `a` to `b` of a page that may be in the band.
+fn Nest.near(mut n: Nest, s: Scene, q: Heights, a: u64, b: u64) {
+    let top = n.y0.to_f32()
+    let end = top + n.rows.to_f32()
+    n.close.clear()
+    let k = a / BUNDLE
+    while k * BUNDLE < b {
+        let (lo, hi) = q.spans[k]
+        if hi > top && lo < end {
+            for e in s.edges.view_of()[std.num.max<u64>(a, k * BUNDLE)..std.num.min<u64>(b, (k + 1) * BUNDLE)] {
+                if max32(e.y0, e.y1) > top && min32(e.y0, e.y1) < end { n.close.push(e) }
+            }
+        }
+        k += 1
+    }
+}
+
+/// Of the slices of the band, those where the clip with the sides `close` may leave something out. In the others no side goes through what is left
+/// of the clip in use, and all of it is inside: most of a clip among many is where nothing is left.
+@overflow(wrap)
+fn Nest.cuts(mut n: Nest, eo: bool) -> [bool; 8] {
+    let cut: [bool; 8] = [false; 8]
+    // what is left in each slice, in pixels, with some room for the rounding of `note`
+    let from: [f32; 8] = [0.0; 8]
+    let to: [f32; 8] = [0.0; 8]
+    for i in 0..SLICES {
+        let lo = n.w
+        let hi: u64 = 0
+        for y in i * SLICE..std.num.min<u64>((i + 1) * SLICE, n.rows) { if n.lo[y] < n.hi[y] {
+            lo = std.num.min<u64>(lo, n.lo[y])
+            hi = std.num.max<u64>(hi, n.hi[y])
+        } }
+        from[i] = lo.to_f32() - 0.1
+        // nothing is left: no side is on its left
+        to[i] = if lo < hi { hi.to_f32() + 0.2 } else { -1e30 }
+    }
+    let top = n.y0.to_f32()
+    let fine = POINTS.to_f32()
+    let last = (n.rows * POINTS).to_f32()
+    let each = (SLICE * POINTS).to_i32()
+    let turns: [i32; 256] = [0; 256]
+    for e in n.close {
+        let down: i32 = if e.y0 < e.y1 { 1 } else { -1 }
+        let y0 = min32(e.y0, e.y1)
+        let y1 = max32(e.y0, e.y1)
+        // the same rows of points as in `note`
+        let a = std.f32.clamp(std.f32.ceil((y0 - top) * fine - 0.5), 0.0, last).to_i32()
+        let b = std.f32.clamp(std.f32.ceil((y1 - top) * fine - 0.5), 0.0, last).to_i32()
+        if a >= b { continue }
+        let at = if down > 0 { e.x0 } else { e.x1 }
+        let slope = (e.x1 - e.x0) / (e.y1 - e.y0)
+        for i in a / each..(b - 1) / each + 1 {
+            let k = i.to_u64() & 7
+            // where it is while it goes through the slice
+            let up = top + (k * SLICE).to_f32()
+            let p = at + (max32(y0, up) - y0) * slope
+            let q = at + (min32(y1, up + SLICE.to_f32()) - y0) * slope
+            let x0 = min32(p, q)
+            let x1 = max32(p, q)
+            // on the right it does not count
+            if x0 >= to[k] { continue }
+            if x1 > from[k] {
+                cut[k] = true
+                continue
+            }
+            turns[(std.num.max<i32>(a, i * each) & 255).to_u64()] += down
+            // each slice counts from 0
+            if b < (i + 1) * each { turns[(b & 255).to_u64()] -= down }
+        }
+    }
+    let some: i32 = if eo { 1 } else { -1 }
+    let sum: i32 = 0
+    for row in 0..n.rows * POINTS {
+        if row % each.to_u64() == 0 { sum = 0 }
+        sum += turns[row & 255]
+        if sum & some == 0 && n.lo[row / POINTS] < n.hi[row / POINTS] { cut[(row / each.to_u64()) & 7] = true }
+    }
+    cut
+}
+
+/// The same for a band of `rows` rows from `top` on, in the slices of it that `cut` says.
+@overflow(wrap)
+priv fn note(edges: [Edge], top: f32, rows: f32, wide: f32, cut: [bool; 8], mut count: [u32], mut cross: [u32]) -> bool {
+    for j in 0..count.len() { count[j] = 0 }
+    let fine = POINTS.to_f32()
+    let last = rows * fine
+    let end = top + rows
+    for e in edges {
+        // most of the sides are in other bands
+        if e.y0 <= top && e.y1 <= top || e.y0 >= end && e.y1 >= end { continue }
+        let down: u32 = if e.y0 < e.y1 { 1 } else { 0 }
+        let (x0, y0, x1, y1) = if e.y0 < e.y1 { (e.x0, e.y0, e.x1, e.y1) } else { (e.x1, e.y1, e.x0, e.y0) }
+        let a = (y0 - top) * fine - 0.5
+        let b = (y1 - top) * fine - 0.5
+        let from = std.f32.clamp(std.f32.ceil(a), 0.0, last)
+        let to = std.f32.clamp(std.f32.ceil(b), 0.0, last)
+        if !(from < to) { continue }
+        let k = (x1 - x0) * fine / (b - a)
+        let base = x0 * fine - 0.5
+        for row in from.to_i32()..to.to_i32() {
+            if !cut[(row.to_u64() / (SLICE * POINTS)) & 7] { continue }
+            let v = min32(max32(base + (row.to_f32() - a) * k, 0.0), wide)
+            let x = v.to_i32()
+            let p = (if x.to_f32() < v { x + 1 } else { x }).to_u32() * 2 + down
+            let j = row.to_u64()
+            let i = count[j].to_u64()
+            if i == CROSSINGS { return false }
+            // in order
+            let at = j * CROSSINGS
+            let q = at + i
+            while q > at && cross[q - 1] > p {
+                cross[q] = cross[q - 1]
+                q -= 1
+            }
+            cross[q] = p
+            count[j] = (i + 1).to_u32()
+        }
+    }
+    true
+}
+
+/// The bits that change along row `y` of pixels, from the sides that were noted.
+@overflow(wrap)
+fn Nest.changes(mut n: Nest, y: u64, eo: bool) {
+    n.touched.clear()
+    // the turns that count: all of them, or whether they are odd
+    let some: i32 = if eo { 1 } else { -1 }
+    let here = n.here.slice_mut(0, n.w + 1)
+    let after = n.after.slice_mut(0, n.w + 1)
+    for j in 0..POINTS {
+        let row = y * POINTS + j
+        let at = row * CROSSINGS
+        let turns: i32 = 0
+        for c in n.cross.view_of()[at..at + n.count[row].to_u64()] {
+            let was = turns & some != 0
+            turns += (c & 1).to_i32() * 2 - 1
+            if was == (turns & some != 0) { continue }
+            let p = (c / 2).to_u64() / POINTS
+            if here[p] == 0 && after[p] == 0 {
+                n.touched.push(p)
+                let k = n.touched.len() - 1
+                while k > 0 && n.touched[k - 1] > p {
+                    n.touched[k] = n.touched[k - 1]
+                    k -= 1
+                }
+                n.touched[k] = p
+            }
+            here[p] ^= ((255u64 << ((c / 2).to_u64() % POINTS)) & 255) << (j * 8)
+            after[p] ^= 255u64 << (j * 8)
+        }
+    }
+}
+
+/// Goes over the pixels of row `y` that the clip in use lets through, with the points of the shape in each: they are all that is
+/// left of the clip, or they take a colour.
+@overflow(wrap)
+fn Nest.sweep(mut n: Nest, y: u64, color: Option<u32>) {
+    let base = y * n.w
+    let end = n.hi[y]
+    let x = n.lo[y]
+    let state: u64 = 0
+    for i in 0..n.touched.len() + 1 {
+        let p = if i < n.touched.len() { n.touched[i] } else { end }
+        let stop = std.num.min<u64>(p, end)
+        if color is .Some(c) {
+            if state != 0 { while x < stop {
+                let m = n.mask[base + x] & state
+                if m != 0 { n.give(base + x, m, c) }
+                x += 1
+            } }
+        } else if state != ALL { while x < stop {
+            n.drop(base + x, state)
+            x += 1
+        } }
+        x = std.num.max<u64>(x, stop)
+        if i == n.touched.len() { break }
+        let bits = state ^ n.here[p]
+        state ^= n.after[p]
+        n.here[p] = 0
+        n.after[p] = 0
+        if p < end && p >= x {
+            if color is .Some(c) {
+                let m = n.mask[base + p] & bits
+                if m != 0 { n.give(base + p, m, c) }
+            } else { n.drop(base + p, bits) }
+            x = p + 1
+        }
+    }
+}
+
+/// Whether a clip leaves row `y` of pixels as it is: in each row of points it goes in before the first pixel that is left and out after the last one.
+@overflow(wrap)
+fn Nest.spares(n: Nest, y: u64) -> bool {
+    let from = (n.lo[y] * POINTS).to_u32()
+    let to = (n.hi[y] * POINTS).to_u32()
+    for row in y * POINTS..(y + 1) * POINTS {
+        if n.count[row] != 2 { return false }
+        let a = n.cross[row * CROSSINGS]
+        let b = n.cross[row * CROSSINGS + 1]
+        // one goes down and the other up: inside by either rule
+        if a / 2 > from || b / 2 < to || (a ^ b) & 1 == 0 { return false }
+    }
+    true
+}
+
+/// Puts the clip whose sides are in `close` inside the one in use.
+fn Nest.clip(mut n: Nest, eo: bool) -> bool {
+    let cut = n.cuts(eo)
+    let some = false
+    for c in cut { some = some || c }
+    if !some { return true }
+    let edges = std.mem.take(mut n.close)
+    let all = n.rows * POINTS
+    let few = note(edges, n.y0.to_f32(), n.rows.to_f32(), (n.w * POINTS).to_f32(), cut, mut n.count.slice_mut(0, all), mut n.cross.slice_mut(0, all * CROSSINGS))
+    n.close = edges
+    if !few { return false }
+    for y in 0..n.rows {
+        if n.lo[y] >= n.hi[y] || !cut[(y / SLICE) & 7] || n.spares(y) { continue }
+        n.changes(y, eo)
+        n.sweep(y, .None)
+        while n.lo[y] < n.hi[y] && n.mask[y * n.w + n.lo[y]] == 0 { n.lo[y] += 1 }
+        while n.hi[y] > n.lo[y] && n.mask[y * n.w + n.hi[y] - 1] == 0 { n.hi[y] -= 1 }
+    }
+    true
+}
+
+fn Nest.shape(mut n: Nest, edges: [Edge], eo: bool, c: u32) -> bool {
+    if !n.sides(edges) { return false }
+    n.settle()
+    for y in 0..n.rows {
+        if n.lo[y] >= n.hi[y] { continue }
+        n.changes(y, eo)
+        n.sweep(y, .Some(c))
+    }
+    true
+}
+
+/// The clip of an op, from the one in use if it is inside it. `left` is how many clips may still be made again.
+fn Nest.enter(mut n: Nest, s: Scene, q: Heights, node: u32, mut left: u64) -> bool {
+    if node == n.node { return true }
+    let todo: Vec<u32> = []
+    let k = node
+    while k != 0 && k != n.node {
+        if todo.len() > left { return false }
+        todo.push(k)
+        k = s.clips[s.clips[k.to_u64()].parent.to_u64()].mask
+    }
+    if todo.len() > 1 { left -= todo.len() - 1 }
+    if k != n.node {
+        n.settle()
+        fill(mut n.mask.slice_mut(0, n.w * n.rows), ALL)
+        for y in 0..n.rows {
+            n.lo[y] = 0
+            n.hi[y] = n.w
+        }
+        n.node = 0
+    }
+    while todo.try_pop() is .Some(i) {
+        let c = s.clips[i.to_u64()]
+        if c.inner || !q.thick[i.to_u64()] { return false }
+        n.near(s, q, c.a.to_u64(), c.b.to_u64())
+        if !n.clip(c.eo) { return false }
+        n.node = i
+    }
+    true
+}
+
+/// Whether an op is a shape of one opaque colour, that covers what is below.
+fn Scene.opaque(s: Scene, o: Op) -> bool {
+    (o.kind == O_FILL || o.kind == O_RECT) && o.paint == 0 && o.blend == 0 && !o.replace && o.alpha >= 1.0 && o.color >> 24 == 255 && !s.clips[o.clip.to_u64()].sheer
+}
+
+/// Whether clip `m` is inside clip `of`, with few between them.
+priv fn Scene.within(s: Scene, m: u32, of: u32) -> bool {
+    let k = m
+    for _i in 0..8 {
+        if k == of || k == 0 { break }
+        k = s.clips[s.clips[k.to_u64()].parent.to_u64()].mask
+    }
+    k == of
+}
+
+/// From which shape of a band on they are of these. A few others may go before, that are painted as always, if from there on each clip is inside
+/// the one before: copies of a few clips and a shape in one place are nearer with exact coverages on the finer grid, and take little longer.
+fn Scene.nested(s: Scene, list: [u32]) -> Option<u64> {
+    let n: u64 = 0
+    let from: u64 = 0
+    let open: u64 = 0
+    let last: u32 = 0
+    let chain: u64 = 0
+    for i in 0..list.len() {
+        let o = s.ops[list[i].to_u64()]
+        if o.kind == O_BEGIN { open += 1 }
+        if open > 0 || !s.opaque(o) {
+            if i >= FEW_BEFORE || s.is_group(o) { return .None }
+            if o.kind == O_END { open = open.saturating_sub(1) }
+            // a group goes whole
+            from = i + 1
+            n = 0
+            last = 0
+            chain = 0
+            continue
+        }
+        let m = s.clips[o.clip.to_u64()].mask
+        if m != 0 && s.clips[s.clips[m.to_u64()].parent.to_u64()].mask != 0 { n += 1 }
+        if m != last {
+            chain = if last != 0 && s.within(m, last) { chain + 1 } else { 0 }
+            last = m
+        }
+        if n >= NESTED && (from == 0 || chain >= NESTED) { return .Some(from) }
+    }
+    .None
+}
+
+/// Paints the first shapes of a band over `px`, as far as they are of these, and says how many they were. Those thinner than a pixel
+/// are not: straight ones fall on one more or one less row of points, and that is much of their ink.
+/// `px` has `k` by `k` colours for each pixel, and what comes back has one.
+fn Scene.nest(s: Scene, q: Heights, list: [u32], r: Rect, move px: Vec<u32>, k: u64) -> (Vec<u32>, u64) {
+    let n = Nest.new(s.w.to_u64(), r, px, k)
+    let left = list.len() + NESTED
+    let seen: u64 = 0
+    let done: u64 = 0
+    for id in list {
+        let o = s.ops[id.to_u64()]
+        if s.look(mut seen) || !s.opaque(o) { break }
+        let c = s.clips[o.clip.to_u64()]
+        let whole = c.box[0] <= 0.0 && c.box[1] <= r.y0.to_f32() && c.box[2] >= r.x1.to_f32() && c.box[3] >= r.y1.to_f32()
+        if !n.enter(s, q, c.mask, mut left) { break }
+        if o.kind == O_RECT {
+            let x0 = max32(o.box[0], c.box[0])
+            let y0 = max32(o.box[1], c.box[1])
+            let x1 = min32(o.box[2], c.box[2])
+            let y1 = min32(o.box[3], c.box[3])
+            if x0 <= 0.0 && y0 <= r.y0.to_f32() && x1 >= r.x1.to_f32() && y1 >= r.y1.to_f32() { n.noted = .Some(o.color) } else if x0 < x1 && y0 < y1 {
+                if min32(x1 - x0, y1 - y0) < 1.0 || !n.shape([Edge { x0, y0, x1: x0, y1 }, Edge { x0: x1, y0: y1, x1, y1: y0 }], false, o.color) { break }
+            }
+        } else {
+            let edges = s.edges.view_of()[o.a.to_u64()..o.b.to_u64()]
+            if !whole || edges.len() >= BIG || !thick(edges, 1.0) || !n.shape(edges, o.eo, o.color) { break }
+        }
+        done += 1
+    }
+    n.settle()
+    for at in 0..n.px.len() {
+        if n.slot[at] & SPLIT_PIXEL == 0 { continue }
+        let p = ((n.slot[at] & ~SPLIT_PIXEL).to_u64() - 1) * 64
+        let sum: [u32; 4] = [32; 4]
+        for i in p..p + 64 { for j in 0u32..4 { sum[j.to_u64()] += (n.points[i] >> (j * 8)) & 255 } }
+        n.px[at] = (sum[0] / 64) | ((sum[1] / 64) << 8) | ((sum[2] / 64) << 16) | ((sum[3] / 64) << 24)
+    }
+    (n.px, done)
+}
+
+test "a clip leaves out the same points if only what it can cut is looked at" {
+    let rng: u32 = 11
+    let quiet: u64 = 0
+    for turn in 0u64..40 {
+        let rows: u64 = if turn % 5 == 0 { 13 } else { 32 }
+        let r = Rect { x0: 0, y0: 64, x1: 120, y1: 64 + rows.to_i32() }
+        let n = Nest.new(120, r, Vec.filled(120 * rows, 0), 1)
+        let all = Nest.new(120, r, Vec.filled(120 * rows, 0), 1)
+        for i in 0u64..60 {
+            let v: [f32; 4] = [0.0; 4]
+            for k in 0..4 {
+                rng = rng.wrapping_mul(1103515245).wrapping_add(12345)
+                v[k] = ((rng >> 16) % 1000).to_f32() / 1000.0
+            }
+            // round ones that move about, stars, and boxes and steps that end inside the band
+            let kind = (turn + i / 20) % 4
+            let edges: Vec<Edge> = []
+            let pts: Vec<(f32, f32)> = []
+            if kind < 2 {
+                let rad = 60.0f32 - i.to_f32() * 0.3
+                for k in 0u64..24 {
+                    let a = k.to_f64() * 0.2617993877991494
+                    let l = (if kind == 1 && k % 2 == 1 { rad * 0.9 } else { rad }).to_f64()
+                    pts.push((58.0 + v[0] * 6.0 + (std.f64.cos(a) * l).to_f32(), 80.0 + v[1] * 6.0 + (std.f64.sin(a) * l).to_f32()))
+                }
+            } else {
+                let x = v[0] * 20.0
+                let y = 60.0 + v[1] * 6.0
+                let w = 118.0 - v[2] * 20.0
+                let h = 60.0 + v[3] * (if i % 9 == 0 { 40.0 } else { 90.0 })
+                pts = if kind == 2 { [(x, y), (w, y), (w, y + h), (x, y + h)] } else { [(x, y), (w, y), (w, y + h), (60.0, y + h), (60.0, y + h * 0.5), (x, y + h * 0.5)] }
+            }
+            if i % 2 == 1 { pts.reverse() }
+            for k in 0..pts.len() {
+                let a = pts[k]
+                let b = pts[(k + 1) % pts.len()]
+                if a.1 != b.1 { edges.push(Edge { x0: a.0, y0: a.1, x1: b.0, y1: b.1 }) }
+            }
+            let eo = i % 3 == 0
+            assert all.sides(edges)
+            for y in 0..rows {
+                if all.lo[y] >= all.hi[y] { continue }
+                all.changes(y, eo)
+                all.sweep(y, .None)
+                while all.lo[y] < all.hi[y] && all.mask[y * 120 + all.lo[y]] == 0 { all.lo[y] += 1 }
+                while all.hi[y] > all.lo[y] && all.mask[y * 120 + all.hi[y] - 1] == 0 { all.hi[y] -= 1 }
+            }
+            n.close = edges
+            for c in n.cuts(eo) { if !c { quiet += 1 } }
+            assert n.clip(eo)
+            for k in 0..n.mask.len() { assert n.mask[k] == all.mask[k] }
+        }
+    }
+    // and much of them is not looked at
+    assert quiet > 4000
+}
+
+test "clips one inside another let through what each leaves, and what comes after them goes over it" {
+    // each clip leaves 0.1 pixels of what was painted under the last, along a leaning side, and one in five is white
+    let text = "q 0 g 0 0 100 100 re f "
+    for i in 0i32..600 {
+        let x = 10.0 + i.to_f64() * 0.1
+        text.push("$x 0 m 200 0 l 200 100 l ${x + 13.0} 100 l h W n ${1 - std.num.min<i32>(i % 5, 1)} g 0 0 100 100 re f ")
+    }
+    // the last leaves a corner in black, with a grey shape in it
+    text.push("0 g 0 0 100 100 re f .2 g 90 10 m 98 10 l 99 40 l 90 40 l h f Q /G gs 1 g 0 0 100 50 re f")
+    provide { std.tasks.PoolTasks } {
+        let px = drawn("/ExtGState<</G<</ca .5>>>>", text, "")
+        // a few faint shapes before them, that they cover, change nothing but the rounding of what is faint after them
+        let form = "0 0 1 rg 10 10 30 30 re f 20 20 50 30 re f"
+        let under = drawn("/ExtGState<</G<</ca .5>>>>/XObject<</F 5 0 R>>", "q /G gs 1 0 0 rg 5 5 60 90 re f 20 0 m 90 50 l 20 100 l h f /F Do Q $text",
+            "5 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency>>/Length ${form.len}>>stream\n$form\nendstream endobj\n")
+        assert under.len() == px.len()
+        for k in 0..px.len() {
+            let one = (under[k] & 255).to_i32() - (px[k] & 255).to_i32()
+            assert one >= -1 && one <= 1
+        }
+        let worst: u32 = 0
+        for y in 0u64..100 { for x in 25u64..65 {
+            let want: u32 = if y < 50 { 51 } else { 153 }
+            let v = px[y * 100 + x] & 255
+            worst = std.num.max<u32>(worst, if v > want { v - want } else { want - v })
+        } }
+        assert worst <= 14
+        assert px[7594] == 0xff999999 && px[4594] == 0xff000000
+        assert px[5005] == 0xff7f7f7f || px[5005] == 0xff808080
+    }
+}
+
+test "a shape painted many times in the same place, or under many clips, shows at its sides nothing of what is below" {
+    let shape = "20.3 12.6 m 88.7 31.4 l 71.2 86.9 l 13.8 64.1 l h f"
+    // three clips for each copy
+    let place = "3 -2 m 104 3 l 97 104 l -3 97 l h W n 2 -3 m 105 2 l 98 105 l -2 98 l h W n 1 -4 m 106 1 l 99 106 l -1 99 l h W n"
+    // and a hundred that are one inside another
+    let chain = ""
+    for i in 0i32..100 { chain.push("${i.to_f64() * 0.02 - 3.0} -2 m 104 3 l 97 104 l -3 97 l h W n 0 g $shape ") }
+    provide { std.tasks.PoolTasks } {
+        let once = drawn("", "0 g $shape", "")
+        for over in ["${"q $place 1 0 0 rg $shape Q ".repeat(100)}q $place 0 g $shape Q", chain] {
+            // what goes before is painted in another way, along the same sides
+            let px = drawn("/ExtGState<</G<</ca .5>>/H<</ca 1>>>>", "/G gs ${"1 0 0 rg $shape ".repeat(20)}/H gs $over", "")
+            for k in 0..px.len() { for b in 0u32..3 {
+                let one = ((px[k] >> (b * 8)) & 255).to_i32() - ((once[k] >> (b * 8)) & 255).to_i32()
+                assert one >= -24 && one <= 24
+            } }
+        }
+    }
+}
+
+test "rules thinner than a pixel have their ink under many clips one inside another" {
+    let text = ""
+    for i in 0i32..200 { text.push("${i.to_f64() * 0.004} 0 m 100 0 l 100 100 l ${i.to_f64() * 0.004 + 0.5} 100 l h W n 1 g 0 0 100 100 re f ") }
+    // as rectangles, and as a path that is not one
+    text.push("0 g 3 50.3 94 .05 re f 3 48.3 94 .19 re f 3 46.3 m 97 46.3 l 97 46.5 l 50 46.49 l 3 46.49 l h f")
+    provide { std.tasks.PoolTasks } {
+        let px = drawn("", text, "")
+        for (y, want) in [(49u64, 242u32), (51, 207), (53, 206)] { for x in 20u64..90 { assert px[y * 100 + x] & 255 >= want - 3 && px[y * 100 + x] & 255 <= want + 3 } }
+    }
+}

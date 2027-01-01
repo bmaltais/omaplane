@@ -506,8 +506,9 @@ command line says it for one run only.
 30 or 24, for all screens and for each one alone. A screen joined by USB can have 24 while the main one keeps 60.
 What does not move is not drawn again, whatever is chosen.
 
-With **Start at login** on ([how](#open-it-by-itself-when-you-log-in)), omaplane also comes back with its apps after a crash;
-**Quit** leaves you in Omarchy underneath until the next login ([more](desk/README.md#start-at-login)).
+If omaplane crashes, it starts again by itself with its apps ([more](desk/README.md#after-a-fault)). With **Start at
+login** on ([how](#open-it-by-itself-when-you-log-in)), **Quit** leaves you in Omarchy underneath until the next
+login ([more](desk/README.md#start-at-login)).
 
 ## Recording the screen
 
@@ -551,6 +552,11 @@ The text engine of the text editor (`text/`: its buffer, undo and redo, caret an
 row widths) is taken from [Scarlet](https://github.com/parthchilwerwar/Scarlet) by parthchilwerwar, under the MIT
 licence (the notice in [text/LICENSE](text/LICENSE), where each file comes from in [text/README.md](text/README.md)).
 `desk/tools/upstream.sh` says what is new in code taken from others, and merges it in.
+
+PDF documents are read by the engine of [sanguina](https://github.com/rafadc/sanguina) by Rafa de Castro, under the
+MIT licence (the notice in [pdf/LICENSE](pdf/LICENSE), what it holds of others' in
+[pdf/THIRD-PARTY-NOTICES.md](pdf/THIRD-PARTY-NOTICES.md), what was taken and changed in [pdf/README.md](pdf/README.md)).
+The finding of words is its reader's.
 
 The terminal's screen (`vt`) and shell (`pty`) are [Blood](https://github.com/anomalyco/blood)'s own packages, by
 anomalyco, under the MIT licence. The compiler carries them (`source: .Blood` in [term/package.blood](term/package.blood));

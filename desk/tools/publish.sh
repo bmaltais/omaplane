@@ -17,6 +17,10 @@ rsync -a build/desk "$to/blood/omaplane"
 rsync -a build/omaplane-terminal "$to/blood/"
 rsync -a build/omarchy-menu.js build/a11y.py "$to/blood/"
 [ ! -f build/omaplane-runner ] || rsync -a build/omaplane-runner ../runner/LICENSE-wasmtime "$to/blood/"
+# the reader of PDFs, with the notices of its engine
+rsync -a build/omaplane-pdf "$to/blood/"
+mkdir -p "$to/blood/sanguina"
+rsync -a ../pdf/LICENSE ../pdf/THIRD-PARTY-NOTICES.md "$to/blood/sanguina/"
 rsync -a --delete build/omarchy-ask/ "$to/blood/omarchy-ask/"
 echo "$(hostname):$to" >"$to/from"
 # last: it is what the others compare

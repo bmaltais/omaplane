@@ -1,0 +1,164 @@
+/// What is said with `omaplane-pdf` (pdf/reader/src/main.blood) and how its answers are read. The program reads a
+/// stranger's file, so it may have been taken over by it: an answer is taken only when it is the kind asked for and
+/// every number in it is within bounds; anything else ends it.
+namespace desk.app
+
+/// The most pages, a page's least and largest side in hundredths of a point, its picture's side and pixels.
+const PDF_PAGES: u64 = 20000
+const PDF_LEAST: u64 = 100
+const PDF_LARGEST: u64 = 2000000
+const PDF_SIDE: u64 = 4096
+const PDF_PIXELS: u64 = 12004096
+/// Places of a page's finds, lines of a selection, bytes of a copy, and the longest first line of an answer.
+const PDF_PLACES: u64 = 2000
+const PDF_LINES: u64 = 4000
+const PDF_TEXT: u64 = 1000000
+const PDF_HEAD: u64 = 48
+
+/// What was asked, and is waited for. `Open`: the sizes of the pages.
+@derive(Copy, Eq)
+enum PdfAsk { None, Open, Page, Find, Lines, Text }
+
+/// An answer, as checked. Boxes are `x0 y0 x1 y1` in points from a page's upper left corner.
+@derive(Copy)
+struct PdfBox { page: u64, r: [f32; 4] }
+
+enum PdfSaid {
+    /// Not all here yet.
+    More
+    /// Not an answer to what was asked.
+    Wrong
+    Opened(Vec<(f32, f32)>)
+    /// "locked", "damaged" or "large".
+    Refused(str)
+    Drawn { n: u64, w: u32, h: u32, pixels: Vec<u8> }
+    Undrawn(u64)
+    Found { n: u64, boxes: Vec<PdfBox> }
+    Lines(Vec<PdfBox>)
+    Text(str)
+}
+
+fn pdf_u32(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16) | (bytes[at + 3].to_u32() << 24)
+}
+
+/// A word that is a whole number no larger than `most`.
+fn pdf_number(word: str, most: u64) -> Option<u64> {
+    if word.is_empty() || word.len() > 9 { return .None }
+    let out: u64 = 0
+    for b in 0..word.len() {
+        let c = word.byte(b)
+        if c < 48u8 || c > 57u8 { return .None }
+        out = out * 10 + (c - 48u8).to_u64()
+    }
+    if out > most { .None } else { .Some(out) }
+}
+
+/// A box of four numbers at `at`; one that is inside out is none.
+fn pdf_box(bytes: [u8], at: u64) -> Option<[f32; 4]> {
+    let v: [u32; 4] = [pdf_u32(bytes, at), pdf_u32(bytes, at + 4), pdf_u32(bytes, at + 8), pdf_u32(bytes, at + 12)]
+    for x in v { if x.to_u64() > PDF_LARGEST { return .None } }
+    if v[2] < v[0] || v[3] < v[1] { return .None }
+    .Some([v[0].to_f32() * 0.01, v[1].to_f32() * 0.01, v[2].to_f32() * 0.01, v[3].to_f32() * 0.01])
+}
+
+/// The most bytes an answer to `asked` may have: what is read of a program that says more is nothing.
+fn pdf_most(asked: PdfAsk) -> u64 {
+    PDF_HEAD + match asked {
+        .None => 0u64
+        .Open => PDF_PAGES * 8
+        .Page => PDF_PIXELS * 4
+        .Find => PDF_PLACES * 16
+        .Lines => PDF_LINES * 20
+        .Text => PDF_TEXT
+    }
+}
+
+/// The first answer in `heard` to what was `asked` (of page `page`, `wide` px across), and how many bytes it took.
+fn pdf_said(heard: [u8], asked: PdfAsk, page: u64, wide: u64) -> (PdfSaid, u64) {
+    let end: u64 = 0
+    while end < heard.len() && heard[end] != 10u8 {
+        end += 1
+        if end >= PDF_HEAD { return (.Wrong, 0u64) }
+    }
+    if end == heard.len() { return (.More, 0u64) }
+    let head: str = std.text.from_utf8_lossy(heard[0..end])
+    let words = std.text.split(head, " ")
+    let n = words.len()
+    if n == 0 { return (.Wrong, 0u64) }
+    let what: str = words[0].clone()
+    let at = end + 1
+    let have = heard.len() - at
+    if what == "E" && asked == .Open && n == 2 {
+        let why: str = words[1].clone()
+        if why != "locked" && why != "damaged" && why != "large" { return (.Wrong, 0u64) }
+        return (.Refused(why), at)
+    }
+    if what == "D" && asked == .Open && n == 2 {
+        let .Some(pages) = pdf_number(words[1], PDF_PAGES) else { return (.Wrong, 0u64) }
+        if pages == 0 { return (.Wrong, 0u64) }
+        if have < pages * 8 { return (.More, 0u64) }
+        let out: Vec<(f32, f32)> = Vec.with_capacity(pages)
+        for i in 0..pages {
+            let w = pdf_u32(heard, at + i * 8).to_u64()
+            let h = pdf_u32(heard, at + i * 8 + 4).to_u64()
+            if w < PDF_LEAST || h < PDF_LEAST || w > PDF_LARGEST || h > PDF_LARGEST { return (.Wrong, 0u64) }
+            out.push((w.to_f32() * 0.01, h.to_f32() * 0.01))
+        }
+        return (.Opened(move out), at + pages * 8)
+    }
+    if what == "X" && asked == .Page && n == 2 {
+        if pdf_number(words[1], PDF_PAGES) != .Some(page) { return (.Wrong, 0u64) }
+        return (.Undrawn(page), at)
+    }
+    if what == "P" && asked == .Page && n == 4 {
+        let .Some(w) = pdf_number(words[2], PDF_SIDE) else { return (.Wrong, 0u64) }
+        let .Some(h) = pdf_number(words[3], PDF_SIDE) else { return (.Wrong, 0u64) }
+        if pdf_number(words[1], PDF_PAGES) != .Some(page) || w == 0 || h == 0 || w > wide + 1 || w * h > PDF_PIXELS { return (.Wrong, 0u64) }
+        let long = w * h * 4
+        if have < long { return (.More, 0u64) }
+        return (.Drawn { n: page, w: w.to_u32(), h: h.to_u32(), pixels: heard[at..at + long].to_vec() }, at + long)
+    }
+    if what == "M" && asked == .Find && n == 3 {
+        let .Some(count) = pdf_number(words[2], PDF_PLACES) else { return (.Wrong, 0u64) }
+        if pdf_number(words[1], PDF_PAGES) != .Some(page) { return (.Wrong, 0u64) }
+        if have < count * 16 { return (.More, 0u64) }
+        let out: Vec<PdfBox> = []
+        for i in 0..count {
+            let .Some(r) = pdf_box(heard, at + i * 16) else { return (.Wrong, 0u64) }
+            out.push(PdfBox { page, r })
+        }
+        return (.Found { n: page, boxes: move out }, at + count * 16)
+    }
+    if what == "B" && asked == .Lines && n == 2 {
+        let .Some(count) = pdf_number(words[1], PDF_LINES) else { return (.Wrong, 0u64) }
+        if have < count * 20 { return (.More, 0u64) }
+        let out: Vec<PdfBox> = []
+        for i in 0..count {
+            let of = pdf_u32(heard, at + i * 20).to_u64()
+            let .Some(r) = pdf_box(heard, at + i * 20 + 4) else { return (.Wrong, 0u64) }
+            if of >= PDF_PAGES { return (.Wrong, 0u64) }
+            out.push(PdfBox { page: of, r })
+        }
+        return (.Lines(move out), at + count * 20)
+    }
+    if what == "T" && asked == .Text && n == 2 {
+        let .Some(long) = pdf_number(words[1], PDF_TEXT) else { return (.Wrong, 0u64) }
+        if have < long { return (.More, 0u64) }
+        return (.Text(std.text.from_utf8_lossy(heard[at..at + long])), at + long)
+    }
+    (.Wrong, 0u64)
+}
+
+/// A place in points as it is asked with: hundredths, never below 0.
+fn pdf_place(v: f32) -> u64 { std.f32.clamp(v * 100.0, 0.0, PDF_LARGEST.to_f32()).to_u64() }
+
+/// What is looked for, on one line of the request.
+fn pdf_words(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        let u = c.to_u64()
+        if u >= 32 && u != 127 && out.len() < 600 { out.push(desk.scene.character(u.to_u32())) }
+    }
+    out
+}
