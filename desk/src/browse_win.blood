@@ -67,13 +67,27 @@ const MENU_GROUND: u32 = 1
 const MENU_SORT: u32 = 2
 
 /// A menu a press asked for, shown once the press is over (it needs the lettering).
+@derive(Copy)
 struct BrowseMenu { kind: u32, x: f32, y: f32 }
+
+/// The window takes a reading it waits for; a late or another one it leaves be.
+fn FilesWin.takes(mut w: FilesWin, got: BrowseRead) -> bool {
+    if w.serial != got.serial || w.folder != got.folder { return false }
+    w.got = got.serial
+    w.all = got.entries.clone()
+    w.failed = got.failed.clone()
+    w.more = got.more
+    w.wd = got.wd
+    true
+}
 
 /// All of them. `front`: the one last used, which `files.do` acts on. `asked`: the folders under way, by serial, so
 /// that one that does not answer is not asked of a second reader.
 struct Browsing {
     wins: Vec<FilesWin> = []
     front: u32 = 0
+    /// `files.open` and `files.do` as they were called, done by the loop's turn.
+    calls: Vec<desk.act.Call> = []
     menu: Option<BrowseMenu> = .None
     serial: u64 = 0
     asked: Vec<(u64, str)> = []
@@ -90,6 +104,13 @@ struct Browsing {
 }
 
 fn Plane.is_browse(pl: Plane, id: u32) -> bool { id != 0 && pl.browse.wins.any({ w => w.id == id }) && pl.slab_index(id) is .Some(_) }
+
+/// Where window `id` has its keys when it has no title bar (none: it has one).
+fn Page.bare_keys(p: Page, id: u32) -> Option<[f32; 2]> {
+    if p.plane.is_settings(id) && p.plane.settings_win.bare { return .Some(p.plane.settings_win.keys_at) }
+    if p.plane.is_browse(id) && p.plane.browse.look.bare { return .Some(p.plane.browse.look.keys) }
+    .None
+}
 
 /// The window's place in the list.
 fn Page.browse_index(p: Page, id: u32) -> Option<u64> {
@@ -257,12 +278,9 @@ fn Page.browse_got(mut p: Page, got: BrowseRead) {
     p.plane.browse.asked.retain { a => a.0 != got.serial }
     if !got.places.is_empty() { p.plane.browse.places = got.places.clone() }
     for k in 0..p.plane.browse.wins.len() {
-        if p.plane.browse.wins[k].serial != got.serial || p.plane.browse.wins[k].folder != got.folder { continue }
-        p.plane.browse.wins[k].got = got.serial
-        p.plane.browse.wins[k].all = got.entries.clone()
-        p.plane.browse.wins[k].failed = got.failed.clone()
-        p.plane.browse.wins[k].more = got.more
-        p.plane.browse.wins[k].wd = got.wd
+        let w: FilesWin = p.plane.browse.wins[k].clone()
+        if !w.takes(got) { continue }
+        p.plane.browse.wins[k] = w
         p.browse_arrange(k)
         let fresh: str = p.plane.browse.wins[k].fresh.clone()
         if !fresh.is_empty() && p.browse_entry(k, fresh) is .Some(_) {
@@ -487,7 +505,7 @@ fn Page.browse_at(mut p: Page, home: str) needs { std.sys.Env, std.sys.Clock } {
 }
 
 /// Once a turn of the loop.
-fn Page.browse_turn(mut p: Page, jobs: std.sync.Channel<BrowseJob>, done: std.sync.Channel<BrowseRead>, acts: std.sync.Channel<BrowseAct>, did: std.sync.Channel<BrowseDid>) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, std.sys.Clock, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.browse_turn(mut p: Page, jobs: std.sync.Channel<BrowseJob>, done: std.sync.Channel<BrowseRead>, acts: std.sync.Channel<BrowseAct>, did: std.sync.Channel<BrowseDid>) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, std.sys.Clock, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     // windows closed by whatever way
     let was = p.plane.browse.wins.len()
     let k: u64 = 0
@@ -500,12 +518,16 @@ fn Page.browse_turn(mut p: Page, jobs: std.sync.Channel<BrowseJob>, done: std.sy
     }
     while true {
         match did.try_recv() {
-            .Ok(got) => { p.browse_did(got.clone()) }
+            .Ok(got) => { p.browse_did(got) }
             .Err(_) => { break }
         }
     }
+    for c in std.mem.take(mut p.plane.browse.calls) {
+        let answer = if c.name == "files.open" { p.browse_open(c.text("folder") ?? "", false) } else { p.browse_do(c.text("what") ?? "", c.text("app") ?? "") }
+        if !answer.done { p.looks_show([answer.why.clone()]) }
+    }
     for act in std.mem.take(mut p.plane.browse.acts) { let _ = acts.try_send(act.clone()) }
-    if was == 0 { return }
+    if p.plane.browse.wins.is_empty() && was == 0 { return }
     p.plane.browse.today = std.i64.div_floor(std.sys.Clock.wall().ns, 1000000000)
     p.browse_relook()
     if p.plane.browse.watch >= 0 {
@@ -537,7 +559,7 @@ fn Page.browse_turn(mut p: Page, jobs: std.sync.Channel<BrowseJob>, done: std.sy
     for job in std.mem.take(mut p.plane.browse.jobs) { let _ = jobs.try_send(job.clone()) }
     while true {
         match done.try_recv() {
-            .Ok(got) => { p.browse_got(got.clone()) }
+            .Ok(got) => { p.browse_got(got) }
             .Err(_) => { break }
         }
     }
@@ -546,7 +568,7 @@ fn Page.browse_turn(mut p: Page, jobs: std.sync.Channel<BrowseJob>, done: std.sy
 /// How long the loop may wait, `ms` being what else allows.
 fn Page.browse_wait(p: Page, ms: i32) -> i32 {
     let most: i32 = -1
-    if !p.plane.browse.acts.is_empty() || !p.desktop.files.queue.is_empty() || p.desktop.files.copying.is_some() { most = BROWSE_SOON }
+    if !p.plane.browse.acts.is_empty() || !p.plane.browse.calls.is_empty() || !p.desktop.files.queue.is_empty() || p.desktop.files.copying.is_some() { most = BROWSE_SOON }
     for w in p.plane.browse.wins {
         let waits: i32 = if w.got != w.serial { if w.late { BROWSE_SELDOM } else { BROWSE_SOON } } else { BROWSE_SELDOM }
         if most < 0 || waits < most { most = waits }

@@ -21,9 +21,14 @@ struct BrowseJob { serial: u64, folder: str, watch: i32, places: bool = false }
 /// What a reading found. `failed`: why it could not be read ("": it was).
 struct BrowseRead { serial: u64, folder: str, entries: Vec<FileEntry>, failed: str = "", more: u64 = 0, wd: i32 = -1, places: Vec<SidePlace> }
 
+/// The person's home, their settings' folder and their trash.
+struct BrowseHomes { home: str, config: str, trash: str }
+
 /// The side column's places that are there: the home, the folders of `user-dirs.dirs` (`dirs`), the drives mounted
 /// under /run/media and /mnt (by name only: none is looked into), and the Trash.
-fn side_places(home: str, dirs: str, mounts: str, trash: str) -> Vec<SidePlace> needs { std.sys.Fs } {
+fn side_places(homes: BrowseHomes, dirs: str, mounts: str) -> Vec<SidePlace> needs { std.sys.Fs } {
+    let home: str = homes.home.clone()
+    let trash: str = homes.trash.clone()
     let out: Vec<SidePlace> = []
     if home.starts_with("/") { out.push(SidePlace { what: "home", path: home.clone(), name: "Home" }) }
     let named: [(str, str, str)] = [
@@ -35,7 +40,7 @@ fn side_places(home: str, dirs: str, mounts: str, trash: str) -> Vec<SidePlace> 
         ("videos", "XDG_VIDEOS_DIR", "Videos")
     ]
     for n in named {
-        let path = user_dir(dirs, home, n.1, n.2)
+        let path = user_dir(dirs, home, (n.1.clone(), n.2.clone()))
         if !path.is_empty() && path != home && is_folder(path) { out.push(SidePlace { what: n.0.clone(), path: path.clone(), name: shown_name(last_name(path)) }) }
     }
     for path in drives_in(mounts) { out.push(SidePlace { what: "drive", path: path.clone(), name: shown_name(last_name(path)) }) }
@@ -81,7 +86,10 @@ fn folder_read(folder: str, most: u64) -> (Vec<FileEntry>, u64, str) needs { std
             item.dir = st.kind == .Dir
             item.size = if st.kind == .File { st.len } else { 0u64 }
             item.modified = std.i64.div_floor(st.modified.ns, 1000000000)
-        } catch { std.sys.IoError { .. } => {} }
+        } catch { std.sys.IoError { .. } => {
+            // a link that leads nowhere: listed as it is, with no size or date
+            item.size = 0
+        } }
         out.push(move item)
     }
     // (a name that is no text could not be shown, nor handed to a program: counted with what is not listed)
@@ -90,18 +98,18 @@ fn folder_read(folder: str, most: u64) -> (Vec<FileEntry>, u64, str) needs { std
 
 /// A reader's thread, until the jobs' channel is closed. `slow`: a folder whose path holds it answers only after a
 /// minute, for the checks ("": none).
-fn read_folders(jobs: std.sync.Channel<BrowseJob>, done: std.sync.Channel<BrowseRead>, home: str, config: str, trash: str, slow: str) needs { std.sys.Fs, DeskWatch, std.sys.Clock } {
+fn read_folders(jobs: std.sync.Channel<BrowseJob>, done: std.sync.Channel<BrowseRead>, homes: BrowseHomes, slow: str) needs { std.sys.Fs, DeskWatch, std.sys.Clock } {
     while true {
         let job: BrowseJob = jobs.recv() catch { std.sync.ChannelClosed => { break } }
         if !slow.is_empty() && job.folder.contains(slow) { std.sys.Clock.sleep(std.time.millis(60000)) }
         let out = BrowseRead { serial: job.serial, folder: job.folder.clone(), entries: [], places: [] }
         if job.places {
-            let dirs: str = said_in("$config/user-dirs.dirs") ?? ""
+            let dirs: str = said_in("${homes.config}/user-dirs.dirs") ?? ""
             let mounts: str = said_in("/proc/self/mounts") ?? ""
-            out.places = side_places(home, dirs, mounts, trash)
+            out.places = side_places(homes, dirs, mounts)
         }
         // the home's trash is made when first used: until then it is an empty folder
-        if job.folder == "$trash/files" && !there(job.folder) {
+        if job.folder == "${homes.trash}/files" && !there(job.folder) {
             let _ = done.try_send(move out)
             continue
         }
@@ -159,7 +167,7 @@ fn entry_kind(e: FileEntry) -> str { if e.dir { "Folder" } else { kind_named(e.f
 
 /// Those of `all` that are shown, in order: by name, the newest first, the largest first, or by kind; `turned`: the
 /// other way round. `folders`: the folders before the files.
-fn arranged(all: [FileEntry], hidden: bool, by: u32, turned: bool, folders: bool) -> Vec<FileEntry> {
+priv fn arranged(all: [FileEntry], hidden: bool, by: u32, turned: bool, folders: bool) -> Vec<FileEntry> {
     let out: Vec<FileEntry> = []
     for e in all { if hidden || !e.file.starts_with(".") { out.push(e.clone()) } }
     out.sort_by { a, b => {
