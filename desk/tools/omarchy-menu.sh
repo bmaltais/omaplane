@@ -10,7 +10,12 @@
 # Browsing, by pointer and by keys: Glass's menu under the plane (submenus to the side, five deep, the power rows,
 # a provider's row, a long list), a ground menu that turns at the screen's edge, and Skylight's pane (pages) and
 # right clicks.
-#   tools/omarchy-menu.sh [OUT [search] [glass] [ground] [skylight]]     (no part: all of them)
+# The submenus Omarchy fills while it runs (a copy of its Menu.qml holds their lines, made-up commands answer them):
+# found and browsed in three looks, each row's line run, the tick following, a changed Menu.qml. The questions of a
+# made-up action that asks as Omarchy's pickers are asked: answered here, Esc, and with omaplane gone asked of the
+# made-up real ones. (The stand-ins for the pickers by themselves: tools/omarchy-ask.sh.)
+#   tools/omarchy-menu.sh [OUT [search] [glass] [ground] [skylight] [lists] [menus] [asks]]
+# No part: all of them, which takes longer than one run's usual limit: name two or three.
 # shellcheck disable=SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -33,8 +38,13 @@ if [ -z "${MENU_INSIDE:-}" ]; then
   node=$(node -e 'process.stdout.write(process.execPath)')
   dir=$(mktemp -d /tmp/desk-menu.XXXXXX)
   trap 'rm -rf "$dir"' EXIT
-  mkdir -p "$dir/bin/omarchy/shell/plugins/menu" "$dir/bin/omarchy/default/omarchy" "$dir/home" "$dir/state"
+  mkdir -p "$dir/bin/omarchy/shell/plugins/menu" "$dir/bin/omarchy/default/omarchy" "$dir/bin/omarchy/default/i18n/en" "$dir/home" "$dir/state"
+  # our own data folder, with one app of ours; the graphics drivers are found through it too
+  mkdir -p "$dir/data/applications"
+  ln -s /usr/share/vulkan "$dir/data/vulkan"
   cp "$model" "$dir/bin/omarchy/shell/plugins/menu/MenuModel.js"
+  cp "${model%/*}/Menu.qml" "$dir/bin/omarchy/shell/plugins/menu/Menu.qml"
+  echo '{"menu.screensaverTerminalEffects": "Terminal Effects"}' >"$dir/bin/omarchy/default/i18n/en/shell.json"
   ln -s "$node" "$dir/bin/node"
   hide=(--tmpfs /run/dbus --tmpfs /dev/snd)
   [ -d /usr/share/omarchy ] && hide+=(--tmpfs /usr/share/omarchy)
@@ -51,7 +61,7 @@ if [ -z "${MENU_INSIDE:-}" ]; then
   done
   start=$SECONDS
   status=0
-  timeout 190 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
+  timeout 390 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
     env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY -u PULSE_SERVER -u OMARCHY_PATH MENU_INSIDE="$dir" "$here/tools/omarchy-menu.sh" "$out" "${@:2}" || status=$?
   echo "omarchy-menu: in $((SECONDS - start)) s, pictures in $out"
   exit "$status"
@@ -98,11 +108,42 @@ args=\$(printf ' [%s]' "\$@")
 printf '%s%s on %s\n' "\$(basename "\$0")" "\$args" "\${WAYLAND_DISPLAY:-none}" >>"$dir/state/calls"
 case "\$(basename "\$0") \$*" in
   "omarchy-toggle-nightlight --status") echo '{"enabled":false}' ;;
+  "omarchy-font-current ") cat "$dir/state/font" ;;
+  "omarchy-font-list ") printf '%s\\n' "Mono A" "Mono B" "It's Mono" ;;
+  "omarchy-screensaver-current ") echo star-field ;;
+  "omarchy-screensaver-list ") printf '%s\\n' terminal-effects star-field ;;
+  "omarchy-kernel get") echo linux ;;
+  "omarchy-kernel list") printf '%s\\n' linux linux-lts ;;
+  "omarchy-language ") echo en ;;
+  "omarchy-language list") printf 'English\\ten\\tEnglish\\nDansk\\tda\\tDanish\\n' ;;
+  "omarchy-boot-backend ") echo systemd-boot ;;
+  "omarchy-snapshot list") printf '1\\tSnapshot 1 (3.0 \xc2\xb7 2027-01-01)\\n' ;;
+  omarchy-menu-*) exit 5 ;;
 esac
 STAND
   chmod +x "$bin/stand-in"
-  names=(standin-run omarchy-shell omarchy-menu omarchy-toggle-nightlight pacman pacman-conf)
+  names=(standin-run omarchy-shell omarchy-menu omarchy-toggle-nightlight pacman pacman-conf omarchy-menu-select
+    omarchy-menu-input omarchy-font-current omarchy-font-list omarchy-font-set omarchy-screensaver-current
+    omarchy-screensaver-list omarchy-screensaver-set omarchy-kernel omarchy-language omarchy-boot-backend
+    omarchy-snapshot omarchy-launch-floating-terminal-with-presentation)
   for name in "${names[@]}"; do ln -sf stand-in "$bin/$name"; done
+  echo 'Mono B' >"$dir/state/font"
+  # an action that asks as Omarchy's own do, and writes down what it was answered
+  cat >"$bin/standin-asks" <<ASKS
+#!/usr/bin/env bash
+note() { echo "\$*" >>"$dir/state/answers"; }
+a=\$(omarchy-menu-select "Pick a colour" Red \$'*\\tGreen' Blue)
+note "colour \$? [\$a]"
+[ "\${1:-}" = once ] && exit
+b=\$(omarchy-menu-input "Say a word")
+note "word \$? [\$b]"
+c=\$(printf '%s\\n' x y | omarchy-menu-select "From the input")
+note "input \$? [\$c]"
+d=\$(omarchy-menu-select "Many" one two -- --multiple --selected two)
+note "many \$? [\$d]"
+ASKS
+  chmod +x "$bin/standin-asks"
+  printf '[Desktop Entry]\nType=Application\nName=Stand-in App\nExec=standin-run app\n' >"$dir/data/applications/standin.desktop"
   menu ''
   echo '{ "mine": {"label":"Mine"}, "mine.tool": {"label":"My Own Tool","action":"standin-run mine"} }' >"$bin/omarchy-menu.jsonc"
   touch "$dir/state/checked" "$dir/state/there"
@@ -118,7 +159,7 @@ STAND
   done
   echo "omarchy-menu: proof: omarchy-menu is $(command -v omarchy-menu); pacman is $(command -v pacman); no /usr/share/omarchy"
   status=0
-  timeout 170 tools/headless.sh "$here/tools/omarchy-menu.sh" "$out" "${@:2}" || status=$?
+  timeout 370 tools/headless.sh "$here/tools/omarchy-menu.sh" "$out" "${@:2}" || status=$?
   cp "$dir/state/calls" "$out/calls" 2>/dev/null || true
   exit "$status"
 fi
@@ -170,7 +211,7 @@ shot() { sleep 0.5; grim "$out/$1.png"; }
 
 # ---- browsing: the pointer, and the menu's and the pane's lines
 parts=("${@:2}")
-[ "${#parts[@]}" -gt 0 ] || parts=(search glass ground skylight)
+[ "${#parts[@]}" -gt 0 ] || parts=(search glass ground skylight lists menus asks)
 wants() { [[ " ${parts[*]} " == *" $1 "* ]]; }
 hand() {
   mkfifo "$dir/pointer.fifo"
@@ -188,7 +229,11 @@ pane() { grep "^launcher:" "$log" | tail -1 || true; }
 has() { menu_ | grep -cF -- "$1" || true; }
 in_pane() { pane | grep -cF -- "$1" || true; }
 # where a row is: of the menu ("row", "sub", "up0"), "x y"
-spot() { menu_ | grep -oF -m1 "[$1 " >/dev/null && menu_ | sed -n "s/.*\[$1 \([0-9]*\),\([0-9]*\)\].*/\1 \2/p"; }
+spot() {
+  local said
+  said=$(menu_)
+  grep -qF "[$1 " <<<"$said" && sed -n "s/.*\[$1 \([0-9]*\),\([0-9]*\)\].*/\1 \2/p" <<<"$said"
+}
 cell() { pane | sed -n "s/.*\[$1 \([0-9]*\),\([0-9]*\)\].*/\1 \2/p"; }
 # onto a row, by small steps as a hand goes, so that the way there is over what lies between
 reach() {
@@ -202,11 +247,11 @@ reach() {
 }
 press() { echo down >&3; sleep 0.08; echo up >&3; sleep 0.15; }
 more_menu() {
-  local long= i
+  local long='' i
   for i in $(seq -w 1 60); do long+=", \"long.r$i\": {\"label\":\"Row $i\",\"action\":\"standin-run row$i\"}"; done
   menu ", \"appearance.deep\": {\"label\":\"Deep\"}, \"appearance.deep.two\": {\"label\":\"Two\"}, \"appearance.deep.two.three\": {\"label\":\"Three\"},
   \"appearance.deep.two.three.leaf\": {\"label\":\"Leaf Five\",\"action\":\"standin-run leaf\"},
-  \"appearance.fonts\": {\"label\":\"Faces\",\"provider\":\"fonts\"},
+  \"appearance.fonts\": {\"label\":\"Faces\",\"provider\":\"somethingnew\"},
   \"system.lock\": {\"label\":\"Lock\",\"action\":\"standin-run lock\"},
   \"system.suspend\": {\"label\":\"Suspend\",\"action\":\"standin-run suspend\",\"when\":\"test ! -f $dir/state/nosuspend\"},
   \"system.reboot\": {\"label\":\"Reboot\",\"action\":\"standin-run reboot\"},
@@ -438,7 +483,7 @@ sleep 0.8
 # ---- in the looks, by day and by night: the same rows
 for look in Glass Skylight; do
   for night in false true; do
-    name=$look-$([ $night = true ] && echo night || echo day)
+    name=$look-$([ "$night" = true ] && echo night || echo day)
     start "$name" --do "look $look" --do "night on=$night"
     until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
     find_ 'font'
@@ -575,7 +620,200 @@ cp "$dir/menu.kept" "$bin/omarchy-menu.jsonc"
 cp "$dir/model.kept" "$bin/omarchy/shell/plugins/menu/MenuModel.js"
 }
 
-for part in search glass ground skylight; do
+# the submenus filled by a line of Omarchy's
+# shellcheck disable=SC2016 # the menu's conditions are lines for Omarchy's bash
+LISTS=', "appearance.font": {"label":"Font","provider":"fonts"}, "appearance.screensaver": {"label":"Screensaver","provider":"screensavers"},
+  "setup": {"label":"Setup"}, "setup.language": {"label":"Language","provider":"languages"},
+  "update": {"label":"Update"}, "update.kernel": {"label":"Kernel","when":"(( $(omarchy-kernel list | wc -l) > 1 ))","provider":"kernels"},
+  "system.snapshots": {"label":"Snapshots","when":"[[ $(omarchy-boot-backend) == systemd-boot ]]","provider":"snapshots"},
+  "apps": {"label":"Apps","provider":"apps","action":"standin-run dock-apps"},
+  "tools.odd": {"label":"Odd Things","provider":"somethingnew"}'
+
+lists_start() { # log, look, night
+  menu "$LISTS"
+  : >"$state/calls"
+  echo 'Mono B' >"$state/font"
+  XDG_DATA_DIRS=$dir/data start "$1" --do "look $2" --do "night on=$3"
+  until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
+  sleep 1
+}
+# how often a command was run with just these words, on whichever display
+lines_() { sed 's/ on [^ ]*$//' "$state/calls" | grep -cxF -- "$1" || true; }
+# the words, and a row that stands; then it is taken and its line is run
+found_() { find_ "$1"; until_ "$look: found by '$1'" 1 rows "$2"; }
+taken() { # words, row, the line run
+  find_ "$1"
+  until_ "$look: '$2' chosen for '$1'" "[$2]" chosen
+  key -k Return
+  until_ "$look: ran '$3'" 1 lines_ "$3"
+}
+
+part_lists() {
+  local look night name
+  for look in Glass Skylight Moulded; do
+    for night in false true; do
+      name=lists-$look-$([ "$night" = true ] && echo night || echo day)
+      lists_start "$name" "$look" "$night"
+      found_ 'mono' 'Mono B ✓ (Run) <Appearance › Font › Mono B>'
+      shot "$name"
+      [ "$night" = true ] && continue
+      found_ 'star field' 'Star Field ✓ (Run) <Appearance › Screensaver › Star Field>'
+      found_ 'terminal effects' 'Terminal Effects (Run)'
+      found_ 'linux lts' 'linux-lts (Run) <Update › Kernel › linux-lts>'
+      found_ 'danish' 'Dansk (Run) <Setup › Language › Dansk>'
+      found_ 'snapshot 1' 'Snapshot 1 (Run) <System › Snapshots › Snapshot 1>'
+      found_ 'odd things' 'Odd Things (Run) <Tools › Odd Things>'
+      found_ 'stand-in' 'Stand-in App'
+      [ "$(grep -cE '^omarchy-[a-z-]*-set ' "$state/calls")" = 0 ] || fail "$look: run by looking: $(cat "$state/calls")"
+    done
+  done
+
+}
+
+# each list's row runs the line Omarchy's Menu.qml gives it; and the lists browsed
+part_menus() {
+  local look night name
+  look=Glass
+  lists_start lists-run Glass false
+  taken "it's mono" "It's Mono" "omarchy-font-set [It's Mono]"
+  taken 'star field' 'Star Field ✓' 'omarchy-screensaver-set [star-field]'
+  taken 'linux lts' 'linux-lts' 'omarchy-kernel [set] [linux-lts]'
+  taken 'dansk' 'Dansk' 'omarchy-language [da]'
+  taken 'snapshot 1' 'Snapshot 1' 'omarchy-launch-floating-terminal-with-presentation [omarchy-snapshot] [boot] [1]'
+  taken 'odd things' 'Odd Things' 'omarchy-menu [summon] [tools.odd]'
+  # the tick goes with the one in use
+  echo 'Mono A' >"$state/font"
+  sleep 2.2
+  found_ 'mono' 'Mono A ✓ (Run)'
+  # Omarchy's file changes: its new line, without a restart
+  cp "$bin/omarchy/shell/plugins/menu/Menu.qml" "$dir/qml.kept"
+  sed -i 's/"omarchy-font-set " + /"omarchy-font-set --new " + /' "$bin/omarchy/shell/plugins/menu/Menu.qml"
+  find_ 'mono b'
+  sleep 1.5
+  taken 'mono b' 'Mono B' 'omarchy-font-set [--new] [Mono B]'
+  cp "$dir/qml.kept" "$bin/omarchy/shell/plugins/menu/Menu.qml"
+
+  # browsed: Glass's submenus, and our apps under Apps
+  lists_start lists-menu-glass Glass false
+  hand
+  sign
+  reach "row Omarchy"
+  until_ "its submenu" 1 has 'sub Omarchy:'
+  reach "sub Appearance"
+  until_ "next" 1 has 'sub Appearance:'
+  reach "sub Font"
+  until_ "the fonts, the one in use ticked" 1 has '✓Mono B'
+  shot lists-menu-Glass
+  reach "sub Mono A"
+  press
+  until_ "a font from the menu" 1 grep -c '^omarchy-font-set \[Mono A\]' "$state/calls"
+  sign
+  reach "row Omarchy"
+  until_ "sub" 1 has 'sub Omarchy:'
+  reach "sub Apps"
+  until_ "our apps" 1 has 'Stand-in App'
+  shot lists-apps-Glass
+  reach "sub Stand-in App"
+  press
+  until_ "the app is started" 1 called app
+  unhand
+  # Skylight's pages
+  for night in false true; do
+    name=lists-page-Skylight-$([ "$night" = true ] && echo night || echo day)
+    lists_start "$name" Skylight "$night"
+    hand
+    click 825 1055
+    until_ "the pane" 1 in_pane '[extra Omarchy '
+    for word in 'extra Omarchy' 'row Appearance >' 'row Font >'; do
+      sleep 0.5
+      read -r x y <<<"$(cell "$word")"
+      click "$x" "$y"
+    done
+    until_ "the fonts' page" 1 in_pane '[row Mono B ✓ '
+    shot "$name"
+    unhand
+  done
+  # a neumorphic look's ground menu
+  lists_start lists-menu-Moulded Moulded false
+  hand
+  rclick 1500 400
+  until_ "the ground's menu" 1 has '[row Omarchy '
+  hx=1500 hy=400
+  reach "row Omarchy"
+  until_ "its submenu" 1 has 'sub Omarchy:'
+  reach "sub Appearance"
+  until_ "next" 1 has 'sub Appearance:'
+  reach "sub Screensaver"
+  until_ "the screensavers" 1 has 'Star Field'
+  shot lists-menu-Moulded
+  unhand
+}
+
+# what a made-up action asks, asked and answered here
+answered() { grep -cxF -- "$1" "$dir/state/answers" || true; }
+asks_start() { # log, look, night
+  menu ', "tools.ask": {"label":"Ask Things","action":"standin-asks"}, "tools.once": {"label":"Ask Once","action":"standin-asks once"}'
+  : >"$state/calls"
+  : >"$state/answers"
+  start "$1" --do "look $2" --do "night on=$3"
+  until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
+  sleep 1
+}
+choose_action() { # words, the row's name
+  find_ "$1"
+  until_ "$look: '$2' found" "[$2]" chosen
+  key -k Return
+}
+part_asks() {
+  local look night name q
+  for look in Glass Skylight Moulded; do
+    for night in false true; do
+      name=asks-$look-$([ "$night" = true ] && echo night || echo day)
+      asks_start "$name" "$look" "$night"
+      choose_action 'ask things' 'Ask Things'
+      until_ "$look: asked for a colour" "[Red]" chosen
+      [ "$(rows 'Red (Select)')$(rows 'Green (Select)')$(rows 'Blue (Select)')" = 111 ] || fail "$look: the list: $(search)"
+      shot "$name-list"
+      q=$XDG_RUNTIME_DIR/omaplane/ask-$desk
+      [ "$(stat -c %a "$q/door" "$q" | tr '\n' ' ')" = '600 700 ' ] || fail "the door is not the person's alone: $(ls -ld "$XDG_RUNTIME_DIR"/omaplane/ask-*{,/*} 2>&1)"
+      key 'gre'
+      until_ "$look: narrowed" "[Green]" chosen
+      key -k Return
+      until_ "$look: a colour answered" 1 answered 'colour 0 [Green]'
+      until_ "$look: asked for a word" "[OK]" chosen
+      key 'two words'
+      sleep 0.4
+      shot "$name-line"
+      key -k Return
+      until_ "$look: the word answered" 1 answered 'word 0 [two words]'
+      until_ "$look: asked from the input" "[x]" chosen
+      key -k Escape
+      until_ "$look: Esc is Omarchy's 1" 1 answered 'input 1 []'
+      until_ "$look: many" 1 rows '✓ two (Tick)'
+      key -k Down -k Return
+      until_ "$look: one more ticked" 1 rows '✓ one (Tick)'
+      shot "$name-many"
+      key -k Up -k Return
+      until_ "$look: many answered" 1 answered 'many 0 [["one","two"]]'
+      until_ "$look: the questions are gone" 0 up
+      [ -z "$(compgen -G "$XDG_RUNTIME_DIR/omaplane/ask-*/q.*")" ] || fail "$look: a question's folder is left"
+      [ "$(grep -c '^omarchy-menu-' "$state/calls")" = 0 ] || fail "$look: Omarchy's own was asked too: $(cat "$state/calls")"
+      grep -q 'two words' "$log" && fail "$look: what was typed is in the log"
+    done
+  done
+
+  # omaplane goes while it asks: Omarchy's own is asked, with the same
+  look=Glass
+  asks_start asks-gone Glass false
+  choose_action 'ask once' 'Ask Once'
+  until_ "asked" "[Red]" chosen
+  kill "$desk" && wait "$desk" 2>/dev/null || true
+  desk=
+  until_ "Omarchy's own, with omaplane gone" 1 answered 'colour 5 []'
+  grep -q "^omarchy-menu-select \[Pick a colour\] \[Red\] \[\*.Green\] \[Blue\] on " "$state/calls" || fail "not handed over as asked: $(cat "$state/calls")"
+}
+
+for part in search glass ground skylight lists menus asks; do
   wants "$part" || continue
   "part_$part"
   say "$part done in $SECONDS s"

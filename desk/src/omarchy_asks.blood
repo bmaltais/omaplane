@@ -1,0 +1,93 @@
+/// What a program started from Omarchy's menu asks through `omarchy-menu-select` and `omarchy-menu-input`
+/// (../helpers/omarchy-ask.sh stands in for them), as plain data: the question as the stand-in writes it, its rows
+/// as typed words narrow them, and the answer as Omarchy's own would print it. All of it is text to show: nothing
+/// here is run.
+namespace desk.omarchy
+
+/// The stand-in's question: `kind` "select" or "input".
+@derive(std.Json)
+pub struct Asked { kind: str = "", prompt: str = "", options: Vec<str> = [], multiple: bool = false, selected: Vec<str> = [] }
+
+/// A row that can be picked: what is shown, what stands under it, and what is answered.
+pub struct PickRow { label: str, detail: str, value: str, on: bool }
+
+/// A question being asked: a list (`input` false) or a line of text.
+pub struct Pick { input: bool, multiple: bool, prompt: str, rows: Vec<PickRow> }
+
+/// Longer is cut, and more are not shown.
+const PROMPT_MOST: u64 = 200
+const TEXT_MOST: u64 = 300
+pub const OPTIONS_MOST: u64 = 5000
+
+/// `text` as plain text of one line, at most `most` characters: terminal codes are gone, what would break the line
+/// is a blank, and what turns the direction of text is left out.
+fn one_line(text: str, most: u64) -> str {
+    let clean = plain(text)
+    let out: str = ""
+    let n: u64 = 0
+    let i: u64 = 0
+    for c in clean.chars() {
+        let u: u32 = c
+        let wide: u64 = if u < 128 { 1 } else if u < 2048 { 2 } else if u < 65536 { 3 } else { 4 }
+        if n >= most { break }
+        if u < 32 || (u >= 127 && u < 160) || u == 8232 || u == 8233 {
+            out.push(" ")
+        } else if !(u >= 8234 && u <= 8238) && !(u >= 8294 && u <= 8297) {
+            out.push(clean[i..i + wide])
+        }
+        i += wide
+        n += 1
+    }
+    out
+}
+
+/// The question in `said`, or None where it is none that can be asked: its caller is then told by silence, and
+/// asks Omarchy's own.
+pub fn pick_of(said: str) -> Option<Pick> {
+    let a: Asked = try { std.json.decode<Asked>(said)? } catch { std.json.Bad { .. } => { return .None } }
+    let input = a.kind == "input"
+    if !input && (a.kind != "select" || a.options.is_empty() || a.options.len() > OPTIONS_MOST) { return .None }
+    let rows: Vec<PickRow> = []
+    if !input {
+        for option in a.options {
+            // "<label>", "<glyph>\t<label>" or "<glyph>\t<label>\t<subtext>"; the glyph is never answered
+            let parts = std.text.split(option, "\t")
+            let from: u64 = if parts.len() > 1 { 1 } else { 0 }
+            let value: str = parts[from].clone()
+            let detail: str = ""
+            for k in from + 1..parts.len() {
+                value = "$value\t${parts[k]}"
+                detail = if k == from + 1 { parts[k].clone() } else { "$detail\t${parts[k]}" }
+            }
+            rows.push(PickRow { label: one_line(parts[from], TEXT_MOST), detail: one_line(detail, TEXT_MOST), value, on: a.multiple && a.selected.contains(value) })
+        }
+    }
+    .Some(Pick { input, multiple: a.multiple && !input, prompt: one_line(a.prompt, PROMPT_MOST), rows })
+}
+
+/// The places of the rows the typed words leave, as Omarchy's list is narrowed: the words as typed are part of the
+/// label or of what stands under it, in any case of letters.
+pub fn pick_left(p: Pick, typed: str) -> Vec<u64> {
+    let term = std.text.ascii_lower_str(typed.trim())
+    let out: Vec<u64> = []
+    for i in 0..p.rows.len() {
+        if term.is_empty() || std.text.ascii_lower_str(p.rows[i].label).contains(term) || std.text.ascii_lower_str(p.rows[i].detail).contains(term) { out.push(i) }
+    }
+    out
+}
+
+/// What is answered to a list of many: the ticked rows' values, each once, in the list's order, as a JSON array.
+pub fn pick_many(p: Pick) -> str {
+    let out: Vec<str> = []
+    for r in p.rows { if r.on && !out.contains(r.value) { out.push(r.value.clone()) } }
+    std.json.encode(out)
+}
+
+/// Whether the line the stand-in put at the door names a folder of its own there: `q.` and letters and numbers.
+pub fn pick_named(name: str) -> bool {
+    if name.len() < 3 || name.len() > 64 || !name.starts_with("q.") { return false }
+    for c in name[2..name.len()].chars() {
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { return false }
+    }
+    true
+}

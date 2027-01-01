@@ -1,0 +1,155 @@
+/// The door at which what Omarchy's menu starts asks its questions: a folder of this desk's own in
+/// XDG_RUNTIME_DIR, for the person alone, with a pipe in it, and the stand-ins for Omarchy's two pickers
+/// (../helpers/omarchy-ask.sh) beside the program. A question is shown as the search is, in the look's own style
+/// (searching.blood reads `Omenu.pick` and writes `Omenu.chose`), one at a time. What is typed goes to the caller's
+/// answer file and nowhere else.
+namespace desk.app
+
+/// The stand-ins' folder, beside the program (tools/build.sh).
+const ASK_STANDINS: str = "omarchy-ask"
+/// A question larger than this is Omarchy's own to ask, and no more than so many wait.
+const ASK_MOST: u64 = 1000000
+const ASKS_MOST: u64 = 8
+/// How often it is looked whether the caller of the question shown is still there, ns.
+const ASK_LOOK_NS: u64 = 500000000
+
+/// `fd`: the pipe the stand-ins say their question's name to; `heard`: a name not yet whole.
+struct AskDoor { folder: str, shims: str, fd: i32, heard: str = "" }
+
+/// A question: its folder, and what it asks.
+struct MenuAsk { at: str, pick: desk.omarchy.Pick }
+
+/// Makes the door, once. None: there is nowhere for one, and Omarchy's own pickers are used.
+fn Page.door_open(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.os.Libc } {
+    if p.omenu.door.is_some() { return }
+    let .Some(runtime) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return }
+    let exe: str = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => { return } }
+    let shims = "${std.path.parent(exe) catch { NotFound => { return } }}/$ASK_STANDINS"
+    if stamp("$shims/omarchy-menu-select").is_empty() { return }
+    let folder = "$runtime/omaplane/ask-${launch.Posix.getpid()}"
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+    } catch {
+        std.sys.IoError { .. } => { return }
+    }
+    let pipe = "$folder/door"
+    let _ = cleared(pipe)
+    if desk.ffi.Proc.chmod(c_string(folder), 448u32) != 0 || desk.ffi.Proc.mkfifo(c_string(pipe), 384u32) != 0 { return }
+    // read and write, so that it has no end; O_NONBLOCK, O_CLOEXEC
+    let fd = desk.ffi.Proc.open(c_string(pipe), 526338, 0u32)
+    if fd < 0 { return }
+    if !write_as("$folder/pid", "${launch.Posix.getpid()}\n", 384u32).is_empty() {
+        let _ = launch.Posix.close(fd)
+        return
+    }
+    p.omenu.door = .Some(AskDoor { folder, shims, fd })
+}
+
+/// `line` of the menu, and the environment it runs with, so that what it asks is asked here: our stand-ins first on
+/// `PATH`, set in the line itself, after what a login shell makes of `PATH`.
+fn Page.door_line(mut p: Page, line: str, mut env: Vec<str>) -> str needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.os.Libc } {
+    p.door_open()
+    let .Some(door) = p.omenu.door.clone() else { return line.clone() }
+    env.push("OMAPLANE_ASK=${door.folder}")
+    "export PATH=${shell_quoted(door.shims)}:\"$$PATH\"\n$line"
+}
+
+/// Takes in the questions that have come. One that cannot be asked is left unanswered, and its caller then asks
+/// Omarchy's own.
+fn Page.door_hear(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc, QuickFile } {
+    let .Some(door) = p.omenu.door.clone() else { return }
+    let chunk: Vec<u8> = Vec.filled(4096, 0u8)
+    let heard: str = door.heard.clone()
+    for _ in 0..16 {
+        let n = desk.ffi.Proc.read(door.fd, mut chunk, 4096u64)
+        if n <= 0 { break }
+        heard.push(std.text.from_utf8_lossy(chunk[0..n.to_u64()]))
+        if heard.len() > 65536 { heard = "" }
+    }
+    if heard == door.heard { return }
+    let lines = std.text.split(heard, "\n")
+    let rest: str = lines[lines.len() - 1].clone()
+    if p.omenu.door is .Some(_) { p.omenu.door = .Some(AskDoor { folder: door.folder.clone(), shims: door.shims.clone(), fd: door.fd, heard: rest }) }
+    for i in 0..lines.len() - 1 {
+        if !desk.omarchy.pick_named(lines[i]) || p.omenu.asks.len() >= ASKS_MOST { continue }
+        let at = "${door.folder}/${lines[i]}"
+        let .Some(bytes) = quick_bytes("$at/ask", ASK_MOST + 1) else { continue }
+        if bytes.len() > ASK_MOST { continue }
+        let .Some(pick) = desk.omarchy.pick_of(std.text.from_utf8_lossy(bytes.view_of())) else { continue }
+        if !write_as("$at/seen", "", 384u32).is_empty() { continue }
+        p.omenu.asks.push(MenuAsk { at, pick })
+    }
+}
+
+/// Answers the question at `at` (None: dismissed), unless its caller is gone.
+fn pick_answer(at: str, answer: Option<str>) needs { desk.ffi.Proc, std.sys.Fs, std.os.Libc } {
+    if stamp("$at/ask").is_empty() { return }
+    if answer is .Some(said) { let _ = write_as("$at/answer", "$said\n", 384u32) }
+    let _ = write_as("$at/done", "", 384u32)
+}
+
+/// The question's page is up on the view at hand.
+fn Page.pick_up(p: Page) -> bool { p.v.front.shown && !p.v.front.menu.up && !p.v.front.choose.up && p.v.front.closing.of == 0 && !p.v.front.start.up && p.v.front.naming == 0 }
+
+/// Nothing else holds the front layer that a question would take away.
+fn Page.pick_free(p: Page) -> bool { !p.v.board && !(p.v.front.shown && (p.v.front.menu.up || p.v.front.choose.up || p.v.front.closing.of != 0 || p.v.front.naming != 0)) }
+
+/// The question comes: the search's page, plain in every look, with an empty field.
+fn Page.pick_show(mut p: Page, pick: desk.omarchy.Pick) needs { host.wire.Wire, host.wire.Server } {
+    p.search_show()
+    p.v.front.start = Launcher {}
+    p.v.front.menu = Menu {}
+    p.v.front.query = desk.scene.Editor.new()
+    p.v.front.query.most = desk.scene.PATH_MOST
+    p.v.front.chosen = 0
+    p.v.front.first = 0
+    p.v.front.keys = true
+    p.v.front.asked_query = false
+    p.v.front.opened = true
+    p.v.front.old = true
+    p.omenu.pick = .Some(pick.clone())
+}
+
+/// Answers the question shown once it is answered or dismissed, and shows the next.
+fn Page.door_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc, QuickFile } {
+    p.door_hear()
+    if !p.omenu.asks.is_empty() && p.omenu.pick is .Some(_) {
+        let at: str = p.omenu.asks[0].at.clone()
+        let gone = stamp("$at/ask").is_empty()
+        let chose = std.mem.replace(mut p.omenu.chose, Option<str>.None)
+        if chose.is_some() {
+            pick_answer(at, chose)
+        } else if gone {
+            if p.v.key == p.omenu.asked_on && p.pick_up() { p.search_hide() }
+        } else if p.v.key == p.omenu.asked_on && !p.pick_up() {
+            pick_answer(at, .None)
+        } else {
+            return
+        }
+        p.omenu.pick = .None
+        let rest: Vec<MenuAsk> = []
+        for i in 1..p.omenu.asks.len() { rest.push(p.omenu.asks[i].clone()) }
+        p.omenu.asks = move rest
+    }
+    if p.omenu.pick.is_none() && !p.omenu.asks.is_empty() && p.pick_free() {
+        p.omenu.chose = .None
+        p.omenu.asked_on = p.v.key
+        let pick = p.omenu.asks[0].pick.clone()
+        p.pick_show(pick)
+    }
+}
+
+/// When the loop has to come round for a question (0: when the door is heard).
+fn Page.door_due(p: Page) -> u64 {
+    if p.omenu.chose.is_some() { return 1 }
+    if p.omenu.asks.is_empty() { 0u64 } else { std.perf.now_ns() + ASK_LOOK_NS }
+}
+
+/// As the desk ends: the door goes, and who still asks finds that and asks Omarchy's own.
+fn Page.door_forget(mut p: Page) needs { launch.Posix, std.sys.Fs } {
+    let .Some(door) = p.omenu.door.clone() else { return }
+    let _ = launch.Posix.close(door.fd)
+    let _ = cleared("${door.folder}/door")
+    let _ = cleared("${door.folder}/pid")
+    p.omenu.door = .None
+}
