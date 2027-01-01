@@ -56,9 +56,10 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
 # nmcli, bluetoothctl and omarchy-shell of a made-up computer. $SYSTEM_STATE holds what it is like.
 state=$SYSTEM_STATE
 me=$(basename "$0")
-printf '%s' "$me" >>"$state/calls"
-printf ' %q' "$@" >>"$state/calls"
-echo >>"$state/calls"
+# in one write: two of them run at the same time, and their lines would mix
+line=$me
+for a in "$@"; do printf -v line '%s %q' "$line" "$a"; done
+printf '%s\n' "$line" >>"$state/calls"
 get() { cat "$state/$1" 2>/dev/null || echo "$2"; }
 put() { echo "$2" >"$state/$1"; }
 addr() { echo "00:00:00:00:00:0$1"; }
@@ -289,6 +290,8 @@ shot() { sleep 0.6; grim "$out/$1.png"; }
 question() { grep "^front:" "$log" | tail -1 | grep -o 'asks \[[^]]*\]' || true; }
 asks() { until_ "asked: $1" "asks [$1]" question; }
 unasked() { until_ "the question is gone" "" question; }
+# the middle of the top bar's search key: it moves with the width of the date beside it
+search_key() { grep '^top:' "$log" | tail -1 | grep -o '\[search [0-9]*+[0-9]*' | awk -F'[ +]' '{ print $2 + int($3 / 2) }'; }
 # the question fades out before the next press
 cancel() { sleep 0.3; key -k Return; unasked; sleep 0.5; }
 agree() { sleep 0.3; key -k Right -k Return; unasked; sleep 0.5; }
@@ -454,7 +457,7 @@ until_ "Cancel closes it" 0 shows "$(net other 5)/secret" secret
 # the search opened over it: the field goes, so that the letters are the search's
 press "set:net:$(net other 5)"
 until_ "a field" 1 shows "$(net other 5)/secret" secret
-click 1723 14
+click "$(search_key)" 14
 until_ "gone under the search" 0 shows "$(net other 5)/secret" secret
 key -k Escape
 sleep 0.6
@@ -817,7 +820,7 @@ until_ "closed: no pairing" 0 alive sessions
 # quit as a person does: nothing is left
 anew bt-quit --do 'settings bluetooth'
 until_ "open again" 1 alive searches
-click 1723 14
+click "$(search_key)" 14
 sleep 0.5
 key 'Quit the desk'
 sleep 0.3
@@ -889,6 +892,61 @@ asks "This computer would be offline"
 agree
 until_ "off by the disc, once agreed" false value_of wifi
 
+# ---- Skylight's quick settings list both in the pane, by the settings' own rows
+for p in $(cat "$state/searches" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+: >"$state/searches"
+: >"$state/secret.input"
+rm -f "$state/saved"
+put wifi true
+put current 1
+for night in 0 1; do
+  start "sky-lists-$night" --do 'look Skylight' --change "app.night=$night"
+  piece() { grep "^dock:" "$log" | tail -1 | grep -o "{$1 [0-9]*,[0-9]*" | grep -o '[0-9]*,[0-9]*' | tr ',' ' '; }
+  keyed() { [ -n "$(piece quick)" ] && echo 1 || echo 0; }
+  tap() { # a spot of the pane
+    local x y
+    for _ in $(seq 40); do [ -n "$(spot "$1")" ] && break; sleep 0.1; done
+    read -r x y <<<"$(spot "$1")"
+    [ -n "${y:-}" ] || { fail "nothing called $1: $(tiles)"; return 0; }
+    click "$x" "$y"
+  }
+  until_ "the bar's key" 1 keyed
+  read -r x y <<<"$(piece quick)"
+  click "$x" "$y"
+  until_ "open over the bar" 1 has 'open true far 1.0 '
+  searches=$(asked 'bluetoothctl --timeout 30 scan on')
+  listed=$(lists)
+  until_ "the Wi-Fi tile" 1 has '[more.wifi '
+  [ "$(lists)" = "$listed" ] || fail "the networks were asked for before their list was open"
+  tap more.wifi
+  until_ "the networks in the pane" 1 has "($(net other 4) <"
+  quiet
+  shot "sky-wifi-$night"
+  if [ "$night" = 0 ]; then
+    n=$(tiles | grep -o '(wifi\.[^)]*)' | grep -n -F "$(net other 4)" | cut -d: -f1)
+    tap "net.$((n - 1)).-1"
+    # it leaves the only connection: asked first, and the list is back after the answer
+    asks "This computer would be offline"
+    agree
+    until_ "the password's field" 1 has "($(net other 4)/secret "
+    key 'Wr0ng-secret'
+    quiet
+    shot sky-wifi-password
+    key -k Return
+    until_ "the password by its input" Wr0ng-secret tail -1 "$state/secret.input"
+    ! grep -q 'Wr0ng-secret' "$state/calls" "$log" || fail "the password is in the arguments or the log"
+    until_ "the wrong one is said" 1 has '<Wrong password>'
+  fi
+  tap back
+  until_ "back to the tiles" 1 has 'list <>'
+  tap more.bluetooth
+  until_ "the devices in the pane" 1 has '(bluetooth.devices='
+  until_ "a search while the list is open" "$((searches + 1))" asked 'bluetoothctl --timeout 30 scan on'
+  quiet
+  shot "sky-bluetooth-$night"
+  tap back
+  until_ "the search stops with the list" 0 alive searches
+done
 ! grep -h 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out"/*.log || fail "messages of the card"
 ! grep -m 3 -h 'views differ' "$out"/*.log || fail "a view shows a stale picture"
 [ "$failed" = 0 ] && say ok

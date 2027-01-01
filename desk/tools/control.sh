@@ -109,12 +109,16 @@ case "$me $*" in
   "bluetoothctl power on") put bt true ;;
   "bluetoothctl power off") put bt false ;;
   "bluetoothctl devices Connected") [ "$(get bt true)" = true ] && echo "Device 00:00:00:00:00:01 Made-up phones" || true ;;
+  "omarchy-monitor-state ")
+    printf '60\n\nHEADLESS-1\n\n\nHEADLESS-1\n1\n[{"name":"HEADLESS-1","focused":true,"enabled":true,"width":1920,"height":1080,"refreshRate":60,"scale":1,"x":0,"y":0,"transform":0,"mirrorOf":"none","availableModes":["1920x1080@60.00Hz"],"brightness":%s}]\n\n' "$(get light 60)" ;;
+  "omarchy-brightness-display --no-osd --monitor HEADLESS-1 "*%) put light "${4%\%}" ;;
   *) echo "the stand-in knows no $me $*" >&2; exit 1 ;;
 esac
 STAND
   chmod +x "$dir/bin/stand-in"
   for name in omarchy-toggle-nightlight omarchy-shell omarchy-toggle-notification-silencing omarchy-toggle-idle \
-    omarchy-powerprofiles-list omarchy-powerprofiles-set nmcli bluetoothctl; do
+    omarchy-powerprofiles-list omarchy-powerprofiles-set nmcli bluetoothctl omarchy-monitor-state \
+    omarchy-hyprland-monitor-resolution omarchy-hyprland-monitor-scaling omarchy-hyprland-monitor-rotate omarchy-brightness-display; do
     ln -sf stand-in "$dir/bin/$name"
   done
   export PATH="$dir/bin:$PATH" SYSTEM_STATE=$dir/state
@@ -270,6 +274,13 @@ quiet
 shot on-day
 press press.mic
 until_ "and not" 1 has '{mic off'
+
+# the screen's light
+until_ "its light read" 1 has '{brightness off '
+read -r x y <<<"$(at slide.brightness)"
+click $((x - 40)) "$y"
+for _ in $(seq 40); do [ "$(value_of light)" != 60 ] && break; sleep 0.1; done
+[ "$(value_of light)" -lt 60 ] 2>/dev/null || fail "a press left of the light's knob left it at $(value_of light)"
 
 # the slider, and the list of outputs
 read -r x y <<<"$(at slide.volume)"
