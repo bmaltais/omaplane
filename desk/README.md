@@ -2410,7 +2410,10 @@ words of its keys `Identify | Apply`, and for pictures first `Arrange… | Done`
 text | More space` for a row of small screens), `display.resolution` (its word marks the largest), `display.all`
 (a switch without which the resolutions are not listed), `display.orientation`, `display.rate`,
 `display.brightness`, `display.multiple` (with a laptop's screen only), `display.screen` (a list, where there is no
-drawing), `display.name` and `display.mode`. Of a row named in two boxes the first one's stands. Identify numbers
+drawing), `display.name` and `display.mode`. `display.pictures` is omaplane's own: the most pictures a second of the chosen
+screen (none of its own, As the screen, 60, 30 or 24), kept under the screen's name as `app.pictures_on = DP-1 60,
+DVI-I-2 24` (0: as the screen), before `app.pictures`, which is for all. A view is never drawn more often than its
+screen shows, as a compositor may ask for more (`Looking.kept_until`, `src/views.blood`). Of a row named in two boxes the first one's stands. Identify numbers
 only the screens omaplane has a window on. `tools/displays.sh` tries the page against made-up commands.
 
 A saved network is known by the name of its profile, so a profile renamed by hand shows its network among the others.
