@@ -69,7 +69,7 @@ the other.
 
 ```sh
 cd "$(mktemp -d)"
-v=0.3.0
+v=0.4.0
 curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v-1-x86_64.pkg.tar.zst
 curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v-1-x86_64.pkg.tar.zst.sha256
 ```
@@ -300,8 +300,8 @@ command lines) and which you start often. They are in the folders [named above](
 - The checksum shows that the download came whole. It is stored beside the package, so it does **not** prove who made it.
 - The package has no signature that pacman checks.
 
-Releases after v0.3.0 also come with GitHub's signed proof that they were built from this source by that recipe. With
-`gh` signed in to any GitHub account, this checks a package you downloaded (v0.3.0 has none, so it fails there):
+From v0.4.0 on, a release also comes with GitHub's signed proof that it was built from this source by that recipe. With
+`gh` signed in to any GitHub account, this checks a package you downloaded (v0.3.0 and older have none, so it fails there):
 
 ```sh
 gh attestation verify omaplane-*.pkg.tar.zst --repo bmaltais/omaplane --signer-workflow bmaltais/omaplane/.github/workflows/release.yml
