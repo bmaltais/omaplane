@@ -164,6 +164,10 @@ pub layer Front.Vulkan: Front needs { Vk, Mem, FrontMem, ShowMem, std.sys.Stdio,
     }
     fn mesh(g: u64, page: u32, verts: [engine.mesh.Vertex], index: [u32]) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        if c.front_fit(page, F_VERTS, verts.len(), engine.mesh.VERTEX_BYTES.to_u64()) < verts.len() || c.front_fit(page, F_INDEX, index.len(), 4) < index.len() {
+            let _ = std.hot.try_box_put(g, move c)
+            return
+        }
         let _ = Mem.from_vertices(c.front_region(page, F_VERTS, verts.len() * engine.mesh.VERTEX_BYTES.to_u64()), verts, verts.len() * engine.mesh.VERTEX_BYTES.to_u64())
         let _ = Mem.from_u32(c.front_region(page, F_INDEX, index.len() * 4), index, index.len() * 4)
         c.t.front.pages[page.to_u64()].n_index = index.len().to_u32()
@@ -171,11 +175,16 @@ pub layer Front.Vulkan: Front needs { Vk, Mem, FrontMem, ShowMem, std.sys.Stdio,
     }
     fn shade(g: u64, page: u32, elems: [engine.lists.Elem], surfs: [engine.lists.Surf], cells: [u32], near: [u32], covers: [engine.lists.Cover]) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
-        let _ = Mem.from_elems(c.front_region(page, F_ELEMS, elems.len() * 48), elems, elems.len() * 48)
-        let _ = Mem.from_surfs(c.front_region(page, F_SURFS, surfs.len() * 128), surfs, surfs.len() * 128)
-        let _ = Mem.from_u32(c.front_region(page, F_CELLS, cells.len() * 4), cells, cells.len() * 4)
-        let _ = Mem.from_u32(c.front_region(page, F_NEAR, near.len() * 4), near, near.len() * 4)
-        let _ = Mem.from_covers(c.front_region(page, F_COVERS, covers.len() * 32), covers, covers.len() * 32)
+        let elems_n = c.front_fit(page, F_ELEMS, elems.len(), 48)
+        let _ = Mem.from_elems(c.front_region(page, F_ELEMS, elems_n * 48), elems, elems_n * 48)
+        let surfs_n = c.front_fit(page, F_SURFS, surfs.len(), 128)
+        let _ = Mem.from_surfs(c.front_region(page, F_SURFS, surfs_n * 128), surfs, surfs_n * 128)
+        let cells_n = c.front_fit(page, F_CELLS, cells.len(), 4)
+        let _ = Mem.from_u32(c.front_region(page, F_CELLS, cells_n * 4), cells, cells_n * 4)
+        let near_n = c.front_fit(page, F_NEAR, near.len(), 4)
+        let _ = Mem.from_u32(c.front_region(page, F_NEAR, near_n * 4), near, near_n * 4)
+        let covers_n = c.front_fit(page, F_COVERS, covers.len(), 32)
+        let _ = Mem.from_covers(c.front_region(page, F_COVERS, covers_n * 32), covers, covers_n * 32)
         let _ = std.hot.try_box_put(g, move c)
     }
     fn badges(g: u64, vertices: [ShowVertex], lifted: bool) {
@@ -190,8 +199,9 @@ pub layer Front.Vulkan: Front needs { Vk, Mem, FrontMem, ShowMem, std.sys.Stdio,
     }
     fn ink(g: u64, page: u32, inks: [engine.lists.Ink]) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
-        let _ = Mem.from_inks(c.front_region(page, F_INKS, inks.len() * 128), inks, inks.len() * 128)
-        c.t.front.pages[page.to_u64()].n_ink = inks.len().to_u32()
+        let inks_n = c.front_fit(page, F_INKS, inks.len(), 128)
+        let _ = Mem.from_inks(c.front_region(page, F_INKS, inks_n * 128), inks, inks_n * 128)
+        c.t.front.pages[page.to_u64()].n_ink = inks_n.to_u32()
         let _ = std.hot.try_box_put(g, move c)
     }
     fn words_page(g: u64, page: u32) {
@@ -354,6 +364,15 @@ struct TargetFront {
     glass_blur: [f32; 2] = [0.0, 0.0]
 }
 
+/// As `fit`, for a region of a page.
+fn Card.front_fit(mut c: Card, page: u32, which: u64, n: u64, each: u64) -> u64 needs { std.sys.Stdio } {
+    let most = c.t.front.pages[page.to_u64()].cap[which] / each
+    if n <= most { return n }
+    if !c.told_full { std.sys.Stdio.eprintln("page $page has more than region $which holds ($n of $most): the rest is left out") }
+    c.told_full = true
+    most
+}
+
 /// Where `n` bytes of a region of a page's buffer are written to, once the card is done.
 fn Card.front_region(mut c: Card, page: u32, which: u64, n: u64) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let p = page.to_u64()
@@ -399,7 +418,7 @@ fn Card.front_page(mut c: Card, move cap: Vec<u64>) -> Option<PageBuf> needs { V
 /// A page of the size of a component's, with room for so many plates.
 fn Card.component_page(mut c: Card, plates: u64) -> Option<PageBuf> needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let mib: u64 = 1048576
-    c.front_page([engine.palette.WORDS * 4, 1024 * 48, 4096 * 128, plates * 128, 4096 * 8, 65536 * 4, plates * 4 * 32, 5 * mib / 2, 2 * mib, 0])
+    c.front_page([engine.palette.WORDS * 4, 4096 * 48, 8192 * 128, plates * 128, 8192 * 8, 262144 * 4, plates * 4 * 32, 5 * mib / 2, 2 * mib, 0])
 }
 
 /// The target's pages and its set: false when there is no room.

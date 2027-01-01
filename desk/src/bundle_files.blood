@@ -33,8 +33,6 @@ struct BundleFiles {
     fpicks: Vec<FilePick> = []
     questions: Vec<FileQuestion> = []
     takes: Vec<FileTake> = []
-    /// Windows of apps with no box of text that say they hold unsaved changes.
-    unsaved: Vec<u32> = []
     /// Files to be given to an app (its path, the file's) once its window is there.
     pending: Vec<(str, str)> = []
 }
@@ -78,7 +76,7 @@ fn Page.file_hold(p: Page, win: u32, handle: u64) -> Option<u64> {
 fn Page.file_dirty(p: Page, win: u32, closing: bool) -> bool {
     let .Some(k) = p.bundle_index(win) else { return false }
     if !p.plane.bundles.wins[k].info.files { return false }
-    if p.plane.bundles.wins[k].edit.is_empty() { return p.plane.bundles.files.unsaved.contains(win) }
+    if p.plane.bundles.wins[k].edit.is_empty() { return p.plane.bundles.wins[k].unsaved }
     if !p.plane.bundles.wins[k].edit[0].doc.is_changed() { return false }
     p.file_hold(win, 0).is_some() || !closing && p.plane.bundles.wins[k].edit[0].doc.buf.len() > 0
 }
@@ -98,8 +96,7 @@ fn Page.bundle_files_heard(mut p: Page, k: u64, asked: [BFile], by_hand: bool) {
     if !p.plane.bundles.wins[k].info.files { return }
     for a in asked {
         if a.what == "edited" {
-            p.plane.bundles.files.unsaved.retain { w => w != win }
-            if a.on { p.plane.bundles.files.unsaved.push(win) }
+            p.plane.bundles.wins[k].unsaved = a.on
             continue
         }
         let what: u32 = if a.what == "new" { JOB_NEW } else if a.what == "open" { JOB_OPEN } else if a.what == "save" { JOB_SAVE } else if a.what == "save_as" { JOB_SAVE_AS } else { 0u32 }
@@ -152,7 +149,6 @@ fn Page.bundle_files_gone(mut p: Page, k: u64) needs { std.sys.Env, desk.ffi.Pro
     p.plane.bundles.files.holds.retain { h => h.win != win }
     p.plane.bundles.files.questions.retain { q => q.job.win != win }
     p.plane.bundles.files.takes.retain { t => t.win != win }
-    p.plane.bundles.files.unsaved.retain { w => w != win }
     for i in 0..p.plane.bundles.files.fpicks.len() { if p.plane.bundles.files.fpicks[i].job.win == win { p.plane.bundles.files.fpicks[i].done = true } }
 }
 
@@ -170,7 +166,7 @@ fn Page.bundle_files_turn(mut p: Page) needs { host.wire.Wire, host.wire.Server,
         let found: Option<u64> = .None
         for k in 0..p.plane.bundles.wins.len() { if p.plane.bundles.wins[k].info.path == g.0 { found = .Some(k) } }
         // its box comes with its first answer
-        if found is .Some(k) && p.plane.bundles.wins[k].why.is_empty() && p.plane.bundles.wins[k].answered {
+        if found is .Some(k) && p.plane.bundles.wins[k].why.is_empty() && p.plane.bundles.wins[k].answered && p.plane.bundles.wins[k].id != 0 {
             if p.plane.bundles.wins[k].info.files && !p.file_busy(p.plane.bundles.wins[k].id) {
                 p.file_queue(FileJob { win: p.plane.bundles.wins[k].id, what: JOB_GIVEN, path: g.1.clone() })
             }
@@ -192,7 +188,7 @@ fn Page.file_job(mut p: Page, move job: FileJob) needs { host.wire.Wire, host.wi
     }
     if what == JOB_NEW {
         p.plane.bundles.files.holds.retain { h => h.win != job.win }
-        p.plane.bundles.files.unsaved.retain { w => w != job.win }
+        p.plane.bundles.wins[k].unsaved = false
         let id: str = ""
         if !p.plane.bundles.wins[k].edit.is_empty() {
             let serial = p.plane.bundles.wins[k].edit[0].serial
@@ -204,7 +200,7 @@ fn Page.file_job(mut p: Page, move job: FileJob) needs { host.wire.Wire, host.wi
         // asked about, or nothing to ask: what is not saved is let go
         p.file_forget_kept(k)
         p.plane.bundles.files.holds.retain { h => h.win != job.win }
-        p.plane.bundles.files.unsaved.retain { w => w != job.win }
+        p.plane.bundles.wins[k].unsaved = false
         p.plane.bundles.calls.push(desk.act.call("app.close").word("app", space.slab_name(job.win)))
     } else if what == JOB_GIVEN || what == JOB_OPEN && !job.path.is_empty() {
         p.file_load(k, job.path)
@@ -262,7 +258,7 @@ fn Page.file_load(mut p: Page, k: u64, path: str) needs { std.sys.Fs } {
         if p.plane.bundles.wins[k].run.to < 0 { return }
         p.plane.bundles.wins[k].run.out.push_bytes(std.bytes.of_str("#data $n\n").view_of())
         p.plane.bundles.wins[k].run.out.push_bytes(bytes.view_of())
-        p.plane.bundles.files.unsaved.retain { w => w != win }
+        p.plane.bundles.wins[k].unsaved = false
     }
     p.file_told("opened", p.plane.bundles.files.holds.len() - 1, n)
 }
@@ -324,7 +320,7 @@ fn Page.file_wrote(mut p: Page, i: u64, move job: FileJob, bytes: [u8]) needs { 
             let handle = p.plane.bundles.files.holds[i].handle
             let boxed = p.plane.bundles.files.holds[i].boxed
             if boxed { p.plane.bundles.files.holds.retain { h => h.win != win || h.handle == handle } }
-            p.plane.bundles.files.unsaved.retain { w => w != win }
+            if p.bundle_index(win) is .Some(k) { p.plane.bundles.wins[k].unsaved = false }
             if boxed && p.bundle_index(win) is .Some(k) && !p.plane.bundles.wins[k].edit.is_empty() {
                 p.plane.bundles.wins[k].edit[0].doc.mark_saved()
                 p.plane.bundles.wins[k].edit[0].told_rev = 18446744073709551615

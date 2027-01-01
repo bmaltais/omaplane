@@ -1,11 +1,12 @@
 # The text of an editor
 
-From [Scarlet](https://github.com/parthchilwerwar/Scarlet) by parthchilwerwar (MIT, `LICENSE` here, unchanged), commit
-`552acec25f9d1a1425a39e1f59484ff18238c3fa`: its `text/` package, which is plain Blood over `std`. The namespace is
+From [Scarlet](https://github.com/parthchilwerwar/Scarlet) by parthchilwerwar (MIT, `LICENSE` here, unchanged): its
+`text/` package, which is plain Blood over `std`. `UPSTREAM` names the commit and the files;
+`desk/tools/upstream.sh text` shows what is new there, and with `--take` merges it in. The namespace is
 still `scarlet.text`, so that a later version is easy to take over. The desk's `edit` part (`desk/README.md`, Apps in
 one file) is a thin layer over it.
 
-Taken, each from the file of the same name in Scarlet's `text/src/` at that commit: `buffer`, `doc`, `moves`, `find`,
+Taken, each from the file of the same name in Scarlet's `text/` at that commit: `buffer`, `doc`, `moves`, `find`,
 `write`, `widths`, and the tests `text_tests` and `widths_tests` (all `.blood`, here in `src/`).
 
 Left out: `blocks` (proposed changes, which need a `diff` package), `units` (places as language servers count them),

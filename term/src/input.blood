@@ -1,0 +1,76 @@
+/// What the desk sends the shell: keys and pastes, as the bytes the program inside asked for.
+namespace term.prog
+
+fn key_named(name: str, ch: u32) -> Option<vt.Key> {
+    if name == "Return" { return .Some(.Enter) }
+    if name == "Tab" { return .Some(.Tab) }
+    if name == "BackSpace" { return .Some(.Backspace) }
+    if name == "Escape" { return .Some(.Escape) }
+    if name == "Insert" { return .Some(.Insert) }
+    if name == "Delete" { return .Some(.Delete) }
+    if name == "Left" { return .Some(.Left) }
+    if name == "Right" { return .Some(.Right) }
+    if name == "Up" { return .Some(.Up) }
+    if name == "Down" { return .Some(.Down) }
+    if name == "Home" { return .Some(.Home) }
+    if name == "End" { return .Some(.End) }
+    if name == "PageUp" { return .Some(.PageUp) }
+    if name == "PageDown" { return .Some(.PageDown) }
+    if name.len() >= 2 && name.starts_with("F") {
+        let n = std.num.parse_u64(name[1..name.len()].clone()) catch { std.Malformed { .. } | std.Overflow => { return .None } }
+        return if n >= 1 && n <= 12 { .Some(.F(n.to_u8())) } else { .None }
+    }
+    if ch >= 32 && ch != 127 && ch <= 0x10ffff { .Some(.Char(ch)) } else { .None }
+}
+
+/// The bytes of key `name` (`mods`: 1 shift, 2 ctrl, 4 alt; `ch`: the letter it writes).
+fn key_bytes(t: vt.Terminal, name: str, mods: i64, ch: u32) -> std.bytes.Bytes {
+    let none = std.bytes.Bytes.new()
+    let .Some(key) = key_named(name, ch) else { return none }
+    let text: str = ""
+    if key is .Char(c) && mods & 2 == 0 { std.text.push_char(mut text, std.text.Char(c)) }
+    let held = vt.KeyMods { shift: mods & 1 != 0, ctrl: mods & 2 != 0, alt: mods & 4 != 0 }
+    t.encode_key(vt.KeyEvent { key, mods: held, text }, .Both)
+}
+
+/// `text` without the mark that ends a bracketed paste, however it was put together.
+fn without_paste_end(text: str) -> str {
+    let out: str = text.clone()
+    while out.contains("\u{1b}[201~") { out = out.replace("\u{1b}[201~", "") }
+    out
+}
+
+/// Whether a paste is to be asked about: more than one line, and a program that would run each as it comes.
+fn paste_unsure(t: vt.Terminal, text: str) -> bool {
+    !t.modes().bracketed_paste && (text.contains("\n") || text.contains("\r"))
+}
+
+/// The wheel by `up` rows: back through what is gone by; a program with a screen of its own gets its arrows, or the
+/// wheel if it asked for the pointer. Returns what is to be written to it.
+fn wheel(mut t: vt.Terminal, up: i64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let n = std.num.min(if up < 0 { -up } else { up }, 50i64)
+    if !(t.modes().mouse_tracking is .None) {
+        let button: vt.MouseButton = if up > 0 { .WheelUp } else { .WheelDown }
+        for _ in 0..n / 3 + 1 { out.push_bytes(t.encode_mouse(vt.MouseEvent { button, col: 0, row: 0 }).view_of()) }
+    } else if t.is_alt_screen() {
+        for _ in 0..n { out.push_bytes(key_bytes(t, if up > 0 { "Up" } else { "Down" }, 0, 0u32).view_of()) }
+    } else {
+        t.scroll(.Delta(up))
+    }
+    out
+}
+
+/// The place in all that is kept under a cell of the view whose first row is `top`.
+fn point_of(cell: (u32, u32), top: u64, rows: u64, cols: u64) -> vt.AbsPoint {
+    vt.AbsPoint { abs_row: top + std.num.min(cell.0.to_u64(), rows - 1), col: std.num.min(cell.1.to_u64(), cols - 1) }
+}
+
+/// Chooses from one cell of the view to another. `unit`: 0 letters, 1 words, 2 lines.
+fn choose(mut t: vt.Terminal, from: (u32, u32), to: (u32, u32), unit: i64) {
+    let rows = t.rows()
+    let top = t.total_rows() - rows - t.viewport_offset()
+    let kind: vt.SelectionKind = if unit == 1 { .Word } else if unit == 2 { .Line } else { .Char }
+    let cols = t.cols()
+    t.set_selection(vt.Selection { anchor: point_of(from, top, rows, cols), focus: point_of(to, top, rows, cols), kind })
+}
