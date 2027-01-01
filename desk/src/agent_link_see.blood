@@ -1,0 +1,302 @@
+/// What is on the screen, in words (`see`): one short line for each thing, read from what draws it. A safe
+/// connection is told only what `list` tells it. Nothing of a secret field is ever told.
+namespace desk.app
+
+/// Most lines of one answer, bytes of one thing's words, and snapshots kept for `--since`.
+const SEE_MOST: u64 = 300
+const SEE_WORDS: u64 = 80
+const SEE_KEPT: u64 = 8
+
+/// A thing on the screen; its place in px, all 0 when it has none.
+@derive(std.Json)
+struct Beheld { kind: str, name: str, words: str = "", state: str = "", x: i64 = 0, y: i64 = 0, w: i64 = 0, h: i64 = 0 }
+
+/// Words on one line, without control characters, at most `SEE_WORDS` bytes.
+fn see_words(text: str) -> str {
+    let n = std.num.min(text.len(), SEE_WORDS)
+    while n > 0 && n < text.len() && (text.byte(n) & 192u8) == 128u8 { n -= 1 }
+    let out = ""
+    let from: u64 = 0
+    for i in 0..n {
+        if text.byte(i) < 32u8 {
+            out.push(text[from..i])
+            out.push(" ")
+            from = i + 1
+        }
+    }
+    out.push(text[from..n])
+    if n < text.len() { out.push("…") }
+    out.trim().clone()
+}
+
+/// A name is one word.
+fn see_name(name: str) -> str { see_words(name).replace(" ", "_") }
+
+fn see_px(v: f32) -> i64 { if std.f32.is_finite(v) { std.f32.round(v).to_i64() } else { 0i64 } }
+
+fn see_at(kind: str, name: str, r: engine.geom.Rect, dy: f32, words: str, state: str) -> Beheld {
+    Beheld { kind: kind.clone(), name: see_name(name), words: see_words(words), state: state.clone(), x: see_px(r.x), y: see_px(r.y + dy), w: see_px(r.w), h: see_px(r.h) }
+}
+
+fn see_line(s: Beheld) -> str {
+    let out = "${s.kind} ${s.name}"
+    if !s.words.is_empty() { out.push(" \"${s.words}\"") }
+    if !s.state.is_empty() { out.push(" [${s.state}]") }
+    if s.x != 0 || s.y != 0 || s.w != 0 || s.h != 0 { out.push(" ${s.x},${s.y} ${s.w}x${s.h}") }
+    out
+}
+
+/// Which lies over which: a banner over the search and its menus, those over bars and tabs, those over the rest.
+fn see_layer(kind: str) -> u32 {
+    if kind == "banner" { 3 } else if kind == "search" || kind == "menu" || kind == "question" || kind == "choose" || kind == "row" || kind == "item" { 2 } else if kind == "bar" || kind == "key" || kind == "tab" || kind == "in" { 1 } else { 0 }
+}
+
+/// Whether `s` is what `want` names: its kind, its name, a name's group (`dock` of `dock:Files`) or its words.
+fn see_match(s: Beheld, want: str) -> bool {
+    if want.is_empty() || s.kind == want || s.name == want || s.name.starts_with("$want:") || (want.contains(":") && s.name.starts_with(want)) || "${s.kind} ${s.name}" == want { return true }
+    s.words.lower().contains(want.lower())
+}
+
+/// Whether the pointer takes a part: one that does something, or a window's own spot for it.
+fn see_takes(p: desk.scene.Part) -> bool { !p.name.is_empty() && (desk.scene.does(p.kind) != 0 || p.item == desk.scene.SET_HIT) }
+
+/// The words each part shows: its own, and those of the labels (parts that take nothing) that lie in it, each label
+/// in the smallest such part of its face. Last, the words of the labels that lie in none.
+fn see_said(parts: [desk.scene.Part]) -> Vec<str> {
+    let out: Vec<str> = []
+    let takes: Vec<u64> = []
+    for i in 0..parts.len() {
+        out.push(parts[i].text.clone())
+        if see_takes(parts[i]) { takes.push(i) }
+    }
+    out.push("")
+    for part in parts {
+        if part.text.is_empty() || see_takes(part) { continue }
+        let owner = parts.len()
+        let least = std.f32.MAX
+        for i in takes {
+            let r = parts[i].r
+            if parts[i].face != part.face || parts[i].role != part.role || r.w * r.h >= least || !r.has(part.r.cx(), part.r.cy()) { continue }
+            owner = i
+            least = r.w * r.h
+        }
+        if out[owner].len() > SEE_WORDS { continue }
+        if !out[owner].is_empty() { out[owner].push(" ") }
+        out[owner].push(part.text)
+    }
+    out
+}
+
+fn see_parts(parts: [desk.scene.Part], kind: str, group: str, dy: f32, secret: bool, mut out: Vec<Beheld>) {
+    let said = see_said(parts)
+    for k in 0..parts.len() {
+        // a label's words are told with what it lies on
+        if parts[k].name.is_empty() || (!see_takes(parts[k]) && !parts[k].text.is_empty()) { continue }
+        let words: str = if secret { "" } else { said[k].clone() }
+        out.push(see_at(kind, "$group:${link_part_name(parts[k].name)}", parts[k].r, dy, words, ""))
+    }
+}
+
+/// Whether a field that holds a secret is before the person, in the view looked at: a network's password or code,
+/// an AI sign-in, or a question of Omarchy's, which may ask for one.
+fn Page.link_secret_up(p: Page) -> bool {
+    let models = if p.v.hud.open is .Some(k) { p.of(k) == .Models } else { false }
+    p.wireless.field.is_some() || p.wireless.pairing.is_some() || p.omenu.pick.is_some() || link_secret(p.agents, models)
+}
+
+/// All that is on the screen of the view with the keyboard.
+fn Page.link_seen(mut p: Page) -> Vec<Beheld> {
+    p.turn_to(p.keys_at)
+    let out: Vec<Beheld> = []
+    let typed = p.plane.settings_win.typing || !p.plane.settings_win.query.text.is_empty()
+    let l = p.list()
+    let night: str = if p.night { " night" } else { "" }
+    let keys: str = if !l.keys.is_empty() { l.keys.clone() } else { link_focus(l.focus, typed) }
+    out.push(Beheld { kind: "screen", name: "${p.v.w}x${p.v.h}", words: see_words("look ${kit.shelf.title(p.based)}$night${if keys.is_empty() { "" } else { ", keys: " }}$keys") })
+    if p.agent_link.mode != LINK_ALL {
+        // what `list` tells, and no more
+        for a in l.apps { out.push(Beheld { kind: "window", name: see_name(a.name), words: see_words(a.title), state: a.state.clone() }) }
+        for a in p.link_parts(typed) {
+            out.push(Beheld { kind: if a.role.is_empty() { "part" } else { a.role.clone() }, name: see_name(a.name), state: if a.state == "rest" { "" } else { a.state.clone() }, x: a.x, y: a.y, w: a.w, h: a.h })
+        }
+        return out
+    }
+    let secret = p.link_secret_up()
+    if secret { out.push(Beheld { kind: "note", name: "secret", words: "a secret field is up: words are not told" }) }
+    p.see_hud(secret, mut out)
+    p.see_front(secret, mut out)
+    if p.banners_here() {
+        for k in 0..std.num.min(p.banners.spots.len(), p.banners.rects.len()) {
+            let close = p.banners.spots[k].what == DO_CLOSE
+            out.push(see_at("banner", "banner:${if close { "close" } else { "card" }}$k", p.banners.rects[k], 0.0, "", ""))
+        }
+        for j in 0..p.banners.queue.shown() {
+            let n = p.banners.queue.list[j].notice.clone()
+            out.push(Beheld { kind: "notice", name: see_name(n.app), words: see_words("${n.summary}: ${n.body}") })
+        }
+    }
+    for a in l.apps { out.push(Beheld { kind: "window", name: see_name(a.name), words: see_words(a.title), state: a.state.clone() }) }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    // a name being typed in a Files window
+    for win in p.plane.browse.wins {
+        if !win.renaming.is_empty() { out.push(Beheld { kind: "field", name: "fw:${win.id}:rename", words: see_words(win.renaming), state: "typing" }) }
+    }
+    let said = see_said(p.v.parts.view_of())
+    for i in 0..p.v.parts.len() {
+        let part = p.v.parts[i].clone()
+        if part.name.is_empty() { continue }
+        let id = (i + 1).to_u32()
+        let role = role_name(desk.scene.does(part.kind))
+        let seen = p.v.scene.seen_box(id, w, h, p.v.camera.at)
+        if role.is_empty() && seen.is_none() { continue }
+        let r = if seen is .Some(b) { engine.geom.rect(b[0], b[1], b[2] - b[0], b[3] - b[1]) } else { engine.geom.rect(0.0, 0.0, 0.0, 0.0) }
+        let words: str = if secret { "" } else { said[i].clone() }
+        let state = state_name(part.state(id, p.plane.model, p.v.seat))
+        let shown: str = if state == "rest" { "" } else { state.clone() }
+        // where a slider or a knob stands
+        let value = part.value(p.plane.model)
+        if (role == "slide" || role == "turn") && std.f32.is_finite(value) { shown = "${if shown.is_empty() { "" } else { "$shown " }}at $value" }
+        out.push(see_at(if role.is_empty() { "part" } else { role.clone() }, link_part_name(part.name), r, 0.0, words, shown))
+    }
+    out
+}
+
+/// The bars and the tabs that hang. A look's top bar that is not there is said to be absent.
+fn Page.see_hud(p: Page, secret: bool, mut out: Vec<Beheld>) {
+    let top = false
+    let bar = p.v.hud.bar.clone()
+    for i in 0..std.num.min(p.v.hud.list.len(), p.v.hud.trays.len()) {
+        let used = p.v.hud.trays[i].used && p.v.hud.trays[i].shown
+        if !used { continue }
+        let panel = p.v.hud.trays[i].panel
+        let dy = p.hud_dy(i)
+        if i == desk.hud.TOP_BAR {
+            top = true
+            out.push(see_at("bar", "top", panel, dy, "", ""))
+            for k in 0..std.num.min(bar.keys.len(), bar.spots.len()) {
+                let ink = bar.spots[k].ink
+                if ink.h <= 0.0 { continue }
+                out.push(see_at("key", "bar:${link_part_name(bar.keys[k].name)}", ink, dy, bar.keys[k].words, if bar.chosen == .Some(k) { "chosen" } else { "" }))
+            }
+        } else if i == desk.hud.DOCK {
+            out.push(see_at("bar", "dock", panel, dy, "", ""))
+            for t in p.v.dock.targets {
+                let state: str = if !t.item.open.is_empty() { "open ${t.item.open.len()}" } else { "" }
+                out.push(see_at("key", "dock:${t.item.name}", t.r, dy, "", state))
+            }
+            for k in 0..std.num.min(p.v.dock.pieces.len(), p.v.dock.piece_spots.len()) {
+                if p.v.dock.apps_piece == .Some(k) { continue }
+                out.push(see_at("key", "dock:${link_part_name(p.v.dock.pieces[k].name)}", p.v.dock.piece_spots[k].ink, dy, p.v.dock.pieces[k].words, ""))
+            }
+        } else {
+            let id: str = p.v.hud.list[i].id.clone()
+            let said = see_said(p.v.hud.trays[i].parts.view_of())
+            let words: str = if secret { "" } else { said[said.len() - 1].clone() }
+            out.push(see_at("tab", id, panel, dy, words, ""))
+            see_parts(p.v.hud.trays[i].parts.view_of(), "in", id, dy, secret, mut out)
+        }
+    }
+    if !top { out.push(Beheld { kind: "bar", name: "top", state: "absent" }) }
+}
+
+/// The search, a menu or a question, whichever is before the person.
+fn Page.see_front(p: Page, secret: bool, mut out: Vec<Beheld>) {
+    let front = p.link_front()
+    if front.is_empty() { return }
+    let dy = p.front_place().1
+    let typed: str = if secret { "" } else { p.v.front.query.text.clone() }
+    // what Enter would take
+    let chosen: str = if front == "search" && p.v.front.chosen < p.v.front.entries.len() { "chosen ${see_name(p.v.front.entries[p.v.front.chosen].name)}" } else { "" }
+    out.push(see_at(front, "panel", p.v.front.layout.panel, dy, typed, chosen))
+    if p.v.front.menu.up {
+        for s in p.v.front.menu.drawn.spots {
+            let name: str = if s.what == desk.scene.AT_ROW {
+                p.v.front.menu.rows[s.row].name.clone()
+            } else if s.what == desk.scene.AT_SUB && p.v.front.menu.sub.up && s.row < p.v.front.menu.rows[p.v.front.menu.sub.of].sub.len() {
+                p.v.front.menu.rows[p.v.front.menu.sub.of].sub[s.row].name.clone()
+            } else {
+                continue
+            }
+            out.push(see_at("item", "menu:$name", engine.geom.rect(s.x - 2.0, s.y - 2.0, 4.0, 4.0), dy, name, ""))
+        }
+        return
+    }
+    see_parts(p.v.front.parts.view_of(), "row", front, dy, secret, mut out)
+    if front != "search" && !secret {
+        let said = see_said(p.v.front.parts.view_of())
+        let words: str = said[said.len() - 1].clone()
+        if !words.is_empty() { out.push(Beheld { kind: front.clone(), name: "says", words: see_words(words) }) }
+    }
+}
+
+/// The lines of what is seen that `want` names ("": all), at most `SEE_MOST`.
+fn link_lines(seen: [Beheld], want: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in seen {
+        if !see_match(s, want) { continue }
+        if out.len() >= SEE_MOST {
+            out.push("… more: see NAME")
+            break
+        }
+        out.push(see_line(s))
+    }
+    out
+}
+
+/// A line's kind and name.
+fn see_key(line: str) -> str {
+    let words = std.text.split(line, " ")
+    if words.len() > 1 { "${words[0]} ${words[1]}" } else { line.clone() }
+}
+
+/// What came (`+`), changed (`~`) and went (`-`) from `old` to `new`.
+fn see_diff(old: [str], new: [str]) -> Vec<str> {
+    let before: Set<str> = Set.new()
+    for line in old { let _ = before.insert(line.clone()) }
+    let after: Set<str> = Set.new()
+    for line in new { let _ = after.insert(line.clone()) }
+    let had: Set<str> = Set.new()
+    for line in old { let _ = had.insert(see_key(line)) }
+    let has: Set<str> = Set.new()
+    for line in new { let _ = has.insert(see_key(line)) }
+    let out: Vec<str> = []
+    for line in new {
+        if before.contains(line) { continue }
+        out.push("${if had.contains(see_key(line)) { "~" } else { "+" }} $line")
+    }
+    for line in old {
+        if !after.contains(line) && !has.contains(see_key(line)) { out.push("- ${see_key(line)}") }
+    }
+    out
+}
+
+@derive(std.Json)
+struct SeeSaid { id: i64, done: bool, n: u32, lines: Vec<str> }
+
+@derive(std.Json)
+struct SeePartsSaid { id: i64, done: bool, n: u32, parts: Vec<Beheld> }
+
+/// `see [NAME]`, whole or `since` an earlier answer's number.
+fn Page.link_see(mut p: Page, ask: LinkAsk) -> str {
+    let seen = p.link_seen()
+    let lines = link_lines(seen.view_of(), ask.line)
+    p.agent_link.sights += 1
+    let n = p.agent_link.sights
+    let old: Option<Vec<str>> = .None
+    for s in p.agent_link.seen { if ask.since != 0 && s.0 == ask.since { old = .Some(s.1.clone()) } }
+    p.agent_link.seen.push((n, lines.clone()))
+    if p.agent_link.seen.len() > SEE_KEPT {
+        let _ = p.agent_link.seen.remove(0) catch { std.NotFound { .. } => { return link_plain(ask.id, "no snapshot") } }
+    }
+    if ask.since != 0 {
+        let .Some(before) = old else { return link_plain(ask.id, "snapshot ${ask.since} is gone: see again without --since") }
+        std.json.encode(SeeSaid { id: ask.id, done: true, n, lines: see_diff(before.view_of(), lines.view_of()) })
+    } else if ask.json {
+        let parts: Vec<Beheld> = []
+        for s in seen { if see_match(s, ask.line) && parts.len() < SEE_MOST { parts.push(s.clone()) } }
+        std.json.encode(SeePartsSaid { id: ask.id, done: true, n, parts })
+    } else {
+        std.json.encode(SeeSaid { id: ask.id, done: true, n, lines })
+    }
+}

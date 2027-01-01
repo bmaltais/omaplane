@@ -1,0 +1,97 @@
+/// Runs the program of one `.omaplane` file, in a box omaplane builds round this process (desk/src/bundle_run.blood).
+/// A line of JSON in, one line out: the first goes to the app's `oa_start`, the others to its `oa_event`, and what
+/// the app answers goes out as it is; omaplane reads it strictly. `{"error":...}`: the app cannot go on.
+///
+///     omaplane-runner FILE
+namespace runner
+
+pub shareable extern service Engine {
+    fn load(wasm: [u8], mut msg: [u8]) -> i32 = "eng_load"
+    fn call(first: i32, ev: [u8], mut out: [u8], mut len: u64, mut msg: [u8]) -> i32 = "eng_call"
+}
+
+/// The longest line in, and the longest answer.
+const IN_MOST: u64 = 524288
+const OUT_MOST: u64 = 393216
+
+@derive(std.Json)
+pub struct Failed { error: str }
+
+fn say(bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out: Vec<u8> = []
+    // (a newline in JSON is only ever between words: a space says the same)
+    for c in bytes { out.push(if c == 10u8 || c == 13u8 { 32u8 } else { c }) }
+    out.push(10u8)
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+fn sorry(why: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line: str = std.json.encode(Failed { error: why.clone() })
+    say(std.bytes.of_str(line).view_of())?
+}
+
+fn said(msg: [u8]) -> str {
+    let n: u64 = 0
+    while n < msg.len() && msg[n] != 0u8 { n += 1 }
+    std.text.from_utf8_slice(msg[0..n]) catch { std.Malformed { .. } => "the engine's words are no text" }
+}
+
+fn program(path: str) -> Vec<u8> needs { std.sys.Fs } fails { launch.Refused } {
+    let bytes: Vec<u8> = try {
+        if std.sys.Fs.stat(path)?.len > launch.BUNDLE_FILE { fail launch.Refused { why: "the file is too large" } }
+        std.sys.Fs.read(path)?
+    } catch { _ => { fail launch.Refused { why: "cannot read the file" } } }
+    let entries = launch.unzip(bytes.view_of())?
+    let .Some(wasm) = launch.zipped(entries.view_of(), "app.wasm") else { fail launch.Refused { why: "no app.wasm in it" } }
+    wasm
+}
+
+/// Serves until the other side closes (true) or the app cannot go on.
+fn serve(path: str) -> bool needs { Engine, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let msg: Vec<u8> = Vec.filled(512, 0u8)
+    try {
+        let wasm = program(path)?
+        if Engine.load(wasm.view_of(), mut msg.items.slice_mut(0, msg.len())) != 0 {
+            sorry(said(msg.view_of()))?
+            return false
+        }
+    } catch {
+        launch.Refused { why } => {
+            sorry(why)?
+            return false
+        }
+        _ => ?
+    }
+    let out: Vec<u8> = Vec.filled(OUT_MOST, 0u8)
+    let first: i32 = 1
+    let chunk = std.bytes.Bytes.new()
+    let held: Vec<u8> = []
+    while true {
+        chunk.clear()
+        if std.sys.Stdio.read_in(mut chunk)? == 0 { break }
+        for c in chunk.view_of() {
+            if c != 10u8 {
+                if held.len() <= IN_MOST { held.push(c) }
+                continue
+            }
+            let n: u64 = 0
+            if held.len() > IN_MOST || Engine.call(first, held.view_of(), mut out.items.slice_mut(0, out.len()), mut n, mut msg.items.slice_mut(0, msg.len())) != 0 {
+                sorry(if held.len() > IN_MOST { "the event is too long" } else { said(msg.view_of()) })?
+                return false
+            }
+            say(out.view_of()[0..n])?
+            first = 0
+            held.clear()
+        }
+    }
+    true
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        provide { Engine } {
+            let args = std.os.args()
+            if args.len() != 1 || !serve(args[0])? { std.sys.Process.exit(2u8) }
+        }
+    }
+}
