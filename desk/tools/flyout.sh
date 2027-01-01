@@ -219,7 +219,7 @@ dock_keeps_its_blur() {
   shot dock-menu
   local off
   off=$(magick compare -metric MAE <(magick "$dir/dock-alone.png" -crop 150x80+885+991 +repage png:-) <(magick "$dir/dock-menu.png" -crop 150x80+885+991 +repage png:-) null: 2>&1) || true
-  off=$(sed 's/.*(\(.*\))/\1/' <<<"$off")
+  off=${off##*(} off=${off%)*}
   say "the dock's glass with a menu open is $off off"
   awk -v off="$off" 'BEGIN { exit !(off + 0 < 0.02) }' || fail "the dock's blur changes with a menu open: $off"
 }
