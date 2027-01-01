@@ -1360,10 +1360,13 @@ A dock that says `full` is a bar over the whole width (below).
 room` (see "Room for bars");
 of its `apps` piece, `icon plate tile dot gap split squeeze line_share line_inset ends_grow label label_gap label_solid
 label_tint label_tail label_fade count
-grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends new_window show_all hide
+grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends new_window show_all hide remove remove_past drop_files
 menu_tail click middle right drag` (`new_window`, `show_all`: the words of those two rows of a key's menu, Glass: the
 Mac's "New Window" and "Show All Windows"; `hide`: a row that puts the app's windows into its key, `apps.hide`, shown
-only where the file has the words; `line_share` above 0: the line between the parts is 1 px of the ink at that share,
+only where the file has the words; `remove` with `remove_past` (a
+plain number of px): a kept app's key dragged that far from the dock goes with the pointer, says the word, and let go
+there is no longer kept (`Ctrl+Z` takes it back); `drop_files = yes`: the desktop's files let go on an app's key open
+there, where the app takes their kind, and on the bin's go to the Trash; `line_share` above 0: the line between the parts is 1 px of the ink at that share,
 ending `line_inset` inside the pane; `ends_grow`: the pictures of the places at the end are that much larger;
 `label_solid = no` with `label_tint`: the name's plate is a pane of the dock's glass with that share of white, at
 night near black; `count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
@@ -1447,7 +1450,9 @@ from the right; the first stays. With a menu open, the pointer on another title 
 | `{a/b}` in the words | `a` while what the row switches is off, `b` while it is on: the window's full screen (`app.maximize`), `fullscreen`, `view.windows`, `view.desktop`, `night` or `hud.arrange` |
 | `Head / Name` | `Name` in the submenu `Head` |
 
-A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
+A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{recent}` (the apps
+started and the files used of late; none where recent things are switched off), `{force_quit}` (the open windows by
+app, each asked about before it is closed), `{close}` (the window
 in use), `{windows}` (its app's windows, the one in use ticked), `{desks}` (the window to another desktop: `Move to / {desks}`), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
 `{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
