@@ -211,6 +211,24 @@ key Return
 write 'iiiii MMMMM Will it line up, jig? ffi'
 shot font-text
 
+# a typed path opens, and Escape leaves the chooser
+ctrl n
+says "what is not saved is asked about" '\[p~~no '
+press 'p~~no'
+says "a new text again" 'text 0 bytes'
+ctrl o
+says "the chooser" '\[ch-ok ' files
+# the chooser, not this shell, reads the sign for the home folder
+home_sign='~'
+write "$home_sign/Documents/drop.txt"
+key Return
+says "a typed path opens" 'text 12 bytes'
+ctrl o
+says "the chooser once more" '\[ch-ok ' files
+key Escape
+for _ in $(seq 40); do last files | grep -q ch-ok || break; sleep 0.1; done
+last files | grep -q ch-ok && fail "Escape leaves the chooser there" || echo "  ok: Escape cancels"
+
 grep -E 'panic|error:' "$out"/*.log | head -5
 [ "$failed" = 0 ] && echo "files-app: ok ($name), pictures in $out"
 exit "$failed"
