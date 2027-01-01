@@ -66,6 +66,10 @@ int main(void) {
             zwlr_virtual_pointer_v1_button(p, now(), 0x111, WL_POINTER_BUTTON_STATE_PRESSED);
         else if (!strncmp(line, "rup", 3))
             zwlr_virtual_pointer_v1_button(p, now(), 0x111, WL_POINTER_BUTTON_STATE_RELEASED);
+        else if (!strncmp(line, "mdown", 5))
+            zwlr_virtual_pointer_v1_button(p, now(), 0x112, WL_POINTER_BUTTON_STATE_PRESSED);
+        else if (!strncmp(line, "mup", 3))
+            zwlr_virtual_pointer_v1_button(p, now(), 0x112, WL_POINTER_BUTTON_STATE_RELEASED);
         else if (sscanf(line, "sweep %d %d %d", &x, &y, &n) == 3) {
             /* n motions rightwards, 4 ms apart, as a mouse sends them */
             for (int i = 1; i <= n; i++) {

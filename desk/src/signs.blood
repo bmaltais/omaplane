@@ -1,0 +1,339 @@
+/// The signs other programs put up (a chat, a sync, a VPN: StatusNotifierItem, bus.tray), on the bars of a look
+/// whose file has a `signs` piece: as keys of the bar, or behind one key that opens a pane of them (`fold`). A press
+/// is sent to the sign's own program; its menu is shown as one of ours, and a row of it sends that program its own
+/// event and does nothing else. The bus is read as its words come; nothing waits for it. A look without the piece
+/// never talks to the bus.
+namespace desk.app
+
+/// The call of a row of such a menu: no action of the table's, so that nothing but `by_hand` knows it.
+const OTHER_ROW: str = "sign.row"
+/// How long a menu that was asked for is still wanted, ns.
+const OTHER_MENU_NS: u64 = 3000000000
+
+/// What was pressed to ask for a menu: where it is to open, and the key of the top bar it hangs from, if any.
+@derive(Copy)
+struct OtherAsk { tray: u32, x: f32, y: f32, top: Option<u64>, until: u64 }
+
+/// What is to be said to a sign's program: by a press at `x y`, or (`ROW`) of the row `x` of its menu.
+const ACTIVATE: u32 = 0
+const CONTEXT: u32 = 1
+const SECONDARY: u32 = 2
+const MENU_OF: u32 = 3
+const ROW: u32 = 4
+
+@derive(Copy)
+struct Order { what: u32, tray: u32, x: i32, y: i32 }
+
+struct Others {
+    host: bus.tray.Host = bus.tray.none()
+    /// What the hand asked of them in this turn of the loop, said by `others_mind`.
+    orders: Vec<Order> = []
+    /// As last read, and that as one line: the pane is drawn anew when it changes.
+    list: Vec<bus.tray.Sign> = []
+    asked: Option<OtherAsk> = .None
+    /// The sign a button went down on, on a bar over the whole width.
+    down: u32 = 0
+    said: str = ""
+}
+
+fn Others.say(mut o: Others, what: u32, tray: u32, x: i32, y: i32) { o.orders.push(Order { what, tray, x, y }) }
+
+/// The piece of the look's bars that shows them, if one does.
+fn Page.others_piece(p: Page) -> Option<(kit.bars.Bar, kit.bars.Piece)> {
+    for bar in [p.settings.dock.clone(), p.settings.top.clone()] {
+        if bar is .Some(b) && b.first(.Signs) is .Some(piece) { return .Some((b.clone(), piece.clone())) }
+    }
+    .None
+}
+
+/// Takes the signs up where the look shows them and lets them go where it does not. `live`: the desk is not run by
+/// a script or filming.
+fn Page.others_mind(mut p: Page, live: bool) needs { std.sys.Env, std.sys.Unix, std.sys.Net, bus.Sockets, std.os.Libc } {
+    if live && p.others_piece() is .Some(_) {
+        if !p.others.host.open() {
+            p.others.host.connect(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
+        }
+    } else if p.others.host.open() {
+        p.others.host.close()
+        p.others = Others {}
+    }
+    for o in std.mem.take(mut p.others.orders) {
+        if o.what == ACTIVATE { p.others.host.activate(o.tray, o.x, o.y) } else if o.what == CONTEXT { p.others.host.context(o.tray, o.x, o.y) } else if o.what == SECONDARY { p.others.host.secondary(o.tray, o.x, o.y) } else if o.what == MENU_OF { p.others.host.ask_menu(o.tray) } else { p.others.host.click(o.tray, o.x) }
+    }
+}
+
+/// Takes in what the bus has said.
+fn Page.others_meet(mut p: Page) needs { std.sys.Net, std.os.Libc, host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if !p.others.host.open() { return }
+    p.others.host.read()
+    p.others.list = p.others.host.signs()
+    let .Some(m) = p.others.host.take_menu() else { return }
+    let .Some(ask) = p.others.asked else { return }
+    if ask.tray != m.0 || p.now() > ask.until || p.plane_holds() { return }
+    p.others.asked = .None
+    p.other_menu(ask, m.0, m.1.view_of())
+}
+
+// ---- their pictures ----
+
+/// The name the icons' store has sign `s` by, `need` px across ("": it has no picture).
+fn Page.other_art(mut p: Page, s: bus.tray.Sign, need: f32) -> str {
+    let side = engine.ffi.icon_step(need)
+    if !s.name.is_empty() {
+        let name: str = if s.folder.is_empty() || s.name.starts_with("/") { s.name.clone() } else { "$SIGN_ICON${s.rev}:${s.folder}\n${s.name}" }
+        // a name that gave nothing: its own pixels, where it gave some
+        if !(s.pictured && p.icons.known.lookup(icon_key(name, side)) == .Some(NONE)) { return name }
+    }
+    if !s.pictured { return "" }
+    let name: str = "sign:${s.key}:${s.rev}"
+    if !p.icons.known.contains(icon_key(name, side)) && p.others.host.pixels(s.key) is .Some(px) {
+        // no file to load: it goes to the card as it came
+        p.icons.known.insert(icon_key(name, side), 0)
+        p.icons.came.push(Loaded { name: name.clone(), side, pixels: bus.tray.fitted(px, side) })
+    }
+    name
+}
+
+/// What stands for a sign while it has no picture: a ring.
+fn other_ring() -> Vec<thing.kind.Stroke> {
+    let at: [(u8, u8); 9] = [(16, 6), (23, 9), (26, 16), (23, 23), (16, 26), (9, 23), (6, 16), (9, 9), (16, 6)]
+    let out: Vec<thing.kind.Stroke> = []
+    for i in 1..at.len() { out.push(thing.kind.Stroke { line: true, at: [at[i - 1].0, at[i - 1].1, at[i].0, at[i].1] }) }
+    out
+}
+
+/// The keys piece `piece` of a bar makes: the one the signs are behind (`fold`), or one a sign that is not passive.
+fn Page.other_keys(mut p: Page, b: kit.bars.Bar, piece: kit.bars.Piece, around: kit.bars.Around, of: str, theirs: Map<str, f32>) -> Vec<BarKey> {
+    if p.others.list.is_empty() { return [] }
+    if set_number(b, piece, "fold", of, theirs, around, 0.0) > 0.0 {
+        return if p.bar_piece(b, piece, around, of, theirs) is .Some(k) { [k.clone()] } else { [] }
+    }
+    let out: Vec<BarKey> = []
+    if set_number(b, piece, "shown", of, theirs, around, 1.0) == 0.0 { return out }
+    let at = std.num.min(set_number(b, piece, "at", of, theirs, around, 0.0).to_u32(), 2u32)
+    let icon = std.f32.clamp(piece_number(b, piece, "icon", around, 16.0), 8.0, BAR_SIGN_MOST)
+    let wide = std.f32.clamp(piece_number(b, piece, "wide", around, icon), icon, BAR_SIGN_MOST)
+    let gap = set_number(b, piece, "gap", of, theirs, around, 0.0)
+    let list = p.others.list.clone()
+    for s in list {
+        if s.status == .Passive { continue }
+        let picture = p.other_art(s, icon)
+        out.push(BarKey { name: "${piece.name}-${s.key}", at, gap, wide, icon, stroke: 1.5, sign: other_ring(), picture, of_program: s.key })
+    }
+    out
+}
+
+/// The signs' pictures of the keys of a bar of the top edge, along its middle `cy`; a key whose picture is there
+/// loses its ring.
+fn Page.other_pictures(mut p: Page, mut keys: Vec<BarKey>, cy: f32, spots: [kit.bars.Spot]) -> Vec<(u32, engine.geom.Rect)> {
+    let out: Vec<(u32, engine.geom.Rect)> = []
+    for k in 0..std.num.min(keys.len(), spots.len()) {
+        if keys[k].of_program == 0 || spots[k].ink.h <= 0.0 { continue }
+        let side = keys[k].icon
+        let icon = p.icons.get(keys[k].picture, side)
+        if icon == 0 { continue }
+        keys[k].sign = []
+        out.push((icon, engine.geom.rect(std.f32.round(spots[k].ink.cx() - side * 0.5), std.f32.round(cy - side * 0.5), side, side)))
+    }
+    out
+}
+
+// ---- the hand ----
+
+/// A press of `button` on sign `tray` at `x y`; `top`: the key of the top bar it is, for its menu to hang from.
+fn Page.other_press(mut p: Page, tray: u32, button: u32, x: f32, y: f32, top: Option<u64>) needs { host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let sign: Option<bus.tray.Sign> = .None
+    for s in p.others.list { if s.key == tray { sign = .Some(s.clone()) } }
+    let .Some(s) = sign else { return }
+    if p.v.hud.open is .Some(_) { p.fold_now() }
+    let px = std.f32.round(x).to_i32()
+    let py = std.f32.round(y).to_i32()
+    p.others.asked = .Some(OtherAsk { tray, x, y, top, until: p.now() + OTHER_MENU_NS })
+    if button == outside.LEFT_BUTTON {
+        p.others.say(if s.is_menu && s.menu { MENU_OF } else { ACTIVATE }, tray, px, py)
+    } else if button == outside.RIGHT_BUTTON {
+        p.others.say(if s.menu { MENU_OF } else { CONTEXT }, tray, px, py)
+    } else if button == MIDDLE_BUTTON {
+        p.others.say(SECONDARY, tray, px, py)
+    }
+}
+
+
+/// The rows of a sign's menu as rows of ours: each carries its sign and its own number, and nothing else.
+fn other_rows(tray: u32, nodes: [bus.tray.Node]) -> Vec<desk.scene.MenuRow> {
+    let out: Vec<desk.scene.MenuRow> = []
+    let group: u32 = 0
+    for n in nodes {
+        if n.separator {
+            group += 1
+            continue
+        }
+        if n.label.is_empty() { continue }
+        let made = if n.sub.is_empty() {
+            desk.scene.row(group, n.label, desk.act.call(OTHER_ROW).word("sign", "$tray").word("row", "${n.id}"))
+        } else {
+            desk.scene.under(group, n.label, other_rows(tray, n.sub.view_of()))
+        }
+        made.on = n.on
+        made.mark = n.checked
+        out.push(move made)
+    }
+    out
+}
+
+fn Page.other_menu(mut p: Page, ask: OtherAsk, tray: u32, nodes: [bus.tray.Node]) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let title = ""
+    for s in p.others.list { if s.key == tray { title = s.title.clone() } }
+    let rows = other_rows(tray, nodes)
+    let top: Option<u64> = if ask.top is .Some(k) && k < p.v.hud.bar.keys.len() && k < p.v.hud.bar.spots.len() && p.v.hud.bar.keys[k].of_program == tray { ask.top } else { .None }
+    p.menu_show("sign", title, move rows, ask.x, ask.y)
+    if !p.menu_open_now() { return }
+    // one of a key of the top bar hangs from it, as its titles' do
+    if top is .Some(k) {
+        let under = engine.geom.rect(0.0, 0.0, p.v.w.to_f32(), p.v.hud.bar.tall)
+        p.v.front.menu.sun = false
+        p.v.front.menu.hang = true
+        p.v.front.menu.over = .Some(under)
+        p.v.front.menu.at = [p.v.hud.bar.spots[k].ink.x - 15.0, under.h + p.v.hud.bar.drop]
+        p.v.front.menu.unlit = true
+        p.v.hud.bar.menu = .Some(k)
+    }
+}
+
+/// A row of a sign's menu was chosen.
+fn Page.other_row(mut p: Page, call: desk.act.Call) {
+    let tray = std.num.parse_u32(call.text("sign") ?? "") catch { std.Malformed { .. } | std.Overflow => { return } }
+    let row = std.num.parse_i32(call.text("row") ?? "") catch { std.Malformed { .. } | std.Overflow => { return } }
+    p.others.say(ROW, tray, row, 0)
+}
+
+// ---- the pane behind the chevron ----
+
+/// The numbers of the piece that make it: a cell's side, how many stand beside one another, what is round them,
+/// how far over the bar it hangs, its corner and a picture's side.
+@derive(Copy)
+struct OtherShape { cell: f32 = 40.0, columns: f32 = 5.0, pad: f32 = 4.0, over: f32 = 12.0, round: f32 = 8.0, icon: f32 = 16.0 }
+
+fn Page.others_shape(p: Page) -> OtherShape {
+    let d = OtherShape {}
+    let .Some(of) = p.others_piece() else { return d }
+    let around = kit.bars.Around.of(p.look, p.v.w.to_f32(), p.v.h.to_f32())
+    OtherShape {
+        cell: shape_number(of, "cell", around, (20.0, 96.0), d.cell), columns: shape_number(of, "columns", around, (1.0, 16.0), d.columns)
+        pad: shape_number(of, "pad", around, (0.0, 32.0), d.pad), over: shape_number(of, "over", around, (0.0, 64.0), d.over)
+        round: shape_number(of, "round", around, (0.0, 32.0), d.round), icon: shape_number(of, "icon", around, (8.0, 64.0), d.icon)
+    }
+}
+
+fn shape_number(of: (kit.bars.Bar, kit.bars.Piece), key: str, around: kit.bars.Around, range: (f32, f32), other: f32) -> f32 {
+    std.f32.clamp(piece_number(of.0, of.1, key, around, other), range.0, range.1)
+}
+
+/// Where the pane lies: centred over its key, above the bar, inside the window.
+fn Page.others_rect(p: Page) -> engine.geom.Rect {
+    let s = p.others_shape()
+    let n = p.others.list.len()
+    let columns = std.num.max(std.num.min(s.columns.to_u64(), n), 1u64)
+    let rows = std.num.max((n + columns - 1) / columns, 1u64)
+    let wide = columns.to_f32() * s.cell + 2.0 * s.pad
+    let tall = rows.to_f32() * s.cell + 2.0 * s.pad
+    let anchor = p.over_anchor(desk.hud.OTHERS)
+    let x = std.f32.floor(std.f32.clamp(anchor.cx() - 0.5 * wide, 8.0, std.f32.max(p.v.w.to_f32() - wide - 8.0, 8.0)))
+    engine.geom.rect(x, std.f32.floor(std.f32.max(anchor.y + anchor.h - s.over - tall, 0.0)), wide, tall)
+}
+
+fn Page.others_size(p: Page) -> Option<[f32; 2]> {
+    if p.others.list.is_empty() { return .None }
+    let r = p.others_rect()
+    .Some([r.w, r.h])
+}
+
+fn Page.others_spots(p: Page) -> Vec<engine.geom.Rect> {
+    let s = p.others_shape()
+    let r = p.others_rect()
+    let columns = std.num.max(std.num.min(s.columns.to_u64(), p.others.list.len()), 1u64)
+    let out: Vec<engine.geom.Rect> = []
+    for i in 0..p.others.list.len() { out.push(engine.geom.rect(r.x + s.pad + (i % columns).to_f32() * s.cell, r.y + s.pad + (i / columns).to_f32() * s.cell, s.cell, s.cell)) }
+    out
+}
+
+/// Another button than the left went down on the `k`th of the pane: `kind` and `code` as the window's event has them.
+fn Page.others_down(mut p: Page, k: u64, kind: u32, code: u32) needs { host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    p.others_take(k, if kind == outside.RIGHT_DOWN { outside.RIGHT_BUTTON } else { code })
+}
+
+/// A press on the `k`th of the pane.
+fn Page.others_take(mut p: Page, k: u64, button: u32) needs { host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if k >= p.others.list.len() { return }
+    p.other_press(p.others.list[k].key, button, p.v.at[0], p.v.at[1], .None)
+}
+
+/// Keeps the open pane where it belongs as signs come and go; with none left it closes.
+fn Page.others_pane_mind(mut p: Page, i: u64) {
+    let u = p.v.hud.trays[i].unfold
+    if !u.there() {
+        p.v.hud.trays[i].grown = .None
+        p.v.hud.trays[i].lift = 0.0
+        p.v.hud.trays[i].floor = 0.0
+        p.others.said = ""
+        return
+    }
+    if p.others.list.is_empty() {
+        // (the keys go back with what is due, unfold.blood)
+        if p.v.hud.open == .Some(i) { p.fold() }
+        return
+    }
+    let pane = p.others_rect()
+    let said = "${pane.x} ${pane.y} ${pane.w} ${pane.h} ${p.night}"
+    for s in p.others.list { said = "$said ${s.key}:${s.rev}" }
+    if said != p.others.said {
+        p.others.said = move said
+        p.v.hud.trays[i].unfold.size = [pane.w, pane.h]
+        p.v.hud.trays[i].old = true
+        p.v.hud.trays[i].moved = true
+    }
+    p.panel_at(i, pane)
+    p.pane_move(i, pane, u, true)
+}
+
+fn Page.others_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let parts: Vec<desk.scene.Part> = []
+    let icons: Vec<(u32, engine.geom.Rect)> = []
+    let s = p.others_shape()
+    if p.v.hud.trays[i].unfold.there() {
+        // the plate under them all, as the Control Centre's
+        parts.push(desk.scene.Part { extra: s.round, ..desk.scene.part(desk.scene.SLAB, "", p.others_rect(), 0) })
+        let spots = p.others_spots()
+        let list = p.others.list.clone()
+        for k in 0..std.num.min(list.len(), spots.len()) {
+            let cell = spots[k]
+            // the plate under the pointed one
+            if p.v.hud.trays[i].hover == .Some(k) { parts.push(desk.scene.Part { item: 5, extra: 4.0, ..desk.scene.part(desk.scene.BAR_PIECE, "", cell.grow(-2.0), 0) }) }
+            let name = p.other_art(list[k].clone(), s.icon)
+            let icon = p.icons.get(name, s.icon)
+            let at = engine.geom.rect(std.f32.round(cell.cx() - 0.5 * s.icon), std.f32.round(cell.cy() - 0.5 * s.icon), s.icon, s.icon)
+            if icon != 0 {
+                icons.push((icon, at))
+            } else {
+                parts.push(desk.scene.Part { sign: other_ring(), extra: 1.5, ..desk.scene.part(desk.scene.BAR_PIECE, "", at, 0) })
+            }
+        }
+    }
+    p.v.hud.trays[i].icons = move icons
+    p.v.hud.trays[i].corner = s.round
+    let how = p.tray_look()
+    if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, 0, 1, .None, .None, .None) { p.atlas_old() }
+}
+
+/// The open pane on one line, for the checks: no title is said, only where each cell is.
+fn Page.others_line(p: Page, i: u64) -> str {
+    let t = p.v.hud.trays[i]
+    if !t.used { return "" }
+    let out = "shown ${t.shown} t ${t.t} panel ${t.panel.x.to_i32()},${t.panel.y.to_i32()},${t.panel.w.to_i32()},${t.panel.h.to_i32()} signs ${p.others.list.len()}"
+    let spots = p.others_spots()
+    for k in 0..std.num.min(p.others.list.len(), spots.len()) {
+        let s = p.others.list[k]
+        out.push(" [${s.key} ${spots[k].cx().to_i32()},${spots[k].cy().to_i32()}${if s.status == .Passive { " passive" } else if s.status == .Attention { " asks" } else { "" }}]")
+    }
+    out
+}

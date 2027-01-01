@@ -86,6 +86,7 @@ pub struct Sign {
     is_menu: bool
 }
 
+@derive(Copy)
 struct Asked { serial: u32, what: u32, key: u32 }
 
 struct Talk {
@@ -141,12 +142,17 @@ fn object_path(s: str) -> bool {
 
 /// Words to show: no control characters, no longer than `most` bytes, cut between characters.
 pub fn plain(s: str, most: u64) -> str {
-    let out = std.bytes.Bytes.new()
     let end = std.num.min(s.len(), most)
     while end > 0 && end < s.len() && s.byte(end) >= 128 && s.byte(end) < 192 { end -= 1 }
-    for i in 0..end { out.push_byte(if s.byte(i) < 32 || s.byte(i) == 127 { 32u8 } else { s.byte(i) }) }
-    let cut = try { out.to_str()? } catch { std.Malformed { .. } => "" }
-    cut.trim()
+    let out = ""
+    let from: u64 = 0
+    for i in 0..end {
+        if s.byte(i) >= 32 && s.byte(i) != 127 { continue }
+        out = "$out${s[from..i]} "
+        from = i + 1
+    }
+    let all: str = "$out${s[from..end]}"
+    all.trim()
 }
 
 /// An icon's name as it may be handed on: a theme's plain name, or a whole path to a picture. Anything else is
@@ -172,7 +178,7 @@ fn Talk.asks(mut t: Talk, serial: u32, what: u32, key: u32) {
     // the oldest is forgotten: one that has waited this long is not going to answer
     if t.asked.len() >= MOST_ASKED {
         let kept: Vec<Asked> = []
-        for i in 1..t.asked.len() { kept.push(t.asked[i].clone()) }
+        for i in 1..t.asked.len() { kept.push(t.asked[i]) }
         t.asked = move kept
     }
     t.asked.push(Asked { serial, what, key })
@@ -317,7 +323,7 @@ fn Talk.answered(mut t: Talk, move m: bus.Message) {
     let at: Option<u64> = .None
     for i in 0..t.asked.len() { if t.asked[i].serial == m.reply_serial { at = .Some(i) } }
     let .Some(found) = at else { return }
-    let a = t.asked[found].clone()
+    let a = t.asked[found]
     t.asked.retain { x => x.serial != m.reply_serial }
     let ok = m.kind == bus.RETURN
     let body = m.body.clone()
@@ -563,4 +569,37 @@ pub fn Host.take_menu(mut h: Host) -> Option<(u32, Vec<Node>)> { std.mem.replace
 pub fn Host.click(mut h: Host, key: u32, row: i32) needs { std.sys.Net, std.os.Libc } {
     h.talk.clicked(key, row)
     h.flush()
+}
+
+/// `p` fitted into a square of `side` px, its shape kept, in the middle: `r g b a`, alpha multiplied in, as the
+/// icons' store takes a picture. Each px is the mean of those it covers.
+pub fn fitted(p: Pixels, side: u32) -> Vec<u8> {
+    if p.w == 0 || p.h == 0 || side == 0 || side > MOST_SIDE || p.argb.len() != p.w.to_u64() * p.h.to_u64() * 4 { return [] }
+    let long = std.num.max(p.w, p.h)
+    let to_w = std.num.max(p.w * side / long, 1u32)
+    let to_h = std.num.max(p.h * side / long, 1u32)
+    let out: Vec<u8> = Vec.filled((side * side * 4).to_u64(), 0u8)
+    let left = (side - to_w) / 2
+    let top = (side - to_h) / 2
+    for y in 0..to_h {
+        let y0 = y * p.h / to_h
+        let y1 = std.num.max((y + 1) * p.h / to_h, y0 + 1)
+        for x in 0..to_w {
+            let x0 = x * p.w / to_w
+            let x1 = std.num.max((x + 1) * p.w / to_w, x0 + 1)
+            let sum: [u32; 4] = [0, 0, 0, 0]
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let from = ((sy * p.w + sx) * 4).to_u64()
+                    let a = p.argb[from].to_u32()
+                    for c in 0..3u64 { sum[c] += (p.argb[from + 1 + c].to_u32() * a + 127) / 255 }
+                    sum[3] += a
+                }
+            }
+            let n = (x1 - x0) * (y1 - y0)
+            let to = (((y + top) * side + x + left) * 4).to_u64()
+            for c in 0..4u64 { out[to + c] = (sum[c] / n).to_u8() }
+        }
+    }
+    out
 }
