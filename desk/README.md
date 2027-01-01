@@ -1547,6 +1547,8 @@ when a file of the menu has changed, so what Omarchy adds or changes is here the
 - Where omaplane has a row of its own (Wi-Fi, Bluetooth, sound, night light, do not disturb, stay awake, power
   profile, update, channel, default browser), that row stands for Omarchy's, if this look has it. Rows that act on
   Omarchy's own bar, dock, workspace layout or windows say "Omarchy's desktop".
+- Omarchy's Screenshot, the entry and the app, starts omaplane's `shot` ("Screenshots"), and the search lists that
+  one alone; an entry the person gave another command runs that, and the app still opens a picture it is given.
 - If the menu cannot be read (no Node.js, a file of Omarchy's changed its shape), one row, "Open Omarchy's menu",
   says why and opens it. `OMAPLANE_SYSTEM=0` leaves all of this out (`tools/omarchy-menu.sh` brings a made-up
   Omarchy).
