@@ -1627,6 +1627,23 @@ their answers, `src/wireless_run.blood` runs them, `src/wireless_pair.blood` sea
 `src/settings_wireless.blood` lays out the rows.
 `tools/wireless.sh` tries both pages against made-up commands.
 
+## Displays
+
+The Displays page shows the screens as Omarchy's monitor panel has them and changes them by the same commands
+(`omarchy-monitor-state` reads; `omarchy-hyprland-monitor-resolution`, `-scaling`, `-rotate`, `-layout`,
+`-internal-mirror` and `omarchy-brightness-display` set), so Omarchy alone keeps the values. Without those commands
+the page has no such rows. After a change of resolution, rate, scale, rotation, arrangement or mirroring the desk
+asks "Keep these changes?"; with no answer in 15 s, with Esc, or as omaplane ends, the old values are put back by the
+same commands. If omaplane is killed or crashes while the question is up, nothing puts them back.
+
+A look's settings file says which rows the page has and how: `display.map` (the screens drawn to scale, with the
+words of its keys `Identify | Apply`, and for pictures first `Arrange… | Done`), `display.scale` (`| sizes | Larger
+text | More space` for a row of small screens), `display.resolution` (its word marks the largest), `display.all`
+(a switch without which the resolutions are not listed), `display.orientation`, `display.rate`,
+`display.brightness`, `display.multiple` (with a laptop's screen only), `display.screen` (a list, where there is no
+drawing), `display.name` and `display.mode`. Of a row named in two boxes the first one's stands. Identify numbers
+only the screens omaplane has a window on. `tools/displays.sh` tries the page against made-up commands.
+
 A saved network is known by the name of its profile, so a profile renamed by hand shows its network among the others.
 The keys **Forget**, **Disconnect** and **Cancel** are reached by the pointer only (a row near by connects by
 `Enter` too).
