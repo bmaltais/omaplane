@@ -4,9 +4,17 @@ Soft colours that drift behind your work: a wallpaper as an app of one file (`..
 wallpaper). Make it: `../../desk/tools/pack-app.sh ../apps/ebb` from `desk/`, and put `Ebb.omaplane` in
 `~/Applications`.
 
-It plays in its own window until **Use as wallpaper** is pressed. Nine palettes, three speeds, 2 to 8 pools, Rest &
-drift (still for 30 s, drifting for 30 s), pause (also Space) and shuffle. It draws a picture of 240 by 135 on the
-processor, which the desk lays over every screen.
+It plays in its own window until **Use as wallpaper** is pressed: the live picture across the head with the name on
+it, then the choices in three groups, which scroll when the window is low, and the keys at the foot.
+
+- **Colour**: nine palettes, or one of its own made by the spark key; **Wander** goes slowly from one palette to the
+  next (40 s each); **Weather** puts rain or snow over the wallpaper, as much as the slider says: chosen by hand,
+  nothing goes online.
+- **Motion**: speed, and Rest & drift (still for 30 s, drifting for 30 s).
+- **Shape**: grain, and 2 to 8 pools.
+
+Pause (also Space) and shuffle are at the foot. It draws a picture of 240 by 135 on the processor, which the desk
+lays over every screen, so the grain is coarse there. `looks/` has its three faces.
 
 The idea is from Drift for the Mac (driftwallpaper.com); no code or artwork of it. The formula is from the
 `omarchy-drift` plugin.

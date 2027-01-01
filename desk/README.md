@@ -792,13 +792,16 @@ window. It is a first version.
     `width_share` (of the window, as `0.43`), `max_width`, `from`, `radius`, `in_title = true` (in the row of the
     window's keys, with a merged title), `more = true` (a row box too narrow for its boxes puts the last ones behind
     ">>"), `lines = true` (a hairline between its parts, as a card of rows has), `pop = [w, h]` (not of a box: the
-    menu of that id, or a sheet, opens as a popover of that room, its rows laid out by `[place.ID]`).
+    menu of that id, or a sheet, opens as a popover of that room, its rows laid out by `[place.ID]`), `scroll = true`
+    (a column moved by the wheel in the room left to it, cut at its edges; a slider or switch shows only whole).
   - `[place.BOX]`: `ID = [col, row, wide, high]`, `hide`.
   - `[role.NAME]`: `shape`, `radius`, `size`, `weight`, `align`, `inset` (of words; a box's ground stands in by it), `high` (a lower ground in the middle of its room), `shadow` (a soft
     one round a box or a canvas), `mark` (`arrows`: a pop-up key, whose list opens with the chosen row over it;
-    `none`: no ▾), `sheet` (a box shown over the window, the rest dimmed and not pressed).
+    `none`: no ▾; `sign`: a key's sign beside its words), `sheet` (a box shown over the window, the rest dimmed and not
+    pressed), `under` (a canvas drawn under the window's words and keys, up to its top where it has no title bar;
+    not in a maximised window, where it lies over them), `shadow` on words: a shade behind them.
   - `[day]`, `[night]`: `ground`; `[day.role.NAME]`: `fill`, `hover`, `pressed`, `on`, `chosen`, `words`, `border`,
-    `border_top`, `border_bottom`.
+    `border_top`, `border_bottom` (without a `border`: a hairline along that edge).
 
   Files, the first winning: `~/.config/omaplane/looks/apps/ID/LOOK.toml`, `looks/apps/ID/LOOK.toml` beside the
   shipped looks, the app's own `looks/LOOK.toml`; LOOK is `glass`, `skylight`, …, else `plain`. A wrong value is
