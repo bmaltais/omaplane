@@ -1376,7 +1376,7 @@ order they take the first free place.
 - `shows` is a word of ours, never a command: `wifi`, `bluetooth`, `dnd`, `nightlight`, `awake`, `night`, `mic`,
   `volume`, `power`, `output`, `media`.
 - `strokes` (and `strokes_on`, a slider's `strokes_high` and `strokes_more`) are its sign, `name` its words, `sign_on`
-  its colour when on, `page` the settings page a right click opens, `press = disc` switches by the disc alone,
+  its colour when on, `page` the settings page a right click opens, `press = disc` switches by the disc alone, `chevron = 1` gives a tile of a plate a right half with a chevron that opens that page,
   `more = output` gives a slider the list of outputs.
 
 A tile whose program or device is not there is left out and the rest close up. Omarchy's rows, and `nmcli` and
@@ -1407,7 +1407,8 @@ A look that names a file for it (`[bars] month`, Skylight: `looks/bars/skylight-
 bar open the month as a pane instead of the clock's tab: a head (`say`), the month's name with the two ways to the
 months beside it, the days' names and six weeks, today in a round mark (`width`, `head`, `title_tall`, `names_tall`,
 `row`, `mark`, `size`, `padding`, `foot`; `inset`, `drop`, `radius`; `head_weight`, the head's words' weight;
-`ways_filled = 1`, the two ways as filled triangles). The keys, the wheel, the week numbers and the
+`ways_filled = 1`, the two ways as filled triangles; `fold = 1`, a key in the head that folds the month away under
+it). The keys, the wheel, the week numbers and the
 first day of the week are the clock's. `tools/taskbar.sh` tries both panes.
 
 **The notices over it.** Where the month's file says `notices` (the head's words; Skylight: "Notifications"), a second
