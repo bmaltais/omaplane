@@ -64,8 +64,8 @@ gestures() {
   point lift
   hears "and once only" ""
   over_app
-  local n sum
-  for n in $(seq 30); do point "finger 0 0.3"; done
+  local sum
+  for _ in $(seq 30); do point "finger 0 0.3"; done
   sleep 0.5
   # 0.3 px is sent as 76/256
   sum=$(awk '$1 == "axis" { s += $3 } END { print s + 0 }' "$OUT_LOG")
@@ -159,13 +159,12 @@ part_settings() {
   point "to 960 600"
   settle
   grim "$dir/0.png"
-  local n
-  for n in $(seq 8); do point "finger 0 15"; done
+  for _ in $(seq 8); do point "finger 0 15"; done
   point lift
   settle
   grim "$dir/finger.png"
   [ "$(differ "$dir/0.png" "$dir/finger.png" 500x500+710+330)" -gt 1000 ] || fail "a finger does not scroll Settings"
-  for n in $(seq 12); do point "wheel 1"; done
+  for _ in $(seq 12); do point "wheel 1"; done
   settle
   grim "$dir/back.png"
   point "wheel -2"
