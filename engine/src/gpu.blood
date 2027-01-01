@@ -101,6 +101,11 @@ pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe }
     }
     fn mesh(g: u64, verts: [engine.mesh.Vertex], index: [u32], front: u32) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        // solids in part would be torn: too many of them, and those drawn before stay
+        if c.fit(VERTS, verts.len(), engine.mesh.VERTEX_BYTES.to_u64()) < verts.len() || c.fit(INDEX, index.len(), 4) < index.len() {
+            let _ = std.hot.try_box_put(g, move c)
+            return
+        }
         let _ = Mem.from_vertices(c.region(VERTS, 0, verts.len() * engine.mesh.VERTEX_BYTES.to_u64(), true), verts, verts.len() * engine.mesh.VERTEX_BYTES.to_u64())
         let _ = Mem.from_u32(c.region(INDEX, 0, index.len() * 4, true), index, index.len() * 4)
         c.t.n_lift = front
@@ -119,17 +124,23 @@ pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe }
     }
     fn shade(g: u64, elems: [engine.lists.Elem], surfs: [engine.lists.Surf], cells: [u32], near: [u32], covers: [engine.lists.Cover]) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
-        let _ = Mem.from_elems(c.region(ELEMS, 0, elems.len() * 48, true), elems, elems.len() * 48)
-        let _ = Mem.from_surfs(c.region(SURFS, 0, surfs.len() * 128, true), surfs, surfs.len() * 128)
-        let _ = Mem.from_u32(c.region(CELLS, 0, cells.len() * 4, true), cells, cells.len() * 4)
-        let _ = Mem.from_u32(c.region(NEAR, 0, near.len() * 4, true), near, near.len() * 4)
-        let _ = Mem.from_covers(c.region(COVERS, 0, covers.len() * 32, true), covers, covers.len() * 32)
+        let elems_n = c.fit(ELEMS, elems.len(), 48)
+        let _ = Mem.from_elems(c.region(ELEMS, 0, elems_n * 48, true), elems, elems_n * 48)
+        let surfs_n = c.fit(SURFS, surfs.len(), 128)
+        let _ = Mem.from_surfs(c.region(SURFS, 0, surfs_n * 128, true), surfs, surfs_n * 128)
+        let cells_n = c.fit(CELLS, cells.len(), 4)
+        let _ = Mem.from_u32(c.region(CELLS, 0, cells_n * 4, true), cells, cells_n * 4)
+        let near_n = c.fit(NEAR, near.len(), 4)
+        let _ = Mem.from_u32(c.region(NEAR, 0, near_n * 4, true), near, near_n * 4)
+        let covers_n = c.fit(COVERS, covers.len(), 32)
+        let _ = Mem.from_covers(c.region(COVERS, 0, covers_n * 32, true), covers, covers_n * 32)
         let _ = std.hot.try_box_put(g, move c)
     }
     fn ink(g: u64, inks: [engine.lists.Ink], front: u32, covered: bool) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
-        let _ = Mem.from_inks(c.region(INKS, 0, inks.len() * 128, false), inks, inks.len() * 128)
-        c.t.n_ink = inks.len().to_u32()
+        let inks_n = c.fit(INKS, inks.len(), 128)
+        let _ = Mem.from_inks(c.region(INKS, 0, inks_n * 128, false), inks, inks_n * 128)
+        c.t.n_ink = inks_n.to_u32()
         c.t.n_front = std.num.min(front, c.t.n_ink)
         c.t.covered = covered
         let _ = std.hot.try_box_put(g, move c)
@@ -339,6 +350,8 @@ struct Upload { which: u32, copy: BufferImageCopy }
 struct Pass { view: u64, resolve: u64, canvas: [f32; 4], load: u32, store: u32, depth_load: u32, depth_store: u32, solid: bool, ink: bool, front: bool = false, depth: u64 = 0 }
 
 struct Card {
+    /// It was said that a picture did not fit.
+    told_full: bool = false
     /// The chosen target, which the calls about a window act on, and the others; the last number given to one.
     t: Target = Target {}
     rest: Vec<Target> = []
@@ -775,7 +788,7 @@ fn Card.make_buffer(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     // globals, elements, inks, curves, bands, surfaces, cells, near list, covers, vertices, indices, staging, the
     // lamps, the things, the sun's two blocks, the movie drawing's map, what each camera sees of the things
     // staging: the largest single upload, a whole atlas
-    let cap: Vec<u64> = [engine.palette.WORDS * 4, 2048 * 48, 32768 * 128, 16 * mib, 16 * mib, 72 * 128, 65536 * 8, 1048576 * 4, 255 * 32, 40 * mib, 32 * mib, 4 * mib, ROOM_BYTES, BODIES_BYTES, SUN_BYTES, SUN_BYTES, MAP_BYTES, SEEN_BYTES]
+    let cap: Vec<u64> = [engine.palette.WORDS * 4, 32768 * 48, 32768 * 128, 16 * mib, 16 * mib, 72 * 128, 65536 * 8, 1048576 * 4, 255 * 32, 40 * mib, 32 * mib, 4 * mib, ROOM_BYTES, BODIES_BYTES, SUN_BYTES, SUN_BYTES, MAP_BYTES, SEEN_BYTES]
     let size: [u64; 2] = [0, 0]
     for i in 0..cap.len() {
         let of: u64 = if shared(i) { 1 } else { 0 }
@@ -809,6 +822,16 @@ fn Card.ready_buffer(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Un
     c.t.mapped = made.2
     c.empty_sun(c.t.mapped + c.at[SUN])
     true
+}
+
+/// How many of `n` things of `each` bytes a region has room for: what is over is left out of the picture, which is
+/// never a reason to end. Said once.
+fn Card.fit(mut c: Card, which: u64, n: u64, each: u64) -> u64 needs { std.sys.Stdio } {
+    let most = c.cap[which] / each
+    if n <= most { return n }
+    if !c.told_full { std.sys.Stdio.eprintln("the picture has more than region $which holds ($n of $most): the rest is left out") }
+    c.told_full = true
+    most
 }
 
 /// Where `n` bytes from `offset` of a region are written to, once the card is done with what was there.
