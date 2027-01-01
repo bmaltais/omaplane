@@ -566,6 +566,12 @@ Many of the calculator's tests of behaviour follow the cases of the tests of
 [Microsoft's calculator](https://github.com/microsoft/calculator) (MIT; the notice stands in
 `apps/calculator/src/facts_tests.blood`). None of its code is in omaplane.
 
+The picture with objects over it that Paint ([apps/paint](apps/paint/README.md)) draws with (`apps/paint/shot/`: pen,
+shapes, arrows and text as objects) is taken from [Bloodshot](https://github.com/eduardozf/bloodshot) by eduardozf,
+under the MIT licence (the notice in [apps/paint/shot/LICENSE](apps/paint/shot/LICENSE), also in the packed app; what
+was taken in [apps/paint/shot/README.md](apps/paint/shot/README.md)). Paint's letters are
+[Selawik](https://github.com/microsoft/Selawik) (SIL OFL, [apps/paint/licenses](apps/paint/licenses)).
+
 Text is drawn with a port of Eric Lengyel's [Slug](https://github.com/EricLengyel/Slug) shaders (MIT). The weather's land is from EOxCloudless 2016 and ESA WorldCover 2021; terms and credits are in [apps/weather/README.md](apps/weather/README.md).
 
 The icons of the Glass and Skylight looks (`looks/icons/glass`, `looks/icons/skylight`) are omaplane's own models and drawings, under the licence below; the scripts beside them make them again.

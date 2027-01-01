@@ -765,7 +765,7 @@ window. It is a first version.
 - **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []` or `["files"]`, `opens`, `page = true` for an app that shows a page, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
-  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/markdown` one with a page; `apps/calculator` and `apps/text-editor` larger ones.
+  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/paint` a larger one on it, `apps/markdown` one with a page; `apps/calculator` and `apps/text-editor` larger ones.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
   `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`, `link`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
@@ -842,8 +842,11 @@ window. It is a first version.
     `save` (the file of `handle`, or with none the one this window was given last; without a file it is `save_as`),
     `save_as` (`name`: offered) and `reload` (an app with no box: the file of `handle` is read again, with no chooser;
     it is heard of as `opened` with the same handle; not when its name leads elsewhere by now). Files are not
-    watched, so an app that reads one offers this itself. `{"file":{"do":"edited","on":true}}` says there are unsaved changes (for an app
-    with no box of text; the box knows of its own). Only an answer to a press, a key or a menu row may ask.
+    watched, so an app that reads one offers this itself. `{"file":{"do":"edited","on":true,"name","types"}}` says there
+    are unsaved changes (for an app with no box of text; the box knows of its own), with the name and endings a save is
+    offered when the desk itself asks for one, as from the question at closing. `{"file":{"do":"drop","handle"}}` lets a
+    handle go, as of a file the app could not read, so that no later save reaches it. Only an answer to a press, a key
+    or a menu row may ask for a chooser or a write.
   - Events: `{"file":{"opened":{"id","handle","name","bytes"}}}`, `{"file":{"saved":{…}}}`, `{"file":{"new":{"id"}}}`,
     `{"file":{"cancelled":{}}}`, `{"file":{"failed":{"why"}}}`. A handle is the app's alone, made by the desk, and
     dies with the window; none is kept over a restart of the desk. An app with no box also loses its handles when it
@@ -898,6 +901,13 @@ window. It is a first version.
 {"parts":[{"id":"c","kind":"canvas","w":320,"h":200,"zoom":2}],"paint":{"id":"c","w":320,"h":200,"rect":[0,0,320,200]}}
 ```
 
+- **A colour of the app's own.** A `key` may say `"swatch":"#rrggbb"`: a well of paint, drawn in that colour in every
+  look, with the theme's `border` and, when `on` or `chosen`, a ring of the ink (`apps/paint`). With the theme's
+  `shape = "round"` it is a circle in the middle of its room.
+- **A key's sign.** A `key` may say `"sign":[{"line":[x1,y1,x2,y2]},{"fill":[x,y,w,h]}]`: a small drawing in place of
+  its words, in a box of 32 by 32 with whole numbers, drawn in the ink of the key; a `fill` is a solid piece with
+  rounded corners. At most 48 strokes; a sign with anything wrong in it is none, and the words stand. The words stay
+  the key's name: on a tag under the pointer, and for agents.
 - **A page** (`"kind":"page"`, one in a window; `apps/markdown`): formatted text that the desk lays out in the look's
   letters, wraps to the part's width, scrolls (wheel, touchpad, the bar, arrows, `PageUp`, `PageDown`, `space`,
   `Home`, `End`), chooses (a drag; twice a word, three times the block, or a line of code or of a table; `Ctrl+A`) and
@@ -932,8 +942,9 @@ window. It is a first version.
   written on the desk's own loop, so a slow drive holds the desk.
 
 The checks: `tools/omaplane-app.sh OUT [glass|sky|plain]`, and `tools/canvas-window.sh` (the canvas in a window) and
-`tools/canvas-runner.sh` (the runner against apps that paint wrongly), and `tools/page-app.sh [OUT [glass|sky|plain]]`
-(a page and a file opened, on the Markdown viewer), the windows in hidden sessions.
+`tools/canvas-runner.sh` (the runner against apps that paint wrongly), `tools/paint-app.sh` (Paint) and
+`tools/page-app.sh [OUT [glass|sky|plain]]` (a page and a file opened, on the Markdown viewer), the windows in hidden
+sessions.
 
 ### A terminal
 
