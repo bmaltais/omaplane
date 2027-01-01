@@ -113,7 +113,6 @@ lines() { grep -c . "$log" || true; }
 
 # ---- banners: rows a full screen kept off ----
 banner_part() {
-  local line_was
   line() { grep "^banners: " "$log" | tail -1 || true; }
   # a row as the shell writes it: key, reason, app, summary, body, seconds ago
   kept() {
