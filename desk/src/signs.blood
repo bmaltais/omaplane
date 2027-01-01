@@ -46,10 +46,16 @@ fn Page.others_piece(p: Page) -> Option<(kit.bars.Bar, kit.bars.Piece)> {
     .None
 }
 
+/// Whether one does: asked at every turn of the loop, so nothing is copied for it.
+fn Page.others_shown(p: Page) -> bool {
+    if p.settings.dock is .Some(b) && b.pieces.any({ x => x.kind == .Signs }) { return true }
+    p.settings.top is .Some(b) && b.pieces.any({ x => x.kind == .Signs })
+}
+
 /// Takes the signs up where the look shows them and lets them go where it does not. `live`: the desk is not run by
 /// a script or filming.
 fn Page.others_mind(mut p: Page, live: bool) needs { std.sys.Env, std.sys.Unix, std.sys.Net, bus.Sockets, std.os.Libc } {
-    if live && p.others_piece() is .Some(_) {
+    if live && p.others_shown() {
         if !p.others.host.open() {
             p.others.host.connect(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
         }
@@ -69,7 +75,8 @@ fn Page.others_meet(mut p: Page) needs { std.sys.Net, std.os.Libc, host.wire.Wir
     p.others.list = p.others.host.signs()
     let .Some(m) = p.others.host.take_menu() else { return }
     let .Some(ask) = p.others.asked else { return }
-    if ask.tray != m.0 || p.now() > ask.until || p.plane_holds() { return }
+    // not over what was opened meanwhile
+    if ask.tray != m.0 || p.now() > ask.until || p.plane_holds() || p.menu_open_now() || p.v.hud.open is .Some(_) { return }
     p.others.asked = .None
     p.other_menu(ask, m.0, m.1.view_of())
 }
@@ -169,12 +176,15 @@ fn other_rows(tray: u32, nodes: [bus.tray.Node]) -> Vec<desk.scene.MenuRow> {
             continue
         }
         if n.label.is_empty() { continue }
-        let made = if n.sub.is_empty() {
+        let under = other_rows(tray, n.sub.view_of())
+        // a submenu with nothing to show opens nothing
+        let bare = under.is_empty() && !n.sub.is_empty()
+        let made = if under.is_empty() {
             desk.scene.row(group, n.label, desk.act.call(OTHER_ROW).word("sign", "$tray").word("row", "${n.id}"))
         } else {
-            desk.scene.under(group, n.label, other_rows(tray, n.sub.view_of()))
+            desk.scene.under(group, n.label, move under)
         }
-        made.on = n.on
+        made.on = n.on && !bare
         made.mark = n.checked
         out.push(move made)
     }
@@ -185,6 +195,8 @@ fn Page.other_menu(mut p: Page, ask: OtherAsk, tray: u32, nodes: [bus.tray.Node]
     let title = ""
     for s in p.others.list { if s.key == tray { title = s.title.clone() } }
     let rows = other_rows(tray, nodes)
+    // separators and rows without words make no menu
+    if rows.is_empty() { return }
     let top: Option<u64> = if ask.top is .Some(k) && k < p.v.hud.bar.keys.len() && k < p.v.hud.bar.spots.len() && p.v.hud.bar.keys[k].of_program == tray { ask.top } else { .None }
     p.menu_show("sign", title, move rows, ask.x, ask.y)
     if !p.menu_open_now() { return }

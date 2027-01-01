@@ -260,7 +260,8 @@ def main():
             elif name == "vpn":
                 bus.reply(m, "u(ia{sv}av)", (1, row(0, children=[row(11, "Connect"), row(12, "Disconnect", enabled=False)])))
             elif name == "junk":
-                bus.reply(m, "s", ("not a menu",))
+                # a menu of separators and rows without words: nothing to show
+                bus.reply(m, "u(ia{sv}av)", (1, row(0, children=[row(1, type="separator"), row(2), row(3, type="separator")])))
         elif member == "Event":
             log.write("Event %s %d %s\n" % (name, m["values"][0], m["values"][1]))
 
