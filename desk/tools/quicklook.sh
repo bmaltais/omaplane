@@ -163,7 +163,10 @@ keys_part() {
 # a file's tags, on made-up files: another's tag stays through all of it
 tags_part() {
   local f=$D/b-script.sh x y
-  command -v setfattr >/dev/null && setfattr -n user.xdg.tags -v Work "$f" 2>/dev/null || { echo "quicklook: no extended attributes here: tags not checked"; return; }
+  if ! { command -v setfattr >/dev/null && setfattr -n user.xdg.tags -v Work "$f" 2>/dev/null; }; then
+    echo "quicklook: no extended attributes here: tags not checked"
+    return
+  fi
   menu() { grep '^menu:' "$out/desk.log" | tail -1; }
   ask() { read -r x y <<<"$(at b-script.sh)"; click 900 600; point "to $x $y"; point rdown; point rup; sleep 0.8; }
   row() { # press the menu's row of this name
