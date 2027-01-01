@@ -293,6 +293,9 @@ case "${PAGES_PART:-}" in
     shot glass-search
     ;;
   sky)
+    # an app of its own, first by name, which says that it was started
+    mkdir -p "$XDG_DATA_HOME/applications"
+    printf '[Desktop Entry]\nType=Application\nName=Aaa made-up app\nExec=sh -c "echo opened >%s/opened"\n' "$state" >"$XDG_DATA_HOME/applications/aaa-made-up.desktop"
     start sky Skylight home
     until_ "Home" home page_of
     sleep 1
@@ -357,6 +360,12 @@ case "${PAGES_PART:-}" in
     go desktop
     until_ "the editor" 1 shows omarchy.editor 'says <Neovim>'
     shot sky-apps
+    link installed
+    until_ "the installed apps" installed page_of
+    sleep 0.6
+    shot sky-installed
+    press "set:key:apps.installed=aaa-made-up.desktop"
+    until_ "its key opens the app" opened value_of opened
     go users
     shot sky-accounts
     go access
