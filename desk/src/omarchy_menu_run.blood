@@ -73,6 +73,12 @@ struct Omenu {
     pick: Option<desk.omarchy.Pick> = .None
     asked_on: u32 = 0
     chose: Option<str> = .None
+    /// The menu as pages of the settings window (settings_menu.blood), made anew when it changes.
+    pages: Vec<desk.settings_page.ShownPage> = []
+    /// The page of it the settings window shows ("search": its search field has words; "": neither), and what was
+    /// last run from there, until it has ended.
+    paged: str = ""
+    ran: i32 = 0
     /// An entry asked for by an action, by its id, and whether as a menu of its own (omarchy_browse.blood).
     wanted: Option<(str, bool)> = .None
     /// The rows a right click on a piece of the whole-width bar opens, and its name.
@@ -185,6 +191,7 @@ fn Page.omenu_opened(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.E
     p.omenu_look()
     let .Some(at) = p.omenu.at.clone() else { return }
     p.omenu.ours = p.omenu_stood_for()
+    p.omenu_paginate()
     let now = omenu_stamp(at)
     if now == p.omenu.stamp {
         p.omenu_guard(at)
@@ -206,6 +213,25 @@ fn Page.omenu_failed(mut p: Page, why: str) {
     p.omenu.keys = []
     p.omenu.why = why.clone()
     p.omenu.stamp = p.omenu.reading.clone()
+    p.omenu_paginate()
+}
+
+fn Page.omenu_paginate(mut p: Page) {
+    let listed: Vec<str> = []
+    for l in p.omenu.lists { listed.push(l.id.clone()) }
+    p.omenu.pages = desk.settings_page.menu_pages(desk.settings_page.MenuNow { all: p.omenu.all.clone(), answers: p.omenu.answers.clone(), answered: p.omenu.answered, ours: p.omenu.ours.clone(), listed, why: p.omenu.why.clone() })
+}
+
+/// The page of the menu the settings window shows, "search" where its field has words, else "".
+fn Page.settings_menu_page(p: Page) -> str {
+    if p.omenu.at.is_none() || !p.plane.is_settings(p.plane.settings_win.id) { return "" }
+    if !p.plane.settings_win.query.text.is_empty() { return "search" }
+    if desk.settings_page.is_menu_page(p.plane.settings_win.page) { p.plane.settings_win.page.clone() } else { "" }
+}
+
+/// A row of the menu was taken on a page of the settings: what the menu's own row does.
+fn Page.settings_menu_press(mut p: Page, id: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    p.do_(desk.act.call("omarchy.row").word("id", id[desk.settings_page.MENU_ROW.len()..id.len()].clone()))
 }
 
 /// The rows of our settings that stand for Omarchy's, those this look shows.
@@ -216,6 +242,7 @@ fn Page.omenu_stood_for(p: Page) -> Vec<(str, str, str)> {
         let row = desk.omarchy.find(id)
         if row is .Some(k) && !p.system_row_there(k) { continue }
         for page in shown {
+            if desk.settings_page.is_menu_page(page.name) { continue }
             if !page.boxes.any({ b => b.rows.any({ r => r.id == id }) }) { continue }
             out.push((id.clone(), if row is .Some(k) { desk.omarchy.ROWS[k].name.clone() } else { page.title.clone() }, page.title.clone()))
             break
@@ -278,6 +305,7 @@ fn Page.omenu_merge(mut p: Page) {
     }
     p.omenu.rows = move rows
     p.omenu.keys = move keys
+    p.omenu_paginate()
 }
 
 /// The read has ended: the rows, or why there are none.
@@ -311,6 +339,25 @@ fn Page.omenu_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.f
     if std.mem.replace(mut p.omenu.wanted, .None) is .Some(w) { p.omenu_want(w.0, w.1) }
     if std.mem.replace(mut p.omenu.right, .None) is .Some(r) { p.omenu_right(r.0, r.1) }
     p.door_mind()
+    // a page of the menu that comes to be shown in the settings window is an opening of the menu
+    let paged = p.settings_menu_page()
+    if paged != p.omenu.paged {
+        p.omenu.paged = paged.clone()
+        if !paged.is_empty() {
+            p.omenu_opened()
+            p.settings_redraw()
+        }
+    }
+    // what was run from there has ended: its ticks are read back
+    if p.omenu.ran != 0 && !p.plane.uncollected.contains(p.omenu.ran) {
+        p.omenu.ran = 0
+        if !paged.is_empty() && p.omenu.at is .Some(at) {
+            p.omenu.guarded = 0
+            p.omenu.listed = 0
+            p.omenu_guard(at.clone())
+            p.omenu_list(at.clone())
+        }
+    }
     // the search's chosen row, by its id, so that it stays the chosen one when rows come
     let chosen: str = ""
     if p.omenu_search_up() && p.v.front.chosen < p.v.front.rows.len() && p.v.front.rows[p.v.front.chosen] is .Omarchy(i) && i < p.omenu.rows.len() {
@@ -380,6 +427,7 @@ fn Page.omenu_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.f
     }
     p.omenu_answered()
     if changed { p.omenu_shown_again() }
+    if changed && p.plane.is_settings(p.plane.settings_win.id) { p.settings_redraw() }
     if changed && p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 && !p.v.front.query.text.is_empty() {
         let keep: Option<desk.find.What> = if p.v.front.chosen < p.v.front.rows.len() { .Some(p.v.front.rows[p.v.front.chosen]) } else { .None }
         for i in 0..p.omenu.rows.len() { if p.omenu.rows[i].id == chosen { keep = .Some(desk.find.What.Omarchy(i)) } }
@@ -430,6 +478,7 @@ fn Page.omenu_run(mut p: Page, at: OmenuAt, line: str, move env: Vec<str>) needs
     try {
         let pid = launch.spawn(launch.Run { program: at.bash.clone(), argv: [at.bash.clone(), at.flag.clone(), line.clone()], env, dir: home, output: "" })?
         p.plane.uncollected.push(pid)
+        if !p.omenu.paged.is_empty() { p.omenu.ran = pid }
     } catch {
         launch.NotStarted { why } => { std.sys.Stdio.eprintln("desk: Omarchy's menu: $why") }
     }
@@ -468,6 +517,7 @@ fn Page.omenu_files(p: Page, mut files: Vec<i32>) {
 
 /// When the loop has to come round though nothing is heard (0: never).
 fn Page.omenu_due(p: Page) -> u64 {
+    if p.settings_menu_page() != p.omenu.paged { return 1 }
     if p.omenu.take.is_some() || p.omenu.wanted.is_some() || p.omenu.right.is_some() || !p.omenu.looked || p.omenu_up() != p.omenu.up { return 1 }
     let next = p.door_due()
     for due in [if p.omenu.read is .Some(j) { j.due() } else { 0u64 }, if p.omenu.guards is .Some(j) { j.due() } else { 0u64 }, if p.omenu.listing is .Some(j) { j.due() } else { 0u64 }] {
