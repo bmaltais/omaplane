@@ -4,17 +4,19 @@
 /// on is among the loop's files, and no read or write waits.
 namespace desk.app
 
-/// What is asked of the connection, by the start option or `agents.let` (`AgentLink.asked`).
+/// A connection's two modes (`--agents`).
 const LINK_SAFE: u32 = 1
 const LINK_ALL: u32 = 2
-const LINK_ON: u32 = 3
-const LINK_OFF: u32 = 4
-const LINK_OTHER: u32 = 5
 
 /// Requests answered in one turn of the loop, so that a flood does not hold the desk.
 const LINK_A_TURN: u64 = 8
 /// How long a picture is waited for, ns.
 const LINK_SHOT_NS: u64 = 3000000000
+/// The sign's radius while none is connected and while one is, px, and how long it stays the second after the last
+/// has gone, ns (a command from a shell is gone in a moment).
+const LINK_SIGN: f32 = 7.0
+const LINK_SIGN_JOINED: f32 = 10.0
+const LINK_LATELY_NS: u64 = 2000000000
 /// `settled`: how long nothing may move or load before it is answered, and how long it is waited for, ns and ms.
 const LINK_QUIET_NS: u64 = 150000000
 const LINK_SETTLE_MS: u64 = 5000
@@ -25,8 +27,10 @@ const LINK_SETTLE_MOST_MS: u64 = 30000
 struct LinkShot { number: u32, id: i64, until: u64, open: bool = false, at: u64 = 0, bgra: bool = false, w: u32 = 0, h: u32 = 0 }
 
 struct AgentLink {
-    /// What is asked for and not done yet (0: nothing).
+    /// The mode `--agents` asks for, until it is opened (0: none).
     asked: u32 = 0
+    /// What `agents.let` or a press on the sign asked for and is not done yet: on, off, or (`.None`) the other.
+    switched: Option<Option<bool>> = .None
     /// 0: off; `LINK_SAFE` or `LINK_ALL`.
     mode: u32 = 0
     listener: i32 = -1
@@ -38,6 +42,8 @@ struct AgentLink {
     deaf: u64 = 0
     /// Since when nothing has moved or loaded, while a `settled` waits (std.perf ns; 0: something does).
     still: u64 = 0
+    /// The sign shows one as connected until then though none is (std.perf ns; 0: not).
+    lately: u64 = 0
     /// The picture being taken, one at a time.
     shot: Option<LinkShot> = .None
 }
@@ -74,19 +80,28 @@ fn Page.link_off(mut p: Page, g: u64) needs { desk.ffi.Proc, engine.ffi.Takes } 
     let _ = desk.ffi.Proc.unlink(c_string(p.agent_link.path))
     p.agent_link.listener = -1
     p.agent_link.mode = 0
+    p.agent_link.lately = 0
+    // the card keeps the marks until told otherwise
+    if g != 0 {
+        let none: Vec<engine.ffi.Mark> = []
+        engine.ffi.Takes.mark(g, none)
+    }
 }
 
-/// Does what was asked of the connection itself.
+/// Does what was asked of the connection itself. One that is on keeps its mode.
 fn Page.link_switch(mut p: Page, g: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, launch.Posix, engine.ffi.Takes } {
-    let asked = std.mem.replace(mut p.agent_link.asked, 0u32)
-    if asked == 0 { return }
+    let start = std.mem.replace(mut p.agent_link.asked, 0u32)
+    let switched = std.mem.replace(mut p.agent_link.switched, .None)
+    if start == 0 && switched.is_none() { return }
     let on = p.agent_link.mode != 0
-    if asked == LINK_OFF || (asked == LINK_OTHER && on) {
+    let wanted = if switched is .Some(w) { w ?? !on } else { true }
+    if !wanted {
         if !on { return }
         p.link_off(g)
         p.say_words("Agents can no longer connect")
     } else if !on {
-        let why = p.link_on(if asked == LINK_ALL { LINK_ALL } else { LINK_SAFE })
+        // only `--agents all` opens one that is not safe
+        let why = p.link_on(if start == LINK_ALL { LINK_ALL } else { LINK_SAFE })
         if why.is_empty() {
             p.say_words("Agents can connect now; the violet dot stops them")
         } else {
@@ -95,6 +110,34 @@ fn Page.link_switch(mut p: Page, g: u64) needs { std.sys.Env, std.sys.Fs, std.sy
         }
     }
     p.link_show()
+}
+
+/// The sign, beside where the film's dot is: a violet spot in a dark ring, larger and with a light middle while one is
+/// connected. It is drawn over the window's picture, so no film and no `picture` has it.
+fn Page.link_sign(p: Page, mut marks: Vec<engine.ffi.Mark>) {
+    if p.agent_link.mode == 0 { return }
+    let joined = !p.agent_link.joined.is_empty() || p.agent_link.lately != 0
+    let at = p.link_sign_at()
+    let r = if joined { LINK_SIGN_JOINED } else { LINK_SIGN }
+    disc(mut marks, at, r, [0.1, 0.1, 0.1])
+    disc(mut marks, at, r - 2.0, [0.55, 0.36, 0.95])
+    if joined { disc(mut marks, at, 3.0, [0.96, 0.96, 0.98]) }
+}
+
+fn Page.link_sign_at(p: Page) -> [f32; 2] {
+    let at = p.dot_at()
+    [at[0] - (RING + LINK_SIGN_JOINED + 4.0), std.f32.max(at[1], LINK_SIGN_JOINED)]
+}
+
+/// A press on the sign turns the connection off: true when the event is taken.
+fn Page.link_event(mut p: Page, ev: outside.Event) -> bool {
+    if p.agent_link.mode == 0 || ev.kind != outside.DOWN { return false }
+    let at = p.link_sign_at()
+    let dx = ev.x - at[0]
+    let dy = ev.y - at[1]
+    if dx * dx + dy * dy > (LINK_SIGN_JOINED + 2.0) * (LINK_SIGN_JOINED + 2.0) { return false }
+    p.agent_link.switched = .Some(.Some(false))
+    true
 }
 
 /// Every view is drawn anew: the sign has come, gone or changed.
@@ -256,6 +299,10 @@ fn Page.link_turn(mut p: Page, g: u64) needs { std.sys.Env, std.sys.Fs, std.sys.
     p.link_switch(g)
     if p.agent_link.mode == 0 { return }
     let now = std.perf.now_ns()
+    if p.agent_link.lately != 0 && now >= p.agent_link.lately {
+        p.agent_link.lately = 0
+        p.link_show()
+    }
     p.link_accept(now)
     let room: u64 = LINK_A_TURN
     for k in 0..p.agent_link.joined.len() {
@@ -297,12 +344,13 @@ fn Page.link_send(mut p: Page, now: u64) needs { desk.ffi.Proc } {
         }
         let j = p.agent_link.joined.remove(k) catch { std.NotFound { .. } => { return } }
         j.close()
+        p.agent_link.lately = now + LINK_LATELY_NS
         p.link_show()
     }
 }
 
 /// The answer to one request of connection `k`.
-fn Page.link_answer(mut p: Page, k: u64, ask: LinkAsk) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } fails { std.sys.IoError } {
+fn Page.link_answer(mut p: Page, k: u64, ask: LinkAsk) -> str needs { std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } fails { std.sys.IoError } {
     let what: str = ask.what.clone()
     if what == "hello" {
         std.json.encode(HelloSaid { id: ask.id, done: true, version: 1u32, agents: if p.agent_link.mode == LINK_ALL { "all" } else { "safe" } })
@@ -335,7 +383,7 @@ fn Page.link_answer(mut p: Page, k: u64, ask: LinkAsk) -> str needs { std.sys.En
 }
 
 /// Does a line as `--do` takes it, if the connection may.
-fn Page.link_do(mut p: Page, line: str) -> desk.act.Answer needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } fails { std.sys.IoError } {
+fn Page.link_do(mut p: Page, line: str) -> desk.act.Answer needs { std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } fails { std.sys.IoError } {
     if link_controls(line) { return desk.act.no("a line has no control characters") }
     let call: desk.act.Call = match desk.act.parse(p.actions, line) {
         .Ok(c) => c.clone()
@@ -451,11 +499,12 @@ fn Page.link_files(p: Page, mut files: Vec<i32>) {
 
 /// When the loop is to come round for the connection, std.perf ns (0: no need).
 fn Page.link_due(p: Page) -> u64 {
-    if p.agent_link.asked != 0 { return std.perf.now_ns() }
+    if p.agent_link.asked != 0 || p.agent_link.switched.is_some() { return std.perf.now_ns() }
     let due: u64 = 0
     let now = std.perf.now_ns()
     // the card says nothing when a picture is done: it is asked
     if p.agent_link.shot is .Some(_) { due = now + 5000000 }
+    if p.agent_link.lately != 0 { due = sooner(due, p.agent_link.lately) }
     if p.agent_link.deaf > now { due = p.agent_link.deaf }
     for j in p.agent_link.joined {
         if j.waits is .Some(w) { due = sooner(due, std.num.min(w.2, now + 30000000)) }
