@@ -2146,6 +2146,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `line_inset`, `at_once` | 10, 0 | how far in from the sides the line between two groups ends; 1: a menu is there at once, without rising, and only fades as it goes |
 | `open_lit` | 1 | 0: a list the pointer opens has no row lit until the pointer is on one, and none again off the rows; a key still lights the first |
 | `veil_day`, `veil_night` | 0, 0 | over 0: the chosen or pointed row is flat, filled with this share of the ink, with no accent and no bar |
+| `edge_day`, `edge_night` | 0, 0 | over 0: a line 1 px all round a list, this share of the ink |
 | `text`, `cap_text` | 13, 0 | the size of a row's words and of a shortcut's (0: as the words) |
 | `plate_in` | 0 | how far the chosen row's plate stands in from the row above and below |
 | `sub_ms` | 150 | how long the pointer rests on a row before its submenu comes |
@@ -2252,6 +2253,7 @@ height and do not shade one another. A window filled with a border and one in fu
 | `line_day`, `line_night` | 0, 0 | how dark a 1 px line round the window's edge is |
 | `side_soft`, `behind_side_soft` | as `soft` | the softness at the window's sides, where it is not the foot's |
 | `line_alone_day` | 0 | 1: by day the line lies in place of the shadow there, one colour all round |
+| `rise`, `rise_soft` | 0, 6 | over 0: a short shade of this strength and softness above the window in use, which a shadow moved down has next to none of |
 
 A small key (`[icon_key]`) that stands less than 1 px high (after Depth) has no body on a title bar: its rim would
 be drawn only here and there.
