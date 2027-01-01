@@ -30,7 +30,13 @@ struct MenuSub {
     turned: f32 = 0.0
     /// How far the ring has come, 0 to 1.
     come: f32 = 0.0
+    /// The first row seen, of a list longer than the window.
+    top: u64 = 0
 }
+
+/// A level above the one the keys are in, of a list gone more than one submenu deep: its rows, the row whose
+/// submenu was gone into, and the first row seen.
+struct MenuAbove { rows: Vec<desk.scene.MenuRow>, at: u64, top: u64 = 0 }
 
 @derive(Copy)
 struct MenuWait { until: u64, open: Option<u64>, by_pointer: bool }
@@ -42,6 +48,9 @@ struct Menu {
     kind: str = ""
     title: str = ""
     rows: Vec<desk.scene.MenuRow> = []
+    /// `rows` is a submenu of the last of these (empty: the menu's own). The first row of `rows` seen.
+    above: Vec<MenuAbove> = []
+    top: u64 = 0
     /// Where it was asked for, window px, and how far down the window it may lie (0: all of it).
     at: [f32; 2] = [0.0, 0.0]
     floor: f32 = 0.0
@@ -134,6 +143,66 @@ fn Menu.leave(mut m: Menu) -> bool {
     m.wait = .None
     m.turn = m.sub.of.to_i64()
     true
+}
+
+/// Whether the submenu in sight has submenus of its own.
+fn Menu.deep(m: Menu) -> bool { m.sub.up && m.rows[m.sub.of].sub.any({ r => !r.sub.is_empty() }) }
+
+/// The submenu in sight becomes the level the keys are in: what was drawn says so until it is drawn again.
+fn Menu.down(mut m: Menu) {
+    if !m.sub.up { return }
+    let level = m.above.len().to_u32()
+    let below = m.rows[m.sub.of].sub.clone()
+    m.above.push(MenuAbove { rows: m.rows.clone(), at: m.sub.of, top: m.top })
+    m.turn = m.sub.turn
+    m.turned = m.turn.to_f32()
+    m.top = m.sub.top
+    m.rows = move below
+    m.sub = MenuSub {}
+    m.wait = .None
+    m.unlit = false
+    for k in 0..m.drawn.spots.len() {
+        let what = m.drawn.spots[k].what
+        if what == desk.scene.AT_ROW { m.drawn.spots[k].what = desk.scene.AT_UP + level } else if what == desk.scene.AT_SUB { m.drawn.spots[k].what = desk.scene.AT_ROW }
+    }
+}
+
+/// Back to the level above, the submenu that was the level staying in sight; false if there is none.
+fn Menu.up_one(mut m: Menu) -> bool {
+    if m.above.is_empty() { return false }
+    let a = m.above.pop() catch { std.NotFound { .. } => { return false } }
+    let level = m.above.len().to_u32()
+    m.sub = MenuSub { up: true, of: a.at, turn: m.turn, turned: m.turn.to_f32(), come: 1.0, top: m.top }
+    m.rows = a.rows.clone()
+    m.turn = a.at.to_i64()
+    m.turned = m.turn.to_f32()
+    m.top = a.top
+    m.wait = .None
+    for k in 0..m.drawn.spots.len() {
+        let what = m.drawn.spots[k].what
+        m.drawn.spots[k].what = if what == desk.scene.AT_UP + level {
+            desk.scene.AT_ROW
+        } else if what == desk.scene.AT_ROW {
+            desk.scene.AT_SUB
+        } else if what == desk.scene.AT_SUB || what > desk.scene.AT_UP + level {
+            desk.scene.AT_CENTRE
+        } else {
+            what
+        }
+    }
+    true
+}
+
+/// A list longer than the window shows the lit row of the level the keys are in.
+fn Menu.follow(mut m: Menu) {
+    if m.sun { return }
+    let inside = m.inside()
+    let fit = if inside { m.drawn.sub_fit } else { m.drawn.fit }
+    if fit == 0 { return }
+    let lit = if inside { m.sub_lit() } else { m.lit() }
+    let top = if inside { m.sub.top } else { m.top }
+    let to = if lit < top { lit } else if lit >= top + fit { lit + 1 - fit } else { top }
+    if inside { m.sub.top = to } else { m.top = to }
 }
 
 /// The submenu the lit row of a sun comes with: at once when the menu opens so, after a moment by turning.
@@ -295,6 +364,7 @@ fn Page.menu_of(mut p: Page, x: f32, y: f32) -> (str, str, Vec<desk.scene.MenuRo
         night: p.night, away: view.tilt != 0.0 || view.turn != 0.0, can_undo: p.plane.space.history.can(false, p.v.key), can_redo: p.plane.space.history.can(true, p.v.key)
         fullscreen: p.v.fullscreen, flat: p.held(), inside: p.v.inside.is_some(), looks: p.looks_offered(), walls: p.walls_offered()
     }
+    if p.omenu_head("Omarchy") is .Some(head) { ground.omarchy = [head.clone()] }
     ("ground", "Everything", desk.scene.ground_rows(ground))
 }
 
@@ -377,7 +447,11 @@ fn Page.menu_show(mut p: Page, kind: str, title: str, move rows: Vec<desk.scene.
     let w = p.v.w.to_f32()
     let h = p.above_dock()
     let habit = p.settings.habit
+    // a sun has one ring: Omarchy's menu, which goes deeper, is a list of its own there (`omarchy.menu`)
+    let plain = rows.clone()
+    for r in mut rows { if r.call.name == "omarchy.menu" { r.sub = [] } }
     let sun = desk.scene.suits_sun(mut p.text, rows, habit.form, habit.overlap, w, h)
+    if !sun { rows = plain }
     // a ray has no end to say it at
     if sun { for r in mut rows { if !r.note.is_empty() { r.name = "${r.name} · ${r.note}" } } }
     let turn = 0u64
@@ -470,6 +544,7 @@ fn Page.menu_take(mut p: Page, sub: bool, i: u64) needs { host.wire.Wire, host.w
     let row = if sub { p.v.front.menu.rows[of].sub[i].clone() } else { p.v.front.menu.rows[i].clone() }
     if !row.on { return }
     if !row.sub.is_empty() {
+        if sub { p.v.front.menu.down() }
         p.v.front.menu.enter(i)
         return
     }
@@ -540,7 +615,7 @@ fn Page.menu_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wir
     if key == outside.XK_DELETE {
         if mods & outside.REPEAT == 0 { p.menu_delete() }
     } else if key == outside.XK_ESCAPE {
-        if !p.v.front.menu.leave() { p.menu_close() }
+        if !p.v.front.menu.leave() && !p.v.front.menu.up_one() { p.menu_close() }
     } else if key == 32 && p.menu_typing() {
         p.menu_jump(key)
     } else if key == 32 && p.menu_shortcut(key, mods) {
@@ -549,10 +624,12 @@ fn Page.menu_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wir
         // along the row of keys, into it or out of it
     } else if (enters || key == outside.XK_RIGHT) && shown {
         p.v.front.menu.enter(p.v.front.menu.sub.of)
-    } else if enters || (key == outside.XK_RIGHT && opens) {
+    } else if enters || (key == outside.XK_RIGHT && (opens || (p.v.front.menu.inside() && !p.v.front.menu.rows[p.v.front.menu.sub.of].sub[p.v.front.menu.sub_lit()].sub.is_empty()))) {
         p.menu_take_lit()
     } else if key == outside.XK_LEFT && p.v.front.menu.inside() {
         let _ = p.v.front.menu.leave()
+    } else if key == outside.XK_LEFT && p.v.front.menu.up_one() {
+        // a level back, its submenu still in sight
     } else if key == outside.XK_UP || key == outside.XK_LEFT || key == outside.XK_LEFT_TAB {
         p.v.front.menu.step(-1, p.now())
     } else if key == outside.XK_DOWN || key == outside.XK_RIGHT || key == outside.XK_TAB {
@@ -566,6 +643,7 @@ fn Page.menu_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wir
         }
         if p.bare_dead() && !p.v.front.menu.sun && mods & outside.ALT == 0 && key > 32 && key < 127 { p.menu_jump(key) }
     }
+    p.v.front.menu.follow()
     true
 }
 
@@ -588,6 +666,16 @@ fn Menu.point(mut m: Menu, at: Option<(u32, u64)>, x: f32, y: f32, now: u64) -> 
     if !m.moved {
         if !far(m.at, x, y, SPOT) { return false }
         m.moved = true
+    }
+    // onto a level above, or onto a submenu that opens more: the keys' level goes there with it
+    let at = at
+    if !m.sun && at is .Some(s) && s.0 >= desk.scene.AT_UP {
+        let level = (s.0 - desk.scene.AT_UP).to_u64()
+        while m.above.len() > level && m.up_one() {}
+        at = .Some((desk.scene.AT_ROW, s.1))
+    } else if !m.sun && at is .Some(s) && s.0 == desk.scene.AT_SUB && m.deep() {
+        m.down()
+        at = .Some((desk.scene.AT_ROW, s.1))
     }
     // a row's close key is of its row
     let on_close = at is .Some(s) && s.0 == desk.scene.AT_CLOSE
@@ -650,7 +738,10 @@ fn Page.menu_click(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wir
     }
     let .Some(s) = at else { return }
     if pressed != .Some(s) { return }
-    if s.0 == desk.scene.AT_CLOSE {
+    if s.0 >= desk.scene.AT_UP {
+        while p.v.front.menu.above.len() > (s.0 - desk.scene.AT_UP).to_u64() && p.v.front.menu.up_one() {}
+        p.menu_take(false, s.1)
+    } else if s.0 == desk.scene.AT_CLOSE {
         p.menu_shut(s.1)
     } else if s.0 == desk.scene.AT_ROW {
         // a click on the first disk behind a ring that was gone into goes back
@@ -684,6 +775,7 @@ fn Menu.scroll(mut m: Menu, mut part: f32, notches: f32, now: u64) -> bool {
         m.step(by.to_i64(), now)
         turned = true
     }
+    m.follow()
     turned
 }
 
@@ -786,12 +878,12 @@ fn Page.menu_build(mut p: Page, w: f32, h: f32) -> engine.geom.Rect needs { engi
     let seat = desk.scene.Seat { hover: 0, pressed: 0, focus: 0, role: 0 }
     let sub: Option<desk.scene.SubShown> = if p.v.front.menu.sub.up {
         let s = p.v.front.menu.sub
-        .Some(desk.scene.SubShown { of: s.of, lit: p.v.front.menu.sub_lit(), turned: s.turned, entered: s.entered, come: s.come })
+        .Some(desk.scene.SubShown { of: s.of, lit: p.v.front.menu.sub_lit(), turned: s.turned, entered: s.entered, come: s.come, top: s.top })
     } else {
         .None
     }
     let m = p.v.front.menu
-    let shown = desk.scene.MenuShown { title: m.title.clone(), sun: m.sun, at: m.at, floor: m.floor, lit: m.lit(), unlit: m.unlit, turned: m.turned, sub, pointed: m.pointed, night: p.night, tinted: habit.tint > 0.0, over: m.over, side: m.side, tail: m.tail, least: m.least, rise: m.rise, lead: m.lead, hang: m.hang, on_close: m.on_close, places: m.places, assist: m.assist.clone() }
+    let shown = desk.scene.MenuShown { title: m.title.clone(), sun: m.sun, at: m.at, floor: m.floor, lit: m.lit(), unlit: m.unlit, turned: m.turned, sub, pointed: m.pointed, night: p.night, tinted: habit.tint > 0.0, over: m.over, side: m.side, tail: m.tail, least: m.least, rise: m.rise, lead: m.lead, hang: m.hang, on_close: m.on_close, places: m.places, assist: m.assist.clone(), top: m.top, above: m.above.map { a => desk.scene.LevelShown { rows: a.rows.clone(), at: a.at, top: a.top } } }
     let lift = habit.lift
     let overlap = habit.overlap
     p.v.front.menu.drawn = p.v.front.scene.menu(mut p.text, look, p.v.front.menu.rows, shown, p.plane.model, seat, mut p.v.front.anim, lift, overlap, w, h)
@@ -821,6 +913,8 @@ fn Page.menu_line(p: Page) -> str {
             "close ${p.v.front.menu.rows[s.row].name}"
         } else if s.what == desk.scene.AT_CENTRE {
             "centre"
+        } else if s.what >= desk.scene.AT_UP && (s.what - desk.scene.AT_UP).to_u64() < p.v.front.menu.above.len() && s.row < p.v.front.menu.above[(s.what - desk.scene.AT_UP).to_u64()].rows.len() {
+            "up${s.what - desk.scene.AT_UP} ${p.v.front.menu.above[(s.what - desk.scene.AT_UP).to_u64()].rows[s.row].name}"
         } else {
             continue
         }
@@ -833,5 +927,12 @@ fn Page.menu_line(p: Page) -> str {
         "none"
     }
     let form = if p.v.front.menu.sun { "sun" } else { "list" }
-    "open ${p.v.front.shown} kind ${p.v.front.menu.kind} form $form lit ${p.v.front.menu.rows[p.v.front.menu.lit()].name} sub $sub$rows"
+    let under = ""
+    for a in p.v.front.menu.above { under = "$under${a.rows[a.at].name}/" }
+    let ticked = ""
+    for r in p.v.front.menu.rows {
+        if r.mark { ticked = "$ticked ✓${r.name}" }
+        if !r.on { ticked = "$ticked dim:${r.name}" }
+    }
+    "open ${p.v.front.shown} kind ${p.v.front.menu.kind} form $form lit ${p.v.front.menu.rows[p.v.front.menu.lit()].name} sub $sub path /$under marks[$ticked]$rows"
 }

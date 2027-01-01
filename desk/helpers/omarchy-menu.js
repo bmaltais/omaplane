@@ -82,6 +82,8 @@ function rows(menu) {
     out.push({
       id: id,
       kind: entry.kind,
+      parent: String(entry.parent || ""),
+      target: String(entry.target || ""),
       label: String(entry.label || id),
       path: model.pathFor(items, id),
       parents: lower(model.pathFor(items, entry.parent)),

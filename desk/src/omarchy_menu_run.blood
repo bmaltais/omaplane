@@ -55,6 +55,12 @@ struct Omenu {
     up: bool = false
     /// Our own settings' rows that stand for Omarchy's, those there are in this look: id, name, page.
     ours: Vec<(str, str, str)> = []
+    /// Every entry, submenus too, as the helper gave them: what is browsed.
+    all: Vec<desk.omarchy.MenuRow> = []
+    /// An entry asked for by an action, by its id, and whether as a menu of its own (omarchy_browse.blood).
+    wanted: Option<(str, bool)> = .None
+    /// The rows a right click on a piece of the whole-width bar opens, and its name.
+    right: Option<(str, str)> = .None
     /// A row the search took, by its place (the one after the last: Omarchy's own menu).
     take: Option<u64> = .None
     /// The command line asked about, the question's words and its view.
@@ -176,6 +182,7 @@ fn Page.omenu_opened(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.E
 
 fn Page.omenu_failed(mut p: Page, why: str) {
     p.omenu.rows = []
+    p.omenu.all = []
     p.omenu.keys = []
     p.omenu.why = why.clone()
     p.omenu.stamp = p.omenu.reading.clone()
@@ -224,6 +231,7 @@ fn Page.omenu_read_done(mut p: Page, ended: Ended) {
     p.omenu.stamp = p.omenu.reading.clone()
     let keys: Vec<launch.Key> = []
     let rows: Vec<desk.omarchy.MenuRow> = []
+    p.omenu.all = said.rows.clone()
     for r in said.rows {
         if r.kind != "action" { continue }
         let row = r.clone()
@@ -244,10 +252,14 @@ fn Page.omenu_read_done(mut p: Page, ended: Ended) {
 }
 
 /// Takes in what the commands have said and does what was taken and agreed to. Never waits.
-fn Page.omenu_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+fn Page.omenu_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     // before anything read now moves the rows: what was taken is what was shown
     if std.mem.replace(mut p.omenu.take, .None) is .Some(i) { p.omenu_take(i) }
-    let up = p.omenu_search_up()
+    // read at the start, so that the first menu opened has it all
+    if !p.omenu.looked { p.omenu_opened() }
+    if std.mem.replace(mut p.omenu.wanted, .None) is .Some(w) { p.omenu_want(w.0, w.1) }
+    if std.mem.replace(mut p.omenu.right, .None) is .Some(r) { p.omenu_right(r.0, r.1) }
+    let up = p.omenu_up()
     if up && !p.omenu.up { p.omenu_opened() }
     p.omenu.up = up
     let now = std.perf.now_ns()
@@ -258,7 +270,10 @@ fn Page.omenu_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.f
         if one.mind(now, mut p.plane.uncollected) is .Some(ended) {
             p.omenu_read_done(ended)
             changed = true
-            if up && p.omenu.at is .Some(at) { p.omenu_guard(at.clone()) }
+            // the first read's conditions too, and they count for no opening
+            let first = !p.omenu.answered
+            if (up || first) && p.omenu.at is .Some(at) { p.omenu_guard(at.clone()) }
+            if first && !up { p.omenu.guarded = 0 }
         } else {
             p.omenu.read = .Some(move one)
         }
@@ -281,11 +296,15 @@ fn Page.omenu_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.f
         }
     }
     p.omenu_answered()
+    if changed { p.omenu_shown_again() }
     if changed && p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 && !p.v.front.query.text.is_empty() {
         let keep: Option<desk.find.What> = if p.v.front.chosen < p.v.front.rows.len() { .Some(p.v.front.rows[p.v.front.chosen]) } else { .None }
         p.search_rows(keep)
     }
 }
+
+/// Something that shows the menu's rows is up: the search, a menu or the pane of apps.
+fn Page.omenu_up(p: Page) -> bool { p.omenu_search_up() || p.omenu_listed() }
 
 fn Page.omenu_search_up(p: Page) -> bool {
     p.v.front.shown && !p.search.demo && !p.v.front.menu.up && !p.v.front.choose.up && p.v.front.naming == 0 && p.v.front.closing.of == 0
@@ -299,7 +318,14 @@ fn Page.omenu_take(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Server
         return
     }
     let r = p.omenu.rows[i].clone()
-    if desk.omarchy.menu_asks(r.id, r.action) {
+    p.omenu_do(at, r)
+}
+
+/// Does what an entry does: one filled by a provider opens Omarchy's menu there.
+fn Page.omenu_do(mut p: Page, at: OmenuAt, r: desk.omarchy.MenuRow) needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix, std.sys.Stdio } {
+    if !r.provider.is_empty() {
+        p.omenu_run(at, "${shell_quoted(at.open)} summon ${shell_quoted(r.id)}", p.omenu_env(at))
+    } else if desk.omarchy.menu_asks(r.id, r.action) {
         p.omenu_ask(r.action, r.path)
     } else {
         p.omenu_run(at, r.action, p.omenu_app_env(at))
@@ -349,7 +375,7 @@ fn Page.omenu_files(p: Page, mut files: Vec<i32>) {
 
 /// When the loop has to come round though nothing is heard (0: never).
 fn Page.omenu_due(p: Page) -> u64 {
-    if p.omenu.take.is_some() || p.omenu_search_up() != p.omenu.up { return 1 }
+    if p.omenu.take.is_some() || p.omenu.wanted.is_some() || p.omenu.right.is_some() || !p.omenu.looked || p.omenu_up() != p.omenu.up { return 1 }
     let next: u64 = 0
     if p.omenu.read is .Some(j) { next = j.due() }
     if p.omenu.guards is .Some(j) { next = if next == 0 { j.due() } else { std.num.min(next, j.due()) } }

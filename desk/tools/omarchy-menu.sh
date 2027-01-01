@@ -7,7 +7,10 @@
 # removed shows without a restart; a broken file of the person's keeps the rest; a row runs its exact line, its
 # windows' display ours and the shell's the desktop's; the questions, Cancel running nothing; our own row in place of
 # theirs; the one row when the menu cannot be read; nothing without the folder.
-#   tools/omarchy-menu.sh [OUT]
+# Browsing, by pointer and by keys: Glass's menu under the plane (submenus to the side, five deep, the power rows,
+# a provider's row, a long list), a ground menu that turns at the screen's edge, and Skylight's pane (pages) and
+# right clicks.
+#   tools/omarchy-menu.sh [OUT [search] [glass] [ground] [skylight]]     (no part: all of them)
 # shellcheck disable=SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -48,8 +51,8 @@ if [ -z "${MENU_INSIDE:-}" ]; then
   done
   start=$SECONDS
   status=0
-  timeout 180 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
-    env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY -u PULSE_SERVER -u OMARCHY_PATH MENU_INSIDE="$dir" "$here/tools/omarchy-menu.sh" "$out" || status=$?
+  timeout 190 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
+    env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY -u PULSE_SERVER -u OMARCHY_PATH MENU_INSIDE="$dir" "$here/tools/omarchy-menu.sh" "$out" "${@:2}" || status=$?
   echo "omarchy-menu: in $((SECONDS - start)) s, pictures in $out"
   exit "$status"
 fi
@@ -115,7 +118,7 @@ STAND
   done
   echo "omarchy-menu: proof: omarchy-menu is $(command -v omarchy-menu); pacman is $(command -v pacman); no /usr/share/omarchy"
   status=0
-  timeout 150 tools/headless.sh "$here/tools/omarchy-menu.sh" "$out" || status=$?
+  timeout 170 tools/headless.sh "$here/tools/omarchy-menu.sh" "$out" "${@:2}" || status=$?
   cp "$dir/state/calls" "$out/calls" 2>/dev/null || true
   exit "$status"
 fi
@@ -165,6 +168,245 @@ find_() {
 }
 shot() { sleep 0.5; grim "$out/$1.png"; }
 
+# ---- browsing: the pointer, and the menu's and the pane's lines
+parts=("${@:2}")
+[ "${#parts[@]}" -gt 0 ] || parts=(search glass ground skylight)
+wants() { [[ " ${parts[*]} " == *" $1 "* ]]; }
+hand() {
+  mkfifo "$dir/pointer.fifo"
+  "$out/pointer" <"$dir/pointer.fifo" &
+  pointer=$!
+  exec 3>"$dir/pointer.fifo"
+  sleep 1
+}
+unhand() { exec 3>&-; wait "$pointer" 2>/dev/null || true; rm -f "$dir/pointer.fifo"; }
+at() { echo "to $1 $2" >&3; sleep "${3:-0.1}"; }
+click() { at "$1" "$2"; echo down >&3; sleep 0.08; echo up >&3; sleep 0.15; }
+rclick() { at "$1" "$2"; echo rdown >&3; sleep 0.08; echo rup >&3; sleep 0.25; }
+menu_() { grep "^menu:" "$log" | tail -1 || true; }
+pane() { grep "^launcher:" "$log" | tail -1 || true; }
+has() { menu_ | grep -cF -- "$1" || true; }
+in_pane() { pane | grep -cF -- "$1" || true; }
+# where a row is: of the menu ("row", "sub", "up0"), "x y"
+spot() { menu_ | grep -oF -m1 "[$1 " >/dev/null && menu_ | sed -n "s/.*\[$1 \([0-9]*\),\([0-9]*\)\].*/\1 \2/p"; }
+cell() { pane | sed -n "s/.*\[$1 \([0-9]*\),\([0-9]*\)\].*/\1 \2/p"; }
+# onto a row, by small steps as a hand goes, so that the way there is over what lies between
+reach() {
+  local to x y
+  to=$(spot "$1") || true
+  [ -n "$to" ] || { fail "no '$1' to point at: $(menu_)"; return 0; }
+  read -r x y <<<"$to"
+  for i in 1 2 3 4 5 6; do at $((hx + (x - hx) * i / 6)) $((hy + (y - hy) * i / 6)) 0.04; done
+  at $((x + 2)) "$y" 0.05
+  hx=$((x + 2)) hy=$y
+}
+press() { echo down >&3; sleep 0.08; echo up >&3; sleep 0.15; }
+more_menu() {
+  local long= i
+  for i in $(seq -w 1 60); do long+=", \"long.r$i\": {\"label\":\"Row $i\",\"action\":\"standin-run row$i\"}"; done
+  menu ", \"appearance.deep\": {\"label\":\"Deep\"}, \"appearance.deep.two\": {\"label\":\"Two\"}, \"appearance.deep.two.three\": {\"label\":\"Three\"},
+  \"appearance.deep.two.three.leaf\": {\"label\":\"Leaf Five\",\"action\":\"standin-run leaf\"},
+  \"appearance.fonts\": {\"label\":\"Faces\",\"provider\":\"fonts\"},
+  \"system.lock\": {\"label\":\"Lock\",\"action\":\"standin-run lock\"},
+  \"system.suspend\": {\"label\":\"Suspend\",\"action\":\"standin-run suspend\",\"when\":\"test ! -f $dir/state/nosuspend\"},
+  \"system.reboot\": {\"label\":\"Reboot\",\"action\":\"standin-run reboot\"},
+  \"system.logout\": {\"label\":\"Logout\",\"action\":\"standin-run logout\"},
+  \"long\": {\"label\":\"Long\"}$long"
+}
+browse_start() { # log, arguments
+  more_menu
+  : >"$state/calls"
+  start "$@"
+  until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
+  sleep 1
+}
+# Glass's menu under the plane, by its sign
+sign() {
+  click 27 15
+  hx=27 hy=15
+  until_ "the sign's menu" 1 has '[row Omarchy '
+}
+
+part_glass() {
+  browse_start glass --do 'look Glass'
+  hand
+  sign
+  until_ "the Mac's rows" 1 has '[row Restart… '
+  [ "$(has '[row Sleep ')$(has '[row Shut Down… ')$(has '[row Lock Screen ')$(has '[row Log Out ')" = 1111 ] || fail "power rows: $(menu_)"
+  reach "row Omarchy"
+  until_ "its submenu" 1 has 'sub Omarchy:'
+  reach "sub Appearance"
+  until_ "the next, under a resting pointer" 1 has 'sub Appearance:'
+  reach "sub Deep"
+  until_ "and the next" 1 has 'sub Deep:'
+  until_ "one level down" 1 has 'path /Omarchy/'
+  shot glass-two
+  reach "sub Two"
+  until_ "a fourth" 1 has 'sub Two:'
+  reach "sub Three"
+  until_ "a fifth" 1 has 'sub Three:'
+  reach "sub Leaf Five"
+  until_ "as deep as Omarchy's" 1 has 'path /Omarchy/Appearance/Deep/Two/'
+  shot glass-five
+  press
+  until_ "the fifth level's row ran" 1 called leaf
+  # back by the pointer: a row of the first level, and the submenus go
+  sign
+  reach "row Omarchy"
+  until_ "its submenu again" 1 has 'sub Omarchy:'
+  reach "sub Appearance"
+  until_ "next" 1 has 'sub Appearance:'
+  reach "up0 Settings…"
+  sleep 0.8
+  until_ "back at the first level" 1 has 'sub none path / '
+  # the provider's one row opens Omarchy's menu there
+  reach "row Omarchy"
+  until_ "sub" 1 has 'sub Omarchy:'
+  reach "sub Appearance"
+  until_ "next" 1 has 'sub Appearance:'
+  reach "sub Faces"
+  press
+  until_ "Omarchy's menu at that place" 1 grep -c "^omarchy-menu \[summon\] \[appearance.fonts\] on $session\$" "$state/calls"
+  # a power row runs Omarchy's; those that end the session ask
+  sign
+  reach "row Lock Screen"
+  press
+  until_ "locked" 1 called lock
+  sign
+  reach "row Shut Down…"
+  press
+  until_ "asked" "asks [System › Shutdown?]" question
+  key -k Escape
+  until_ "no question" "" question
+  sleep 0.5
+  [ "$(called shutdown)" = 0 ] || fail "shut down though cancelled"
+  # by keys: Down to Omarchy, Right into it, Right into Tools, Left out, Esc
+  sign
+  at 600 600
+  for _ in $(seq 20); do
+    [ "$(has 'lit Omarchy ')" = 1 ] && break
+    key -k Down
+    sleep 0.12
+  done
+  until_ "Down reaches it" 1 has 'lit Omarchy '
+  key -k Right
+  until_ "Right opens it" 1 has 'sub Omarchy:Tools:true'
+  key -k Right
+  until_ "Right again, a level down" 1 has 'sub Tools:Font:true path /Omarchy/'
+  key -k Left
+  until_ "Left closes it" 1 has 'sub Tools:Font:false path /Omarchy/'
+  key -k Left
+  until_ "Left again, a level up" 1 has 'sub Omarchy:Tools:false path / '
+  # a list longer than the screen scrolls with the keys
+  key -k Right
+  for _ in $(seq 20); do
+    [ "$(has 'Omarchy:Long:true')" = 1 ] && break
+    key -k Down
+    sleep 0.12
+  done
+  key -k Right
+  until_ "the long one" 1 has 'sub Long:Row 01:true'
+  [ "$(has '[sub Row 60 ')" = 0 ] || fail "the whole of a list longer than the screen: $(menu_)"
+  shot glass-long
+  key -k Up
+  until_ "its last, scrolled to" 1 has '[sub Row 60 '
+  [ "$(has '[sub Row 01 ')" = 0 ] || fail "not scrolled: $(menu_)"
+  key -k Escape -k Escape -k Escape -k Escape
+  # hidden by its condition, and a row whose id is gone is not listed
+  unhand
+  touch "$state/nosuspend"
+  browse_start glass-hidden --do 'look Glass' --do 'night on=true'
+  sed -i 's/"system.lock": {"label":"Lock","action":"standin-run lock"},//' "$bin/omarchy/default/omarchy/omarchy-menu.jsonc"
+  hand
+  sign
+  key -k Escape
+  sleep 0.5
+  sign
+  [ "$(has '[row Sleep ')$(has '[row Lock Screen ')" = 00 ] || fail "hidden or gone, yet listed: $(menu_)"
+  reach "row Omarchy"
+  until_ "sub by night" 1 has 'sub Omarchy:'
+  reach "sub Appearance"
+  until_ "next" 1 has 'sub Appearance:'
+  reach "sub Deep"
+  until_ "next by night" 1 has 'sub Deep:'
+  shot glass-night
+  unhand
+  rm -f "$state/nosuspend"
+}
+
+part_ground() {
+  browse_start ground --do 'look Moulded'
+  hand
+  rclick 1900 400
+  until_ "the ground's menu" 1 has '[row Omarchy '
+  hx=1900 hy=400
+  reach "row Omarchy"
+  until_ "its submenu" 1 has 'sub Omarchy:'
+  reach "sub Tools"
+  until_ "the next" 1 has 'sub Tools:'
+  local row under
+  row=$(spot "row Tools")
+  under=$(spot "sub Font")
+  [ -n "$under" ] && [ "${under% *}" -lt "${row% *}" ] || fail "not turned at the edge: row $row, sub $under"
+  shot ground-turned
+  unhand
+  # a sun has one ring: there the row opens Omarchy's menu as a list of its own
+  browse_start ground-sun --do 'look Moulded' --do 'setting.set id=menu.form value=1'
+  hand
+  rclick 960 540
+  until_ "the sun" 1 has 'form sun'
+  local to x y
+  to=$(spot "row Omarchy") || true
+  read -r x y <<<"$to"
+  click "$x" "$y"
+  until_ "a list of its own" 1 has 'kind omarchy form list'
+  unhand
+}
+
+part_skylight() {
+  browse_start skylight --do 'look Skylight'
+  hand
+  click 825 1055
+  until_ "the pane" 1 in_pane '[extra Omarchy '
+  shot pane-list
+  read -r x y <<<"$(cell 'extra Omarchy')"
+  click "$x" "$y"
+  until_ "its page" 1 in_pane 'page Omarchy'
+  read -r x y <<<"$(cell 'row Appearance >')"
+  click "$x" "$y"
+  until_ "a page in it" 1 in_pane 'page Appearance'
+  shot pane-page
+  read -r x y <<<"$(cell 'back key')"
+  click "$x" "$y"
+  until_ "Back" 1 in_pane 'page Omarchy'
+  key -k Down -k Right
+  until_ "Right goes in" 1 in_pane 'page Tools'
+  key -k Left
+  until_ "Left comes back" 1 in_pane 'page Omarchy'
+  key -k Escape
+  until_ "Esc: the apps" 0 in_pane ' page '
+  # the power key's rows
+  read -r x y <<<"$(pane | sed -n 's/.*{key1 \([0-9]*\),\([0-9]*\)}.*/\1 \2/p')"
+  click "$x" "$y"
+  until_ "Omarchy's power rows" 1 in_pane '<Shut down '
+  [ "$(in_pane '<Sleep ')$(in_pane '<Lock ')$(in_pane '<Quit omaplane ')" = 111 ] || fail "power: $(pane)"
+  shot pane-power
+  read -r x y <<<"$(pane | sed -n 's/.*<Lock \([0-9]*\),\([0-9]*\)>.*/\1 \2/p')"
+  click "$x" "$y"
+  until_ "locked" 1 called lock
+  # a right click on Start
+  rclick 825 1055
+  until_ "Start's menu" 1 has '[row Omarchy '
+  hx=825 hy=1055
+  reach "row Omarchy"
+  until_ "its submenu" 1 has 'sub Omarchy:'
+  reach "sub Appearance"
+  until_ "a level more" 1 has 'sub Appearance:'
+  shot start-right
+  unhand
+}
+
+part_search() {
 # ---- without a folder of commands there is no row and nothing is run
 log=$out/none.log
 OMAPLANE_SYSTEM=0 build/desk --stats --demo-sound --do 'app.close console' --do 'look Glass' >"$log" 2>&1 &
@@ -307,6 +549,13 @@ until_ "Omarchy's own menu is opened" 1 grep -c "^omarchy-menu \[\] on $session\
 
 # nothing but what was pressed ran
 [ "$(ran)" = 2 ] || fail "run: $(grep '^standin-run' "$state/calls")"
+}
+
+for part in search glass ground skylight; do
+  wants "$part" || continue
+  "part_$part"
+  say "$part done in $SECONDS s"
+done
 grep -q 'panicked\|blood trap' "$out"/*.log && fail "the desk broke"
 [ "$failed" = 0 ] && say ok
 exit "$failed"
