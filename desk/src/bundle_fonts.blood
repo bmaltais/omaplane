@@ -1,0 +1,51 @@
+/// The families of the fonts installed, for an app with a box of text to offer (ask `fonts`). They are read once, by
+/// `fc-list` off the loop; an app is told those that hold what it looks for, a few at a time.
+namespace desk.app
+
+const FONT_NAMES_SHOWN: u64 = 8
+const FONT_LIST_MOST: u64 = 262144
+
+/// `wanted`: the windows that asked and have no answer yet, with what each looks for.
+struct BundleFonts { names: Vec<str> = [], read: bool = false, run: Vec<Piped> = [], wanted: Vec<(u32, str)> = [] }
+
+fn Page.bundle_fonts_heard(mut p: Page, k: u64, asked: Option<str>) {
+    let .Some(find) = asked else { return }
+    let win = p.plane.bundles.wins[k].id
+    p.plane.bundles.fonts.wanted.retain { w => w.0 != win }
+    p.plane.bundles.fonts.wanted.push((win, find.clone()))
+}
+
+/// Once a turn of the loop.
+fn Page.bundle_fonts_turn(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    if p.plane.bundles.fonts.wanted.is_empty() { return }
+    if !p.plane.bundles.fonts.read && p.plane.bundles.fonts.run.is_empty() {
+        let run = Piped {}
+        let why: str = ""
+        run.start(["/usr/bin/fc-list", "--format", "%{family[0]}\n", ":scalable=true"], false, mut why)
+        if run.pid == 0 { p.plane.bundles.fonts.read = true } else { p.plane.bundles.fonts.run.push(move run) }
+    }
+    if !p.plane.bundles.fonts.run.is_empty() {
+        if !p.plane.bundles.fonts.run[0].listen(FONT_LIST_MOST) { return }
+        let names: Vec<str> = []
+        while true {
+            let .Some(line) = p.plane.bundles.fonts.run[0].line() else { break }
+            let name: str = bundle_words(line, 80)
+            if !name.is_empty() && !name.starts_with(".") && !names.any({ n => n == name }) { names.push(move name) }
+        }
+        names.sort()
+        p.plane.bundles.fonts.run[0].end(mut p.plane.uncollected)
+        p.plane.bundles.fonts.run.clear()
+        p.plane.bundles.fonts.names = move names
+        p.plane.bundles.fonts.read = true
+    }
+    let wanted = std.mem.take(mut p.plane.bundles.fonts.wanted)
+    for w in wanted {
+        let .Some(k) = p.bundle_index(w.0) else { continue }
+        let low = std.text.ascii_lower_str(w.1)
+        let found: Vec<str> = []
+        for name in p.plane.bundles.fonts.names {
+            if found.len() < FONT_NAMES_SHOWN && std.text.ascii_lower_str(name).contains(low) { found.push(quoted_json(name)) }
+        }
+        p.bundle_send(k, "{\"fonts\":{\"names\":[${std.text.join(found, ",")}]}}", false)
+    }
+}

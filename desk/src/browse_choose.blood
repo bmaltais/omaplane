@@ -1,0 +1,364 @@
+/// The chooser: the Files window in another dress, by which the person says which one file an app is given
+/// (bundle_files.blood). Open: pick a file, or type its path. Save: a name, New Folder, and a question before a file
+/// is replaced. It answers to presses and keys alone: `files.do` and `files.open` never act on it.
+namespace desk.app
+
+/// `naming`: the field has the keys. `replace`: the file the question is about ("": none), `yes`: Replace is chosen
+/// there. `all`: files of every ending are listed. `asked`: accepted, for the loop to look at the drive.
+struct FilePick {
+    win: u32
+    job: FileJob
+    save: bool
+    name: desk.scene.Editor
+    naming: bool = false
+    replace: str = ""
+    /// Where the name to be saved to led when it was accepted.
+    spot: Option<FileSpot> = .None
+    yes: bool = false
+    all: bool = false
+    asked: bool = false
+    done: bool = false
+    pressed: str = ""
+    pressed_at: u64 = 0
+}
+
+fn Page.fpicking(p: Page, id: u32) -> Option<u64> {
+    for i in 0..p.plane.bundles.files.fpicks.len() { if p.plane.bundles.files.fpicks[i].win == id { return .Some(i) } }
+    .None
+}
+
+/// The Files window that `files.do` and `files.open` act on: never a chooser.
+fn Page.browse_front(p: Page) -> Option<u64> {
+    if p.fpicking(p.plane.browse.front).is_none() && p.browse_index(p.plane.browse.front) is .Some(k) { return .Some(k) }
+    let found: Option<u64> = .None
+    for k in 0..p.plane.browse.wins.len() { if p.fpicking(p.plane.browse.wins[k].id).is_none() { found = .Some(k) } }
+    found
+}
+
+/// What of `files.do` a chooser does too: looking about, and a new folder. Nothing that changes or hands on a file.
+fn fpick_does(what: str) -> bool {
+    if what.starts_with("view-") || what.starts_with("sort-") { return true }
+    let looks: [str; 9] = ["back", "forward", "up", "hidden", "search", "refresh", "open", "new-folder", "select-all"]
+    looks.any({ w => w == what })
+}
+
+/// Where a chooser starts: by the file the window holds, else Documents, else the home.
+fn Page.fpick_start(p: Page, win: u32) -> str needs { std.sys.Env, std.sys.Fs } {
+    if p.file_hold(win, 0) is .Some(i) { return folder_of(p.plane.bundles.files.holds[i].spot.path) }
+    let home: str = p.plane.browse.home.clone()
+    let config: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"
+    let docs = user_dir(said_in("$config/user-dirs.dirs") ?? "", home, ("XDG_DOCUMENTS_DIR", "Documents"))
+    if !docs.is_empty() && is_folder(docs) { docs } else { home }
+}
+
+fn Page.fpick_open(mut p: Page, move job: FileJob) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.sys.Env, desk.ffi.Proc } {
+    if p.file_busy(job.win) { return }
+    let save = job.what != JOB_OPEN
+    let folder = p.fpick_start(job.win)
+    let front = p.plane.browse.front
+    let answer = p.browse_open(folder, true)
+    if !answer.done {
+        p.looks_show([answer.why.clone()])
+        return
+    }
+    let id = p.plane.browse.front
+    p.plane.browse.front = front
+    let name: str = ""
+    if save {
+        name = if p.file_hold(job.win, job.handle) is .Some(i) { last_name(p.plane.bundles.files.holds[i].spot.path) } else { job.name.clone() }
+        if name.is_empty() || !name_refused(name).is_empty() { name = "Untitled" }
+    }
+    let caret = ending_at(name, false)
+    p.plane.bundles.files.fpicks.push(FilePick { win: id, job: move job, save, name: desk.scene.Editor { text: name, caret, anchor: 0, most: NAME_MOST }, naming: save })
+    if p.browse_index(id) is .Some(k) { p.browse_titled(k) }
+    p.give_keys(id)
+}
+
+fn Page.fpick_done(mut p: Page, c: u64, path: str, replaced: bool) {
+    let job = p.plane.bundles.files.fpicks[c].job.clone()
+    job.path = path.clone()
+    job.spot = p.plane.bundles.files.fpicks[c].spot.clone()
+    job.force = replaced
+    job.sure = true
+    p.plane.bundles.files.fpicks[c].done = true
+    p.file_queue(job)
+}
+
+fn Page.fpick_cancel(mut p: Page, c: u64) {
+    let win = p.plane.bundles.files.fpicks[c].job.win
+    p.plane.bundles.files.fpicks[c].done = true
+    p.file_event(win, "{\"cancelled\":{}}")
+}
+
+/// `Enter` or the accepting key: what the field says, else what is chosen.
+fn Page.fpick_accept(mut p: Page, c: u64, k: u64) needs { std.sys.Fs } {
+    let save = p.plane.bundles.files.fpicks[c].save
+    let typed: str = if save || p.plane.bundles.files.fpicks[c].naming { p.plane.bundles.files.fpicks[c].name.text.trim().clone() } else { "" }
+    let picked = p.browse_chosen(k)
+    if typed.is_empty() {
+        if !picked.is_empty() { p.fpick_enter(c, k, picked.view_of()) }
+        return
+    }
+    let home: str = p.plane.browse.home.clone()
+    let path: str = if typed == "~" { home.clone() } else if typed.starts_with("~/") { "$home${typed[1..typed.len()]}" } else if typed.starts_with("/") { typed.clone() } else { p.browse_path(k, typed) }
+    while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if is_folder(path) {
+        p.plane.bundles.files.fpicks[c].name = desk.scene.Editor { text: "", caret: 0, anchor: 0, most: NAME_MOST }
+        p.plane.bundles.files.fpicks[c].naming = save
+        p.browse_go(k, path)
+        return
+    }
+    if p.browse_trashed(folder_of(path)) {
+        p.looks_show(["what is in the Trash is not changed here"])
+    } else if !save {
+        if there(path) { p.fpick_done(c, path, false) } else { p.looks_show(["there is no such file"]) }
+    } else if !is_folder(folder_of(path)) {
+        p.looks_show(["there is no such folder"])
+    } else {
+        // a name with no ending gets the app's own
+        let types = p.plane.bundles.files.fpicks[c].job.types.clone()
+        if !last_name(path).contains(".") && !types.is_empty() && !there(path) { path = "$path.${types[0]}" }
+        p.plane.bundles.files.fpicks[c].spot = .Some(file_spot(path))
+        if there(path) || file_linked(path) {
+            p.plane.bundles.files.fpicks[c].replace = path.clone()
+            p.plane.bundles.files.fpicks[c].yes = false
+        } else {
+            p.fpick_done(c, path, false)
+        }
+    }
+}
+
+/// A double press or `Enter` on files of the list.
+fn Page.fpick_enter(mut p: Page, c: u64, k: u64, files: [str]) {
+    if files.is_empty() || !p.plane.bundles.files.fpicks[c].replace.is_empty() { return }
+    let file: str = files[0].clone()
+    let .Some(i) = p.browse_entry(k, file) else { return }
+    let path = p.browse_path(k, file)
+    if p.plane.browse.wins[k].shown[i].dir {
+        p.browse_go(k, path)
+    } else if p.plane.bundles.files.fpicks[c].save {
+        p.fpick_named(c, last_name(file))
+        p.plane.bundles.files.fpicks[c].asked = true
+    } else {
+        p.fpick_done(c, path, false)
+    }
+}
+
+fn Page.fpick_named(mut p: Page, c: u64, name: str) {
+    p.plane.bundles.files.fpicks[c].name = desk.scene.Editor { text: name.clone(), caret: name.len(), anchor: name.len(), most: NAME_MOST }
+}
+
+fn Page.fpick_folder(mut p: Page, k: u64) {
+    if p.plane.browse.wins[k].seeking { p.browse_seek_end(k) }
+    let folder: str = p.plane.browse.wins[k].folder.clone()
+    if !p.browse_trashed(folder) { p.plane.browse.acts.push(BrowseAct { what: ACT_FOLDER, win: p.plane.browse.wins[k].id, folder, paths: [] }) }
+}
+
+/// Once a turn of the loop: what was accepted is looked at, and fpicks that are over are closed.
+fn Page.fpick_settle(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, desk.ffi.Proc } {
+    for c in 0..p.plane.bundles.files.fpicks.len() {
+        let id = p.plane.bundles.files.fpicks[c].win
+        if p.plane.slab_index(id).is_none() {
+            if !p.plane.bundles.files.fpicks[c].done { p.fpick_cancel(c) }
+        } else if std.mem.take(mut p.plane.bundles.files.fpicks[c].asked) && p.browse_index(id) is .Some(k) {
+            p.fpick_accept(c, k)
+        }
+    }
+    let over: Vec<(u32, u32)> = []
+    for c in p.plane.bundles.files.fpicks { if c.done { over.push((c.win, c.job.win)) } }
+    if over.is_empty() { return }
+    p.plane.bundles.files.fpicks.retain { c => !c.done }
+    for o in over {
+        if p.plane.slab_index(o.0).is_some() { p.close_blank(o.0) }
+        if p.plane.slab_index(o.1).is_some() {
+            let _ = p.go_to(o.1)
+            p.give_keys(o.1)
+        }
+    }
+    p.settings_redraw()
+}
+
+/// Of the list, folders and the files of the app's endings.
+fn Page.fpick_filter(p: Page, id: u32, mut shown: Vec<FileEntry>) {
+    let .Some(c) = p.fpicking(id) else { return }
+    if p.plane.bundles.files.fpicks[c].all || p.plane.bundles.files.fpicks[c].save { return }
+    let types = p.plane.bundles.files.fpicks[c].job.types.clone()
+    shown.retain { e => e.dir || file_of_types(e.file, types.view_of()) }
+}
+
+/// The chooser's toolbar: the look's, without the keys that change files, with no tabs and no status line.
+fn Page.fpick_look(p: Page, id: u32, mut look: BrowseLook) {
+    if p.fpicking(id).is_none() { return }
+    let keep: [str; 9] = ["back", "forward", "up", "path", "title", "space", "search", "views", "line"]
+    look.toolbar.retain { what => keep.any({ w => w == what }) }
+    look.commands = []
+    look.status = false
+    look.tabs_title = false
+}
+
+/// The height of the chooser's foot (0: no chooser).
+fn Page.fpick_foot(p: Page, id: u32) -> f32 {
+    let .Some(c) = p.fpicking(id) else { return 0.0 }
+    if p.plane.bundles.files.fpicks[c].save || p.plane.bundles.files.fpicks[c].naming { 94.0 } else { 56.0 }
+}
+
+/// The foot under the list, and the question before a file is replaced.
+fn Page.fpick_parts(p: Page, id: u32, mut l: Laid, wide: f32, tall: f32) {
+    let .Some(c) = p.fpicking(id) else { return }
+    let ch = p.plane.bundles.files.fpicks[c]
+    // where the window's keys are on the left the accepting key stands last, elsewhere before Cancel
+    let last = p.look.chrome.keys_left
+    let corner: f32 = if last { 14.0 } else { 4.0 }
+    // a look whose title bar holds tabs has none here: it says what the dialog is for
+    if p.plane.browse.look.tabs_title {
+        let title: str = if ch.save { "Save As" } else { "Open" }
+        let _ = l.said("chtitle", 48.0, -p.look.chrome.bar * 0.5, 200.0, title, 12.0, engine.palette.INK, 400u32, 0.0)
+    }
+    let foot = p.fpick_foot(id)
+    let y = tall - foot
+    l.fill("chfoot", 0.0, y, wide, foot, Fill { token: .Some(engine.palette.RAISED), rgb: 0 }, 0.0)
+    l.line("chline", 0.0, y, wide, 1.0)
+    let _ = l.hit("ch-foot", 0.0, y, wide, foot, 1u32)
+    if ch.save || ch.naming {
+        let cy = y + 26.0
+        let label: str = if !ch.save { "Go to:" } else if last { "Save As:" } else { "File name:" }
+        let _ = l.said("chlabel", 16.0, cy, 88.0, label, 13.0, engine.palette.INK, 400u32, 2.0)
+        let fx: f32 = 112.0
+        let fw = std.f32.max(wide - fx - 16.0, 60.0)
+        l.fill("chbed", fx, cy - 14.0, fw, 28.0, Fill { token: .Some(engine.palette.WELL), rgb: 0 }, 5.0)
+        if ch.naming { l.field("ch-field", fx + 6.0, cy, fw - 12.0, ch.name, 13.0) }
+        else { let _ = l.said("ch-field", fx + 10.0, cy, fw - 20.0, ch.name.text, 13.0, engine.palette.INK, 400u32, 0.0) }
+        let _ = l.hit("ch-name", fx, cy - 14.0, fw, 28.0, 0u32)
+    }
+    let by = tall - 42.0
+    if ch.save { l.choice("ch-new", 16.0, by, 104.0, "New Folder", false, corner) }
+    else if !ch.job.types.is_empty() { l.choice("ch-all", 16.0, by, 104.0, if ch.all { "✓ All files" } else { "All files" }, false, corner) }
+    let ok: str = if ch.save { "Save" } else { "Open" }
+    l.choice("ch-ok", wide - if last { 106.0 } else { 204.0 }, by, 90.0, ok, true, corner)
+    l.choice("ch-cancel", wide - if last { 204.0 } else { 106.0 }, by, 90.0, "Cancel", false, corner)
+    if ch.replace.is_empty() { return }
+    let w = std.f32.min(wide - 24.0, 380.0)
+    let x = (wide - w) * 0.5
+    let top = std.f32.max((tall - 130.0) * 0.4, 0.0)
+    l.parts.retain { part => part.item != desk.scene.SET_HIT }
+    let _ = l.shade("chdim", 0.0, 0.0, wide, tall, 0.22, 0.0)
+    let _ = l.hit("ch-under", 0.0, 0.0, wide, tall, 1u32)
+    l.fill("chcard", x, top, w, 130.0, Fill { token: .Some(engine.palette.RAISED), rgb: 0 }, if last { 12.0 } else { 6.0 })
+    let edge = l.put(desk.scene.SET_EDGE, "chedge", x, top, w, 130.0, "")
+    l.parts[edge].extra = if last { 12.0 } else { 6.0 }
+    let _ = l.said("chask", x + 16.0, top + 28.0, w - 32.0, "“${shown_name(last_name(ch.replace))}” already exists.", 14.0, engine.palette.INK, 700u32, 0.0)
+    let _ = l.said("chmore", x + 16.0, top + 54.0, w - 32.0, "Replacing it writes over what it holds.", 12.5, engine.palette.MUTE, 400u32, 0.0)
+    l.choice("ch-yes", x + w - if last { 106.0 } else { 204.0 }, top + 86.0, 90.0, "Replace", ch.yes, corner)
+    l.choice("ch-no", x + w - if last { 204.0 } else { 106.0 }, top + 86.0, 90.0, "Cancel", !ch.yes, corner)
+}
+
+/// A press in window `id`. False: it is the Files window's as ever (a place, a crumb, a folder's heading).
+fn Page.fpick_press(mut p: Page, k: u64, id: u32, x: f32, y: f32, right: bool) -> bool {
+    let .Some(c) = p.fpicking(id) else { return false }
+    let name: str = p.name_of(p.hit(x, y))
+    let words = std.text.split(name, ":")
+    let what: str = if words.len() > 2 && words[0] == "fw" { words[2].clone() } else { "" }
+    p.settings_redraw()
+    if !p.plane.bundles.files.fpicks[c].replace.is_empty() {
+        if what == "ch-yes" && !right {
+            let path: str = p.plane.bundles.files.fpicks[c].replace.clone()
+            p.fpick_done(c, path, true)
+        } else if what == "ch-no" {
+            p.plane.bundles.files.fpicks[c].replace = ""
+        }
+        return true
+    }
+    if right { return true }
+    if what == "ch-ok" {
+        p.plane.bundles.files.fpicks[c].asked = true
+    } else if what == "ch-cancel" {
+        p.fpick_cancel(c)
+    } else if what == "ch-name" {
+        p.plane.bundles.files.fpicks[c].naming = true
+    } else if what == "ch-new" {
+        p.fpick_folder(k)
+    } else if what == "ch-all" {
+        p.plane.bundles.files.fpicks[c].all = !p.plane.bundles.files.fpicks[c].all
+        p.browse_arrange(k)
+    } else if what == "item" {
+        let n: u64 = std.num.parse_u64(if words.len() > 3 { words[3].clone() } else { "" }) catch { std.Malformed { .. } | std.Overflow => { return true } }
+        p.browse_rename_keep(k)
+        if !p.browse_current(k) || n >= p.plane.browse.wins[k].shown.len() { return true }
+        let file: str = p.plane.browse.wins[k].shown[n].file.clone()
+        let dir = p.plane.browse.wins[k].shown[n].dir
+        p.browse_pick(k, file)
+        p.plane.bundles.files.fpicks[c].naming = false
+        if p.plane.bundles.files.fpicks[c].save && !dir { p.fpick_named(c, last_name(file)) }
+        let now = std.perf.now_ns()
+        if p.plane.bundles.files.fpicks[c].pressed == file && now - p.plane.bundles.files.fpicks[c].pressed_at < BROWSE_DOUBLE_NS {
+            p.plane.bundles.files.fpicks[c].pressed = ""
+            p.fpick_enter(c, k, [file.clone()])
+        } else {
+            p.plane.bundles.files.fpicks[c].pressed = file.clone()
+            p.plane.bundles.files.fpicks[c].pressed_at = now
+        }
+    } else if what == "ground-hit" {
+        p.plane.browse.wins[k].picked.clear()
+    } else if what == "ch-foot" || what == "ch-under" || what == "cut" || what == "copy" || what == "paste" || what == "rename" || what == "trash" || what == "share" || what == "more" {
+    } else {
+        return false
+    }
+    true
+}
+
+/// A key in window `id`. False: it is the Files window's as ever (the arrows, its path field and search). What would
+/// change or hand on a file is not.
+fn Page.fpick_key(mut p: Page, k: u64, id: u32, key: u32, mods: u32, ch: u32) -> bool {
+    let .Some(c) = p.fpicking(id) else { return false }
+    p.settings_redraw()
+    let ctrl = mods & outside.CTRL != 0
+    let shift = mods & outside.SHIFT != 0
+    let alt = mods & outside.ALT != 0
+    let enter = key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER
+    let letter: u32 = if key >= 65 && key <= 90 { key + 32 } else { key }
+    let arrow = key == KEY_LEFT || key == KEY_RIGHT || key == KEY_UP || key == KEY_DOWN
+    if !p.plane.bundles.files.fpicks[c].replace.is_empty() {
+        if mods & outside.REPEAT != 0 { return true }
+        let path: str = p.plane.bundles.files.fpicks[c].replace.clone()
+        if key == KEY_ESCAPE { p.plane.bundles.files.fpicks[c].replace = "" }
+        else if enter { if p.plane.bundles.files.fpicks[c].yes { p.fpick_done(c, path, true) } else { p.plane.bundles.files.fpicks[c].replace = "" } }
+        else if key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT { p.plane.bundles.files.fpicks[c].yes = !p.plane.bundles.files.fpicks[c].yes }
+        return true
+    }
+    if !p.plane.browse.wins[k].renaming.is_empty() { return false }
+    if ctrl && letter == code_of("w") {
+        p.fpick_cancel(c)
+        return true
+    }
+    if p.plane.browse.wins[k].going || p.plane.browse.wins[k].seeking { return false }
+    let naming = p.plane.bundles.files.fpicks[c].naming
+    let save = p.plane.bundles.files.fpicks[c].save
+    if key == KEY_ESCAPE {
+        if naming && !save { p.plane.bundles.files.fpicks[c].naming = false } else { p.fpick_cancel(c) }
+    } else if enter {
+        p.plane.bundles.files.fpicks[c].asked = true
+    } else if ctrl && shift && letter == code_of("n") {
+        if save { p.fpick_folder(k) }
+    } else if ctrl && (letter == code_of("l") || letter == code_of("f") || letter == code_of("h") || letter == code_of("1") || letter == code_of("2") || letter == code_of("3") || shift && letter == code_of("g")) {
+        return false
+    } else if alt {
+        return !arrow
+    } else if key == KEY_TAB {
+        p.plane.bundles.files.fpicks[c].naming = !naming
+    } else if naming && (key == KEY_UP || key == KEY_DOWN || key == KEY_PAGE_UP || key == KEY_PAGE_DOWN) {
+        p.plane.bundles.files.fpicks[c].naming = false
+        return false
+    } else if naming {
+        let edit: desk.scene.Editor = p.plane.bundles.files.fpicks[c].name.clone()
+        if edit.key(key, mods, ch) { p.plane.bundles.files.fpicks[c].name = move edit }
+    } else if arrow || key == KEY_PAGE_UP || key == KEY_PAGE_DOWN || key == KEY_HOME || key == KEY_END || key == KEY_BACKSPACE || key == KEY_F5 {
+        return ctrl
+    } else if ch == '/' || ch == '~' {
+        p.plane.bundles.files.fpicks[c].naming = true
+        p.fpick_named(c, desk.scene.character(ch))
+    } else {
+        // typing goes to a name in the list
+        return !(ch >= 32 && ch != 127 && !ctrl)
+    }
+    true
+}
