@@ -316,6 +316,26 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   Change Wallpaper, Sort By and Clean Up where the look lists them (below); a look that lists none has the desk's own
   rows with New Folder, Paste and Get Info among them. See "What is done to the files".
 - A drag puts icons elsewhere on the grid. The places are kept in the desk's state folder (`desktop`), by name.
+  A drag let go on a folder's picture moves the chosen ones into it (see below).
+- **Pictures as themselves** (`src/thumbs.blood`; `[desk] thumbs`, `thumb_edge`, `thumb_shade`). A PNG, JPEG or SVG
+  is its own icon, in its shape, with the look's white edge and soft shadow. The small picture is the freedesktop
+  thumbnail cache's (`$XDG_CACHE_HOME/thumbnails`, named by the MD5 of the file's URI, taken only when its
+  `Thumb::URI` and `Thumb::MTime` are the file's) where one is there; else it is made by the decoder Quick Look
+  uses, upright, 256 px at most, and kept the same way in `$XDG_CACHE_HOME/omaplane/thumbnails`, the only folder
+  written. A thread of its own does it. Bounded: 32 pictures a folder, files of 32 MiB and 40 million pixels (the
+  time is bounded by those, there is no timer). One that cannot be read keeps its type's icon. Films and PDFs
+  keep theirs.
+- **Size** (`app.icon_size`: As the look, Large, Medium, Small; `[desk] icon_large`, `icon_medium`, `icon_small`):
+  Skylight 96, 48 (its own), 32; Glass 96, 64, 48. The cells and the chosen one's plate grow with the picture.
+- **Auto arrange** (`app.auto_arrange`): the icons one after another in the order of their places, no gaps. The
+  places by hand are not written over, and come back when it is off. A drag moves nothing then (but into a folder).
+- **Stacks** (`app.stacks`, `[desk] stack_step`): files piled by kind from the look's corner (Images, Documents,
+  PDF Documents, Movies, Other; a look renames them by `[row_words]` `desktop.stack:pictures` and so on); folders
+  and programs stay. A press opens or closes a pile; `Enter` too. A pile is not a file: nothing can be done to it.
+  Places by hand are not written while stacks are on, and are as they were after.
+- The menu's rows that set these are `setting.set` rows in the look's `desktop_menu`, marked while that is so: Skylight
+  has View (Large, Medium, Small icons, Auto arrange icons, Show desktop icons), Glass has Use Stacks. There is no
+  "Align to grid": places are kept as cells.
 - At most 200 are shown, and no more than the screen has cells for; a line says how many are not.
 - The folder is read in a thread of its own, and again when the kernel says it changed (inotify), which it does not
   for what another machine writes to a network drive. Off, and on a desktop that is not flat, nothing is read.
@@ -336,6 +356,9 @@ Nothing is ever written over, and nothing is deleted.
 | Open With | the apps whose desktop entry (or `mimeapps.list`) names the file's kind and takes a file, the default first; started by the entry's own `Exec` line with the path as one argument, never through a shell | |
 | Sort By, Clean Up | only the icons' places change (by name, kind, date or size; or the gaps closed) | |
 | Copy, Paste | `x-special/gnome-copied-files` and `text/uri-list`, as file managers do. A list cut there is pasted as copies | `Ctrl+C`, `Ctrl+V` |
+| Cut (`[desk] cut_files`: Skylight) | the icons fade and the clipboard says "cut", so a file manager that pastes them moves them. Here they are moved by Paste on a folder's menu (on the ground they are where they are already); another copy ends the cut | `Ctrl+X` |
+| Move into a folder | by that Paste, or a drag onto the folder: `move_new`, so a name in use gets "x copy", never written over; another drive is refused with a notice. One step of Undo | |
+| Share | `omarchy-menu-share`, as Quick Look does; no row without the command | |
 | Get Info | a window of the desk's own, one per file, with sections that fold: General (kind, size and size on disk by `du`, where, created, modified), More Info (a picture's size, and where a download came from: `user.xdg.origin.url`), Name & Extension, Comments (`user.xdg.comment`, shown, not written here; only where the file system keeps such attributes), Open with, Preview (a PNG or JPEG small, or a text file's first 4 KB, read once and never run), and Sharing & Permissions (who may read and write, shown; nothing changes a file's rights). The Mac's Stationery pad and Locked boxes and its tags are left out: nothing true stands behind them. `[title_bar] doc_icon`, `doc_gap`: the file's sign before the window's title. It follows a rename and closes when the file is gone. `[desk] info_wide`, `info_x`, `info_y`. With `[desk] properties_wide` (Skylight: 362) it is instead a Properties dialog in the middle: the tabs General and Details, and OK, Cancel, Apply (`Esc` and `Enter` close it; nothing in it can be changed, so Apply stays pale); the menu's row says "Properties" | `Ctrl+I`, `Alt+Enter` where the look has it |
 | Undo, Redo | with everything else (`Ctrl+Z`): back out of the trash or to the old name; a new folder or a copy goes to the trash | `Ctrl+Z`, `Ctrl+Shift+Z` |
 
