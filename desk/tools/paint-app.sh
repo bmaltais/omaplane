@@ -35,7 +35,9 @@ mkdir -p "$HOME/Applications" "$D" "$XDG_CONFIG_HOME"
 # a PNG wider than a picture may be
 python3 -I -c 'import struct,sys,zlib
 def chunk(k, d): return struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
-open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 3000, 10, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0" * 90010)) + chunk(b"IEND", b""))' "$D/wide.png"
+def png(file, w, h, row): open(file, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + row) * h)) + chunk(b"IEND", b""))
+png(sys.argv[1], 3000, 10, b"\0" * 9000)
+png(sys.argv[2], 300, 200, b"\0\0\xff" * 300)' "$D/wide.png" "$D/blue.png"
 cp "$out/Paint.omaplane" "$HOME/Applications/"
 
 mkfifo "$S/p.fifo"
@@ -146,6 +148,23 @@ wtype -M ctrl -M shift -k s -m shift -m ctrl; settle
 save_as again
 there "$D/again.png"
 cmp -s "$D/pic.png" "$D/again.png" && echo "  the pixels are the same: saved again, byte for byte" || fail "the picture opened is not the one saved"
+
+# a well of paint has its colour exactly: white, black, and a pure blue picked from a picture
+for w in k8:ffffff k0:000000; do read -r wx wy <<<"$(part "${w%:*}")"; point "to 5 500"; is "$wx" "$wy" "${w#*:}" "the well ${w%:*}"; done
+ctrl o
+chooser file:blue.png twice
+says "the blue picture" 'canvas 300x200'
+sleep 1
+click pick
+read -r cx cy <<<"$(part canvas)"
+point "to $cx $cy"; point down; point up; settle
+read -r wx wy <<<"$(part now1)"; point "to 5 500"; is "$wx" "$wy" 0000ff "pure blue"
+click k0
+ctrl o
+chooser file:pic.png twice
+says "the saved one again" 'canvas 800x560'
+sleep 1
+read -r cx cy <<<"$(part canvas)"
 
 # what is not saved is asked about: New, opening another, and closing the window
 click pencil

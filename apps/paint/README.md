@@ -33,8 +33,9 @@ refused in the foot line, and the picture there is stays.
 An app has 64 MB and a fixed budget of work for each event, so:
 
 - A picture is at most 2048 on a side and 2,304,000 pixels (1920 × 1200).
-- The last 200 steps undo. At most 300 objects and 60,000 of their points stay movable; older ones become part of the
-  picture.
+- The last 200 steps undo. At most 300 objects and 60,000 of their points stay movable, and no more ink than can be
+  drawn again in one go (about 6 million pixels of a brush); older ones become part of the picture. So after very broad
+  scribbles fewer steps undo.
 - One fill covers at most 20,000 rows of pixels; a more intricate area is said to be too much.
 - A text is at most 200 letters, in Selawik.
 
