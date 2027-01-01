@@ -130,6 +130,13 @@ wtype -M ctrl -M shift -k c -m shift -m ctrl; sleep 0.6
 typed 'printf "\033]52;c;ZXZpbA==\007"'
 [ "$(timeout 5 wl-paste -n)" = chosenword ] && echo "  ok: a program cannot write the clipboard" || fail "a program wrote the clipboard: $(timeout 5 wl-paste -n | head -c 80)"
 typed 'clear'
+# a bigger window: more letters, and the shell is told
+act "app.resize app=$APP width=900 height=560"
+sleep 0.8
+says "a bigger window has more letters" 'terminal 1[0-9][0-9]x[3-9][0-9]'
+told=$(last | grep -o 'terminal [0-9]*x[0-9]*' | head -1 | awk '{ split($2, a, "x"); print a[2] " " a[1] }')
+typed 'stty size > out8; clear'
+has "and the shell is told" out8 "$told"
 # closing with something running asks
 typed 'sleep 60'
 act "app.close $APP"
