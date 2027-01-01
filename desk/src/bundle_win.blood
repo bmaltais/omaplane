@@ -14,6 +14,8 @@ struct BundleWin {
     run: Piped = Piped {}
     waits: Vec<bool> = []
     parts: Vec<BPart> = []
+    /// Its box of text, once it has shown one: none or one (bundle_edit.blood). It stays when the app stops.
+    edit: Vec<EditBox> = []
     title: str = ""
     why: str = ""
     answered: bool = false
@@ -379,7 +381,7 @@ fn Page.bundle_stop(mut p: Page, k: u64, why: str) needs { desk.ffi.Proc, launch
 }
 
 /// One answer of the app's.
-fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
     if p.plane.bundles.wins[k].waits.is_empty() {
         p.bundle_stop(k, "it says more than it was asked")
         return
@@ -400,6 +402,16 @@ fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, laun
     if !bundle_merge(mut p.plane.bundles.wins[k].parts, std.mem.take(mut said.parts), said.gone.view_of(), said.order.view_of()) {
         p.bundle_stop(k, "it shows more than $BUNDLE_PARTS parts")
         return
+    }
+    let boxes: u64 = 0
+    for part in p.plane.bundles.wins[k].parts { if part.kind == B_EDIT { boxes += 1 } }
+    if boxes > 1 {
+        p.bundle_stop(k, "it shows more than one box of text")
+        return
+    }
+    p.bundle_edit_heard(k, said)
+    if said.focus is .Some(id) {
+        p.plane.bundles.wins[k].focus = if p.plane.bundles.wins[k].parts.any({ part => part.id == id && part.kind == B_FIELD }) { id.clone() } else { "" }
     }
     if said.title is .Some(title) {
         p.plane.bundles.wins[k].title = title.clone()
@@ -455,13 +467,14 @@ fn bundle_info_copy(a: BundleInfo) -> BundleInfo {
 }
 
 /// Once a turn of the loop.
-fn Page.bundle_turn(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+fn Page.bundle_turn(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     // windows closed by whatever way
     let gone: Vec<u32> = []
     for k in 0..p.plane.bundles.wins.len() {
         if p.plane.slab_index(p.plane.bundles.wins[k].id) is .Some(_) { continue }
         gone.push(p.plane.bundles.wins[k].id)
         p.plane.bundles.wins[k].run.end(mut p.plane.uncollected)
+        p.bundle_edit_keep(k)
     }
     if !gone.is_empty() { p.plane.bundles.wins.retain { w => !gone.contains(w.id) } }
     for c in std.mem.take(mut p.plane.bundles.calls) {
@@ -496,6 +509,7 @@ fn Page.bundle_turn(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.s
     for h in heard { p.bundle_listed(h.0, h.1) }
     for k in 0..p.plane.bundles.wins.len() {
         p.bundle_relook(k)
+        p.bundle_edit_turn(k)
         if p.plane.bundles.wins[k].run.pid == 0 {
             // started once its room is known (bundle_draw.blood), and again only when asked
             if p.plane.bundles.wins[k].why.is_empty() && p.plane.bundles.wins[k].view[0] > 0 && !p.plane.bundles.wins[k].answered { p.bundle_start(k) }
@@ -535,8 +549,9 @@ fn Page.bundle_busy(p: Page) -> bool {
 fn Page.bundle_wait(p: Page, ms: i32) -> i32 {
     let most: i64 = if p.plane.bundles.wins.any({ w => !w.run.out.is_empty() }) { 5 } else if p.bundle_busy() { 100 } else { -1 }
     let now = std.perf.now_ns()
-    for w in p.plane.bundles.wins {
-        for due in [w.timer, w.flashed] {
+    for k in 0..p.plane.bundles.wins.len() {
+        let w = p.plane.bundles.wins[k]
+        for due in [w.timer, w.flashed, p.bundle_edit_due(k)] {
             if due == 0 { continue }
             let left: i64 = if due <= now { 0 } else { ((due - now) / 1000000 + 1).to_i64() }
             if most < 0 || left < most { most = left }
@@ -565,6 +580,8 @@ fn Page.bundle_line(p: Page) -> str {
         let state: str = if !w.why.is_empty() { "stopped" } else if !w.answered { "loading" } else { "ready" }
         out.push(" {${w.id} $state id <${w.info.id}> view ${w.view[0]}x${w.view[1]} why <${w.why}> values ${w.values} words")
         for part in w.parts { if !part.words.is_empty() { out.push(" <${part.id}=${part.words}${if part.on { " on" } else { "" }}>") } }
+        // where the caret is and how much there is, never the text
+        for e in w.edit { out.push(" text ${e.doc.buf.len()} bytes caret ${e.doc.sel.caret} from ${e.doc.sel.anchor}") }
         out.push("}")
         out.push(p.parts_said("ab:${w.id}:"))
     }
