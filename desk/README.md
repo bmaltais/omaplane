@@ -490,7 +490,10 @@ widest screen again and 200; when a screen comes or goes, everything moves by th
   windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac).
 - A new window opens on the desktop in use, also when its start was asked on another. The desktop's icons are on
   every desktop. A switch lets a window in the hand lie down first.
-- Not yet: "Move to" in a window's menu, names of one's own, 3D things and icons in the strip's pictures. The pictures
+- **Move to**: a window's title menu (Skylight) and the Window menu (Glass) list the desktops, the one it is on
+  greyed, and "New desktop" (`app.desktop` with the count makes one for it); the view stays. With one desktop the
+  list has that one and the new one. Checked by `tools/menus.sh`. All windows' cards have no menu yet.
+- Not yet: names of one's own, 3D things and icons in the strip's pictures. The pictures
   of a desktop not in use are its windows' last frames.
 - Checked by `tools/desktops.sh` (with `OMAPLANE_BEFORE=/path/to/an/older/build/desk`, one desktop is compared
   with it to the pixel).
@@ -1368,7 +1371,7 @@ from the right; the first stays. With a menu open, the pointer on another title 
 | `Head / Name` | `Name` in the submenu `Head` |
 
 A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
-in use), `{windows}` (its app's windows, the one in use ticked), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
+in use), `{windows}` (its app's windows, the one in use ticked), `{desks}` (the window to another desktop: `Move to / {desks}`), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
 `{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
 
