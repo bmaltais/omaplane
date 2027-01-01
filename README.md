@@ -110,7 +110,8 @@ pcall(dofile, os.getenv("HOME") .. "/.local/share/omaplane-app/hypr/omaplane.lua
 ```
 
 **To update,** do steps 1 to 4 with the new number. **To remove it,** turn *Start at login* off if you had turned it on,
-delete that line from `bindings.lua`, then:
+delete that line from `bindings.lua`, turn *Open links here*
+off if you had turned it on ([what it puts where](#links-from-outside)), then:
 
 ```sh
 rm -r ~/.local/share/omaplane-app
@@ -258,6 +259,28 @@ takes these keys first: `Super+Enter` opens a terminal over omaplane instead of 
 If you gave one of these keys another job yourself, say so first, or it gets Omarchy's back
 ([how](desk/README.md#omarchys-window-and-app-keys)). Workspaces, volume, lock, screenshots and Omarchy's menus stay
 Omarchy's.
+
+## Links from outside
+
+A terminal multiplexer or another server that was started on Omarchy's desktop stays there, even when you look at it
+inside omaplane: a link opened from such a shell would open the browser behind omaplane. With **Open links here while
+omaplane is in front** on, it opens in omaplane instead. The same goes for the file manager, the editor, web apps and
+new terminals. While you are on Omarchy's desktop nothing changes.
+
+The one-line install turns this on. If you installed omaplane before it had this, turn it on once: press `/`, type
+`links` and choose the switch. `no-keys` and `keys` above turn it off and on together with the keys.
+
+It is one short script ([read it](desk/hypr/open-inside.sh)), put in `~/.local/bin` under five names:
+`omarchy-launch-browser`, `omarchy-launch-webapp`, `omarchy-launch-files`, `omarchy-launch-editor` and
+`xdg-terminal-exec`. A file of yours under one of these names is left as it is. To take the script out by hand:
+
+```sh
+cd ~/.local/bin && grep -sl '^# omaplane-stand-in:' omarchy-launch-browser omarchy-launch-webapp omarchy-launch-files omarchy-launch-editor xdg-terminal-exec | xargs -r rm
+```
+
+It works where `~/.local/bin` comes before Omarchy's own folder on the shell's `PATH`:
+`command -v omarchy-launch-browser` should name `~/.local/bin` (the doctor above checks this). Not reached: a program
+named by its full path, and one of which a copy already runs outside.
 
 ## Security and trust
 

@@ -1,7 +1,43 @@
 /// Omarchy's window and app keys while omaplane has the focus: Hyprland hands them to us (../hypr/omaplane.lua),
 /// and they act on the plane. Each is an action of the table (act.blood), taken before the app that has the
-/// keys, which sees neither the press nor the release.
+/// keys, which sees neither the press nor the release. Where the look has Windows' keys (`win_keys`) the arrows lay
+/// the window in use instead, and Alt+F4 and Alt+Space are the window's too, where Hyprland leaves them to us.
 namespace desk.app
+
+/// How a window stands: filling the room, or in the half or quarter across and down it was put in (0, 0: neither).
+@derive(Copy, std.Eq)
+struct Stands { full: bool = false, across: i64 = 0, down: i64 = 0 }
+
+/// What an arrow does to it: a half or quarter, all the room, back where it was, away to the bar, or nothing.
+@derive(Copy, std.Eq)
+enum Lay {
+    Nothing
+    Tile { across: i64, down: i64 }
+    Fill
+    Restore
+    Park
+}
+
+/// Windows' arrows with the logo key held.
+fn lay_for(s: Stands, way: str) -> Lay {
+    if way == "left" || way == "right" {
+        let to: i64 = if way == "left" { -1 } else { 1 }
+        if s.full { return .Tile { across: to, down: 0 } }
+        // the other way from its half: back where it was
+        if s.across == -to && s.down == 0 { return .Restore }
+        return .Tile { across: to, down: s.down }
+    }
+    if way == "up" {
+        if s.full { return .Nothing }
+        if s.across == 0 || s.down < 0 { return .Fill }
+        return .Tile { across: s.across, down: s.down - 1 }
+    }
+    if s.full { return .Restore }
+    if s.across == 0 || s.down > 0 { return .Park }
+    .Tile { across: s.across, down: s.down + 1 }
+}
+
+const XK_F4: u32 = 65473
 
 /// The action a key with the logo key held stands for, and its value: the program to start, the way to go.
 /// ("", "") for a key that is none of these. Exactly what is held with it counts.
@@ -58,7 +94,8 @@ fn Page.app_in_use(p: Page) -> u32 {
 }
 
 /// One of the keys above, also from inside an app: true when the event was one.
-fn Page.super_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+fn Page.super_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.alt_window_key(ev) { return true }
     if ev.kind != outside.KEY || ev.mods & outside.SUPER == 0 { return false }
     let (action, value) = super_action(ev.key, ev.mods)
     if action.is_empty() { return false }
@@ -73,7 +110,9 @@ fn Page.super_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire
     // the search keeps the others, as it does every key with the logo key held
     if p.v.front.shown && p.v.front.closing.notice == 0 { return false }
     if again { return true }
-    if action == "app.go" {
+    if action == "app.go" && p.look.chrome.win_keys && p.held() {
+        p.lay_window(value)
+    } else if action == "app.go" {
         p.go_that_way(value)
     } else if action == "view.desktop" || action == "view.windows" {
         p.do_(desk.act.call(action))
@@ -86,6 +125,96 @@ fn Page.super_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire
             p.do_(if action == "app.arrange" { call.word("how", value) } else { call })
         }
     }
+    true
+}
+
+/// How window `id` stands now.
+fn Page.stands_at(p: Page, id: u32) -> Stands {
+    if p.plane.maxed(id) || p.v.of_plane.is_large(id) { return Stands { full: true } }
+    for t in p.tiling.done {
+        if t.id != id || !p.stands(t) { continue }
+        let frame = std.f32.round(p.look.chrome.frame).to_i64()
+        let bar = p.plane.bar.to_i64()
+        for screen in 0..p.plane.space.screens.len() {
+            for across in [-1i64, 0, 1] {
+                for down in [-1i64, 0, 1] {
+                    let r = p.tile_part(TileAt { screen, across, down })
+                    let put: [i64; 4] = [r.x.to_i64() + frame, r.y.to_i64() + bar, r.w.to_i64() - 2 * frame, r.h.to_i64() - bar - frame]
+                    if t.put[0] != put[0] || t.put[1] != put[1] || t.put[2] != put[2] || t.put[3] != put[3] { continue }
+                    return Stands { full: across == 0 && down == 0, across, down }
+                }
+            }
+        }
+    }
+    Stands {}
+}
+
+/// A tiled window has the corner and size it had before.
+fn Page.restore_tiled(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
+    let found: Option<Tiled> = .None
+    for t in p.tiling.done { if t.id == id { found = .Some(t) } }
+    let .Some(t) = found else { return }
+    let .Some(i) = p.plane.slab_index(id) else { return }
+    p.tiling.done.retain { x => x.id != id }
+    p.morph_from(id)
+    p.plane.unpin(id)
+    p.plane.move_window(id, t.from[0], t.from[1])
+    p.ask_size(i, t.was[0], t.was[1])
+    p.redraw(id)
+    p.slabs_moved()
+}
+
+/// An arrow of Windows' on the window in use; up with none in use brings back the one minimised last.
+fn Page.lay_window(mut p: Page, way: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.v.board || p.v.inside.is_some() { return }
+    let id = p.app_in_use()
+    if id == 0 {
+        if way == "up" { p.minimise_or_back() }
+        return
+    }
+    if p.plane.slab_index(id).is_none() { return }
+    let name: str = p.plane.space.card(id).name.clone()
+    match lay_for(p.stands_at(id), way) {
+        .Nothing => {}
+        .Park => { p.minimise_or_back() }
+        .Fill => { p.do_(desk.act.call("app.maximize").word("app", name).flag("on", true)) }
+        .Restore => {
+            if p.plane.maxed(id) || p.v.of_plane.is_large(id) { p.do_(desk.act.call("app.maximize").word("app", name).flag("on", false)) } else { p.restore_tiled(id) }
+        }
+        .Tile { across, down } => {
+            if !p.settings.tiles() { return }
+            let .Some(screen) = p.ready_to_tile(id) else { return }
+            p.tile_to(id, p.tile_part(TileAt { screen, across, down }))
+            p.tiling.due = .Some((p.at, id, .None))
+            p.give_keys(id)
+            p.slabs_moved()
+        }
+    }
+}
+
+/// Alt+F4 and Alt+Space, where the look has Windows' keys: the window in use is asked to close, or its menu opens
+/// under the left end of its bar.
+fn Page.alt_window_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if ev.kind != outside.KEY || !p.look.chrome.win_keys || !p.held() { return false }
+    if ev.mods & (outside.ALT | outside.SHIFT | outside.CTRL | outside.SUPER) != outside.ALT { return false }
+    if (ev.key != XK_F4 && ev.key != 32) || (p.v.front.shown && p.v.front.closing.notice == 0) { return false }
+    let id = p.app_in_use()
+    if p.plane.slab_index(id).is_none() { return false }
+    if ev.mods & outside.REPEAT != 0 { return true }
+    if ev.key == XK_F4 {
+        p.do_(desk.act.call("app.close").word("app", p.plane.space.card(id).name))
+        return true
+    }
+    let (kind, title, rows) = p.plane.menu(p.v.of_plane, id, p.handed_over(id))
+    let at: [f32; 2] = [0.0, p.plane.bar]
+    if !p.v.of_plane.is_large(id) {
+        let corner = p.plane.space.corner(id)
+        let w = p.v.w.to_f32()
+        let h = p.v.h.to_f32()
+        let seen = seen_at(engine.geom.view(w, h, p.v.camera.at), corner.0.to_f32(), corner.1.to_f32(), w, h)
+        at = [seen.1, seen.2]
+    }
+    p.menu_show(kind, title, rows, at[0], at[1])
     true
 }
 

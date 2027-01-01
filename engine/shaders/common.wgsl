@@ -32,8 +32,9 @@ struct G {
     washes: array<vec4f, 16>, // 8 areas of 2: x y (shares of the window), size, strength; the colour
     skins: array<vec4f, 32>,  // 16 materials of 2 (skin.wgsl): layer + 1, repeats a px across and down, turn;
                               // relief, calm, whether roughness and metal are pictured
-    drops: array<vec4f, 2>,   // a window's own shadow, in use and not: strength, softness and how far down
-                              // (px), the line round its edge
+    drops: array<vec4f, 4>,   // a window's own shadow, in use and not: strength, softness and how far down
+                              // (px), the line round its edge; then of each the softness at the sides, and 1
+                              // where the line lies in place of the shadow
     shade: vec4f,             // the ground under a bar of the top edge: full down to x, gone at y (px; 0: none),
                               // z 0 darkened and 1 veiled with white
     shades: array<vec4f, 8>,  // how much, 32 columns across the window
@@ -291,11 +292,14 @@ fn blurred(x: f32, half: f32, soft: f32) -> f32 {
 // down and blurred, as a share of the colour (not of the light: it is a look), and a thin line round the window
 // itself. The corners are the box's: with a shadow this soft a rounded one is not told apart.
 fn dropped(e: Elem, at: vec2f) -> f32 {
-    let by = g.drops[select(1u, 0u, e.id.z > 0u)];
-    let soft = blurred(at.x, e.rect.z, by.y) * blurred(at.y - by.z, e.rect.w, by.y);
+    let which = select(1u, 0u, e.id.z > 0u);
+    let by = g.drops[which];
+    let side = g.drops[which + 2u];
+    let soft = blurred(at.x, e.rect.z, side.x) * blurred(at.y - by.z, e.rect.w, by.y);
     let d = sd(at, e.rect.zw, e.rz.x);
     let line = saturate(d + 0.5) * saturate(1.5 - d);
-    return 1.0 - (1.0 - by.x * soft) * (1.0 - by.w * line);
+    let both = 1.0 - (1.0 - by.x * soft) * (1.0 - by.w * line);
+    return mix(both, mix(by.x * soft, by.w, line), side.y);
 }
 
 // p_px in sheet s; `styled`: with the glow and edge line

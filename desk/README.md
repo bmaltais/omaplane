@@ -139,6 +139,11 @@ with none, the keys for it do nothing.
 | `Super+arrows` | use the nearest app that way; the view goes there if it is out of sight |
 | `Super+C`, `Super+V` | copy and paste, by `Ctrl+Insert` and `Shift+Insert` (no `Ctrl+C` to a terminal) |
 
+A look with Windows' keys (`[title_keys] win_keys`, Skylight) gives the arrows to the window in use instead: left and
+right snap it to that half (the other way puts it back), up fills (from a half: its quarter first), down puts a filled
+one back, and one that stands free is minimised. `Alt+F4` asks the window to close and `Alt+Space` opens its menu; a
+key Omarchy binds stays Omarchy's (`Alt+Space` with dictation installed, `Super+Tab`, `Alt+Tab`).
+
 Hyprland takes a bound key before any window sees it, so `hypr/omaplane.lua` binds these again. Load it with
 one line at the end of `~/.config/hypr/bindings.lua`, in place of the block `omaplane: start/end` if you have
 one (it binds `Super+Space` too):
@@ -167,6 +172,25 @@ omaplane_elsewhere = { ["SUPER + D"] = "my-show-desktop" }
 
 Inside omaplane the browser and editor are the ones Omarchy starts (`omarchy-launch-browser` and so on). One that
 hands new windows to a copy of itself that already runs opens its window there, outside.
+
+### Links from programs that started elsewhere
+
+A herdr or tmux server started on Omarchy's desktop gives its shells that desktop's display, also when its window is
+inside omaplane. **Open links here while omaplane is in front** (`app.open_inside`, `src/open_inside.blood`) has what
+they open come in here, by the one rule the keys have: whether the active window is omaplane.
+
+- A desk with a window writes `$XDG_RUNTIME_DIR/omaplane/PID.env` (folder 0700, file 0600): its process and when that
+  started, its display, its stand-ins' folder and its browsers' folder. It is removed as the desk ends; one of a desk
+  that crashed is not taken for another's, by the start time.
+- `hypr/open-inside.sh` is copied to `~/.local/bin` as `omarchy-launch-browser`, `omarchy-launch-webapp`,
+  `omarchy-launch-files`, `omarchy-launch-editor` and `xdg-terminal-exec`. With omaplane in front it reads that file
+  (as `NAME=value`, known names only; never sourced) and runs the real command, found on `PATH` without its own
+  folder, with that environment. In every other case and on any doubt the environment is untouched. It marks its
+  environment (`OMAPLANE_OPEN_VIA`), so that a command that calls the name again is not sent round for ever.
+- The switch, and `../install.sh keys` and `no-keys`, put the script there and take it away. A file or a link of the
+  person's by one of the names is never written or removed. Delete the five files to be rid of it by hand.
+
+`tools/open-inside.sh` holds it: the script among made-up commands, then a hidden session.
 
 ## A flat desktop
 
@@ -398,7 +422,7 @@ and title, the chosen one ringed. A card's picture (here, in the snap offer and 
 without its title bar, and the card as wide as the window's shape asks. The key above `Tab` again goes on, with `Shift` back, the arrows too. Letting go
 goes there (a minimised window comes back), `Esc` or a press beside the pane leaves all as it was, a press on a card
 goes to it. The pane comes after `after` ms (150), so that a tap only switches. The cards are Snap Assist's (`[snap]`:
-`card_*`, `assist_*`) with a picture `high` and `pad` round them; more windows than fit a row shrink to `least` of
+`card_*`, `assist_*`) with a picture `high`, `pad` round them and `gap` between them (0: the snap offer's); more windows than fit a row shrink to `least` of
 their size and then wrap into rows; `margin` is left to the screen's edges. The places are `kit.look.Switch.lay`
 (`kit/src/snap_tests.blood`), the walk `src/switcher.blood` (`switcher_tests.blood`), the window check
 `tools/taskbar.sh`. A bar's key with `click = view.windows` (Skylight's after Start) opens "All windows" and leaves it.
@@ -836,6 +860,20 @@ typed, a click takes a row, the wheel scrolls. `Ctrl+W` or `Ctrl+Backspace` empt
 
 The field copies and pastes with the same clipboard as the apps and the desktop ("Copy and paste"), and a copied
 file pastes as its path.
+
+**Files** are found by their names (two letters or more) in your Documents, Downloads, Pictures, Music, Videos and
+Desktop (`user-dirs.dirs`; one set to the home itself is left out), by `fd`, which Omarchy's base brings. Hidden
+files and what a `.gitignore` leaves out are not looked at, nothing is indexed or kept, each letter ends the run
+before it, and a run has 2 s and 60 results. A row opens the file with the program that takes its kind, `Shift+Enter`
+(or "Show in folder") its folder; the name is only ever an argument. They stand under what else the words find.
+`OMAPLANE_FILES=0` leaves them out, as the checks do (`tools/flyout.sh` brings a made-up home).
+
+**A flyout of the search's own.** A look that names `[bars] finder` (Skylight: `looks/bars/skylight-find.toml`)
+opens it from its bar's box (`open finder`) and by `Super+Space`, over the box, which holds the words typed (a field
+of its own where the bar shows no box). At rest it has Suggested apps, Quick searches (pills, the file's) and Top
+apps; with words typed, tabs, the best match over groups, and what can be done with it at the right: Open, pin to
+Start or the taskbar, Open file location, Uninstall (Omarchy's own Remove row, which asks first). Words typed in
+Start's field go on there. Its place, size, tabs, words and signs are the file's.
 
 **Omarchy's menu** (on Omarchy, in every look). Every action of `Super+Space`'s menu there is found here too, your
 own entries with it (`~/.config/omarchy/extensions/omarchy-menu.jsonc`). There is no list of ours:
@@ -1349,7 +1387,7 @@ off where `[bar]` says no wait:
 - `preview_fade`, `tip_fade` (ms; none with reduced movement), and the sizes and colours (`_night`) of the cards
   (`preview_wide`, `preview_tall`, `preview_picture_wide`, `preview_picture_tall`, `preview_over`, `preview_icon`,
   `preview_size`, `preview_round`, `preview_close`, `preview_row`, `preview_fill`, `preview_line`, `preview_lit`,
-  `preview_close_fill`) and of the plate (`tip_tall`, `tip_pad`, `tip_over`, `tip_size`, `tip_round`, `tip_fill`,
+  `preview_close_fill`, and `preview_strip`: the picture is then the whole window, its title bar a plate of this colour) and of the plate (`tip_tall`, `tip_pad`, `tip_over`, `tip_size`, `tip_round`, `tip_fill`,
   `tip_line`).
 
 `tools/taskbar.sh` tries it.
@@ -1507,7 +1545,13 @@ keeps `page_least`; under a head, narrower still, it has its signs alone (`side_
 `side_away` it is gone, with a key in the head that puts it where the page is (a page pressed, or something typed in
 the search, brings the page back); wide, the boxes go to `page_most` and stay in the middle.
 
-**The account block** (`[window] account`, under a head: Skylight) stands over the column: the person's name as the
+**Where the pages stand** is each look's: Glass has the Mac's column (Network, General with About, Software Update,
+Storage and Fonts, Accessibility, Lock Screen, Users & Groups, Keyboard, Mouse, Trackpad); Skylight has Windows'
+(Home, System, Bluetooth & devices with Printers, Mouse, Touchpad and Keyboard, Network & internet, Personalisation
+with Background, Colours, Themes, Lock screen, Taskbar and Fonts, Apps, Accounts, Time & language, Accessibility,
+Windows Update), with the desk's own settings on the page "omaplane".
+
+**The account block** (`[window] account`) stands at the column's top (Skylight, over it; Glass, under the search field): the person's name as the
 system has it (the full name in `/etc/passwd`, else the login name) with its first letter in a disc. Nothing else of
 the account is read. The hidden sessions say a made-up name (`OMAPLANE_PERSON`).
 
@@ -1597,7 +1641,7 @@ for On or Off; `switch_round = 1`: the knob is a disc, and off is an outline. Th
 What no box names is on a last page, "All settings", so a file can be short and cannot hide a setting. A row shows a
 setting: a file sets no value and names no action or command. An id there is none of is said and skipped; a wrong
 value or a broken line breaks the file, which is said with its line, and the last good one stays. A file may be
-64 KiB, with 32 pages, 32 boxes a page and 400 rows.
+64 KiB, with 64 pages, 32 boxes a page, 800 rows and 128 signs.
 
 ## Omarchy's settings
 
@@ -1612,7 +1656,32 @@ The window also holds some of Omarchy's own settings, on pages that stand where 
 | Energy | Stay awake | `omarchy-toggle-idle status` | `omarchy-toggle-idle stay-awake` or `allow-idle` |
 | Default Apps (Glass: Desktop & Dock) | Default web browser | `omarchy-default-browser` | `omarchy-default-browser NAME` |
 | Software Update | versions, what waits, **Update now** | `omarchy-version`, `omarchy-update-available` | `omarchy-update`, in a terminal |
+| Keyboard | Layouts, input methods, shortcuts | | keys for `omarchy-setup-keyboard`, `omarchy-setup-input`, `omarchy-menu-keybindings` |
+| Keyboard, Mouse, Touchpad | Speed, scrolling, repeat, clicking | | **Edit file**: `omarchy-launch-editor ~/.config/hypr/input.lua`, as Omarchy's menu does |
+| Mouse, Accessibility | Pointer style | `omarchy-cursors current`, `list` | `omarchy-cursors set NAME` |
+| Touchpad | On or off (turning it off asks) | `omarchy-toggle-enabled hypr/touchpad-disabled-name` | `omarchy-device-touchpad on` or `off` |
+| Network | Ethernet (turning it off asks) | `omarchy-network-ethernet status --json` | `omarchy-network-ethernet connect` or `disconnect` |
+| Network | DNS server: DHCP, Cloudflare, Google | `omarchy-dns` | `omarchy-dns NAME` |
+| Network | VPN (shown only) | `nmcli -t -f NAME,TYPE,DEVICE connection show` | |
+| Network | Computer name | | `omarchy-setup-hostname`, in a terminal |
+| Lock screen | Screen saver, and which | `omarchy-toggle-enabled screensaver-off`, `omarchy-screensaver-current`, `-list` | `omarchy-toggle-screensaver`, `omarchy-screensaver-set NAME` |
+| Lock screen | Start it, lock now | | `omarchy-launch-screensaver force`, `omarchy-system-lock` |
+| Energy | Sleep in the power menu | `omarchy-toggle-enabled suspend-off` | `omarchy-toggle-suspend` |
+| Energy | Battery, charge limit | `omarchy-battery-status`, `omarchy-battery-limit status` | `omarchy-battery-limit on` or `off` |
+| Users | Who; password, fingerprint, sign-in without one | | `omarchy-security-password`, `-fingerprint`, `-passwordless-login` |
+| Printers | Printers | | opens `system-config-printer` |
+| About | Name, processor, card, memory | `fastfetch --format json --structure Title:CPU:GPU:Memory` | |
+| Storage | Free room on each disk | `df -P -k -l` | |
+| General (Skylight: Time & language) | Time zone, formats | | `omarchy-menu-timezone`, `omarchy-menu-region-formats` |
+| Default Apps | Terminal, editor | `omarchy-default-terminal`, `-editor` | the same with a name |
+| Fonts | Font | `omarchy-font-current`, `omarchy-font-list` | `omarchy-font-set NAME` |
 | Software Update | Update channel: Stable, Release candidate, Edge, Dev | `omarchy-channel-current` | `omarchy-channel-set NAME`, in a terminal, after a question |
+
+A row that needs a thing the computer may lack (a touchpad, a battery, a fingerprint reader) is gone when
+`omarchy-hw-touchpad`, `omarchy-battery-present` or `omarchy-hw-fingerprint` says no. Keys that open a tool run one
+at a time each, and say under themselves when it ended with a code. Not here, as Omarchy has no command for them:
+pointer speed, key repeat, tap and natural scrolling one by one, the idle times before the screen saver and the lock,
+pointer size, contrast, a proxy.
 
 A row is read when its page is opened (and only then: nothing is asked at rest, so a change made elsewhere shows
 the next time), is dim until it has answered, is read back after it is set, and says under itself why it did not
@@ -1640,7 +1709,8 @@ knows of no window, so another pane can ask a row for its value and set it.
 
 `OMAPLANE_SYSTEM=/a/folder` takes the commands from that folder only, `OMAPLANE_SYSTEM=0` has none of these rows.
 The hidden sessions (`tools/headless.sh`) start with `0`, so a test cannot reach the computer's own commands;
-`tools/system-pages.sh` checks the pages against made-up ones (the channel's switch too, in a made-up terminal and in
+`tools/settings-pages.sh OUT glass` and `OUT sky` check the computer's pages in the two looks against made-up
+commands, and `tools/system-pages.sh` checks the other pages against made-up ones (the channel's switch too, in a made-up terminal and in
 a real window of a hidden session), and with `--outlives` that the update's terminal outlives the desk.
 
 ## Wi-Fi and Bluetooth
@@ -1874,6 +1944,7 @@ quitting).
 | `key_fit`, `key_pad` | 0, 16 | 1 (with `share`): keys that do not fit in halves get unequal widths before they lie one over the other; the room beside a key's words |
 | `smoke` | 0 | over 0: this share of black over the whole window behind the card |
 | `middle` | 0 | 1: the question stands in the middle of the window, not by what it asks about |
+| `accent_first` | 0 | 1: the key Enter takes stands first, at the left |
 | `foot`, `foot_day`, `foot_night` | 0, 0, 0 | over 0: the keys stand in a strip this high at the card's foot, darker than the card by this share of black, with a line over it |
 
 | `[notices]` alone | default | |
@@ -1895,6 +1966,8 @@ height and do not shade one another. A window filled with a border and one in fu
 | `soft`, `behind_soft` | 20, 12 | how soft its edge is, px (the blur's sigma, 1 to 40) |
 | `down`, `behind_down` | 0, 0 | how far down it is moved, px (0 to 40) |
 | `line_day`, `line_night` | 0, 0 | how dark a 1 px line round the window's edge is |
+| `side_soft`, `behind_side_soft` | as `soft` | the softness at the window's sides, where it is not the foot's |
+| `line_alone_day` | 0 | 1: by day the line lies in place of the shadow there, one colour all round |
 
 A small key (`[icon_key]`) that stands less than 1 px high (after Depth) has no body on a title bar: its rim would
 be drawn only here and there.
