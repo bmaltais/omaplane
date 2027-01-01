@@ -119,6 +119,36 @@ says "forward" "folder <$H/Documents/Projects>"
 key BackSpace
 says "up" "folder <$H/Documents>"
 
+# a box over bare ground chooses the rows it touches
+sleep 0.5
+read -r x y <<<"$(at "file:sunset.png")"; read -r u v <<<"$(at "file:Report 2.txt")"
+point "to $x $((y + 90))"; point down; point "to $((x + 60)) $v"; sleep 0.4; shot day-band; point up
+says "a box on bare ground chooses" 'picked 3 '
+key Escape
+
+# tabs: another on the folder chosen, back to the first, and closed
+ctrl t; says "a new tab, on the home" "folder <$H> tab 2/2"
+shot day-tabs
+press tab:0; says "the first tab as it was" "folder <$H/Documents> tab 1/2"
+wtype -M ctrl -k Tab -m ctrl; sleep 0.2
+says "Ctrl+Tab goes on" "tab 2/2"
+ctrl w; says "Ctrl+W closes the tab, not the window" "folder <$H/Documents> size"
+if [ "$look" = Glass ]; then
+  ctrl 3; says "columns" ' view columns '
+  press "file:Projects"; says "a press on a folder there shows it in the next column" "view columns items 1 picked 0 .*folder <$H/Documents/Projects>"
+  shot day-columns
+  key Left; says "Left goes back a column" "folder <$H/Documents>"
+  key Down; key Up
+  press "file:sunset.png"; shot day-columns-preview
+  key Right
+  ctrl 2; says "list again" ' view list '
+else
+  ctrl l; says "Ctrl+L takes a typed path" "path <$H/Documents>"
+  wtype "$H/Documents/Projects"; shot day-path; key Return
+  says "and goes there" "folder <$H/Documents/Projects> size"
+  press back; says "and back" "folder <$H/Documents> size"
+fi
+
 wtype -M ctrl -M shift -k n -m shift -m ctrl
 there "a new folder" "$H/Documents/untitled folder"
 says "its name is typed" 'renaming <untitled folder>'
