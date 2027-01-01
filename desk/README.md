@@ -1007,6 +1007,23 @@ when a file of the menu has changed, so what Omarchy adds or changes is here the
 - The questions and "Omarchy's desktop" are as in the search; where omaplane has a row of its own, one row of that
   name opens its page of Settings.
 
+**In Settings** too (every look, in its own form). A group of the menu that holds a state, a row with a tick
+somewhere in it, is a page under one page, **Omarchy**, at the end of the column; today that is Appearance, Trigger,
+Setup and Update, while Install, Remove, Learn and System (the power rows) stay in the menu and the search. Each
+submenu is a page below, as deep as Omarchy's go. No group or row is named for this in omaplane.
+
+- A submenu whose rows all have a tick is a choice, a list with the one in use (a list of Omarchy's that says which
+  is in use, as the fonts, too). A row with a tick is a switch. Any other is a key that runs it. A condition hides or
+  dims as in the menu, and where omaplane has a row of its own it is that row, with its control.
+- A press is the menu's own (`omarchy.row`), with its questions. The arrow keys do not step through a choice, as
+  each step would run a command.
+- The menu is read again, if its files changed, when such a page or the window's search comes to be used, with the
+  conditions (at most once in 10 seconds), and once more when what was run from there has ended, so that a tick
+  follows. Nothing runs while the page just stands there. The window's search finds the rows.
+- A look's settings file may place and title the pages (`[page.omarchy]`, `[page.omarchy:appearance]`: `title`,
+  `sign`, `tint`, `group`); their signs are those `[finds]` has for the menu's rows. It cannot add, name or change a
+  row.
+
 **The submenus Omarchy fills while it runs** (fonts, screensavers, kernels, languages, snapshots) are submenus here
 too, in the search and browsed, the one in use ticked. The lines that list them and what a row runs are Omarchy's
 own, read out of its `shell/plugins/menu/Menu.qml`, so a changed or a new one is here without a new omaplane. The
