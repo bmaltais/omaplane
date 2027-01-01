@@ -141,6 +141,7 @@ case "$me $1" in
     ;;
   "omarchy-models update") rm -f "$state/update-$3" ;;
   "omarchy-models logs") echo "a made-up log" ;;
+  "omarchy-models network") ;;
   "startdgx hosts") echo '{"someone@crunchbox": {}, "someone@sleepybox": {}}' ;;
   "startdgx status")
     host=${*: -1}
@@ -847,7 +848,8 @@ for run in 'keys off' 'Glass off' 'Glass on' 'Skylight off' 'Skylight on'; do
   unfold 'Small Talker' '[Share; key '
   [ "$(has '[Update; key ')" = 0 ] || fail "$look: updated, and still offered: $(tab)"
   logged
-  [ "$(grep -c '^omarchy-models ' "$dir/calls")" = 4 ] || fail "$look: other commands ran: $(grep '^omarchy-models ' "$dir/calls")"
+  [ "$(grep '^omarchy-models ' "$dir/calls" | grep -vcxF 'omarchy-models network --write')" = 4 ] || fail "$look: other commands ran: $(grep '^omarchy-models ' "$dir/calls")"
+  [ "$(called 'omarchy-models network --write')" -ge 1 ] || fail "$look: Omarchy was not asked which computers it is paired with"
   cp "$dir/calls" "$out/calls-actions-$look"
 done
 # paired no longer: no agent on that computer, by its card or under it

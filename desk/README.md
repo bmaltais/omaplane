@@ -2287,9 +2287,9 @@ machines `startdgx` knows, and the paid subscriptions, as one piece that folds (
   | **Show the log** | a model of this computer that failed: a press on its line, or `Right`, unfolds the key | `omarchy-models logs RECIPE`, in a terminal window that waits for `Enter` |
 
   `TARGET` is the recipe here and `host/recipe` elsewhere. An agent opens on another computer only where Omarchy is
-  **paired** with it (`~/.local/state/omarchy/agent-local/network.json`, as Omarchy last wrote it; its host is
-  matched to `startdgx`'s by its first name, without regard to case); else the line says "Pair this computer in
-  Omarchy to open an agent". The default local model is read from `~/.config/omarchy/defaults/local-model`. A host
+  **paired** with it (`~/.local/state/omarchy/agent-local/network.json`, which the desk has `omarchy-models network
+  --write` write anew each time the pane opens; its host is matched to `startdgx`'s by its first name, without
+  regard to case); else the line says "Pair this computer in Omarchy to open an agent". The default local model is read from `~/.config/omarchy/defaults/local-model`. A host
   or recipe reaches a command only as letters, digits and `._-`. A command that fails says why at the top. A model
   is not removed from here.
 - **Keys:** `Up` and `Down` through cards and their two keys, headings and the lines of the open section, `Enter` or
