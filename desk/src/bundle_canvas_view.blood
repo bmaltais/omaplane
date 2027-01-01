@@ -12,6 +12,8 @@ const CANVAS_LEAVE_NS: u64 = 2000000000
 struct CanvasWin {
     /// The file in memory the runner paints into (-1: none).
     fd: i32 = -1
+    /// Shown darker, under a sheet or a question.
+    dim: bool = false
     /// The part's id; "" while the window shows none.
     id: str = ""
     w: u32 = 0
@@ -283,13 +285,25 @@ struct CanvasShown { night: bool, live: bool }
 /// The part's place: its ground, and where it is pressed.
 fn bundle_canvas_draw(mut l: Laid, theme: BundleTheme, shown: CanvasShown, part: BPart, x: f32, y: f32, w: f32, h: f32) {
     if theme.colour(part, shown.night, "fill") is .Some(n) { l.fill("g~${part.id}", x, y, w, h, fill_of(n), 0.0) }
+    // a soft shadow round the picture itself, which lies in the middle of its room
+    let shadow = browse_number(theme.of(part, "shadow") ?? "", 0.0)
+    if shadow > 0.0 && part.canvas.w > 0 && part.canvas.h > 0 {
+        let seen = canvas_seen(part.canvas, std.f32.floor(w), std.f32.floor(h))
+        l.soft("c~${part.id}", std.f32.round(x + seen.off[0]), std.f32.round(y + seen.off[1]), seen.size[0], seen.size[1], 1.0, shadow)
+    }
     if shown.live { let _ = l.hit("p~${part.id}", x, y, w, h, 0u32) }
 }
 
 /// The picture on the window's slab: in the part's box `room` (from the window's corner), less what a dropped menu
 /// `over` it takes. No room: no picture.
-fn Page.bundle_canvas_lay(mut p: Page, k: u64, room: Option<[f32; 4]>, over: Option<[f32; 4]>) {
+fn Page.bundle_canvas_lay(mut p: Page, k: u64, room: Option<[f32; 4]>, over: Option<[f32; 4]>, dim: bool = false) {
     let .Some(s) = p.plane.slab_index(p.plane.bundles.wins[k].id) else { return }
+    // the card gets the whole picture anew
+    if p.plane.bundles.wins[k].canvas.dim != dim && p.plane.bundles.wins[k].canvas.w > 0 {
+        p.plane.bundles.wins[k].canvas.dim = dim
+        p.plane.bundles.wins[k].canvas.dirty = .Some([0u32, 0u32, p.plane.bundles.wins[k].canvas.w, p.plane.bundles.wins[k].canvas.h])
+        p.v.apps_old = true
+    }
     let c = p.plane.bundles.wins[k].canvas
     let layers: Vec<Layer> = []
     let spec = CanvasSpec {}
@@ -300,11 +314,24 @@ fn Page.bundle_canvas_lay(mut p: Page, k: u64, room: Option<[f32; 4]>, over: Opt
         p.plane.bundles.wins[k].canvas.from = [seen.src[0], seen.src[1]]
         p.plane.bundles.wins[k].canvas.zoom = spec.zoom
         let whole: [f32; 4] = [std.f32.round(b[0] + seen.off[0]), std.f32.round(b[1] + seen.off[1]), seen.size[0], seen.size[1]]
-        let pieces: Vec<[f32; 4]> = match over { .Some(menu) => canvas_around(whole, menu), .None => [whole] }
+        // what lies over it has round corners, which the picture goes round in steps
+        let pieces: Vec<[f32; 4]> = [whole]
+        if over is .Some(c) {
+            // how far in at the ends, and how far down, each step of a corner of 14 lies
+            let steps: [[f32; 2]; 6] = [[14.0, 0.0], [8.0, 1.0], [5.0, 3.0], [3.0, 5.0], [1.0, 9.0], [0.0, 14.0]]
+            for at in steps {
+                let cut: [f32; 4] = [c[0] + at[0], c[1] + at[1], c[2] - 2.0 * at[0], c[3] - 2.0 * at[1]]
+                let left: Vec<[f32; 4]> = []
+                for piece in pieces { for q in canvas_around(piece, cut) { left.push(q) } }
+                pieces = move left
+            }
+        }
+        // a picture's place counts from under the title bar, the parts' of a merged one from the window's top
+        let bar: f32 = if p.bundle_merged(k) { p.look.chrome.bar } else { 0.0 }
         for r in pieces {
             if r[2] < 1.0 || r[3] < 1.0 { continue }
             let src: [f32; 4] = [seen.src[0] + (r[0] - whole[0]) / whole[2] * seen.src[2], seen.src[1] + (r[1] - whole[1]) / whole[3] * seen.src[3], r[2] / whole[2] * seen.src[2], r[3] / whole[3] * seen.src[3]]
-            layers.push(Layer { surface: CANVAS_KEY + p.plane.bundles.wins[k].id.to_u64(), x: r[0].to_i64(), y: r[1].to_i64(), w: r[2].to_i64(), h: r[3].to_i64(), popup: false, pw: spec.w, ph: spec.h, src, sharp: canvas_sharp(spec.zoom) })
+            layers.push(Layer { surface: CANVAS_KEY + p.plane.bundles.wins[k].id.to_u64(), x: r[0].to_i64(), y: (r[1] - bar).to_i64(), w: r[2].to_i64(), h: r[3].to_i64(), popup: false, pw: spec.w, ph: spec.h, src, sharp: canvas_sharp(spec.zoom) })
         }
     }
     if layers.is_empty() && p.plane.slabs[s].layers.is_empty() { return }
@@ -318,7 +345,13 @@ fn Page.bundle_canvas_upload(mut p: Page, g: u64) needs { engine.ffi.Shows } {
         let .Some(r) = p.plane.bundles.wins[k].canvas.dirty else { continue }
         let c = p.plane.bundles.wins[k].canvas
         // no room on the card: tried again with the next picture
-        if engine.ffi.Shows.picture(g, CANVAS_KEY + p.plane.bundles.wins[k].id.to_u64(), c.w, c.h, c.pixels.view_of(), r[0], r[1], r[2], r[3]) == .Full { continue }
+        let darker: Vec<u8> = []
+        if c.dim {
+            darker = c.pixels.clone()
+            for i in 0..darker.len() { if i % 4 != 3 { darker[i] = (darker[i].to_u32() * 200 / 256).to_u8() } }
+        }
+        let shown: [u8] = if c.dim { darker.view_of() } else { c.pixels.view_of() }
+        if engine.ffi.Shows.picture(g, CANVAS_KEY + p.plane.bundles.wins[k].id.to_u64(), c.w, c.h, shown, r[0], r[1], r[2], r[3]) == .Full { continue }
         p.plane.bundles.wins[k].canvas.dirty = .None
         p.plane.bundles.wins[k].canvas.shown = p.plane.bundles.wins[k].canvas.sent
         p.plane.bundles.wins[k].canvas.sent = 0

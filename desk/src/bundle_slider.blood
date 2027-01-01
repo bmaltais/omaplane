@@ -1,0 +1,123 @@
+/// A slider of an app's window (`"kind":"slider"`): whole numbers, read strictly, drawn with the look's own knob and
+/// groove as the settings window's is, dragged by the pointer; the app hears `slide`.
+namespace desk.app
+
+const SLIDER_FAR: i64 = 1000000
+const SLIDER_STEPS: i64 = 64
+
+/// `steps`: how many places it is marked at (0: none); `low`, `high`: a sign at each end.
+struct SliderSpec {
+    value: i32 = 0
+    lo: i32 = 0
+    hi: i32 = 1
+    steps: u32 = 0
+    low: Vec<thing.kind.Stroke> = []
+    high: Vec<thing.kind.Stroke> = []
+}
+
+/// None: no range, or a number that is none.
+fn slider_spec(v: std.json.Value) -> Option<SliderSpec> {
+    let lo = json_member(v, "min").as_i64() ?? 0i64
+    let hi = json_member(v, "max").as_i64() ?? 100i64
+    let value = json_member(v, "value").as_i64() ?? lo
+    let steps = json_member(v, "steps").as_i64() ?? 0i64
+    if lo < -SLIDER_FAR || hi > SLIDER_FAR || lo >= hi || steps < 0 || steps > SLIDER_STEPS { return .None }
+    let value = std.num.min(std.num.max(value, lo), hi)
+    .Some(SliderSpec { value: value.to_i32(), lo: lo.to_i32(), hi: hi.to_i32(), steps: steps.to_u32(), low: bundle_strokes(json_member(v, "low")), high: bundle_strokes(json_member(v, "high")) })
+}
+
+/// The value at `along` (0 to 1) of the knob's travel, on a step where it has them.
+fn slider_value(s: SliderSpec, along: f32) -> i32 {
+    let share = std.f32.clamp(along, 0.0, 1.0)
+    let share = if s.steps > 1 { std.f32.round(share * (s.steps - 1).to_f32()) / (s.steps - 1).to_f32() } else { share }
+    s.lo + std.f32.round(share * (s.hi - s.lo).to_f32()).to_i32()
+}
+
+/// The slider in its room: a sign at each end, its words (its value, as the app says it) at the far right.
+fn Page.bundle_slider_draw(p: Page, mut l: Laid, part: BPart, x: f32, y: f32, w: f32, h: f32, live: bool) {
+    let s = part.slider
+    let cy = y + h * 0.5
+    let (left, right) = (x, x + w)
+    let ink = if part.enabled { engine.palette.MUTE } else { engine.palette.DISABLED }
+    if !part.words.is_empty() {
+        let wide: f32 = 52.0
+        let _ = l.said("v~${part.id}", right - wide, cy, wide, part.words, 12.0, ink, 400u32, 2.0)
+        right -= wide + 6.0
+    }
+    if !s.low.is_empty() {
+        l.key_sign("lo~${part.id}", left, cy - 9.0, 18.0, 18.0, s.low.view_of(), ink)
+        left += 22.0
+    }
+    if !s.high.is_empty() {
+        l.key_sign("hi~${part.id}", right - 18.0, cy - 9.0, 18.0, 18.0, s.high.view_of(), ink)
+        right -= 22.0
+    }
+    if right - left < 40.0 { return }
+    let share = (s.value - s.lo).to_f32() / (s.hi - s.lo).to_f32()
+    let high = std.f32.min(h, 22.0)
+    if s.steps > 1 {
+        let (from, along) = desk.scene.travel(engine.geom.rect(left, cy, right - left, high), p.look.parts.knob_w)
+        for n in 0..s.steps {
+            l.fill("st~${part.id}:$n", std.f32.round(from + along * n.to_f32() / (s.steps - 1).to_f32()) - 1.0, cy + 8.0, 2.0, 2.0, Fill { token: .Some(engine.palette.MUTE), rgb: 0 }, 1.0)
+        }
+    }
+    let r = engine.geom.rect(l.x + left, l.y + std.f32.round(cy - high * 0.5), right - left, high)
+    // one that cannot be moved, or lies under a menu, is no part to be pressed
+    let name: str = "${l.mark}:${l.id}:${if live && part.enabled { "p~" } else { "x~" }}${part.id}"
+    let sl = desk.scene.part(desk.scene.SLIDER, name, r, desk.scene.ON_WINDOW)
+    sl.role = l.id
+    sl.fixed = share * 100.0
+    if !part.enabled { sl.held = desk.scene.HELD_DISABLED }
+    l.parts.push(move sl)
+}
+
+/// The window whose slider is held.
+fn Page.bundle_sliding(p: Page) -> Option<u64> {
+    for k in 0..p.plane.bundles.wins.len() { if !p.plane.bundles.wins[k].sliding.is_empty() { return .Some(k) } }
+    .None
+}
+
+/// The knob goes where the pointer is; the app hears of it when it has answered what it was told before.
+fn Page.bundle_slide(mut p: Page, k: u64, x: f32, y: f32) {
+    let win: u32 = p.plane.bundles.wins[k].id
+    let held: str = p.plane.bundles.wins[k].sliding.clone()
+    let id = p.id_of("ab:$win:p~$held")
+    if id == 0 { return }
+    let .Some(at) = p.across(id, x, y) else { return }
+    let (from, along) = desk.scene.travel(p.v.parts[id.to_u64() - 1].r, p.look.parts.knob_w)
+    for i in 0..p.plane.bundles.wins[k].parts.len() {
+        if p.plane.bundles.wins[k].parts[i].id != held { continue }
+        let value = slider_value(p.plane.bundles.wins[k].parts[i].slider, (at.0 - from) / std.f32.max(along, 1.0))
+        if value == p.plane.bundles.wins[k].parts[i].slider.value { return }
+        p.plane.bundles.wins[k].parts[i].slider.value = value
+        p.plane.bundles.wins[k].slid = .Some(value)
+        p.bundle_slid(k)
+        p.settings_redraw()
+        return
+    }
+}
+
+/// What was slid to and not yet said, when the app has no line of the window's to answer.
+fn Page.bundle_slid(mut p: Page, k: u64) {
+    let .Some(value) = p.plane.bundles.wins[k].slid else { return }
+    if !p.plane.bundles.wins[k].waits.is_empty() { return }
+    let held: str = p.plane.bundles.wins[k].said_slide.clone()
+    p.plane.bundles.wins[k].slid = .None
+    p.bundle_send(k, "{\"slide\":{\"id\":\"$held\",\"value\":$value}}", true)
+}
+
+/// The pointer moved. True: a slider has it.
+fn Page.bundle_slide_drag(mut p: Page, x: f32, y: f32) -> bool {
+    let .Some(k) = p.bundle_sliding() else { return false }
+    if !(p.v.hands.hold is .Spent) {
+        p.plane.bundles.wins[k].sliding = ""
+        return false
+    }
+    p.bundle_slide(k, x, y)
+    true
+}
+
+/// A button came up: no slider is held.
+fn Page.bundle_slide_end(mut p: Page) {
+    if p.bundle_sliding() is .Some(k) { p.plane.bundles.wins[k].sliding = "" }
+}

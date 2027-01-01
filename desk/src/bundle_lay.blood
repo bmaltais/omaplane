@@ -4,13 +4,17 @@
 namespace desk.app
 
 const BUNDLE_DEEP: u32 = 4
+/// The key ">>" of a toolbar, and the room its title keeps.
+const MORE_WIDE: f32 = 30.0
+const TITLE_LEAST: f32 = 72.0
 
 /// A part, by its place in the list, where it lies; `from to`: the height it is seen between (0, 0: all of it).
 @derive(Copy)
 struct Placed { at: u64, x: f32, y: f32, w: f32, h: f32, from: f32 = 0.0, to: f32 = 0.0 }
 
 /// `wide`: the window's content; `title`: where the title bar's row is and how high, for a box the theme puts in it.
-struct Laying { gap: f32, row: f32, wide: f32, title: Option<[f32; 2]> = .None, scrolls: Vec<(str, f32)>, out: Vec<Placed> = [] }
+/// `spilled`: the parts of a toolbar that did not fit in it.
+struct Laying { gap: f32, row: f32, wide: f32, title: Option<[f32; 2]> = .None, scrolls: Vec<(str, f32)>, out: Vec<Placed> = [], spilled: Vec<u64> = [] }
 
 fn bundle_scrolled(scrolls: [(str, f32)], id: str) -> f32 {
     for s in scrolls { if s.0 == id { return s.1 } }
@@ -72,19 +76,24 @@ fn bundle_high(parts: [BPart], theme: BundleTheme, l: Laying, i: u64, deep: u32)
         }
         let high: f32 = 0.0
         let weight: f32 = 0.0
+        // a card of rows, or what holds cards (a box that says `lines`, yes or no), is as high as what is in it with
+        // its own gaps
+        let between = if theme.get("box.${part.id}", "lines").is_some() { theme.number("box.${part.id}", "gap", l.gap) } else { l.gap }
         for c in inside {
             let (h, w) = bundle_high(parts, theme, l, c, deep + 1)
             if way == 1 {
                 high = std.f32.max(high, h)
                 weight = std.f32.max(weight, w)
             } else {
-                high += h + l.gap
+                high += h + between
                 weight += w
             }
         }
         let m = theme.margin(part.id, 0.0)
-        return (if weight > 0.0 { 0.0 } else { std.f32.max(high - if way == 2 { l.gap } else { 0.0 }, 0.0) + m[1] + m[3] }, weight)
+        return (if weight > 0.0 { 0.0 } else { std.f32.max(high - if way == 2 { between } else { 0.0 }, 0.0) + m[1] + m[3] }, weight)
     }
+    // a picture keeps the height the theme gives it alone
+    if k == B_CANVAS && bundle_row(theme, part.id) > 0.0 { return (bundle_row(theme, part.id), 0.0) }
     if k == B_LIST || k == B_EDIT || k == B_TERM || k == B_CANVAS || k == B_PAGE { return (0.0, 4.0) }
     // a height of the part's own, or of each part of its box
     let own = bundle_row(theme, part.id)
@@ -187,9 +196,20 @@ fn bundle_box(parts: [BPart], theme: BundleTheme, mut l: Laying, of: str, lay: s
             sum += weight
             fixed += own
         }
-        let left = std.f32.max(w - fixed - gap * (n - 1.0), 0.0)
+        // a toolbar's: what does not fit at its end goes into ">>", and the others keep their room
+        let shown = inside.len()
+        if !of.is_empty() && theme.flag("box.$of", "more", false) && fixed + gap * (n - 1.0) + TITLE_LEAST > w {
+            while shown > 1 && fixed + gap * shown.to_f32() + TITLE_LEAST + MORE_WIDE > w {
+                shown -= 1
+                fixed -= theme.number("box.${parts[inside[shown]].id}", "width", 0.0)
+                sum -= weights[shown]
+            }
+            for k in shown..inside.len() { l.spilled.push(inside[k]) }
+            fixed += MORE_WIDE + gap
+        }
+        let left = std.f32.max(w - fixed - gap * (shown.to_f32() - 1.0), 0.0)
         let at = x
-        for k in 0..inside.len() {
+        for k in 0..shown {
             let wide = if weights[k] > 0.0 { std.f32.max(std.f32.floor(left * weights[k] / sum), 1.0) } else { theme.number("box.${parts[inside[k]].id}", "width", 0.0) }
             // when all have their own, the last stands at the far end
             if sum == 0.0 && k > 0 && k + 1 == inside.len() { at += left }
@@ -199,7 +219,7 @@ fn bundle_box(parts: [BPart], theme: BundleTheme, mut l: Laying, of: str, lay: s
     } else if way == 2 {
         let titled: Vec<u64> = []
         let in_column: Vec<u64> = []
-        for i in inside { if bundle_titled(parts, theme, l, i) { titled.push(i) } else { in_column.push(i) } }
+        for i in inside { if bundle_titled(parts, theme, l, i) { titled.push(i) } else if !bundle_sheet(parts, theme, i) { in_column.push(i) } }
         let fixed: f32 = gap * std.f32.max(in_column.len().to_f32() - 1.0, 0.0)
         let weight: f32 = 0.0
         let rows = false
@@ -233,9 +253,28 @@ fn bundle_box(parts: [BPart], theme: BundleTheme, mut l: Laying, of: str, lay: s
     }
 }
 
-/// Every part that shows and where, in the room `w` by `h`, a part before those in it.
-fn bundle_lay(parts: [BPart], theme: BundleTheme, wide: f32, w: f32, h: f32, title: Option<[f32; 2]>, scrolls: [(str, f32)]) -> Vec<Placed> {
+/// Every part that shows and where, in the room `w` by `h`, a part before those in it; and what a toolbar could not
+/// hold.
+fn bundle_lay(parts: [BPart], theme: BundleTheme, wide: f32, w: f32, h: f32, title: Option<[f32; 2]>, scrolls: [(str, f32)]) -> (Vec<Placed>, Vec<u64>) {
     let l = Laying { gap: 6.0, row: 34.0, wide, title, scrolls: scrolls.to_vec() }
     bundle_box(parts, theme, mut l, "", "", 0.0, 0.0, w, h, 0, 0.0, 0.0)
+    (std.mem.take(mut l.out), std.mem.take(mut l.spilled))
+}
+
+/// The parts of box or menu `of` alone (a popover's, a sheet's), in a room of `w` by `h` at 0, 0.
+fn bundle_lay_of(parts: [BPart], theme: BundleTheme, of: str, w: f32, h: f32) -> Vec<Placed> {
+    let l = Laying { gap: 6.0, row: 30.0, wide: w, scrolls: [] }
+    let lay: str = ""
+    for part in parts { if part.id == of { lay = part.lay.clone() } }
+    bundle_box(parts, theme, mut l, of, lay, 0.0, 0.0, w, h, 1, 0.0, 0.0)
+    std.mem.take(mut l.out)
+}
+
+/// Boxes one under another, each `high` and as wide as it says, as the ">>" of a toolbar shows them.
+fn bundle_lay_rows(parts: [BPart], theme: BundleTheme, boxes: [u64], w: f32, high: f32) -> Vec<Placed> {
+    let l = Laying { gap: 6.0, row: high, wide: w, scrolls: [] }
+    for n in 0..boxes.len() {
+        bundle_put(parts, theme, mut l, boxes[n], 0.0, n.to_f32() * (high + 6.0), std.f32.min(theme.number("box.${parts[boxes[n]].id}", "width", w), w), high, 1, 0.0, 0.0)
+    }
     std.mem.take(mut l.out)
 }

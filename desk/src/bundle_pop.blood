@@ -1,0 +1,132 @@
+/// What of an app's window lies over the rest: a menu's parts in a popover (`[box.ID] pop`), the ">>" of a toolbar
+/// (`[box.ID] more`) and a box said to be a sheet (`[role.NAME] sheet`); and the looks' small drawing for them and
+/// for cards of rows: a soft shadow, the lines between rows, a pop-up key's arrows.
+namespace desk.app
+
+/// The menu a toolbar's ">>" opens; no part's id, which are of plain letters.
+const MORE_MENU: str = "~more"
+
+fn bundle_sheet(parts: [BPart], theme: BundleTheme, i: u64) -> bool {
+    parts[i].kind == B_BOX && (theme.of(parts[i], "sheet") ?? "") == "true"
+}
+
+/// The room of the popover a menu opens, when the theme says one.
+fn bundle_pop_room(theme: BundleTheme, id: str) -> Option<[f32; 2]> {
+    let .Some(value) = theme.get("box.$id", "pop") else { return .None }
+    let .Some(list) = theme_list(value) else { return .None }
+    if list.len() != 2 { return .None }
+    .Some([browse_number(list[0], 0.0), browse_number(list[1], 0.0)])
+}
+
+/// A soft shadow round a ground at `x y w h`, `reach` points of it, cast a little down.
+fn Laid.soft(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, corner: f32, reach: f32) {
+    for n in 1..5u32 {
+        let by = reach * n.to_f32() * 0.25
+        let i = l.shade("$name^$n", x - by, y - by + reach * 0.3, w + 2.0 * by, h + 2.0 * by, 0.018, corner + by)
+        l.parts[i].colour = engine.palette.DESK_SHADE
+    }
+}
+
+/// The two small arrows of a pop-up key, at `x` in the middle `cy`.
+fn Laid.arrows(mut l: Laid, name: str, x: f32, cy: f32, ink: u32) {
+    let sign: [thing.kind.Stroke; 4] = [
+        thing.kind.Stroke { line: true, at: [9, 12, 16, 5] }, thing.kind.Stroke { line: true, at: [16, 5, 23, 12] }
+        thing.kind.Stroke { line: true, at: [9, 20, 16, 27] }, thing.kind.Stroke { line: true, at: [16, 27, 23, 20] }
+    ]
+    l.key_sign(name, x, cy - 8.0, 16.0, 16.0, sign[..], ink)
+}
+
+/// The hairlines between the rows of the boxes that ask for them.
+fn bundle_lines(mut l: Laid, parts: [BPart], theme: BundleTheme, placed: [Placed], dx: f32, dy: f32) {
+    for card in placed {
+        let part = parts[card.at]
+        if part.kind != B_BOX || !theme.flag("box.${part.id}", "lines", false) { continue }
+        // a card whose ground stands in has its lines stand in with it
+        let by = browse_number(theme.of(part, "inset") ?? "", 0.0)
+        let last: f32 = -1.0
+        let n: u32 = 0
+        for row in placed {
+            if parts[row.at].of != part.id { continue }
+            if last >= 0.0 {
+                let at = std.f32.round(dy + (last + row.y) * 0.5)
+                l.line("ln~${part.id}:$n", dx + card.x + by + 12.0, at, card.w - 2.0 * by - 24.0, 1.0)
+            }
+            last = row.y + row.h
+            n += 1
+        }
+    }
+}
+
+/// A slider's and a switch's knobs are solid things, which would stick out of what lies over them: they are left out.
+fn Laid.bare(mut l: Laid, r: [f32; 4]) {
+    let x = l.x + r[0]
+    let y = l.y + r[1]
+    l.parts.retain { q =>
+        (q.kind != desk.scene.SLIDER && q.kind != desk.scene.SWITCH)
+            || q.r.x + q.r.w <= x || q.r.x >= x + r[2] || q.r.y + q.r.h <= y || q.r.y >= y + r[3]
+    }
+}
+
+/// A ground for what lies over the window: its colour by the theme's role `popup`, a hairline and a shadow.
+fn Page.bundle_over(p: Page, mut l: Laid, theme: BundleTheme, name: str, r: [f32; 4], corner: f32) {
+    let section = "${if p.night { "night" } else { "day" }}.role.popup"
+    let ground: Fill = match theme.get(section, "fill") {
+        .Some(n) => fill_of(n)
+        .None => Fill { token: .Some(engine.palette.RAISED), rgb: 0 }
+    }
+    l.bare(r)
+    l.soft("$name-shade", r[0], r[1], r[2], r[3], corner, 12.0)
+    l.fill(name, r[0], r[1], r[2], r[3], ground, corner)
+    let edge = l.put(desk.scene.SET_EDGE, "$name-edge", r[0], r[1], r[2], r[3], "")
+    l.parts[edge].extra = corner
+    // a press on it does nothing; on one of its parts, that part's
+    let _ = l.hit("p~~pop", r[0], r[1], r[2], r[3], 1u32)
+}
+
+/// Where what is said in `placed` from 0, 0 is drawn, each part as in the window.
+fn Page.bundle_shown(p: Page, mut l: Laid, win: BundleWin, placed: [Placed], dx: f32, dy: f32) {
+    for spot in placed {
+        let part = win.parts[spot.at]
+        p.bundle_draw(mut l, win.theme, part, dx + spot.x, dy + spot.y, spot.w, spot.h, Marks { live: true, focused: part.id == win.focus, flashed: part.id == win.flash, hovered: part.id == win.pointed })
+    }
+    bundle_lines(mut l, win.parts.view_of(), win.theme, placed, dx, dy)
+}
+
+/// A popover under (or over) the key at `at`, holding the parts of menu `id`, or for ">>" the spilled boxes.
+fn Page.bundle_popover(p: Page, mut l: Laid, win: BundleWin, spilled: [u64], at: [f32; 4], wide: f32, tall: f32) -> Option<[f32; 4]> {
+    let more = win.menu == MORE_MENU
+    let room: [f32; 2] = if more {
+        let most: f32 = 120.0
+        for i in spilled { most = std.f32.max(most, win.theme.number("box.${win.parts[i].id}", "width", 0.0)) }
+        [most + 16.0, spilled.len().to_f32() * 36.0 + 10.0]
+    } else {
+        bundle_pop_room(win.theme, win.menu)?
+    }
+    let w = std.f32.min(room[0], wide - 8.0)
+    let h = std.f32.min(room[1], tall - 8.0)
+    let x = std.f32.round(std.f32.clamp(at[0] + (at[2] - w) * 0.5, 4.0, std.f32.max(wide - w - 4.0, 4.0)))
+    let below = at[1] + at[3] + 8.0
+    let y = std.f32.round(if below + h <= tall { below } else { std.f32.max(at[1] - h - 8.0, 4.0) })
+    p.bundle_over(mut l, win.theme, "pop", [x, y, w, h], 14.0)
+    let placed = if more { bundle_lay_rows(win.parts.view_of(), win.theme, spilled, w - 16.0, 30.0) } else { bundle_lay_of(win.parts.view_of(), win.theme, win.menu, w, h) }
+    let by: f32 = if more { 8.0 } else { 0.0 }
+    p.bundle_shown(mut l, win, placed.view_of(), x + by, y + by)
+    .Some([x, y, w, h])
+}
+
+/// A box that is a sheet: in the middle under the title row, what is behind it dimmed and not pressed.
+fn Page.bundle_sheet_draw(p: Page, mut l: Laid, win: BundleWin, i: u64, wide: f32, tall: f32, top: f32, round: f32) -> Option<[f32; 4]> {
+    let part = win.parts[i]
+    let room = bundle_pop_room(win.theme, part.id) ?? [360.0, 160.0]
+    let w = std.f32.min(room[0], wide - 16.0)
+    let h = std.f32.min(room[1], tall - 16.0)
+    let x = std.f32.round((wide - w) * 0.5)
+    let y = std.f32.round(std.f32.min(top, std.f32.max(tall - h - 8.0, 0.0)))
+    l.parts.retain { q => q.item != desk.scene.SET_HIT && q.kind != desk.scene.SLIDER && q.kind != desk.scene.SWITCH }
+    let _ = l.shade("dim", 0.0, 0.0, wide, tall, 0.22, round)
+    let _ = l.hit("p~~under", 0.0, 0.0, wide, tall, 1u32)
+    p.bundle_over(mut l, win.theme, "sheet", [x, y, w, h], 20.0)
+    let placed = bundle_lay_of(win.parts.view_of(), win.theme, part.id, w, h)
+    p.bundle_shown(mut l, win, placed.view_of(), x, y)
+    .Some([x, y, w, h])
+}
