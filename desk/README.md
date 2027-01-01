@@ -2226,7 +2226,7 @@ left out where it cannot be done; a file action itself a look cannot name. `Head
   Delete as keys) and window menu (Restore, Minimize, Maximize, Close).
 
 How wide a list is: `[menu_row] end` of the look's set is the room after its longest name (0: the desk's own), and
-`least` the least it is wide (0: the desk's 190).
+`least` the least it is wide (0: the desk's 190), `strip_least` that of a list with a row of keys.
 
 `Home` and `End` light the first and last row. While a submenu is open, a pointer going slantwise towards it
 crosses other rows without choosing them; one it stays on is taken after 0.3 s. `tools/menus.sh` checks the looks'
