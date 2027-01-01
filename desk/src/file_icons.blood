@@ -1,0 +1,100 @@
+/// The icon and the shown name of a file, in Files and on the desktop. An app of one file (`Name.omaplane`) shows the
+/// `icon.svg` it carries: of those of `~/Applications` the listing knows it (bundle_win.blood), and for one lying
+/// elsewhere the same boxed child is asked (bundle_list.blood), off the loop. The desk never opens such a file: it is
+/// a stranger's.
+namespace desk.app
+
+/// How many apps elsewhere are asked of at once, and remembered: many more than are ever on screen.
+const PEEK_AT_ONCE: u64 = 16
+const PEEK_KEPT: u64 = 512
+const APP_ENDING: str = ".omaplane"
+
+/// An app elsewhere: when its file was written (seconds), and its icon's file ("": none, or not read yet).
+struct AppSeen { path: str, written: i64, icon: str }
+
+struct FileApps {
+    seen: Vec<AppSeen> = []
+    /// Those to be asked of next.
+    asked: Vec<str> = []
+    run: Piped = Piped {}
+}
+
+fn app_file(file: str) -> bool { file.ends_with(APP_ENDING) }
+
+/// The icon to draw for the file at `path`: its own where it is an app that has one and it is read, else `kind`.
+fn Page.file_icon(mut p: Page, path: str, written: i64, kind: str) -> str {
+    if !app_file(path) { return kind.clone() }
+    for a in p.plane.bundles.apps { if a.path == path { return if a.icon.is_empty() { kind.clone() } else { a.icon.clone() } } }
+    for s in p.plane.file_apps.seen { if s.path == path && s.written == written { return if s.icon.is_empty() { kind.clone() } else { s.icon.clone() } } }
+    // not known yet: asked of at the next turn, and kept as asked. By path and time both: two lists that saw the file at
+    // different times would otherwise ask in turn without end
+    // the oldest are forgotten, many at a time
+    if p.plane.file_apps.seen.len() >= PEEK_KEPT {
+        let n: u64 = 0
+        p.plane.file_apps.seen.retain { _ =>
+            n += 1
+            n > PEEK_KEPT / 4
+        }
+    }
+    p.plane.file_apps.seen.push(AppSeen { path: path.clone(), written, icon: "" })
+    p.plane.file_apps.asked.push(path.clone())
+    kind.clone()
+}
+
+/// A file's name as it is shown: an app's without its ending, where the look says so.
+fn Page.file_shown(p: Page, name: str) -> str {
+    if p.plane.browse.look.hide_app_ending && app_file(name) && name.len() > APP_ENDING.len() { name[0..name.len() - APP_ENDING.len()].clone() } else { name.clone() }
+}
+
+/// The name meant by what was typed over the shown name of `was`: with the ending that was not shown.
+fn Page.file_meant(p: Page, was: str, typed: str) -> str {
+    if p.file_shown(was) != was && !typed.is_empty() && !app_file(typed) { "$typed$APP_ENDING" } else { typed.clone() }
+}
+
+/// Once a turn of the loop: what the child said, and the next ones asked of it.
+fn Page.file_apps_turn(mut p: Page) needs { std.sys.Fs, std.sys.Env, desk.ffi.Proc, launch.Posix } {
+    // the desktop's names go by the look of Files, with no window open too
+    p.browse_relook()
+    if p.plane.file_apps.run.from >= 0 {
+        let over = p.plane.file_apps.run.listen(LISTING_MOST)
+        if !over && std.perf.now_ns() - p.plane.file_apps.run.since < REPLY_NS { return }
+        let text: str = try { std.text.from_utf8_slice(p.plane.file_apps.run.heard.view_of())?.clone() } catch { std.Malformed { .. } => r#"{"apps":[]}"# }
+        p.plane.file_apps.run.end(mut p.plane.uncollected)
+        // one that cannot be read keeps the general icon
+        let listed: BundleListed = std.json.decode<BundleListed>(text) catch { std.json.Bad { .. } => BundleListed { apps: [] } }
+        for a in listed.apps {
+            for i in 0..p.plane.file_apps.seen.len() {
+                if p.plane.file_apps.seen[i].path == a.path { p.plane.file_apps.seen[i].icon = a.icon.clone() }
+            }
+        }
+        p.settings_redraw()
+        p.desktop_redraw()
+    }
+    if p.plane.file_apps.asked.is_empty() { return }
+    let argv: Vec<str> = ["/proc/self/exe", "--bundles", bundle_icons()]
+    let later: Vec<str> = []
+    for path in std.mem.take(mut p.plane.file_apps.asked) {
+        if argv.len() < 3 + PEEK_AT_ONCE { argv.push(path.clone()) } else { later.push(path.clone()) }
+    }
+    p.plane.file_apps.asked = move later
+    let run = Piped {}
+    let why: str = ""
+    run.start(move argv, false, mut why)
+    p.plane.file_apps.run = move run
+}
+
+/// Something is still to come.
+fn Page.file_apps_busy(p: Page) -> bool { p.plane.file_apps.run.from >= 0 || !p.plane.file_apps.asked.is_empty() }
+
+fn Page.file_apps_wait(p: Page, ms: i32) -> i32 {
+    if !p.file_apps_busy() { return ms }
+    if ms < 0 { 100 } else { std.num.min(ms, 100) }
+}
+
+/// For the checks (--stats): how many apps lying elsewhere have shown an icon of their own.
+fn Page.file_apps_line(p: Page) -> str {
+    if p.plane.file_apps.seen.is_empty() { return "" }
+    let n: u64 = 0
+    for s in p.plane.file_apps.seen { if !s.icon.is_empty() { n += 1 } }
+    " app-icons $n"
+}

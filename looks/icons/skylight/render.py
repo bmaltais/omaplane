@@ -128,7 +128,21 @@ def layer(outlines, near, thick, material, bevel=0.7):
 
 # ---- the folders
 
-def folder(download=False):
+def stroke(d, width=3.0, fill="none", colour="#ffffff"):
+    return f'<path d="{d}" fill="{fill}" stroke="{colour}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/>'
+
+
+# the signs of the folders with a meaning, white on a badge as Downloads' arrow is
+BADGES = {
+    "user-desktop": stroke("M37.5 39 H52.5 V49 H37.5 Z M45 49 V53 M41 53 H49", 2.4),
+    "folder-documents": stroke("M40 36.5 H47 L50.5 40 V53.5 H40 Z M43 44 H47.5 M43 48.5 H47.5", 2.4),
+    "folder-pictures": stroke("M37 51 L42.5 43.5 L46 48 L48.5 45.5 L53 51 Z M49 39.5 h.2", 2.6),
+    "folder-music": stroke("M42.5 50 V39 L50.5 37.5 V48 M42.5 50 a2.6 2.2 0 1 1 -.1 -.1 M50.5 48 a2.6 2.2 0 1 1 -.1 -.1", 2.4),
+    "folder-videos": stroke("M41 38.5 L52 45 L41 51.5 Z", 2.6),
+}
+
+
+def folder(download=False, badge=None):
     back = paint("#e3a21c", "#c67f06", 8, 56)
     tab = arc(10, 13, 5, 180) + [(23.0, 8.0), (26.0, 9.2), (31.0, 14.5), (33.0, 15.5)] + arc(54, 20.5, 5, 270) + arc(54, 50, 5, 0) + arc(10, 50, 5, 90)
     layer([tab], 0.0, 3.0, back, 0.9)
@@ -138,6 +152,8 @@ def folder(download=False):
         layer([circle(45, 45, 12.5)], 10.0, 2.6, paint("#46a9f5", "#0a6cc9", 33, 57), 1.0)
         arrow = [(42.6, 37.5), (47.4, 37.5), (47.4, 45.2), (52.0, 45.2), (45.0, 52.8), (38.0, 45.2), (42.6, 45.2)]
         layer([arrow], 12.8, 1.2, paint("#ffffff", "#eef3fa", 37, 53), 0.4)
+    if badge:
+        layer([circle(45, 45, 12.5)], 10.0, 2.6, paint("#46a9f5", "#0a6cc9", 33, 57, sign(badge, BADGES[badge])), 1.0)
 
 
 # ---- the pages
@@ -145,9 +161,6 @@ def folder(download=False):
 def lines(rows, x, colour, high=3.0):
     return "".join(f'<rect x="{x}" y="{y}" width="{w}" height="{high}" rx="{high / 2}" fill="{colour}"/>' for y, w in rows)
 
-
-def stroke(d, width=3.0, fill="none", colour="#ffffff"):
-    return f'<path d="{d}" fill="{fill}" stroke="{colour}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/>'
 
 
 # kind: the plate's two colours and the white sign on it, inside the plate of 38 by 25 from 6 30
@@ -299,6 +312,7 @@ def console():
 
 
 ICONS = {"folder": folder, "folder-download": lambda: folder(True)}
+ICONS |= {k: (lambda k=k: folder(badge=k)) for k in BADGES}
 ICONS |= {("page" if k == "page" else f"page-{k}"): (lambda k=k: page(k)) for k in ["page", "text", *KINDS]}
 ICONS |= {"bin-empty": lambda: pail(False), "bin-full": lambda: pail(True), "settings": gear, "task-view": task_view,
           "start": plane, "models": models, "console": console}
