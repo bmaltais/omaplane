@@ -233,7 +233,8 @@ off its zone has its former size, and undo takes a snap back like any move. They
 the room the bars leave; at most 8 layouts and 24 zones. A look that lists some replaces its base's. `[snap]` says
 the pictures: `columns` of the pane, `pad`, `wide` by `high` of one, `apart`, `zone_apart`, `round`, `zone_round`,
 `bar_top`, `bar_reach`, and the colours `face`, `line`, `zone`, `zone_line`, each `_day` and `_night`. Where a
-dragged window would go is `[window]`'s: `preview_ink` (1: in the ink, not white), `preview_line_share` (the line's
+dragged window would go is `[window]`'s: `preview_ink` (1: in the ink, not white), `preview_face` (1: a frost of the
+look's face, light by day and dark by night, with its line in the ink: Skylight), `preview_line_share` (the line's
 own strength) and `preview_in` (px in from the room's edges). `tools/snap.sh` tries it all.
 
 **Snap Assist** (`src/snap_assist.blood`; `[snap] assist = 1`, of those shipped Skylight). After a window goes into a
