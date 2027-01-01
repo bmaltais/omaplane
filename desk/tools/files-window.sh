@@ -246,8 +246,13 @@ gone "and gone from the folder" "$H/Documents/archive.zip"
 # and back: the desktop's icon onto the window (where it lies is said by the desk)
 sleep 1.5
 icon=$(grep '^desktop:' "$now" | tail -1 | grep -oE '\[archive.zip\*? [0-9]+,[0-9]+\]' | grep -oE '[0-9]+,[0-9]+')
-read -r u v <<<"$(atw 0 ground-hit)"
 [ -n "$icon" ] || fail "no icon on the desktop: $(grep '^desktop:' "$now" | tail -1 | cut -c1-300)"
+# where the window covers the desktop's icons, it goes to the other half first
+if [ "${icon%,*}" -lt 960 ]; then
+  read -r bx by <<<"$(bar)"
+  point "to $bx $by"; point down; point "to 1500 500"; point "to 1919 500"; sleep 0.5; point up; sleep 0.8
+fi
+read -r u v <<<"$(atw 0 ground-hit)"
 grab "${icon%,*}" "${icon#*,}" "$u" "$v"; shot day-drag-from-desktop; point up
 there "the desktop's icon into the window" "$H/Documents/archive.zip"
 kill "$desk"; wait "$desk" 2>/dev/null; desk=
@@ -260,6 +265,17 @@ shot night-files
 ctrl 2; says "list by night" ' view list '
 shot night-list
 ctrl 1
+
+# search: names under the folder, typed into the field Ctrl+F opens; Esc gives the folder back
+echo found >"$H/Documents/Projects/sought-thing.txt"
+folder=$H/Documents
+start search.log
+ctrl f; says "Ctrl+F opens the search field" 'search <>'
+wtype "sought"; says "a name in a folder under it is found" 'items 1 .*search <sought>'
+sleep 0.4; shot search
+key Return; key Escape
+says "Esc gives the folder back" 'renaming <> folder <[^>]*/Documents> size'
+kill "$desk"; wait "$desk" 2>/dev/null; desk=
 
 # apps of one file, lying outside ~/Applications: their own icons and names, and one that is no app
 mkdir -p "$H/Apps"
@@ -282,6 +298,6 @@ shown="Counter"
 grep -q "^desktop:.*\[$shown " "$now" || fail "the desktop says no $shown: $(grep '^desktop:' "$now" | tail -1 | cut -c1-300)"
 ctrl 1
 
-grep -E 'panic|refused|error:' "$out/desk.log" "$out/night.log" "$out/apps.log" | head -5
+grep -E 'panic|refused|error:' "$out/desk.log" "$out/night.log" "$out/search.log" "$out/apps.log" | head -5
 [ "$failed" = 0 ] && echo "files-window: ok ($name), pictures in $out"
 exit "$failed"

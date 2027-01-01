@@ -660,6 +660,10 @@ folder). The dock's file key and the person's default file manager are as they w
   desktop's icons; without one, or a broken one, the look's general app icon. Glass and Skylight show the name without
   `.omaplane` (`hide_app_ending` of the look's file), and a rename keeps it. One lying outside `~/Applications` is read
   by the same boxed child as the listing's, off the loop: the desk never opens the file.
+- **Search.** `Ctrl+F`, or `Search` in the toolbar, opens a field: what is typed is looked for in the names under the
+  window's folder, off the loop, the nearest first. Links and (unless shown) hidden folders are not gone into, and it
+  stops at 500 found, 40 000 looked at, 12 deep or 1.5 s. What is found is opened, dragged and trashed as listed files
+  are, but not renamed there. `Esc` gives the folder back.
 - **Pictures.** Among the icons a picture shows itself, as on the desktop ("Pictures as themselves" above, the same
   thread and caches), 32 at once in a window.
 - **A long copy** says in every Files window what is copied, where to and how far (`du` beside the loop), with a key
@@ -670,7 +674,7 @@ folder). The dock's file key and the person's default file manager are as they w
 - **A slow drive.** Folders are read on three threads of the window's own, and rename, new folder, move and the
   Trash run on one more, so a folder that does not answer says "Still loading…" and can be left. Copies, undo, Get
   Info and Quick Look still ask a little of the drive on the desk's own loop, as the desktop's icons do.
-- **Not yet:** columns view, tabs, search in a folder, full screen,
+- **Not yet:** columns view, tabs, full screen,
   more than one window from the search, Open and Save dialogs.
 
 The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.
