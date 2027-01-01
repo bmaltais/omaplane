@@ -421,6 +421,9 @@ priv fn open_window(width: u32, height: u32) -> u64 needs { Wl, Xkb, Sys, WlTabl
 
 priv fn next_event(win: u64, ms: i32) -> Event needs { Wl, Xkb, Sys } {
     let closed = bare(CLOSE)
+    // when the wait ends, once and for all: what arrives for another of libwayland's queues (the card's own)
+    // makes no event here, and must not start the time anew
+    let until = if ms < 0 { 0u64 } else { std.perf.now_ns() + ms.to_u64() * 1000000 }
     while true {
         let waiting = std.hot.with_box_mut<Wayland, Option<Event>>(win, { (mut w: Wayland) -> Option<Event> => w.queue.pop_front() })
         if waiting is .Some(event) {
@@ -438,11 +441,9 @@ priv fn next_event(win: u64, ms: i32) -> Event needs { Wl, Xkb, Sys } {
         let others = std.hot.with_box<Wayland, Vec<i32>>(win, { (w: Wayland) -> Vec<i32> => w.watch.clone() })
         for other in others { if other >= 0 { fds.push(other.to_u32().to_u64() | (1u64 << 32)) } }
         let again = repeat_due(win)
-        let wait = if again == 0 { ms } else {
-            let now = std.perf.now_ns()
-            let left = if now >= again { 0i32 } else { ((again - now + 999999) / 1000000).to_i32() }
-            if ms < 0 { left } else { std.num.min(ms, left) }
-        }
+        let due = if again == 0 || (until != 0 && until < again) { until } else { again }
+        let now = std.perf.now_ns()
+        let wait = if due == 0 { -1i32 } else if now >= due { 0i32 } else { ((due - now + 999999) / 1000000).to_i32() }
         let count = fds.len()
         let ready = Sys.poll(mut fds, count, wait)
         if ready <= 0 {
