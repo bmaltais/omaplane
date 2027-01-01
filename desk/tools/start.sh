@@ -32,6 +32,63 @@ entries() {
   done
 }
 
+# one pin dropped in the middle of another makes a folder; it is opened, named, and an app dragged out ends it
+folders_part() {
+  local ax ay bx by
+  read -r ax ay <<<"$(cell pin Alpha)"
+  read -r bx by <<<"$(cell pin Charlie)"
+  drag "$ax" "$ay" "$bx" "$by"
+  await "a folder" launcher "folder(Folder: Charlie|Alpha)"
+  grep -q "$(printf '\tfolder\t')" "$XDG_STATE_HOME/omaplane/launcher" || fail "the folder is not written"
+  right_on cell folder Folder
+  await "the folder's rows" launcher "<Rename "
+  has "it can be moved" launcher "<Move to front "
+  wtype -s 100 -k Escape
+  settle
+  press_on cell folder Folder
+  await "opened" launcher " in Folder"
+  press_on cell name key
+  await "its name is typed" launcher "naming "
+  wtype -s 100 -d 20 Work
+  wtype -s 100 -k Return
+  await "named" launcher " in Work"
+  aside
+  shot folder-open
+  wtype -s 100 -k Escape
+  settle
+  has "back, the folder in its cell" launcher "[folder Work "
+  aside
+  shot folder
+  right_on cell pin Echo
+  await "a pin's rows" launcher "<Open file location "
+  has "moved to the right only, the first one" launcher "<Move right "
+  [[ "$(last launcher)" != *"<Move left "* ]] || fail "the first pin can be moved left"
+  shot pin-menu
+  press_on line "Move right"
+  await "moved" launcher "pins(Charlie|Alpha|Echo)"
+  right_on cell pin Echo
+  press_on line "Move to front"
+  await "and back" launcher "pins(Echo|Charlie|Alpha)"
+  press_on cell folder Work
+  read -r ax ay <<<"$(cell pin Alpha)"
+  drag "$ax" "$ay" "$ax" "$((ay + 200))"
+  await "taken out: the folder ends" launcher "pins(Echo|Charlie|Alpha)"
+  settle
+  [[ "$(last launcher)" != *" folder("* ]] || fail "a folder of one is left: $(last launcher)"
+  [[ "$(last launcher)" != *" in Work"* ]] || fail "the ended folder is still open"
+}
+# the recent things: files of the desktop's list, two in a row, and all of them behind the More key
+recent_part() {
+  await "recent files" launcher "[recent Budget 2027.ods "
+  has "more of them" launcher "[more key "
+  press_on cell more key
+  await "all of them" launcher "[recent Draft.md "
+  aside
+  shot recent-all
+  wtype -s 100 -k Escape
+  await "back" launcher "[more key "
+}
+
 # x y of the piece $1 of the bar; of the cell of kind $1 (pin or app) of app $2; of the menu's row $1; of the foot's key $1
 piece() { last dock | grep -o "{$1 [0-9]*,[0-9]*" | grep -o '[0-9]*,[0-9]*' | tr ',' ' '; }
 cell() { last launcher | grep -o "\[$1 $2 [0-9]*,[0-9]*\]" | grep -o '[0-9]*,[0-9]*' | tr ',' ' '; }
@@ -62,12 +119,27 @@ open_it() {
 }
 shut() { await "the pane goes ($1)" launcher "shown false"; }
 
+# made-up recently used files, as programs list them: one hour, two hours... old
+recent_files() {
+  local n=0 f
+  mkdir -p "$out/files" "$XDG_DATA_HOME"
+  {
+    echo '<xbel version="1.0">'
+    for f in "Budget 2027.ods" "Holiday.jpg" "Notes.txt" "Plan.pdf" "Letter.odt" "Song.flac" "Draft.md"; do
+      n=$((n + 1))
+      : >"$out/files/$f"
+      printf ' <bookmark href="file://%s/%s" modified="%s"/>\n' "$out/files" "${f// /%20}" "$(date -u -d "-$((n * 3600 + 60)) seconds" +%Y-%m-%dT%H:%M:%SZ)"
+    done
+    echo '</xbel>'
+  } >"$XDG_DATA_HOME/recently-used.xbel"
+}
 part_start() {
   export XDG_DATA_DIRS=$out/share
   # the font cache makes links, which may not lie under the package's folder (a build refuses them)
   export XDG_CACHE_HOME=$OMAPLANE_HEADLESS/cache
   local trial=(--do 'app.close console' --do 'look Skylight')
   rm -f "$XDG_STATE_HOME/omaplane/launcher" "$XDG_STATE_HOME/omaplane/launcher.view"
+  recent_files
   run "${trial[@]}"
   await "the bar" dock "{start "
   settle
@@ -79,7 +151,7 @@ part_start() {
   # over the bar by 12, in the screen's middle
   open_it
   has "where it stands" launcher "pane 544,156,832,864 drop 0"
-  has "nothing is pinned, and all apps in categories" launcher "pins() view Category [view key "
+  has "nothing is pinned, and all apps in categories" launcher "pins() view Category recent("
   has "the fuller category first, three apps and fewer in Other" launcher "[tile Utilities & Tools "
   has "what Other holds" launcher "holds(Other: Mike|November|Oscar)"
   settle
@@ -119,21 +191,30 @@ part_start() {
   await "pinned" launcher "pins(Charlie)"
   right_on cell app Alpha
   press_on line "Pin to Start"
+  # Echo is lower than the pane shows, under the recent things
+  point "to 960 600"
+  point "wheel -3"
+  await "down" launcher "scroll 180"
   right_on cell app Echo
   press_on line "Pin to Start"
+  point "to 960 600"
+  point "wheel 3"
+  await "up again" launcher "scroll 0"
   await "three pinned" launcher "pins(Charlie|Alpha|Echo)"
   # dragging one onto another puts it there
   local ax ay bx by
   read -r ax ay <<<"$(cell pin Echo)"
   read -r bx by <<<"$(cell pin Charlie)"
-  drag "$ax" "$ay" "$bx" "$by"
+  drag "$ax" "$ay" "$((bx - 40))" "$by"
   await "dragged to the front" launcher "pins(Echo|Charlie|Alpha)"
+  folders_part
   right_on cell pin Charlie
   press_on line "Unpin from Start"
   await "unpinned" launcher "pins(Echo|Alpha)"
   grep -q 'test-echo' "$XDG_STATE_HOME/omaplane/launcher" || fail "the list is not written"
   aside
   shot day-centre
+  recent_part
   # the wheel scrolls the body
   point "to 960 600"
   point "wheel -3"

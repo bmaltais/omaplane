@@ -972,6 +972,15 @@ Omarchy, whose launcher hides it.
 An app wholly outside the window, or wholly under an app that fills it, gets no frame callbacks: it goes on
 running (a film plays on) but draws nothing until it is seen again.
 
+**Round keys beside the field** (`[search] scope_gap`, over 0: this far apart; Glass): with the bare field, once the
+pointer moves the field gives up room at its right to three round keys, applications, files and actions. One pressed,
+or Ctrl+1 to 3 at any time, narrows the results to its kind, and the field says which; with nothing typed they list
+the installed apps, the recently used files (`$XDG_DATA_HOME/recently-used.xbel`, only read) and every action. Esc or
+Backspace in the emptied field, or the same key again, leaves. Their signs are `[signs] scope_*` of the look's
+settings file, their words `[search_words] apps`, `files`, `actions`. There is no key for a clipboard's history: the
+desk keeps none. Where a look's app rows are of one line (`app_second = 0`), an open window's says no more either,
+unless two have one name.
+
 ## The glowing cube
 
 A thing is an app that is not a window: it stands on the plane, here a cube that turns, goes from cube to ball
@@ -1477,6 +1486,23 @@ bar: the action `open launcher`, which that bar's Start key does. A look without
 
 `tools/start.sh` tries it with made-up apps.
 
+**Recent things** (`[bar] recent`, how many are seen; Skylight, `Recommended`): between the pinned apps and all, two
+in a row, the latest first, each with how long ago (`recent_when`). They are the apps the search's and the pane's
+history says were started (`$XDG_STATE_HOME/omaplane/launch-history`) and the files of the desktop's list of recently
+used ones (`$XDG_DATA_HOME/recently-used.xbel`, which programs write as they open files): both are only read, the
+list once each time the pane comes, files that are gone or hidden left out. With more than are seen, a key shows all
+of them. `recent = 0` in the person's own file takes the section away.
+
+**Folders of pins** (`[bar] folders`): a pin dropped in the middle of another (`folder_join`, that share of its width)
+makes a folder of the two, and one dropped on a folder goes in; toward a cell's side it only moves there. A press
+opens it under its name, which a press lets be typed (Enter keeps it, Esc drops it); an app dragged off its plate
+leaves, and a folder with one app left is none. They are kept in the pinned list's file, one line each that begins with
+an empty field, which an omaplane without folders passes over.
+
+**A pinned app's rows** (`[bar] pin_words`, Skylight): Move to front, left and right where that moves it; Unpin from
+Start; Open file location; Pin to or Unpin from taskbar; the app's own actions. Each group has a line over it and each
+row its sign (`menu_signs`, `sign_*`), `menu_wide` wide. A folder's rows move it and rename it.
+
 ### A pane of tiles: the Control Centre
 
 A look that names one (`[bars] control`, Glass: `looks/bars/glass-control.toml`) has a pane of tiles, opened by a key of
@@ -1589,6 +1615,12 @@ of an empty pane stand alone over the wallpaper.
 `[bar]` holds its sizes, words, colours and the time it takes; `[calendar]`, `[clock]`, `[load]` and `[battery]` are
 the widgets (`piece = round`: small, two beside each other; `wide`: a row, `tall` high), in that order.
 `tools/notices.sh` tries it, and the pane over Skylight's month, with a made-up home and made-up notices.
+
+**Day and night by the hour** (`app.night = Auto`, the third choice beside light and dark): light from `app.day_from`
+(7:00) and dark from `app.night_from` (19:00), both the person's to set; Omarchy gives no sunrise or sunset to go by.
+A timer on the machine's own clock wakes the desk at the hour, also after sleep and when the time is set; nothing is
+asked over and over. Light or Dark, there or by `night on` and `night off`, ends Auto. An omaplane without it passes
+over the line `app.night = Auto`.
 
 ## Settings pages
 
@@ -2129,7 +2161,8 @@ like; and menus and the search, unless it is one a plate) a shade of their own i
 `cast_down` (px it lies lower) and `cast_plates = 1` (under each card or tile, those that line up as one, instead of under the whole panel). Your own file of a name goes over the shipped one, and so does a section of that name in a look
 (`[glass-menu]`). The corners of a pane are the look's `[panel]` and `[floating]` `radius`. All panes of a screen
 share one blurred picture of what is behind them, made again only when that changes: it is as blurred and bent as
-the strongest glass among them asks. It is not the gauges' `glass` cover above, whose numbers are a look's
+the strongest glass among them asks. A glass of a weaker blur (the dock's, while a menu is open) is sharpened back to
+its own from that picture, which holds down to about 0.6 of the strongest. It is not the gauges' `glass` cover above, whose numbers are a look's
 `[glass]` section.
 
 ## Groups

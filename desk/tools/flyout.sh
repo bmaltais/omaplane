@@ -157,7 +157,97 @@ part_flyout() {
   await "the files in Glass" search "zebra.png"
   settle
   shot glass-files
+  glass_scopes "${trial[@]}"
+  by_the_hour
+  dock_keeps_its_blur
   alive
+}
+# The soft picture is made once, with the strongest pane's blur. The dock's is weaker than a menu's and stays its own
+# while a menu is open: stripes behind it look the same with the menu and without.
+dock_keeps_its_blur() {
+  magick -size 1920x1080 xc:white -fill black -draw "$(for x in $(seq 0 24 1900); do printf 'rectangle %d,0 %d,1080 ' "$x" $((x + 11)); done)" "$dir/stripes.png"
+  run --do 'app.close console' --do 'look Glass' --do 'night off' --do "wallpaper.set $dir/stripes.png"
+  aside
+  sleep 1
+  shot dock-alone
+  # View, in the bar
+  click 234 15
+  await "a menu" menu "row "
+  settle
+  sleep 1
+  shot dock-menu
+  local off
+  off=$(magick compare -metric MAE <(magick "$dir/dock-alone.png" -crop 150x80+885+991 +repage png:-) <(magick "$dir/dock-menu.png" -crop 150x80+885+991 +repage png:-) null: 2>&1) || true
+  off=$(sed 's/.*(\(.*\))/\1/' <<<"$off")
+  say "the dock's glass with a menu open is $off off"
+  awk -v off="$off" 'BEGIN { exit !(off + 0 < 0.02) }' || fail "the dock's blur changes with a menu open: $off"
+}
+# Appearance Auto: dark or light by the hours, whatever the hour of the run is; a press of Light or Dark ends it
+by_the_hour() {
+  local h next after look page
+  h=$(date +%-H)
+  next=$(((h + 1) % 24))
+  after=$(((h + 2) % 24))
+  for look in Glass Skylight; do
+    page=appearance
+    [ "$look" = Glass ] || page=themes
+    local auto=(--do 'app.close console' --do "look $look" --do 'setting.set app.night 2')
+    run "${auto[@]}" --do "setting.set app.day_from $next" --do "setting.set app.night_from $after" --do "settings $page"
+    await "$look dark by the hour" state "night true"
+    await "the page" system "size "
+    settle
+    shot "auto-$look-dark"
+    run "${auto[@]}" --do "setting.set app.day_from $h" --do "setting.set app.night_from $next" --do "settings $page"
+    await "$look light by the hour" state "night false"
+    settle
+    shot "auto-$look-light"
+  done
+  run --do 'app.close console' --do 'look Glass' --do 'setting.set app.night 2' --do "setting.set app.day_from $next" --do "setting.set app.night_from $after" --do 'night off'
+  await "Light ends Auto, in a dark hour" state "night false"
+}
+# Glass's round keys beside the bare field: they come as the pointer moves, and a press or Ctrl+1 to 3 narrows
+glass_scopes() {
+  local f
+  for f in "Budget.ods" "Holiday.jpg"; do : >"$HOME/Documents/$f"; done
+  mkdir -p "$XDG_DATA_HOME"
+  printf '<xbel version="1.0">\n <bookmark href="file://%s/Documents/Budget.ods" modified="2026-12-30T10:00:00Z"/>\n <bookmark href="file://%s/Documents/Holiday.jpg" modified="2026-12-29T10:00:00Z"/>\n</xbel>\n' "$HOME" "$HOME" >"$XDG_DATA_HOME/recently-used.xbel"
+  local night
+  for night in 0 1; do
+    run --change app.night=$night --do 'app.close console' --do 'look Glass'
+    await "Glass's dock" dock "[Trash"
+    settle
+    wtype -s 100 /
+    await "the field alone" search "0 rows"
+    settle
+    [[ "$(last search)" != *"{scope"* ]] || fail "keys before the pointer moved: $(last search)"
+    point "to 1700 300"
+    point "to 1690 310"
+    await "the keys" search "{scope2 "
+    settle
+    shot "glass-$night-keys"
+    # shellcheck disable=SC2046
+    click $(last search | grep -o '{scope0 [0-9]*,[0-9]*' | grep -o '[0-9]*,[0-9]*' | tr ',' ' ')
+    await "applications" search ", only 1"
+    has "apps are listed" search "| Alpha ("
+    settle
+    shot "glass-$night-apps"
+    wtype -s 100 -M ctrl -k 2 -m ctrl
+    await "files" search ", only 2"
+    has "the recently used ones" search "| Budget.ods ("
+    settle
+    shot "glass-$night-recent"
+    wtype -s 100 -M ctrl -k 3 -m ctrl
+    await "actions" search ", only 3"
+    settle
+    [[ "$(last search)" != *": 0 rows"* ]] || fail "no actions listed"
+    [[ "$(last search)" != *"| Alpha ("* ]] || fail "an app among the actions: $(last search)"
+    shot "glass-$night-actions"
+    wtype -s 100 -k Escape
+    await "back to the field alone" search "0 rows"
+    [[ "$(last search)" != *", only "* ]] || fail "still narrowed: $(last search)"
+    wtype -s 100 -k Escape
+    settle
+  done
 }
 
 checks flyout "$@" -- flyout
