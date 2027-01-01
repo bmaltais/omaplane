@@ -696,11 +696,20 @@ folder). The dock's file key and the person's default file manager are as they w
   nothing is left under its name. A copy made with no Files window open shows nothing, as before.
 - **Files are safe.** Renaming, moving and copying never write over a file (a taken name gets another one), "Delete"
   goes to the Trash, and each step is undone as the desktop's own are. Inside the Trash nothing is changed.
+- **Drives** (`src/browse_drives.blood`). Those mounted under `/run/media` and `/mnt` are in the column, and so are
+  the drives plugged in and mounted nowhere, in muted ink, by their label or else their size ("250 GB drive"). A
+  press mounts one (`udisksctl mount`) and opens it. A drive inside the computer asks for an administrator's password
+  in the system's own window: omaplane neither sees nor keeps it. Left out: swap, EFI, boot and recovery partitions,
+  members of a raid or of LVM, what udisks is told to ignore, and encrypted containers (they cannot be unlocked
+  here yet). They are listed (`lsblk`) when a window opens or reads a folder, so one just plugged in shows at the
+  next of those (`F5`). There is no unmount or eject yet. Hidden sessions list none (`OMAPLANE_FILES_DRIVES`). The
+  check: `tools/files-drives.sh [OUT [glass|sky|plain]]`, with made-up drives.
 - **A slow drive.** Folders are read on three threads of the window's own, and rename, new folder, move and the
   Trash run on one more, so a folder that does not answer says "Still loading…" and can be left. Copies, undo, Get
   Info and Quick Look still ask a little of the drive on the desk's own loop, as the desktop's icons do.
 - **Not yet:** a gallery view, a preview pane in the list, folders opened in place in the list, Recents in the
-  column, grouping, other icon sizes, full screen, more than one window from the search, Open and Save dialogs.
+  column, grouping, other icon sizes, full screen, more than one window from the search, and Open and Save dialogs for
+  other programs (the apps of one file have theirs, under "An app's files").
 
 The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.
 
@@ -753,7 +762,7 @@ An app of omaplane's own is one file, `Name.omaplane`, in `~/Applications`. It i
 and icon (other files there are left alone), and opens with `omaplane.app file=…` or a double click in the Files
 window. It is a first version.
 
-- **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `[window]`, `[window.BOX]`,
+- **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []` or `["files"]`, `opens`, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
   `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/markdown` one with a page; `apps/calculator` and `apps/text-editor` larger ones.
@@ -803,17 +812,61 @@ window. It is a first version.
   the line), wheel, undo and redo, cut, copy, paste of any length, `Tab`, and the Edit menu's Undo, Redo, Cut, Copy,
   Paste and Select All (also by the right button). The app never gets the clipboard. The box takes the keys when no
   field of the app's does; what it has no use for (`Ctrl+F`, `Escape`) the app hears as ever. Text is drawn in the
-  fixed-width family; at most 2 MB, and what would not fit is not added, which the box says.
-  - The part: `id`, `role`, `wrap` (true), `size` (14), and `set: {text, serial}`. A new `serial` replaces the text;
+  fixed-width family, or in the part's `family`; at most 2 MB, and what would not fit is not added, which the box says.
+  - The part: `id`, `role`, `wrap` (true), `size` (14), `family` (an installed font's family; none: fixed-width), and `set: {text, serial}`. With a
+    family a column is a figure's width and each letter is measured, so that the caret, clicks and line breaks stand
+    where the letters are; drawing is by word. A new `serial` replaces the text;
     the same one, also after the app or the desk starts again, leaves what was written since.
   - What the app hears, at most four times a second: `{"edited":{"id","bytes","line","column","selected","chars",
     "words","differs"}}`, `differs` from the text that was set, and `found` (true or false) after a search.
   - What it asks, in `asks`: `{"find":{"id","text","back","with","all"}}` (choose the next or the former place,
     capital or small letters alike; with `with` replace the chosen one, or `all`), `{"text":{"id"}}` (answered by
     `{"text":{"id","value"}}`, or `{"text":{"id","long":true}}` for one over 500 KB as JSON: never a part of it), and
-    `{"focus":{"id"}}` (a field's id: it has the keys; the box's: the box).
+    `{"focus":{"id"}}` (a field's id: it has the keys; the box's: the box), and `{"fonts":{"find"}}`, answered by
+    `{"fonts":{"names"}}`: at most eight installed families (`fc-list`, scalable ones) with `find` in their name.
   - The text lies in `~/.local/state/omaplane/apps/ID.text`, written half a second after the last change, at the
-    latest after two, and when the window or the desk closes. Agents are not told it by `see`.
+    latest after two, and when the window or the desk closes. Agents are not told it by `see`. No copy is kept of a
+    file's text that has no changes.
+  - **Whose it is:** an id is the app's own claim, so what is kept under it (this text, `ID.state`) is tied to the
+    app's path too, noted in `apps/ID.home`. Another app with the id keeps its own (`ID@HASH`). An id noted for no one,
+    or for an app that is gone, is taken over by one in `~/Applications`, or by any while nothing is kept. Two apps
+    with one id are not open at once.
+- **An app's files** (`asks = ["files"]`). The app asks, the person chooses in omaplane's own chooser (the Files
+  window in another dress), and that choice is the leave for that one file. The app is told a handle and the file's
+  name, never a path, and reaches no other file or folder.
+  - Asks: `{"file":{"do","handle","types","name"}}`, `do` one of `new`, `open` (`types`: the endings offered),
+    `save` (the file of `handle`, or with none the one this window was given last; without a file it is `save_as`) and
+    `save_as` (`name`: offered). `{"file":{"do":"edited","on":true}}` says there are unsaved changes (for an app
+    with no box of text; the box knows of its own). Only an answer to a press, a key or a menu row may ask.
+  - Events: `{"file":{"opened":{"id","handle","name","bytes"}}}`, `{"file":{"saved":{…}}}`, `{"file":{"new":{"id"}}}`,
+    `{"file":{"cancelled":{}}}`, `{"file":{"failed":{"why"}}}`. A handle is the app's alone, made by the desk, and
+    dies with the window; none is kept over a restart of the desk. An app with no box also loses its handles when it
+    starts again. A window holds 16 at the most, and its oldest goes.
+  - While a window's chooser is up it takes no keys, paste or Edit rows, so nothing typed is lost under the file
+    chosen. The chooser has none of the Files window's menus, and changes nothing but by New Folder. A file opened or
+    dropped on a busy window waits for it.
+  - **Text** goes straight into and out of the box of text: UTF-8 only (anything else is refused, never saved
+    damaged), at most 2 MB, line ends and a byte order mark as they were.
+  - **Bytes** (an app with no box) go to and from the app's memory through the runner, not as JSON, at most 16 MB.
+    The app exports `oa_data_in(state, bytes)`, called before `opened`, and `oa_data_out(state, room) -> n`, called
+    after `{"file":{"write":{"handle"}}}`. Between desk and runner each is a line `#data N` and N bytes; `#take`
+    asks for them. `tools/bytes-app` is a sample, `tools/app-bytes.sh` its check without a window.
+  - **Writing** is the desk's: a new file beside the old one, flushed, then put in its place with the old one's
+    rights and tags. A full disk, a missing or read-only folder or a read-only file leaves the old one whole and says
+    so. A file changed by another since it was read or written, and one in the way of a new name, is asked about.
+    Only regular files; through a link the file behind it is written only if the person chose that link, and the
+    place is the one the name led to when it was chosen. Putting a new file in place ends hard links to the old one
+    and may change its owner. A new name is held only once it is written, and an app that stops while saving is said
+    to have saved nothing. On the question about a changed file `Enter` is Cancel.
+  - **Closing** a window with unsaved changes of a file asks: Save, Don't Save, Cancel. Text with no file is kept as
+    ever, and asked about only where it would be replaced.
+  - **Open With** in the Files window and on the desktop offers the apps whose `opens` has the file's ending, and a
+    file dragged onto such an app's window is given to it. The person's default apps are not changed.
+  - **Agents:** a `safe` connection has no hand and is refused `app.menu_row`, `files.do` and `desktop.file`, so it
+    cannot answer the chooser or a question, nor hand a file to an app; `see` shows no file's content.
+  - The checks: `tools/files-app.sh [OUT [glass|sky|plain]]`. The full disk is tried by a unit test that needs a
+    small file system of its own:
+    `bwrap --dev-bind / / --size 65536 --tmpfs DIR --setenv OMAPLANE_FULL_DISK DIR BLOOD test --release -k "full disk"`.
 - **A canvas** (`"kind":"canvas"`, one in a window; `apps/scribble`): pixels the app drew itself, and the pointer in
   them.
   - The part: `id`, `w` and `h` (1 to 4096 each), `zoom` (screen pixels to one of the canvas, 1), `x`, `y` (the canvas
@@ -862,7 +915,9 @@ window. It is a first version.
   says `locale.offset`, the minutes the clock is ahead of UTC.
 - **What an app keeps** is `~/.local/state/omaplane/apps/ID.state`. An app that stops shows a calm message and
   "Start again".
-- **Not yet:** app windows are not pinned, docked or brought back after a restart, and no compiled copy is kept.
+- **Not yet:** app windows are not pinned, docked or brought back after a restart, and no compiled copy is kept. An
+  app has one window, so it holds one file; no recent files; no files dropped from other programs; files are read and
+  written on the desk's own loop, so a slow drive holds the desk.
 
 The checks: `tools/omaplane-app.sh OUT [glass|sky|plain]`, and `tools/canvas-window.sh` (the canvas in a window) and
 `tools/canvas-runner.sh` (the runner against apps that paint wrongly), and `tools/page-app.sh [OUT [glass|sky|plain]]`

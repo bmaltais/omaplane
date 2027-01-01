@@ -1,0 +1,210 @@
+/// The drives that are plugged in and not mounted, for a Files window's column: listed by `lsblk`, mounted by
+/// `udisksctl`, each a child that is never waited on (jobs.blood). Only this file knows how drives are had.
+///
+/// `lsblk` and not `udisksctl dump`: its JSON escapes whatever a drive's label holds, while the dump writes a label
+/// as it is, so that one with a line break could pass for more of the listing. What udisks is told to ignore is read
+/// from udev's own note of the device.
+///
+/// A password a drive asks for is the system's own window's: nothing of it passes here. The child has no terminal
+/// (launch starts it in a session of its own), so `udisksctl` cannot ask for it itself.
+namespace desk.app
+
+const DRIVES_LIST: str = "/usr/bin/lsblk"
+const DRIVES_MOUNT: str = "/usr/bin/udisksctl"
+const DRIVES_LIST_NS: u64 = 5000000000
+/// A mount is given this long, ns: the person may be at the password window.
+const DRIVES_MOUNT_NS: u64 = 300000000000
+/// A listing starts at most this often, ns: a folder that changes all the time is read all the time.
+const DRIVES_AGAIN_NS: u64 = 1000000000
+/// The file systems a person plugs in; swap, members of a raid or of LVM and encrypted containers say something else.
+const DRIVE_SYSTEMS: [str; 13] = ["ext2", "ext3", "ext4", "ntfs", "vfat", "exfat", "btrfs", "xfs", "f2fs", "hfs", "hfsplus", "udf", "iso9660"]
+/// Partitions no person keeps files on: EFI, the boot loader's (GPT and MBR) and Windows' recovery.
+const DRIVE_BOOT_PARTS: [str; 7] = ["c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "bc13c2ff-59e6-4262-a352-b275fd6f7172", "21686148-6449-6e6f-744e-656564454649", "de94bba4-06d1-4d6a-b8af-d6acd8c3c7d0", "0xef", "0xea", "0x27"]
+
+/// One block device as listed. `number`: major and minor. `at`: where it is mounted ("": nowhere).
+struct BlockDevice { device: str, kind: str, size: u64 = 0, system: str = "", uuid: str = "", label: str = "", at: str = "", part: str = "", number: str = "" }
+
+struct DriveMount { device: str, win: u32, name: str, job: Job }
+
+struct Drives {
+    /// The programs ("": no drives are listed), and what they are started with.
+    list: str = ""
+    mount: str = ""
+    env: Vec<str> = []
+    /// The places of those not mounted (`what` is "unmounted", `path` the device).
+    found: Vec<SidePlace> = []
+    /// A listing is due; `asked_at`: when the last one started.
+    wanted: bool = false
+    asked_at: u64 = 0
+    listing: Vec<Job> = []
+    /// The presses to act on: device and window.
+    pressed: Vec<(str, u32)> = []
+    mounting: Vec<DriveMount> = []
+    /// Mounted just now: opened in the window once a listing says where.
+    opening: Vec<(str, u32)> = []
+}
+
+/// Whether `path` names a device as the kernel does: nothing else is handed to the mount.
+fn drive_device_good(path: str) -> bool {
+    if !path.starts_with("/dev/") { return false }
+    let name = path[5..path.len()].clone()
+    if name.is_empty() || name.len() > 32 || name.byte(0) < 'a' || name.byte(0) > 'z' { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return false }
+    }
+    true
+}
+
+/// A field of a device as listed; "" where it says null.
+fn drive_said(d: std.json.Value, key: str) -> str { json_member(d, key).as_str() ?? "" }
+
+/// What `lsblk -J -l -b` said; none when it is not that.
+fn drive_devices(said: str) -> Option<Vec<BlockDevice>> {
+    let v: std.json.Value = try { std.json.decode<std.json.Value>(said)? } catch { std.json.Bad { .. } => { return .None } }
+    let out: Vec<BlockDevice> = []
+    for d in json_list(v, "blockdevices") {
+        let at: str = ""
+        for m in json_list(d, "mountpoints") { if at.is_empty() { at = m.as_str() ?? "" } }
+        let size = json_member(d, "size").as_i64() ?? 0i64
+        out.push(BlockDevice {
+            device: "/dev/${drive_said(d, "kname")}", kind: drive_said(d, "type"), size: std.num.max(size, 0i64).to_u64(), system: drive_said(d, "fstype")
+            uuid: drive_said(d, "uuid"), label: drive_said(d, "label"), at, part: std.text.ascii_lower_str(drive_said(d, "parttype")), number: drive_said(d, "maj:min")
+        })
+    }
+    .Some(out)
+}
+
+/// Whether udev's note of a device says that udisks is to leave it out.
+fn drive_ignored(note: str) -> bool { std.text.split(note, "\n").any({ line => line == "E:UDISKS_IGNORE=1" }) }
+
+/// A size as drives are sold: "250 GB", "1.5 TB".
+fn drive_size(bytes: u64) -> str {
+    if bytes >= 1000000000000 {
+        let tenths = (bytes + 50000000000) / 100000000000
+        if tenths % 10 == 0 { return "${tenths / 10} TB" }
+        return "${tenths / 10}.${tenths % 10} TB"
+    }
+    if bytes >= 1000000000 { return "${(bytes + 500000000) / 1000000000} GB" }
+    "${(bytes + 500000) / 1000000} MB"
+}
+
+/// What one file system is known by where it shows on several devices ("": it does not): btrfs over several says its
+/// mount on one of them, and an installer's stick holds one image twice.
+fn drive_once(d: BlockDevice) -> str { if d.system == "btrfs" || d.system == "iso9660" { d.uuid.clone() } else { "" } }
+
+/// The places of those of `all` that have a file system and are mounted nowhere, by label or else size.
+fn drives_unmounted(all: [BlockDevice]) -> Vec<SidePlace> {
+    let out: Vec<SidePlace> = []
+    let taken: Vec<str> = []
+    for d in all { if !d.at.is_empty() && !drive_once(d).is_empty() { taken.push(drive_once(d)) } }
+    for d in all {
+        if !d.at.is_empty() || d.kind == "loop" || !DRIVE_SYSTEMS.any({ s => s == d.system }) { continue }
+        if DRIVE_BOOT_PARTS.any({ p => p == d.part }) || !drive_device_good(d.device) || out.any({ o => o.path == d.device }) { continue }
+        let id = drive_once(d)
+        if !id.is_empty() {
+            if taken.contains(id) { continue }
+            taken.push(id)
+        }
+        let label: str = std.text.trim(shown_name(d.label)).clone()
+        out.push(SidePlace { what: "unmounted", path: d.device.clone(), name: if label.is_empty() { "${drive_size(d.size)} drive" } else { label } })
+    }
+    out
+}
+
+/// Why `udisksctl` did not mount `name`, from what it said ("": it is mounted after all).
+fn drive_why(name: str, said: str, late: bool) -> str {
+    if said.contains("UDisks2.Error.AlreadyMounted") { return "" }
+    if late { return "$name was not mounted: it took too long" }
+    if said.contains("NotAuthorizedDismissed") { return "$name was not mounted: the password was not given" }
+    if said.contains("NotAuthorized") { return "$name was not mounted: it was not allowed" }
+    "$name could not be mounted"
+}
+
+/// Which programs list and mount: `said` is `OMAPLANE_FILES_DRIVES`, for the checks: "0" none, a path a stand-in
+/// for both; unset, the system's.
+fn Page.drives_at(mut p: Page, said: Option<str>) needs { std.sys.Env } {
+    let (list, mount): (str, str) = match said {
+        .Some(one) => if one == "0" { ("", "") } else { (one.clone(), one.clone()) }
+        .None => (DRIVES_LIST.clone(), DRIVES_MOUNT.clone())
+    }
+    let env: Vec<str> = []
+    // messages in English, and labels as they are written
+    for v in std.sys.Env.vars() { if v.0 != "LC_ALL" { env.push("${v.0}=${v.1}") } }
+    env.push("LC_ALL=C.UTF-8")
+    p.plane.browse.drives = Drives { list, mount, env }
+}
+
+/// The column's places: those just read, then the drives not mounted.
+fn Page.drives_places(mut p: Page, move read: Vec<SidePlace>) {
+    for d in p.plane.browse.drives.found { read.push(d.clone()) }
+    p.plane.browse.places = move read
+}
+
+fn Page.drive_mounting(p: Page, device: str) -> bool { p.plane.browse.drives.mounting.any({ m => m.device == device }) }
+
+/// Starts the mount of the device pressed, unless one of it is under way.
+fn Page.drive_mount(mut p: Page, device: str, win: u32) needs { desk.ffi.Proc, launch.Posix } {
+    if p.drive_mounting(device) || !drive_device_good(device) { return }
+    let name: str = ""
+    for d in p.plane.browse.drives.found { if d.path == device { name = d.name.clone() } }
+    if name.is_empty() { return }
+    let program: str = p.plane.browse.drives.mount.clone()
+    // (never --no-user-interaction: an internal drive asks for a password in the system's window)
+    match job_start(program, [program.clone(), "mount", "-b", device.clone()], p.plane.browse.drives.env.clone(), DRIVES_MOUNT_NS, true) {
+        .Ok(job) => { p.plane.browse.drives.mounting.push(DriveMount { device: device.clone(), win, name, job: move job }) }
+        .Err(_) => { p.looks_show(["$name could not be mounted"]) }
+    }
+    p.settings_redraw()
+}
+
+/// Once a turn of the loop: the presses, the mounts that have ended, and the listing.
+fn Page.drives_turn(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    if p.plane.browse.drives.list.is_empty() { return }
+    let now = std.perf.now_ns()
+    for (device, win) in std.mem.take(mut p.plane.browse.drives.pressed) { p.drive_mount(device, win) }
+    let i: u64 = 0
+    while i < p.plane.browse.drives.mounting.len() {
+        let .Some(ended) = p.plane.browse.drives.mounting[i].job.mind(now, mut p.plane.uncollected) else {
+            i += 1
+            continue
+        }
+        let m = try { p.plane.browse.drives.mounting.remove(i)? } catch { std.NotFound { .. } => { return } }
+        let why: str = if ended.end == .Fine { "" } else { drive_why(m.name, ended.said, ended.end == .Late) }
+        if why.is_empty() {
+            p.plane.browse.drives.opening.push((m.device.clone(), m.win))
+            // one under way may have looked before the mount
+            if !p.plane.browse.drives.listing.is_empty() { p.plane.browse.drives.listing[0].kill(mut p.plane.uncollected) }
+            p.plane.browse.drives.listing.clear()
+            p.plane.browse.drives.wanted = true
+            p.plane.browse.drives.asked_at = 0
+        } else {
+            p.looks_show([why])
+        }
+        p.settings_redraw()
+    }
+    if !p.plane.browse.drives.listing.is_empty() {
+        let .Some(ended) = p.plane.browse.drives.listing[0].mind(now, mut p.plane.uncollected) else { return }
+        p.plane.browse.drives.listing.clear()
+        if ended.end == .Fine && drive_devices(ended.said) is .Some(all) { p.drives_listed(all) }
+    }
+    if !p.plane.browse.drives.wanted || now < p.plane.browse.drives.asked_at + DRIVES_AGAIN_NS { return }
+    p.plane.browse.drives.wanted = false
+    p.plane.browse.drives.asked_at = now
+    let program: str = p.plane.browse.drives.list.clone()
+    let argv: Vec<str> = [program.clone(), "-J", "-l", "-b", "-o", "KNAME,TYPE,SIZE,FSTYPE,UUID,LABEL,MOUNTPOINTS,PARTTYPE,MAJ:MIN"]
+    if job_start(program, move argv, p.plane.browse.drives.env.clone(), DRIVES_LIST_NS, true) is .Ok(job) { p.plane.browse.drives.listing.push(move job) }
+}
+
+/// A listing has come: the column takes it, and what was just mounted is opened.
+fn Page.drives_listed(mut p: Page, move all: Vec<BlockDevice>) needs { std.sys.Fs } {
+    all.retain({ d => !drive_ignored(said_in("/run/udev/data/b${d.number}") ?? "") })
+    p.plane.browse.drives.found = drives_unmounted(all.view_of())
+    let places: Vec<SidePlace> = p.plane.browse.places.clone()
+    places.retain({ s => s.what != "unmounted" })
+    p.drives_places(move places)
+    for (device, win) in std.mem.take(mut p.plane.browse.drives.opening) {
+        for d in all { if d.device == device && !d.at.is_empty() && p.browse_index(win) is .Some(k) { p.browse_go(k, d.at) } }
+    }
+    p.settings_redraw()
+}

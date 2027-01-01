@@ -1,0 +1,196 @@
+/// No file is lost or spoilt: reading and writing an app's file, in a scratch folder.
+namespace desk.app
+
+fn files_put(path: str, text: str) needs { std.sys.Fs } { std.sys.write_text(path, text) catch { std.sys.IoError { .. } => { assert false } } }
+
+fn files_held(path: str) -> str needs { std.sys.Fs } { said_in(path) ?? "(gone)" }
+
+fn files_save(spot: FileSpot, text: str, seen: Option<FileMark>, force: bool = false) -> str needs { std.sys.Fs, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+    match file_write(spot, std.bytes.of_str(text).view_of(), seen, force) {
+        .Done { .. } => "done"
+        .Changed => "changed"
+        .Failed { why } => why.clone()
+    }
+}
+
+fn files_seen(path: str) -> Option<FileMark> needs { std.sys.Fs } {
+    match file_read(path, FILE_TEXT_MOST) { .Ok(b) => .Some(file_mark(b.view_of())), .Err(_) => .None }
+}
+
+test "a file is written whole in place of the old one, which keeps its rights" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+            try {
+                    let dir = std.r#test.TempDir.with_prefix("omaplane-files")?
+                    defer std.r#test.TempDir.close_quiet(move dir)
+                    let root: str = std.r#test.TempDir.path(dir).clone()
+                    let path: str = "${root}/a.txt"
+                    files_put(path, "old")
+                    assert desk.ffi.Proc.chmod(c_path(path), 416u32) == 0
+                    assert files_save(file_spot(path), "new", files_seen(path)) == "done"
+                    assert files_held(path) == "new"
+                    assert (file_kind(path) ?? (false, 0u64, 0u32)).2 & 511u32 == 416u32
+                    // a new one is made as the umask has it, not for the owner alone
+                    let fresh: str = "${root}/b.txt"
+                    assert files_save(file_spot(fresh), "x", .None) == "done"
+                    assert (file_kind(fresh) ?? (false, 0u64, 0u32)).2 & 511u32 == file_new_mode()
+            } catch { std.sys.IoError { .. } => { assert false } }
+        }
+    }
+}
+
+test "a file changed by another, or gone, is not written over without being asked" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+            try {
+                    let dir = std.r#test.TempDir.with_prefix("omaplane-files")?
+                    defer std.r#test.TempDir.close_quiet(move dir)
+                    let root: str = std.r#test.TempDir.path(dir).clone()
+                    let path: str = "${root}/a.txt"
+                    files_put(path, "mine")
+                    let seen = files_seen(path)
+                    files_put(path, "your")
+                    assert files_save(file_spot(path), "new", seen) == "changed"
+                    assert files_held(path) == "your"
+                    assert files_save(file_spot(path), "new", seen, true) == "done"
+                    assert desk.ffi.Proc.unlink(c_path(path)) == 0
+                    assert files_save(file_spot(path), "again", seen) == "changed"
+                    assert files_held(path) == "(gone)"
+                    // one that came where there was none
+                    files_put(path, "theirs")
+                    assert files_save(file_spot(path), "new", .None) == "changed"
+                    assert files_held(path) == "theirs"
+            } catch { std.sys.IoError { .. } => { assert false } }
+        }
+    }
+}
+
+test "a read-only file and a missing folder leave all as it was, in words" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+            try {
+                    let dir = std.r#test.TempDir.with_prefix("omaplane-files")?
+                    defer std.r#test.TempDir.close_quiet(move dir)
+                    let root: str = std.r#test.TempDir.path(dir).clone()
+                    let path: str = "${root}/a.txt"
+                    files_put(path, "old")
+                    assert desk.ffi.Proc.chmod(c_path(path), 292u32) == 0
+                    assert files_save(file_spot(path), "new", files_seen(path)) == "it is read-only"
+                    assert files_save(file_spot(path), "new", files_seen(path), true) == "it is read-only"
+                    assert files_held(path) == "old"
+                    assert files_save(file_spot("${root}/no/b.txt"), "x", .None) == "its folder is not there any more"
+                    // a folder that may not be written in
+                    let shut: str = "${root}/shut"
+                    assert make_new(shut, 448u32)
+                    files_put("$shut/c.txt", "kept")
+                    assert desk.ffi.Proc.chmod(c_path(shut), 320u32) == 0
+                    assert files_save(file_spot("$shut/c.txt"), "new", files_seen("$shut/c.txt")) == "its folder may not be written in"
+                    assert desk.ffi.Proc.chmod(c_path(shut), 448u32) == 0
+                    assert files_held("$shut/c.txt") == "kept"
+            } catch { std.sys.IoError { .. } => { assert false } }
+        }
+    }
+}
+
+test "through a link only when the link was chosen, and while it leads where it did" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+            try {
+                    let dir = std.r#test.TempDir.with_prefix("omaplane-files")?
+                    defer std.r#test.TempDir.close_quiet(move dir)
+                    let root: str = std.r#test.TempDir.path(dir).clone()
+                    let real: str = "${root}/real.txt"
+                    let link: str = "${root}/link.txt"
+                    files_put(real, "old")
+                    std.sys.Fs.symlink(real, link) catch { std.sys.IoError { .. } => { assert false } }
+                    let spot = file_spot(link)
+                    assert spot.linked
+                    assert files_save(spot, "new", files_seen(link)) == "done"
+                    assert files_held(real) == "new" && file_linked(link)
+                    // a plain file that became a link since it was chosen is not followed
+                    let plain: str = "${root}/plain.txt"
+                    files_put(plain, "p")
+                    let chosen = file_spot(plain)
+                    assert desk.ffi.Proc.unlink(c_path(plain)) == 0
+                    std.sys.Fs.symlink(real, plain) catch { std.sys.IoError { .. } => { assert false } }
+                    assert files_save(chosen, "other", files_seen(real), true) == "the name is a link that leads elsewhere now"
+                    assert files_held(real) == "new"
+                    // a link that leads nowhere is not turned into a file
+                    let lost: str = "${root}/lost.txt"
+                    std.sys.Fs.symlink("${root}/none", lost) catch { std.sys.IoError { .. } => { assert false } }
+                    assert files_save(file_spot(lost), "x", .None) != "done"
+                    assert file_linked(lost)
+            } catch { std.sys.IoError { .. } => { assert false } }
+        }
+    }
+}
+
+test "only plain files, text of UTF-8, 2 MB at most; line ends and the mark stay" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+            try {
+                    let dir = std.r#test.TempDir.with_prefix("omaplane-files")?
+                    defer std.r#test.TempDir.close_quiet(move dir)
+                    let root: str = std.r#test.TempDir.path(dir).clone()
+                    let pipe: str = "${root}/pipe"
+                    assert desk.ffi.Proc.mkfifo(c_path(pipe), 384u32) == 0
+                    assert file_read(pipe, FILE_TEXT_MOST) is .Err(_)
+                    assert file_read(root, FILE_TEXT_MOST) is .Err(_)
+                    assert files_save(file_spot(pipe), "x", .None, true) == "it is not a plain file"
+                    let big: str = "${root}/big.txt"
+                    std.sys.Fs.write(big, Vec.filled(FILE_TEXT_MOST + 1, 97u8)) catch { std.sys.IoError { .. } => { assert false } }
+                    assert file_read(big, FILE_TEXT_MOST) is .Err(_)
+                    let latin: Vec<u8> = [99u8, 97, 102, 233]
+                    assert file_text(latin.view_of()) is .Err(_)
+                    let dos: str = "\u{feff}one\r\ntwo\nthree\r\n"
+                    let .Ok(read) = file_text(std.bytes.of_str(dos).view_of()) else { assert false }
+                    assert read.1 && read.0 == "one\r\ntwo\nthree\r\n"
+                    let back = file_bytes(read.0, read.1)
+                    assert file_mark(back.view_of()) == file_mark(std.bytes.of_str(dos).view_of())
+                    // and through the box of text, byte for byte
+                    let boxed = EditBox.new("text", .Some((read.0.clone(), 1u64)), .None)
+                    assert boxed.doc.text() == read.0
+            } catch { std.sys.IoError { .. } => { assert false } }
+        }
+    }
+}
+
+/// Run on a tiny filesystem to see a full disk for real (desk/README.md): without one there is nothing to see.
+test "a full disk leaves the old file whole and says so" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+            let at: str = std.sys.Env.var("OMAPLANE_FULL_DISK") ?? ""
+    // without the variable the test has nothing to fill
+    assert at.is_empty() || is_folder(at)
+            if !at.is_empty() {
+                let path: str = "$at/a.txt"
+                files_put(path, "old")
+                let big: Vec<u8> = Vec.filled(1048576, 97u8)
+                let wrote = file_write(file_spot(path), big.view_of(), files_seen(path), false)
+                assert wrote is .Failed { why } && why == "the disk is full"
+                assert files_held(path) == "old"
+            }
+        }
+    }
+}
+
+test "an app asks for files or for a terminal, never both" {
+    let files = bundle_manifest("/a.omaplane", "id = \"a.b\"\nabi = 1\nasks = [\"files\"]\n")
+    assert files.files && !files.terminal
+    let both = bundle_manifest("/a.omaplane", "id = \"a.b\"\nabi = 1\nasks = [\"files\", \"terminal\"]\n")
+    assert !both.files && !both.terminal && both.why == "it needs a newer omaplane: type restart in the search, or update"
+}
+
+test "a stranger with an app's id is not given what is kept under it" {
+    // another app that is there holds it
+    assert !kept_taken(true, true, true) && !kept_taken(true, false, false)
+    // from elsewhere: only while there is nothing to be had
+    assert !kept_taken(false, false, true) && kept_taken(false, false, false)
+    // the installed one takes over what no one holds, what was kept before paths were noted with it
+    assert kept_taken(false, true, true)
+}
+
+test "a chooser looks about and makes folders, and changes no file" {
+    for what in ["back", "up", "view-list", "sort-size", "hidden", "search", "open", "new-folder"] { assert fpick_does(what) }
+    for what in ["trash", "rename", "cut", "copy", "paste", "duplicate", "compress", "alias", "open-with", "open-default", "tab-new", "new-window", "info"] { assert !fpick_does(what) }
+}
