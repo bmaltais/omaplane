@@ -5,7 +5,7 @@
 namespace desk.app
 
 /// A key held by the left button: whose, where it was taken and where the pointer is; `going` once it has moved.
-struct DockDrag { key: str, from: [f32; 2], x: f32, going: bool }
+struct DockDrag { key: str, from: [f32; 2], x: f32, going: bool, at: [f32; 2] = [0.0, 0.0], far: bool = false }
 
 /// One thing of a component that can be pressed: an app's key of the dock, or an object's block of the map. `item`
 /// is what it stands for, of a block with that object alone; `more`: it stands for those that have no room.
@@ -902,7 +902,7 @@ fn Page.dock_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire,
         let going = d.going || std.f32.hypot(x - d.from[0], y - d.from[1]) > DRAG_START
         if going { p.v.dock.hold_due = 0 }
         let along = p.dock_along([x, y])
-        p.v.dock.drag = .Some(DockDrag { key: d.key.clone(), from: d.from, x: along, going })
+        p.v.dock.drag = .Some(DockDrag { key: d.key.clone(), from: d.from, x: along, going, at: [x, y], far: going && p.drag_far(d.key, x, y) })
         p.dock_follow(along)
         if going {
             p.v.hud.trays[desk.hud.DOCK].hover = .None
@@ -928,6 +928,16 @@ fn Page.dock_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire,
     p.v.hud.trays[desk.hud.DOCK].over = false
     p.dock_point(.None)
     false
+}
+
+/// Whether the key of `key`, dragged to (x, y), is so far from the dock that letting go removes it: a kept app,
+/// where the bar's file has a word for it (`remove`, `remove_past`).
+fn Page.drag_far(p: Page, key: str, x: f32, y: f32) -> bool {
+    if p.dock_says("remove") is .None || !p.pins.order.kept.any({ k => k.key == key }) { return false }
+    let past = std.num.parse_f32(p.dock_says("remove_past") ?? "0") catch { std.Malformed { .. } => 0.0f32 }
+    let r = p.v.dock.layout.panel
+    let off = std.f32.max(std.f32.max(r.x - x, x - (r.x + r.w)), std.f32.max(r.y - y, y - (r.y + r.h)))
+    past > 0.0 && off > past
 }
 
 fn Page.dock_down(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
@@ -995,7 +1005,8 @@ fn Page.dock_up(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.w
     let drag = std.mem.replace(mut p.v.dock.drag, .None)
     if drag is .Some(d) && d.going {
         let place = p.v.dock.layout.place(d.x)
-        let _ = p.act(desk.act.call("apps.move").word("app", d.key).num("place", place.to_f32()))
+        let call = if d.far { desk.act.call("apps.keep").word("app", d.key).flag("on", false) } else { desk.act.call("apps.move").word("app", d.key).num("place", place.to_f32()) }
+        let _ = p.act(call)
         p.dock_marked()
         return true
     }
@@ -1104,6 +1115,7 @@ fn Page.dock_row(p: Page) -> (Vec<desk.dock.Item>, Option<u64>) {
         let row = order.items(p.v.dock.open)
         p.dock_dress(mut row)
         p.dock_pictures(mut row)
+        p.dock_places(mut row)
         for i in 0..row.len() { if row[i].key == d.key { return (row, .Some(i)) } }
     }
     (p.v.dock.items.clone(), .None)
@@ -1155,6 +1167,8 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
         let off: f32 = if up && sx < 0.0 { 6.0 } else { -6.0 }
         let moved = engine.geom.rect(std.f32.round(std.f32.clamp(d.x - r.w * 0.5, panel.x, panel.x + panel.w - r.w)), r.y + off, r.w, r.h)
         layout.keys[i] = if up { desk.dock.across(moved) } else { moved }
+        // one on its way out goes with the pointer wherever that is
+        if d.far { layout.keys[i] = engine.geom.rect(std.f32.round(d.at[0] - r.w * 0.5), std.f32.round(d.at[1] - r.h * 0.5), layout.keys[i].w, layout.keys[i].h) }
     }
     for i in 0..layout.keys.len() {
         let it = row[i].clone()
@@ -1195,6 +1209,13 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
             let side = kit.tab.beside(p.v.hud.trays[desk.hud.DOCK].place, p.v.hud.trays[desk.hud.DOCK].panel)
             label = .Some(desk.scene.NamePlate { at: made.0, words: made.1, tail: desk.scene.name_tail(made.0, key, style.label_tail, down < 0.0, side) })
         }
+    }
+    // far out, what letting go does is said over the icon
+    if dragged is .Some(i) && i < layout.keys.len() && p.v.dock.drag is .Some(d) && d.far {
+        let words: str = p.dock_says("remove") ?? ""
+        let wide = desk.scene.label_width(mut p.text, words)
+        let k = layout.keys[i]
+        label = .Some(desk.scene.NamePlate { at: engine.geom.rect(std.f32.round(k.cx() - wide * 0.5), k.y - style.label - 6.0, wide, style.label), words, tail: .None })
     }
     p.dock_named(label.clone())
     if full { for one in p.full_pictures(layout.panel.cy(), spots.view_of()) { icons.push(one) } }
