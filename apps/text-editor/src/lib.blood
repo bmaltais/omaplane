@@ -26,12 +26,15 @@ const ZOOM_LEAST: u32 = 50
 const ZOOM_MOST: u32 = 300
 
 /// What is kept over a restart, and given back by the desk.
-@derive(std.Json, Copy)
+@derive(std.Json)
 pub struct Kept {
     wrap: bool = true
     zoom: u32 = 100
     /// The person's own choice of a status line; none: the look's.
     status: Option<bool> = .None
+    /// The person's font: its family ("": fixed-width) and size (0: the look's).
+    family: str = ""
+    points: u32 = 0
 }
 
 /// The values of `app.toml`, as a look sets them.
@@ -59,9 +62,19 @@ pub struct Held {
     name: str = ""
     differs: bool = false
     edited_word: bool = false
+    /// The fonts shown for a choice: what is looked for, and the families that hold it.
+    fonts: bool = false
+    font_find: str = ""
+    font_names: Vec<str> = []
 }
 
 // ---- what comes in ----
+
+@derive(std.Json)
+pub struct Names { names: Vec<str> }
+
+@derive(std.Json)
+pub struct Wanted { find: str }
 
 @derive(std.Json)
 pub struct Start { state: Option<str> = .None, values: Option<Given> = .None }
@@ -92,7 +105,7 @@ pub struct News {
 pub struct Event {
     start: Option<Start> = .None, values: Option<Given> = .None, press: Option<Named> = .None
     key: Option<Key> = .None, menu_row: Option<Named> = .None, text: Option<Typed> = .None
-    edited: Option<Edited> = .None, file: Option<News> = .None
+    edited: Option<Edited> = .None, file: Option<News> = .None, fonts: Option<Names> = .None
 }
 
 // ---- what goes out ----
@@ -112,6 +125,7 @@ pub struct Part {
     @std.Json(omit_empty) lay: str = ""
     @std.Json(omit_empty) wrap: Option<bool> = .None
     @std.Json(omit_empty) size: Option<u32> = .None
+    @std.Json(omit_empty) family: str = ""
     @std.Json(omit_empty) set: Option<Set> = .None
 }
 
@@ -132,13 +146,14 @@ pub struct Ask {
     @std.Json(omit_empty) find: Option<Find> = .None
     @std.Json(omit_empty) focus: Option<Named> = .None
     @std.Json(omit_empty) file: Option<Filing> = .None
+    @std.Json(omit_empty) fonts: Option<Wanted> = .None
 }
 
 @derive(std.Json)
 pub struct Row { id: str, words: str, @std.Json(omit_empty) key: str = "", tick: bool = false, on: bool = true, group: u32 = 0, @std.Json(omit_empty) rows: Vec<Row> = [] }
 
 @derive(std.Json)
-pub struct Menu { id: str, rows: Vec<Row> }
+pub struct Menu { id: str, @std.Json(omit_empty) title: str = "", rows: Vec<Row> }
 
 @derive(std.Json)
 pub struct Answer {
@@ -158,10 +173,33 @@ fn row_box(id: str, role: str) -> Part { Part { id: id.clone(), kind: "box", rol
 fn status_shown(h: Held) -> bool { h.kept.status ?? h.status_look }
 
 /// The letters' height as zoomed.
-fn size_of(h: Held) -> u32 { std.num.clamp((h.size * h.kept.zoom + 50) / 100, 8u32, 72u32) }
+fn size_of(h: Held) -> u32 { std.num.clamp((points(h) * h.kept.zoom + 50) / 100, 8u32, 72u32) }
+
+/// The font's size before the zoom.
+fn points(h: Held) -> u32 { if h.kept.points == 0 { h.size } else { h.kept.points } }
+
+const FONT_KEYS: [str; 8] = ["font-0", "font-1", "font-2", "font-3", "font-4", "font-5", "font-6", "font-7"]
+
+/// The choice of a font: a field to look in, the size, and the families found.
+fn fonts(h: Held, mut parts: Vec<Part>) {
+    if !h.fonts { return }
+    parts.push(row_box("fontbar", "bar"))
+    parts.push(Part { id: "fontfind", kind: "field", words: h.font_find.clone(), hint: "Font name", role: "input", within: "fontbar" })
+    parts.push(Part { id: "size-down", kind: "key", words: "−", role: "step", within: "fontbar" })
+    parts.push(Part { id: "sizenow", kind: "words", words: "${points(h)} pt", role: "status", within: "fontbar" })
+    parts.push(Part { id: "size-up", kind: "key", words: "+", role: "step", within: "fontbar" })
+    parts.push(Part { id: "font-done", kind: "key", words: "×", role: "step", within: "fontbar" })
+    let mark: str = if h.kept.family.is_empty() { "✓ " } else { "" }
+    parts.push(Part { id: "font-mono", kind: "key", words: "${mark}Fixed width (as the computer has it)", role: "font", within: "" })
+    for i in 0..std.num.min(h.font_names.len(), 8u64) {
+        let name: str = h.font_names[i].clone()
+        let chosen: str = if name == h.kept.family { "✓ " } else { "" }
+        parts.push(Part { id: FONT_KEYS[i].clone(), kind: "key", words: "$chosen$name", role: "font", within: "" })
+    }
+}
 
 fn page(h: Held) -> Part {
-    Part { id: "text", kind: "edit", role: "page", wrap: .Some(h.kept.wrap), size: .Some(size_of(h)), set: .Some(Set { text: "", serial: 1 }) }
+    Part { id: "text", kind: "edit", role: "page", wrap: .Some(h.kept.wrap), size: .Some(size_of(h)), set: .Some(Set { text: "", serial: 1 }), family: h.kept.family.clone() }
 }
 
 /// `1 word`, `2 words`.
@@ -178,7 +216,7 @@ fn status(h: Held, mut parts: Vec<Part>) {
 }
 
 /// Every part there can be: those not shown now are `gone`.
-const ALL: [str; 22] = ["menubar", "file", "edit", "view", "menuroom", "findbar", "find", "prev", "next", "done", "replacebar", "with", "replace", "all", "missed", "text", "status", "place", "chars", "words", "zoom", "encoding"]
+const ALL: [str; 37] = ["fontbar", "fontfind", "size-down", "sizenow", "size-up", "font-done", "font-mono", "font-0", "font-1", "font-2", "font-3", "font-4", "font-5", "font-6", "font-7", "menubar", "file", "edit", "view", "menuroom", "findbar", "find", "prev", "next", "done", "replacebar", "with", "replace", "all", "missed", "text", "status", "place", "chars", "words", "zoom", "encoding"]
 
 /// The whole window, in its order.
 fn whole(h: Held) -> Answer {
@@ -205,6 +243,7 @@ fn whole(h: Held) -> Answer {
         }
         if h.missed { parts.push(Part { id: "missed", kind: "words", words: "Not found", role: "hint", within: "" }) }
     }
+    fonts(h, mut parts)
     parts.push(page(h))
     if status_shown(h) {
         parts.push(row_box("status", "statusbar"))
@@ -253,7 +292,14 @@ fn menus(h: Held) -> Vec<Menu> {
     let smaller = row("smaller", "Zoom Out", "Ctrl+-", 1)
     smaller.on = h.kept.zoom > ZOOM_LEAST
     let view: Vec<Row> = [move wrap, move bigger, move smaller, row("actual", "Actual Size", "Ctrl+0", 1), move bar, about()]
-    [Menu { id: "file", rows: file }, Menu { id: "edit", rows: edit }, Menu { id: "view", rows: view }]
+    // with its menu words in the window the fonts are under View; in a menu bar of the screen they are Format's
+    let font = row("fonts", "Font…", "", 4)
+    let format: Vec<Row> = []
+    if h.menu_words { view.push(move font) } else { format.push(move font) }
+    let out: Vec<Menu> = [Menu { id: "file", rows: file }, Menu { id: "edit", rows: edit }]
+    if !format.is_empty() { out.push(Menu { id: "format", title: "Format", rows: format }) }
+    out.push(Menu { id: "view", rows: view })
+    out
 }
 
 // ---- what happens ----
@@ -283,6 +329,7 @@ fn key_row(h: Held, key: Key) -> str {
         return ""
     }
     // Return and Esc while the find bar is there (a field with the keys keeps Esc to leave it)
+    if h.fonts && name == "escape" { return "font-done" }
     if h.bar == NO_BAR { "" } else if name == "return" { if shift { "find-prev" } else { "find-next" } } else if name == "escape" { "done" } else { "" }
 }
 
@@ -319,6 +366,22 @@ fn act(mut h: Held, what: str, mut asks: Vec<Ask>) -> bool {
         let types: Vec<str> = []
         for t in TYPES { types.push(t.clone()) }
         asks.push(Ask { file: .Some(Filing { what: word, id: "text", types, name: named }) })
+    } else if what == "fonts" {
+        h.fonts = true
+        focus("fontfind", mut asks)
+        asks.push(Ask { fonts: .Some(Wanted { find: h.font_find.clone() }) })
+    } else if what == "font-done" {
+        h.fonts = false
+        focus("text", mut asks)
+    } else if what == "font-mono" {
+        h.kept.family = ""
+    } else if what.starts_with("font-") {
+        let found: Option<u64> = .None
+        for i in 0..std.num.min(h.font_names.len(), 8u64) { if what == FONT_KEYS[i] { found = .Some(i) } }
+        let .Some(i) = found else { return false }
+        h.kept.family = h.font_names[i].clone()
+    } else if what == "size-up" || what == "size-down" {
+        h.kept.points = std.num.clamp(if what == "size-up" { points(h) + 1 } else { points(h) - 1 }, 8u32, 72u32)
     } else if what == "wrap" {
         h.kept.wrap = !h.kept.wrap
     } else if what == "status-bar" {
@@ -360,6 +423,14 @@ fn turn(mut h: Held, e: Event) -> Answer {
         h.differs = false
         return Answer { title: .Some(title(h)) }
     }
+    if e.fonts is .Some(f) {
+        h.font_names = []
+        for name in f.names { h.font_names.push(name.clone()) }
+        let out = whole(h)
+        // the field keeps what is typed in it
+        out.parts.retain { p => p.id != "fontfind" }
+        return out
+    }
     if e.edited is .Some(d) {
         h.line = d.line
         h.column = d.column
@@ -383,6 +454,10 @@ fn turn(mut h: Held, e: Event) -> Answer {
     }
     if e.text is .Some(t) {
         // the desk shows what is typed; it is only kept here
+        if t.id == "fontfind" {
+            h.font_find = t.value.clone()
+            return Answer { asks: [Ask { fonts: .Some(Wanted { find: t.value.clone() }) }] }
+        }
         if t.id == "find" { h.find = t.value.clone() } else if t.id == "with" { h.with = t.value.clone() }
         if h.missed {
             h.missed = false

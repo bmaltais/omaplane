@@ -194,6 +194,22 @@ point "to $x $y"; point down; point "to $((x + 30)) $((y - 30))"; point "to 960 
 says "a file dropped on the editor opens" 'text 19 bytes'
 shot dropped
 
+# a font of differing widths, found by a word of its name, and its size
+act "app.menu_row app=$(last plane | grep -oE 'slab\.[0-9]+ [^|]*text-editor' | tail -1 | cut -d' ' -f1) id=fonts"
+says "the fonts are shown" '\[p~fontfind '
+write 'sans'
+says "some are found" '\[p~font-0 '
+shot fonts
+press 'p~font-0'
+press 'p~size-up'
+press 'p~size-up'
+press 'p~font-done'
+act 'omaplane.app file=Text Editor'
+ctrl End
+key Return
+write 'iiiii MMMMM Will it line up, jig? ffi'
+shot font-text
+
 grep -E 'panic|error:' "$out"/*.log | head -5
 [ "$failed" = 0 ] && echo "files-app: ok ($name), pictures in $out"
 exit "$failed"
