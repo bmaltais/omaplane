@@ -294,7 +294,8 @@ unasked() { until_ "the question is gone" "" question; }
 search_key() { grep '^top:' "$log" | tail -1 | grep -o '\[search [0-9]*+[0-9]*' | awk -F'[ +]' '{ print $2 + int($3 / 2) }'; }
 # the question fades out before the next press
 cancel() { sleep 0.3; key -k Return; unasked; sleep 0.5; }
-agree() { sleep 0.3; key -k Right -k Return; unasked; sleep 0.5; }
+# (by Tab: the arrows go by side, and the key that agrees is at the left in Skylight)
+agree() { sleep 0.3; key -k Tab -k Return; unasked; sleep 0.5; }
 page_of() { system | awk '{ print $2 }'; }
 go() { press "set:page:$1"; until_ "the page $1" "$1" page_of; }
 lists() { asked 'nmcli -t -f IN-USE'; }
