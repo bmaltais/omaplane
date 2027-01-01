@@ -1751,7 +1751,13 @@ is not there. A look that names none shows what it showed before. Glass names al
 | Settings | File (close), Edit (Undo, Redo, Find), View (back, forward, the pages): `settings.do what=back\|forward\|find` |
 | An app of one file | File (close), Edit (Copy, Paste, while it runs): its keys `Ctrl+C` and `Ctrl+V` (`app.edit`) |
 
-An app of one file cannot give rows of its own yet; other programs' menus (over D-Bus) are not read.
+An app of one file cannot give rows of its own yet.
+
+Other programs' menus over D-Bus are not read. Tried with Qt 6.12 and LibreOffice (gtk3): both hide their own menu
+bar as soon as anyone on the session bus owns `com.canonical.AppMenu.Registrar`, even under a compositor that takes
+no rows (tried under sway). LibreOffice brings it back when the name goes; Qt does not (it asks once and keeps the answer,
+`QGenericUnixTheme::isDBusGlobalMenuAvailable`). So omaplane does not take the name: on a desktop it shares the bus
+with, it would strip programs outside it, and a look with no top bar would leave a Qt program with no menu at all.
 
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
 `clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
