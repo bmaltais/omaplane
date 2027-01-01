@@ -599,6 +599,7 @@ part_pages() {
   made_pdf "$dir/$folder/made.pdf"
   printf '%%PDF-1.4\n' >"$dir/$folder/broken.pdf"
   desk_of Glass Day
+  # shellcheck disable=SC2016
   holds "the page is kept" eval '[ "$(kept_pages)" = 1 ]'
   sleep 2
   grim "$dir/pages-glass.png"
