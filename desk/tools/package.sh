@@ -16,6 +16,9 @@ notices=$OMAPLANE_STAGE/usr/share/licenses/omaplane
 mkdir -p "$lib/looks" "$notices/blood" "$PKGDEST" "$BUILDDIR" "$tmp/recipe"
 install -m755 build/desk "$lib/omaplane"
 install -m644 build/omarchy-menu.js "$lib/"
+# the runner of .omaplane apps and the licence of the engine in it; a release without it is no release
+install -m755 build/omaplane-runner "$lib/"
+install -Dm644 ../runner/LICENSE-wasmtime -t "$notices/wasmtime"
 install -Dm755 -t "$lib/omarchy-ask" build/omarchy-ask/omarchy-menu-select build/omarchy-ask/omarchy-menu-input
 install -m644 build/omarchy-ask/.omaplane-ask "$lib/omarchy-ask/"
 # beside the program: what Update in the settings runs, and the version it compares with (src/release_run.blood)

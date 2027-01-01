@@ -14,4 +14,7 @@ install -m755 helpers/omarchy-ask.sh build/omarchy-ask/omarchy-menu-select
 install -m755 helpers/omarchy-ask.sh build/omarchy-ask/omarchy-menu-input
 # the Blood packages package.lock names, into ~/.cache/blood; nothing to do once they are there
 "$blood" pkg fetch >/dev/null
+# the runner of `.omaplane` apps, a program of its own beside the desk; without it the desk says an app cannot be run
+rm -f build/omaplane-runner
+../runner/build.sh build/omaplane-runner >&2 || echo "build: no runner, so .omaplane apps cannot be run with this build" >&2
 exec nice "$blood" build desk.app.main -o build/desk "$@"

@@ -678,6 +678,44 @@ Files window (double click, `Ctrl+O`, Skylight's `Enter`) or from an icon on the
 
 The check: `tools/viewer-window.sh [OUT [glass|sky|plain]]`, on made-up pictures in a hidden session.
 
+## Apps in one file
+
+An app of omaplane's own is one file, `Name.omaplane`, in `~/Applications`. It is listed in the search by its own name
+and icon (other files there are left alone), and opens with `omaplane.app file=…` or a double click in the Files
+window. It is a first version.
+
+- **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `[window]`, `[window.BOX]`,
+  `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
+- **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
+  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample; `apps/calculator` a larger one.
+- **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
+  `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
+  `choose`, `paste`, `resize`, `values`), and the whole window as JSON goes out (`parts`, `title`, `copy`, `state`;
+  no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
+  the character), with `mods` a list of `ctrl`, `shift`, `alt`.
+- **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
+  `../runner/fetch.sh` fetches, pinned by SHA-256, into `~/.cache/omaplane-wasmtime`. `tools/build.sh` builds it; a
+  desk without it starts as ever and says of an app that it cannot be run here. It adds about 14 MB.
+- **The box.** An app is a stranger's code. Each window has a runner of its own in `bwrap`: no network, no home, no
+  environment; memory 64 MB, fuel for each call, answers of at most 400 KB and 256 parts, 10 s to answer. Every
+  answer is read strictly, nothing in it becomes an action, a path, a command or markup, and `copy` counts only in
+  the answer to a press or a key. Safe connections are refused `omaplane.app`, and a look's file may not name it.
+- **Looks.** With no file at all an app is drawn with the look's own keys, colours and type, by day and night. A
+  look file holds values only: `[app]` (the app's own `[values.*]`), `[window]`, `[window.BOX]` (`width`, `height`,
+  `add_width`), `[box.BOX]` (`gap`, `margin`, `width`, `from`), `[place.BOX]` (`ID = [col, row, wide, high]`,
+  `hide`; `root` is the window), `[role.NAME]` (`shape`, `radius`, `size`, `weight`, `align`, `inset`), `[day]` and
+  `[night]` (`ground`), `[day.role.NAME]` (`fill`, `words`, `on`, `chosen`, `pressed`). Files, the first winning:
+  `~/.config/omaplane/looks/apps/ID/LOOK.toml`, `looks/apps/ID/LOOK.toml` beside the shipped looks, the app's own
+  `looks/LOOK.toml`; LOOK is `glass`, `skylight`, …, else `plain`. A wrong value is said on the terminal and left out.
+- **What an app keeps** is `~/.local/state/omaplane/apps/ID.state`. An app that stops shows a calm message and
+  "Start again".
+- **Not drawn yet:** `hover` and `border` colours, `row_height`, `stretch`, `max_width`, `width_share`, a box's
+  `radius`, the window's `radius`, `resizable`, `min_width` and `min_height` from a look, `[type]`; words of a
+  colour of the file's own are drawn in the look's nearest ink. App windows are not pinned, docked or brought back
+  after a restart, and no compiled copy is kept.
+
+The check: `tools/omaplane-app.sh OUT [glass|sky|plain]`, in a hidden session.
+
 ## Undo
 
 One history of everything done to the plane, in the order it was done: any object moved, sized, lifted or put down
