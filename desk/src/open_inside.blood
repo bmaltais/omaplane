@@ -1,0 +1,190 @@
+/// *Open links here*: while omaplane is in front, what a program that started elsewhere opens (a link from a herdr
+/// pane or a tmux shell) opens in here. Two halves, both read by ../hypr/open-inside.sh:
+///   a desk with a window says what its own apps are started with, in $XDG_RUNTIME_DIR/omaplane/PID.env, there
+///   for the person alone and gone when it ends;
+///   the switch puts that script in ~/.local/bin under the names of Omarchy's launchers, and takes it away, as
+///   `../../install.sh keys` and `no-keys` do (open_inside_tests.blood holds them together). A file of the
+///   person's by one of those names is never written or removed, and is named.
+namespace desk.app
+
+const LINKS_NAMES: [str; 5] = ["omarchy-launch-browser", "omarchy-launch-webapp", "omarchy-launch-files", "omarchy-launch-editor", "xdg-terminal-exec"]
+/// The line by which a file is known to be ours.
+const LINKS_MARK: str = "\n# omaplane-stand-in:"
+
+/// What the switch showed last, when the files are next looked at, and the file that tells of this desk ("": none).
+struct OpenInside { shown: bool = false, due: u64 = 0, told: str = "" }
+
+/// When the process of a line of /proc/PID/stat started, in the kernel's ticks: its 22nd field.
+fn since_of(stat: str) -> Option<str> {
+    let parts = std.text.split(stat, ") ")
+    let fields = std.text.split(parts[parts.len() - 1], " ")
+    if parts.len() < 2 || fields.len() < 20 { return .None }
+    .Some(fields[19].clone())
+}
+
+/// What the stand-ins are told of the desk `pid`, started at `since`, whose apps get `env`: None without a display
+/// of its own.
+fn links_text(pid: str, since: str, env: [str]) -> Option<str> {
+    let display: str = ""
+    let browsers: str = ""
+    let stand_ins: str = ""
+    for v in env {
+        if v.starts_with("WAYLAND_DISPLAY=") { display = v.clone() }
+        if v.starts_with("CHROME_CONFIG_HOME=") { browsers = v.clone() }
+        if v.starts_with("PATH=") {
+            let first: str = std.text.split(v[5..v.len()].clone(), ":")[0].clone()
+            if first.ends_with("/omaplane/bin") { stand_ins = "OMAPLANE_STAND_INS=$first" }
+        }
+    }
+    if display.len() <= 16 { return .None }
+    let out: str = "OMAPLANE_PID=$pid\nOMAPLANE_SINCE=$since\n"
+    for line in [display, browsers, stand_ins] {
+        // a value of several lines would be read as several
+        if !line.is_empty() && !line.contains("\n") { out = "$out$line\n" }
+    }
+    .Some(out)
+}
+
+/// Whose the file `file` is: 0 not there, 1 ours, 2 the person's (a link too: it is theirs to follow).
+fn links_whose(file: str) -> u32 needs { std.sys.Fs } {
+    let linked = try {
+        std.sys.Fs.read_link(file)?
+        true
+    } catch {
+        std.sys.IoError { .. } => { false }
+    }
+    if linked { return 2 }
+    if stamp(file).is_empty() { return 0 }
+    let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return 2 } }
+    if text.contains(LINKS_MARK) { 1 } else { 2 }
+}
+
+/// Whether any of the names in `bin` is ours.
+fn links_on(bin: str) -> bool needs { std.sys.Fs } {
+    for name in LINKS_NAMES { if links_whose("$bin/$name") == 1 { return true } }
+    false
+}
+
+/// Puts `script` into `bin` under every name, or takes ours away (without one). Why not ("" when done), and the
+/// names that are the person's and were left.
+fn links_set(bin: str, script: Option<str>) -> (str, Vec<str>) needs { std.sys.Fs, std.os.Libc, desk.ffi.Proc } {
+    let theirs: Vec<str> = []
+    let text: str = ""
+    if script is .Some(file) {
+        text = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return ("the stand-in's file is not beside this program", theirs) } }
+        if !text.contains(LINKS_MARK) { return ("$file is not the stand-in's file", theirs) }
+    }
+    for name in LINKS_NAMES {
+        let file = "$bin/$name"
+        let whose = links_whose(file)
+        if whose == 2 {
+            theirs.push(name.clone())
+        } else if script is .Some(_) {
+            let why = write_as(file, text, 493u32)
+            if !why.is_empty() { return (why, theirs) }
+        } else if whose == 1 && !cleared(file) {
+            return ("$file cannot be removed", theirs)
+        }
+    }
+    ("", theirs)
+}
+
+/// Where the stand-ins go. A hidden desk of a check has only what it is given (OMAPLANE_BIN), never the person's.
+fn links_bin() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("OMAPLANE_BIN") is .Some(dir) { return .Some(dir) }
+    if std.sys.Env.var("OMAPLANE_HEADLESS").is_some() { return .None }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) { return .Some("$home/.local/bin") }
+    .None
+}
+
+/// The stand-in's file: beside the keys' file, of the copy that one is of.
+fn links_script(data: Option<str>, exe: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(keys) = keys_file(data, exe) else { return .None }
+    let file: str = "${std.path.parent(keys) catch { NotFound => { return .None } }}/open-inside.sh"
+    if stamp(file).is_empty() { return .None }
+    .Some(file)
+}
+
+/// At the start of a desk with a window: the switch is set to what is so, and stand-ins of an older omaplane are
+/// brought up to this one's.
+fn Page.links_start(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.os.Libc, desk.ffi.Proc } {
+    let .Some(bin) = links_bin() else { return }
+    p.open_inside.shown = links_on(bin)
+    p.settings.machine_is("app.open_inside", p.open_inside.shown)
+    if !p.open_inside.shown { return }
+    let .Some(script) = links_script(data_home(), p.restarting.from) else { return }
+    let new: str = std.sys.Fs.read_text(script) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return } }
+    if !new.contains(LINKS_MARK) { return }
+    for name in LINKS_NAMES {
+        let file = "$bin/$name"
+        if links_whose(file) != 1 { continue }
+        let old: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { continue } }
+        if old != new { let _ = write_as(file, new, 493u32) }
+    }
+}
+
+/// Once a turn of the loop: a switch the person moved is done, and a change made outside is shown.
+fn Page.links_mind(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, desk.ffi.Proc } {
+    let wanted = p.settings.habit.open_inside
+    let now = std.perf.now_ns()
+    let moved = wanted != p.open_inside.shown
+    if !moved && now < p.open_inside.due { return }
+    p.open_inside.due = now + LOOK_AT_LOGIN_NS
+    let .Some(bin) = links_bin() else { return }
+    if moved {
+        let script: Option<str> = if wanted { links_script(data_home(), p.restarting.from) } else { .None }
+        let theirs: Vec<str> = []
+        let why: str = "the stand-in's file is not beside this program"
+        if !wanted || script.is_some() {
+            let done = links_set(bin, script)
+            why = done.0.clone()
+            theirs = done.1.clone()
+        }
+        let what: str = if !why.is_empty() {
+            "Cannot turn Open links here ${if wanted { "on" } else { "off" }}: $why"
+        } else if wanted && !theirs.is_empty() {
+            "Left as they are, being yours, in $bin: ${std.text.join(theirs, ", ")}"
+        } else {
+            ""
+        }
+        if !what.is_empty() {
+            std.sys.Stdio.eprintln("desk: $what")
+            p.say_words(what)
+        }
+    }
+    p.open_inside.shown = links_on(bin)
+    if p.open_inside.shown != p.settings.habit.open_inside { p.switch_shows("app.open_inside", p.open_inside.shown) }
+}
+
+/// Once there are launchers: says for the stand-ins what this desk's apps are started with.
+fn Page.links_tell(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, desk.ffi.Proc, launch.Posix } {
+    if p.plane.launchers.is_empty() { return }
+    let .Some(runtime) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return }
+    let stat: str = std.sys.Fs.read_text("/proc/self/stat") catch { std.sys.IoError { .. } | std.Malformed { .. } => { return } }
+    let .Some(since) = since_of(stat) else { return }
+    let pid = "${launch.Posix.getpid()}"
+    let .Some(text) = links_text(pid, since, p.plane.launchers[0].environment()) else { return }
+    let why = links_write("$runtime/omaplane", pid, text)
+    if why.is_empty() {
+        p.open_inside.told = "$runtime/omaplane/$pid.env"
+    } else {
+        std.sys.Stdio.eprintln("desk: links from outside will not open here: $why")
+    }
+}
+
+/// Writes the file of the desk `pid` into `folder`, both for the person alone; why not, else "".
+fn links_write(folder: str, pid: str, text: str) -> str needs { std.sys.Fs, std.os.Libc, desk.ffi.Proc } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+    } catch {
+        std.sys.IoError { .. } => { return "$folder cannot be made" }
+    }
+    if desk.ffi.Proc.chmod(c_string(folder), 448u32) != 0 { return "$folder cannot be closed to others" }
+    write_as("$folder/$pid.env", text, 384u32)
+}
+
+/// As the desk ends.
+fn Page.links_forget(mut p: Page) needs { std.sys.Fs } {
+    if !p.open_inside.told.is_empty() { let _ = cleared(p.open_inside.told) }
+    p.open_inside.told = ""
+}
