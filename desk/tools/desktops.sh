@@ -244,6 +244,11 @@ strip_part() { # look, a y on the strip
   open_all
   press -M ctrl -k Right -m ctrl
   await "Ctrl and an arrow go across from All windows" desktops "at 2 of 2"
+  # undo after a close: Alpha's move, which ended on the third, goes back from where the close left it
+  click 1700 500
+  await "the desk has the keys" plane "keys= "
+  press -M ctrl -k z -m ctrl
+  holds "undo puts Alpha back on the first" test "$(of slab.1 1)" = "$a"
 }
 
 part_glass() { strip_part Glass 12; }
