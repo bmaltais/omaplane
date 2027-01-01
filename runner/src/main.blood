@@ -2,17 +2,24 @@
 /// A line of JSON in, one line out: the first goes to the app's `oa_start`, the others to its `oa_event`, and what
 /// the app answers goes out as it is; omaplane reads it strictly. `{"error":...}`: the app cannot go on.
 ///
+/// A file's bytes (desk/src/bundle_files.blood) go as they are, not as JSON: a line `#data N` and then N bytes are
+/// given to the app (`oa_data_in`), and `#take` asks for them (`oa_data_out`), answered the same way.
+///
 ///     omaplane-runner FILE
 namespace runner
 
 pub shareable extern service Engine {
     fn load(wasm: [u8], mut msg: [u8]) -> i32 = "eng_load"
     fn call(first: i32, ev: [u8], mut out: [u8], mut len: u64, mut msg: [u8]) -> i32 = "eng_call"
+    fn give(data: [u8], mut msg: [u8]) -> i32 = "eng_give"
+    fn take(mut out: [u8], mut len: u64, mut msg: [u8]) -> i32 = "eng_take"
 }
 
 /// The longest line in, and the longest answer.
 const IN_MOST: u64 = 524288
 const OUT_MOST: u64 = 393216
+/// The most bytes of a file, either way.
+const DATA_MOST: u64 = 16777216
 
 @derive(std.Json)
 pub struct Failed { error: str }
@@ -34,6 +41,39 @@ fn said(msg: [u8]) -> str {
     let n: u64 = 0
     while n < msg.len() && msg[n] != 0u8 { n += 1 }
     std.text.from_utf8_slice(msg[0..n]) catch { std.Malformed { .. } => "the engine's words are no text" }
+}
+
+/// The count of a `#data N` line; none: it is not one.
+fn data_line(line: [u8]) -> Option<u64> {
+    if line.len() < 7 || line.len() > 15 { return .None }
+    let head = std.bytes.of_str("#data ")
+    for i in 0..head.len() { if line[i] != head[i] { return .None } }
+    let n: u64 = 0
+    for i in head.len()..line.len() {
+        if line[i] < '0' || line[i] > '9' { return .None }
+        n = n * 10 + (line[i] - '0').to_u64()
+    }
+    .Some(n)
+}
+
+fn is_take(line: [u8]) -> bool {
+    let want = std.bytes.of_str("#take")
+    if line.len() != want.len() { return false }
+    for i in 0..want.len() { if line[i] != want[i] { return false } }
+    true
+}
+
+/// Asks the app for a file's bytes and says them. False: it cannot.
+fn taken(mut msg: Vec<u8>) -> bool needs { Engine, std.sys.Stdio } fails { std.sys.IoError } {
+    let out: Vec<u8> = Vec.filled(DATA_MOST, 0u8)
+    let n: u64 = 0
+    if Engine.take(mut out.items.slice_mut(0, out.len()), mut n, mut msg.items.slice_mut(0, msg.len())) != 0 {
+        sorry(said(msg.view_of()))?
+        return false
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("#data $n\n").view_of().to_vec().view_of())?
+    std.sys.Stdio.write_out(out.view_of()[0..n])?
+    true
 }
 
 fn program(path: str) -> Vec<u8> needs { std.sys.Fs } fails { launch.Refused } {
@@ -66,12 +106,44 @@ fn serve(path: str) -> bool needs { Engine, std.sys.Fs, std.sys.Stdio } fails { 
     let first: i32 = 1
     let chunk = std.bytes.Bytes.new()
     let held: Vec<u8> = []
+    // a file's bytes on their way, and how many are still to come
+    let data: Vec<u8> = []
+    let coming: u64 = 0
     while true {
         chunk.clear()
         if std.sys.Stdio.read_in(mut chunk)? == 0 { break }
         for c in chunk.view_of() {
+            if coming > 0 {
+                data.push(c)
+                coming -= 1
+                if coming > 0 { continue }
+                if Engine.give(data.view_of(), mut msg.items.slice_mut(0, msg.len())) != 0 {
+                    sorry(said(msg.view_of()))?
+                    return false
+                }
+                data = []
+                continue
+            }
             if c != 10u8 {
                 if held.len() <= IN_MOST { held.push(c) }
+                continue
+            }
+            if data_line(held.view_of()) is .Some(many) {
+                held.clear()
+                if many > DATA_MOST {
+                    sorry("the file is too large")?
+                    return false
+                }
+                coming = many
+                if many == 0 && Engine.give(data.view_of(), mut msg.items.slice_mut(0, msg.len())) != 0 {
+                    sorry(said(msg.view_of()))?
+                    return false
+                }
+                continue
+            }
+            if is_take(held.view_of()) {
+                held.clear()
+                if !taken(mut msg)? { return false }
                 continue
             }
             let n: u64 = 0

@@ -12,12 +12,13 @@
 #define IN_CAP (512u * 1024u)
 #define OUT_CAP (384u * 1024u)
 #define STATE_MOST (64u * 1024u)
+#define DATA_MOST (16u * 1024u * 1024u) /* a file's bytes, either way */
 
 static wasmtime_module_t *module;
 static wasmtime_context_t *ctx;
 static wasmtime_instance_t instance;
 static wasmtime_memory_t memory;
-static uint32_t state_at, in_at, out_at;
+static uint32_t state_at, in_at, out_at, data_at; /* data_at: 0 until a file's bytes are given or asked */
 static char *say;
 static size_t say_n;
 
@@ -119,6 +120,38 @@ int32_t eng_call(int32_t first, const uint8_t *ev, size_t ev_n, uint8_t *out, si
     uint8_t *from = n <= OUT_CAP && n <= cap ? guest(out_at, n) : NULL;
     if (!from) return tell("the app's answer is too long", "", 0);
     memcpy(out, from, n);
+    *len = n;
+    return 0;
+}
+
+static int data_room(void) {
+    return data_at ? 0 : alloc(DATA_MOST, &data_at);
+}
+
+/* A file's bytes, to `oa_data_in(state, bytes)`. */
+int32_t eng_give(const uint8_t *data, size_t n, char *msg, size_t msg_n) {
+    say = msg, say_n = msg_n;
+    if (n > DATA_MOST) return tell("the file is too large", "", 0);
+    if (data_room()) return 1;
+    uint8_t *to = guest(data_at, n);
+    if (!to) return tell("the app gave no memory", "", 0);
+    if (n) memcpy(to, data, n);
+    wasmtime_val_t args[3] = {{.kind = WASMTIME_I32, .of.i32 = (int32_t)state_at}, {.kind = WASMTIME_I32, .of.i32 = (int32_t)data_at}, {.kind = WASMTIME_I32, .of.i32 = (int32_t)n}};
+    wasmtime_val_t r;
+    return call("oa_data_in", args, 3, &r);
+}
+
+/* The bytes of a file to be written: `oa_data_out(state, room)` says how many it put in the room. */
+int32_t eng_take(uint8_t *out, size_t cap, uint64_t *len, char *msg, size_t msg_n) {
+    say = msg, say_n = msg_n;
+    if (data_room()) return 1;
+    wasmtime_val_t args[3] = {{.kind = WASMTIME_I32, .of.i32 = (int32_t)state_at}, {.kind = WASMTIME_I32, .of.i32 = (int32_t)data_at}, {.kind = WASMTIME_I32, .of.i32 = (int32_t)DATA_MOST}};
+    wasmtime_val_t r;
+    if (call("oa_data_out", args, 3, &r)) return 1;
+    uint32_t n = (uint32_t)r.of.i32;
+    uint8_t *from = n <= DATA_MOST && n <= cap ? guest(data_at, n) : NULL;
+    if (!from) return tell("the app's file is too large", "", 0);
+    if (n) memcpy(out, from, n);
     *len = n;
     return 0;
 }
