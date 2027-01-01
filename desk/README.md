@@ -1681,7 +1681,9 @@ months beside it, the days' names and six weeks, today in a round mark (`width`,
 `row`, `mark`, `size`, `padding`, `foot`; `inset`, `drop`, `radius`; `head_weight`, the head's words' weight;
 `ways_filled = 1`, the two ways as filled triangles; `fold = 1`, a key in the head that folds the month away under
 it). The keys, the wheel, the week numbers and the
-first day of the week are the clock's. `tools/taskbar.sh` tries both panes.
+first day of the week are the clock's. A look that says `[desk] week_system = 1` (Skylight) starts the week as the system's
+setting does (`locale first_weekday week-1stday`, asked once, Sunday where it does not say Monday or says
+nothing) until the person says a day; other looks start it on Monday. `tools/taskbar.sh` tries both panes.
 
 **A Focus session** (`session`, the foot's height; 0: no foot): less, the minutes (`session_mins`, `session_step`),
 more and "Focus" under the month. "Focus" switches Omarchy's do not disturb on for that time; the foot then says
