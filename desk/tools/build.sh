@@ -19,4 +19,6 @@ install -m755 helpers/omarchy-ask.sh build/omarchy-ask/omarchy-menu-input
 # the runner of `.omaplane` apps, a program of its own beside the desk; without it the desk says an app cannot be run
 rm -f build/omaplane-runner
 ../runner/build.sh build/omaplane-runner >&2 || echo "build: no runner, so .omaplane apps cannot be run with this build" >&2
+# a terminal's program (../term), which has the shell of an app's terminal
+(cd ../term && nice "$blood" build term.prog.main -o ../desk/build/omaplane-terminal)
 exec nice "$blood" build desk.app.main -o build/desk "$@"

@@ -18,6 +18,8 @@ install -m755 build/desk "$lib/omaplane"
 install -m644 build/omarchy-menu.js build/a11y.py "$lib/"
 # the runner of .omaplane apps and the licence of the engine in it; a release without it is no release
 install -m755 build/omaplane-runner "$lib/"
+# the program of an app's terminal
+install -m755 build/omaplane-terminal "$lib/"
 install -Dm644 ../runner/LICENSE-wasmtime -t "$notices/wasmtime"
 install -Dm755 -t "$lib/omarchy-ask" build/omarchy-ask/omarchy-menu-select build/omarchy-ask/omarchy-menu-input
 install -m644 build/omarchy-ask/.omaplane-ask "$lib/omarchy-ask/"
@@ -38,6 +40,8 @@ install -m644 ../LICENSE "$notices/"
 # Selawik (SIL OFL, unchanged, from github.com/microsoft/Selawik 1.01), which a look is written in
 install -Dm644 ../looks/fonts/selawik/LICENSE.txt "$notices/selawik/LICENSE.txt"
 install -m644 "$root"/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/blood/"
+# the terminal's screen and shell are Blood's own packages, under Blood's licence above
+printf '%s\n' "omaplane's terminal uses Blood's packages vt and pty, MIT licence (../blood/LICENSE):" 'https://github.com/anomalyco/blood' >"$notices/blood/vt-pty.txt"
 # the text of the editor, taken from Scarlet
 install -Dm644 ../text/LICENSE "$notices/scarlet/LICENSE"
 # the text shaders' notice, which their licence asks to go along

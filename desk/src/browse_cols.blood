@@ -10,6 +10,10 @@ const TRAIL_MOST: u64 = 24
 /// A folder listed for a column. `serial`: what it was last asked.
 struct FilesTrail { folder: str, serial: u64 = 0, entries: Vec<FileEntry> = [] }
 
+/// How far the column of `folder` is scrolled, and how far it may be. `next`: what is chosen in it, as last brought
+/// into sight; from then on the wheel has it.
+struct ColRoll { folder: str, next: str = "", scroll: f32 = 0.0, most: f32 = 0.0 }
+
 /// The folders of the columns for `folder`, the first the home, the Trash or `/`, the last `folder` itself.
 fn browse_chain(folder: str, home: str, trash: str) -> Vec<str> {
     let root: str = "/"
@@ -72,6 +76,26 @@ fn Page.browse_trail_shown(p: Page, k: u64, folder: str) -> Vec<FileEntry> {
     let .Some(i) = p.browse_trail_at(folder) else { return [] }
     let w: FilesWin = p.plane.browse.wins[k].brief()
     arranged(p.plane.browse.trail[i].entries.view_of(), w.hidden, w.by, w.turned, p.plane.browse.look.folders_first)
+}
+
+/// The place of `folder`'s column in the window's `rolled`.
+fn Page.browse_rolled(mut p: Page, k: u64, folder: str) -> u64 {
+    for i in 0..p.plane.browse.wins[k].rolled.len() { if p.plane.browse.wins[k].rolled[i].folder == folder { return i } }
+    if p.plane.browse.wins[k].rolled.len() >= TRAIL_MOST { p.plane.browse.wins[k].rolled = [] }
+    p.plane.browse.wins[k].rolled.push(ColRoll { folder: folder.clone() })
+    p.plane.browse.wins[k].rolled.len() - 1
+}
+
+/// The wheel over the column `depth` of the chain.
+fn Page.browse_col_wheel(mut p: Page, k: u64, depth: u64, down: f32) {
+    let chain = browse_chain(p.plane.browse.wins[k].folder, p.plane.browse.home, p.plane.browse.trash)
+    if depth >= chain.len() { return }
+    let i = p.browse_rolled(k, chain[depth])
+    let c: ColRoll = p.plane.browse.wins[k].rolled[i].clone()
+    let to = std.f32.clamp(c.scroll + down * p.plane.browse.look.row * 3.0, 0.0, c.most)
+    if to == c.scroll { return }
+    p.plane.browse.wins[k].rolled[i].scroll = to
+    p.settings_redraw()
 }
 
 /// A press in a column before the window's: entry `n` of the column `depth` of the chain.
@@ -152,14 +176,28 @@ fn Page.browse_cols_parts(mut p: Page, k: u64, mut l: Laid, x: f32, y: f32, acro
         let at = x + (depth - first).to_f32() * wide
         let shown = p.browse_trail_shown(k, chain[depth])
         let next = last_name(chain[depth + 1])
-        let here: u64 = 0
-        for i in 0..shown.len() { if shown[i].file == next { here = i } }
+        let n = p.browse_rolled(k, chain[depth])
+        let roll: ColRoll = p.plane.browse.wins[k].rolled[n].clone()
+        roll.most = std.f32.max(shown.len().to_f32() * look.row + 12.0 - high, 0.0)
+        // what is chosen comes into sight when it changes, and after that the wheel has the column
+        if roll.next != next {
+            for i in 0..shown.len() {
+                if shown[i].file != next { continue }
+                let its = i.to_f32() * look.row
+                roll.scroll = std.f32.min(std.f32.max(roll.scroll, its + look.row + 8.0 - high), its)
+                roll.next = next.clone()
+            }
+        }
+        // (not yet listed, it keeps where it was)
+        if !shown.is_empty() { roll.scroll = std.f32.clamp(roll.scroll, 0.0, roll.most) }
+        let scroll = roll.scroll
+        p.plane.browse.wins[k].rolled[n] = roll
         let from = l.parts.len()
-        let rows = std.num.max((high / look.row).to_u64(), 1u64)
-        let top = if here >= rows { here + 1 - rows } else { 0u64 }
+        let rows = (high / look.row).to_u64() + 2
+        let top = (scroll / look.row).to_u64()
         let _ = l.hit("col:$depth:999999999", at, y, wide, high, 1u32)
-        for i in top..std.num.min(shown.len(), top + rows + 1) {
-            let ry = y + (i - top).to_f32() * look.row
+        for i in top..std.num.min(shown.len(), top + rows) {
+            let ry = y + i.to_f32() * look.row - scroll
             let cy = ry + look.row * 0.5
             let e: FileEntry = shown[i].clone()
             let chosen = e.file == next

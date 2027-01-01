@@ -1,0 +1,198 @@
+/// `omaplane-terminal SOCKET APP ID COLS ROWS`: one shell, its screen, and the desk that shows it (../README.md).
+/// It ends when the shell ends or the desk says its window is closed; with no desk and nothing running under the
+/// shell, after ten minutes. It sleeps until there is something to do.
+namespace term.prog
+
+/// How often the desk is told at the most, and how long it waits alone.
+const FRAME_NS: u64 = 30000000
+const ALONE_NS: u64 = 600000000000
+/// How far back it keeps, in bytes of cells, and the most that waits to be written to the shell.
+const BACK_BYTES: u64 = 16777216
+const WAITING_MOST: u64 = 4194304
+
+/// The shell and what is on its screen.
+struct Held {
+    t: vt.Terminal
+    app: str
+    id: str
+    shell: u64 = 0
+    /// What waits to be written to the shell.
+    input: Vec<u8> = []
+    shown: Shown = Shown {}
+    changed: bool = true
+    told_at: u64 = 0
+    over: bool = false
+}
+
+fn Held.write(mut h: Held, bytes: [u8]) {
+    if h.input.len() + bytes.len() <= WAITING_MOST { h.input.push_bytes(bytes) }
+}
+
+/// One line of the desk's.
+fn Held.asked(mut h: Held, mut link: Link, p: pty.Pty, line: str) needs { Libc, pty.PtySys, std.sys.Fs, std.sys.Stdio } {
+    let said: termwire.To = std.json.decode<termwire.To>(line) catch { std.json.Bad { .. } => {
+        link.drop_desk()
+        return
+    } }
+    let k: str = said.k.clone()
+    if k == "key" {
+        let bytes = key_bytes(h.t, said.text, said.n, said.ch)
+        if !bytes.is_empty() {
+            h.t.scroll(.Bottom)
+            h.t.clear_selection()
+            h.write(bytes.view_of())
+            h.changed = true
+        }
+    } else if k == "paste" {
+        if said.text.len() > termwire.MOST_TEXT { return }
+        let text = without_paste_end(said.text)
+        if !said.yes && paste_unsure(h.t, text) {
+            link.say(termwire.From { k: "unsure", n: std.text.split(text.trim(), "\n").len(), text: said.text.clone() })
+            return
+        }
+        h.t.scroll(.Bottom)
+        h.write(h.t.encode_paste(text).view_of())
+        h.changed = true
+    } else if k == "size" {
+        let cols = std.num.clamp(said.cols.to_u64(), 2u64, termwire.MOST_COLS)
+        let rows = std.num.clamp(said.rows.to_u64(), 1u64, termwire.MOST_ROWS)
+        if cols == h.t.cols() && rows == h.t.rows() { return }
+        h.t.resize(rows, cols)
+        p.resize(pty.WinSize.new(rows.to_u16(), cols.to_u16())) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("terminal: the shell was not told its size") } }
+        h.shown.all = true
+        h.changed = true
+    } else if k == "wheel" {
+        h.write(wheel(mut h.t, said.n).view_of())
+        h.changed = true
+    } else if k == "choose" {
+        if said.yes { choose(mut h.t, (said.row, said.col), (said.row2, said.col2), said.n) } else { h.t.clear_selection() }
+        h.changed = true
+    } else if k == "copy" {
+        let text: str = h.t.selected_text()
+        if !text.is_empty() && text.len() <= termwire.MOST_TEXT { link.say(termwire.From { k: "copy", text }) }
+    } else if k == "close" {
+        let runs = if said.yes { "" } else { running_under(h.shell) }
+        if runs.is_empty() { h.over = true }
+        else { link.say(termwire.From { k: "busy", text: plain_words(runs, 40) }) }
+    } else if k == "all" {
+        h.shown.all = true
+        h.changed = true
+    }
+}
+
+/// What the shell printed, into the screen; the screen's own answers go back to the shell, and nothing else the
+/// program asks for is done. False: the shell's side is closed.
+fn Held.read(mut h: Held, fd: i32) -> bool needs { Libc } {
+    let room: Vec<u8> = Vec.filled(65536u64, 0u8)
+    for i in 0..4 {
+        let got = Libc.read(fd, mut room, 65536u64)
+        if got <= 0 { return i > 0 }
+        h.t.feed(room[0..got.to_u64()])
+        h.changed = true
+        let events: Vec<vt.Event> = []
+        h.t.drain_events(mut events)
+        for e in events { if e is .Reply(bytes) { h.write(bytes.view_of()) } }
+    }
+    true
+}
+
+/// A line of `struct pollfd`: the file and what is waited for.
+fn watched(fd: i32, what: u64) -> u64 { fd.to_u32().to_u64() | (what << 32) }
+
+fn serve(path: str, app: str, id: str, cols: u64, rows: u64) -> u8 needs { Libc, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    // a desk that goes, or a terminal of the session's that hangs up, does not end the shell
+    let _ = Libc.signal(13, 1u64)
+    let _ = Libc.signal(1, 1u64)
+    let link = Link { listener: listen_at(path), path: path.clone() }
+    if link.listener < 0 {
+        std.sys.Stdio.eprintln("terminal: cannot listen")
+        return 1
+    }
+    let shell: str = std.sys.Env.var("SHELL") ?? ""
+    if !shell.starts_with("/") { shell = "/bin/sh" }
+    let size = pty.WinSize.new(rows.to_u16(), cols.to_u16())
+    let env = pty.EnvPolicy.Overlay { set: [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "omaplane")] }
+    let options = pty.SpawnOptions { cwd: std.sys.Env.var("HOME") ?? "/", env, size }
+    let p: pty.Pty = pty.Pty.spawn(shell, ["-l"], options) catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("terminal: the shell cannot be started")
+        let _ = Libc.unlink(c_text(path))
+        return 1
+    } }
+    let fd = p.wait_handle().as_raw_fd() ?? -1i32
+    // F_SETFL, O_NONBLOCK: neither side is waited on
+    let _ = Libc.fcntl(fd, 4, 2048u64)
+    let h = Held { t: vt.Terminal.with_config(vt.Config { size: vt.GridSize.new(rows, cols), scrollback: .Bytes(BACK_BYTES) }), app: app.clone(), id: id.clone(), shell: p.process_id().raw().to_u64() }
+    let ends = Libc.pidfd(p.process_id().raw().to_i32(), 0u32)
+    let alone_since = std.perf.now_ns()
+    let wired = true
+    while !h.over {
+        // POLLIN 1, POLLOUT 4
+        let fds: Vec<u64> = [
+            watched(if wired { fd } else { -1i32 }, if h.input.is_empty() { 1u64 } else { 5u64 })
+            watched(link.listener, 1u64)
+            watched(link.fd, if link.waiting() { 5u64 } else { 1u64 })
+            watched(ends, 1u64)
+        ]
+        let now = std.perf.now_ns()
+        let due: u64 = if link.fd < 0 { alone_since + ALONE_NS } else if h.changed && !link.waiting() { h.told_at + FRAME_NS } else { 0 }
+        let ms: i32 = if due == 0 { -1i32 } else if due <= now { 0i32 } else { std.num.min((due - now) / 1000000 + 1, 3600000u64).to_i32() }
+        let _ = Libc.poll(mut fds, 4u64, ms)
+        if (fds[0] >> 48) & 25 != 0 && !h.read(fd) { wired = false }
+        if link.fd >= 0 && (fds[2] >> 48) != 0 {
+            link.flush()
+            if (fds[2] >> 48) & 25 != 0 {
+                let there = link.hear()
+                for line in link.lines() { h.asked(mut link, p, line) }
+                if !there { link.drop_desk() }
+            }
+            if link.fd < 0 { alone_since = std.perf.now_ns() }
+        }
+        if (fds[1] >> 48) != 0 && link.take() {
+            link.say(termwire.From { k: "hello", app: h.app.clone(), text: h.id.clone() })
+            h.shown.all = true
+            h.changed = true
+        }
+        if !h.input.is_empty() {
+            let n = std.num.min(h.input.len(), 4096u64)
+            let put = Libc.write(fd, h.input.view_of()[0..n], n)
+            if put > 0 { h.input = h.input.view_of()[put.to_u64()..h.input.len()].to_vec() }
+        }
+        if (fds[3] >> 48) != 0 || !wired {
+            // what it printed last is still shown
+            if wired { let _ = h.read(fd) }
+            h.over = true
+            if link.fd >= 0 { link.say(termwire.From { k: "end" }) }
+        }
+        let now = std.perf.now_ns()
+        if link.fd >= 0 && h.changed && !link.waiting() && now - h.told_at >= FRAME_NS && !h.over {
+            link.say(screen_of(h.t, mut h.shown))
+            h.changed = false
+            h.told_at = now
+        }
+        if link.fd < 0 && now - alone_since >= ALONE_NS {
+            if running_under(h.shell).is_empty() { h.over = true } else { alone_since = now }
+        }
+    }
+    let _ = Libc.unlink(c_text(path))
+    link.drop_desk()
+    let _ = Libc.close(link.listener)
+    let _ = p.close()
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 5 {
+            std.sys.Stdio.eprintln("usage: omaplane-terminal SOCKET APP ID COLS ROWS")
+            return 2
+        }
+        let cols = std.num.parse_u64(args[3].clone()) catch { std.Malformed { .. } | std.Overflow => 80u64 }
+        let rows = std.num.parse_u64(args[4].clone()) catch { std.Malformed { .. } | std.Overflow => 24u64 }
+        provide { std.Unsafe } {
+            provide { Libc, pty.PtySys, std.os.Libc } {
+                return serve(args[0], args[1], args[2], std.num.clamp(cols, 2u64, termwire.MOST_COLS), std.num.clamp(rows, 1u64, termwire.MOST_ROWS))
+            }
+        }
+    }
+}
