@@ -37,7 +37,8 @@ struct Pane {
     // 1: a colour made stronger goes past black and white until the tint lies over it (else it is cut there first);
     // 1: at night the bright line and glow add their light, not mix toward white
     colour_past: f32, night_add: f32,
-    // over the rim's width: with `bend_reach` the bend ends this deep instead, px
+    // over the rim's width: with `bend_reach` the bend ends this deep instead, px; without it the bend is that of a
+    // dome this deep, steep at the edge and flat where it ends
     bend_end: f32,
 }
 /// The nearest part of `edge_reach` in which the blur stays that of the edge.
@@ -103,6 +104,10 @@ struct V { @builtin(position) clip: vec4f, @location(0) depth: f32, @location(1)
     // (a tight corner makes the rim narrower than the bend's tail)
     let end = max(rim, m.bend_end);
     if m.bend_reach > 0.0 { curve = exp(-max(f.depth, 0.0) / m.bend_reach) * (1.0 - smoothstep(0.7 * end, end, f.depth)); }
+    else if m.bend_end > 0.0 {
+        let up = 1.0 - saturate(f.depth / m.bend_end);
+        curve = 1.0 - sqrt(1.0 - up * up);
+    }
     let at = f.clip.xy - n * m.bend * curve;
     // a texel of `src` (the blurred quarter) is 4 px of the window, one of `soft` (the half) 2
     let quarter = at / (4.0 * vec2f(textureDimensions(src)));

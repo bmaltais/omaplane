@@ -2953,7 +2953,7 @@ pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by
 
 **Glass for panes** (`[see-through]` of a look) is a material file of its own kind, `materials/glass-pane.toml` or
 `materials/glass-NAME.toml`, six at the most: blur, tint by day and night (its share over a calm ground and over
-one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), `bend_end` (with `bend_reach`: over the rim's width, the bend ends this deep instead, where a tight corner makes the rim narrower than its tail), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
+one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), `bend_end` (with `bend_reach`: over the rim's width, the bend ends this deep instead, where a tight corner makes the rim narrower than its tail; without `bend_reach`: the bend is a dome's, this deep), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
 inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
 plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), `colour_past` (1: the colour behind, made stronger, is cut only after the tint
 is over it), `night_add` (0 to 1: how far the rim's light adds at night instead of mixing toward white), `outline_day` and `outline_night` (a 1 px dark line just
@@ -3759,6 +3759,30 @@ recording from here" (`src/record_here.blood`). It goes on when its window chang
 - **Limits:** a held drag of something other than a window or an app's own drag, gone onto another screen, is not
   followed there by the pointer. A sound server that ends during a film leaves the sound ending there, and until then the file may lag
   some seconds behind; nothing says so.
+
+## Screenshots
+
+`shot` ("Screenshot" in the search) takes a part of the screen, a window or all of it. The picture holds still and
+dims under a bar of three kinds: at the foot, over the dock, in Glass and plain; at the top in Skylight
+(`looks/shot/`). An **area** is drawn by a drag, moved by its middle and pulled by its edges and corners. A
+**window** is the one under the pointer, which lights up; it is brought to the front and taken alone, its corners
+round and nothing of the dock or the bars on it. The **screen** is all of the view that has the keyboard. Enter or
+**Capture** takes it (a press on the screen or a window too), Tab and the arrows change the kind, Escape leaves.
+`shot what=area|window|screen` asks for a kind at once.
+
+The picture is a PNG named `Screenshot YYYY-MM-DD HH.MM.SS.png` in the folder `Screenshots` of the pictures folder
+(`XDG_PICTURES_DIR`), never over a file that is there, and it is on the clipboard as `image/png`. A small one stays
+at the foot for some seconds; a press opens it in the viewer.
+
+None is taken while a question, a pairing or a password field is up, or while the screen is recorded. A `safe`
+connection and a look may not ask for one. The picture is of the size omaplane draws at, which on a scaled screen is
+not the panel's pixels. One screen at a time: an area does not reach onto the next. In a view that is leaned or
+turned, a window is the box round it. omaplane takes no key for it: **Print** stays Omarchy's own screenshot, which
+lies over omaplane as over any window and knows nothing of the windows inside it. To give Print to omaplane while
+it has the keys would take a row for it in `hypr/omaplane.lua` and the desk answering that key with `shot`.
+
+`tools/shot.sh` takes all three kinds in a hidden session, in Glass and Skylight, and compares the files with the
+screen and the clipboard.
 
 ## A thing from a file
 
