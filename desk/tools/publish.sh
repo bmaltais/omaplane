@@ -14,7 +14,7 @@ looks=(../looks/*/)
 rsync -a --delete "${looks[@]%/}" ../looks/wash*.toml "$to/looks/"
 rsync -a --delete hypr/ "$to/hypr/"
 rsync -a build/desk "$to/blood/omaplane"
-rsync -a build/omarchy-menu.js "$to/blood/"
+rsync -a build/omarchy-menu.js build/a11y.py "$to/blood/"
 [ ! -f build/omaplane-runner ] || rsync -a build/omaplane-runner ../runner/LICENSE-wasmtime "$to/blood/"
 rsync -a --delete build/omarchy-ask/ "$to/blood/omarchy-ask/"
 echo "$(hostname):$to" >"$to/from"

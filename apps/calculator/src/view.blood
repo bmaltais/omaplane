@@ -211,13 +211,25 @@ fn App.screen(app: App) -> (str, str) {
 /// Every part, boxes before what they hold.
 pub fn App.parts(app: App) -> Vec<Part> {
     let out: Vec<Part> = []
-    let shows = app.open || app.wide()
+    let shows = (app.open || app.wide()) && !app.nav && !app.converting() && !app.dated()
     // over: in the keys' place; beside: a column of its own
     let beside = shows && (app.wide() || app.set.history == "beside")
     let main = box(.{ id: "main" }, "column")
     if beside { out.push(at(main, 0u32, 0u32, 1u32)) } else { out.push(at(main, 0u32, 0u32, 2u32)) }
     app.header(mut out)
     let (above, below) = app.screen()
+    if app.nav {
+        app.nav_parts(mut out)
+        return out
+    }
+    if app.converting() {
+        app.convert_parts(mut out)
+        return out
+    }
+    if app.dated() {
+        app.date_parts(mut out)
+        return out
+    }
     out.push(box(.{ id: "screen", into: "main" }, "column"))
     out.push(part(.{ id: "expression", kind: "words", words: above, role: "expression", into: "screen" }))
     let display = part(.{ id: "display", kind: "words", words: below, role: "display", into: "screen" })
@@ -232,7 +244,7 @@ pub fn App.parts(app: App) -> Vec<Part> {
     }
     if app.programming() {
         app.bit_tools(mut out)
-        app.bit_keys(mut out)
+        app.bit_keypad(mut out)
     } else {
     if app.scientific() && app.set.trig == "menu" { app.angle_row(mut out) }
     if app.set.memory == "list" {
@@ -258,8 +270,29 @@ fn App.unclosed(app: App) -> str {
     out
 }
 
+/// The list of all modes, each converter a page of its own, in the place of the keys.
+fn App.nav_parts(app: App, mut out: Vec<Part>) {
+    // the box keeps the mode's name, so the window keeps the mode's size
+    let held: str = app.kept.mode.clone()
+    out.push(box(.{ id: held.clone(), into: "main" }, "column"))
+    out.push(part(.{ id: "nav-list", kind: "list", role: "nav", into: held }))
+    let rows: Vec<(str, str, bool)> = [("nav-calculator", "Calculator", false),
+        ("mode-basic", app.set.basic_name.clone(), app.kept.mode == "basic"), ("mode-scientific", "Scientific", app.scientific()),
+        ("mode-programmer", "Programmer", app.programming())]
+    if app.set.date == "on" { rows.push(("mode-date", "Date calculation", app.dated())) }
+    rows.push(("nav-converter", "Converter", false))
+    for c in categories() { rows.push(("cat-${c.0}", c.1.clone(), app.converting() && app.category() == c.0)) }
+    for (id, words, on) in rows {
+        let p = part(.{ id: id.clone(), kind: "row", words: words.clone(), role: if id.starts_with("nav-") { "heading" } else { "nav" }, into: "nav-list" })
+        p.chosen = .Some(on)
+        out.push(move p)
+    }
+}
+
 fn App.mode_words(app: App) -> str {
-    if app.programming() { "Programmer" } else if app.scientific() { "Scientific" } else { app.set.basic_name.clone() }
+    if app.dated() { "Date calculation" }
+    else if app.converting() { if app.pages() { category_name(app.category()) } else { "Convert" } }
+    else if app.programming() { "Programmer" } else if app.scientific() { "Scientific" } else { app.set.basic_name.clone() }
 }
 
 /// The top row: the mode and the history. `words`: both say what they are; `signs`: a sign each, for a look that has
@@ -267,10 +300,12 @@ fn App.mode_words(app: App) -> str {
 fn App.header(app: App, mut out: Vec<Part>) {
     let how: str = app.set.header.clone()
     let named = how == "named"
-    let history = !app.wide() && !app.programming()
+    let history = !app.wide() && !app.nav && !app.programming() && !app.converting() && !app.dated()
     out.push(box(.{ id: "top", into: "main" }, if named { "grid" } else { "row" }))
     let sign: str = if named { "☰" } else if how == "signs" { "▦" } else { app.mode_words() }
-    let menu = part(.{ id: "mode", kind: "menu", words: sign, role: "tool", into: "top" })
+    // pages: the sign opens a list in the window itself, longer than a menu may be
+    let paned = app.pages()
+    let menu = part(.{ id: if paned { "nav" } else { "mode" }, kind: if paned { "key" } else { "menu" }, words: sign, role: "tool", into: "top" })
     if named { menu = at(menu, 0u32, 0u32, 1u32) }
     // the history's sign stands left of the mode's where both are signs
     let key: Option<Part> = .None
@@ -282,7 +317,8 @@ fn App.header(app: App, mut out: Vec<Part>) {
     let first = how == "signs"
     if first { if key is .Some(p) { out.push(p.clone()) } }
     out.push(move menu)
-    for (id, words) in [("mode-basic", app.set.basic_name.clone()), ("mode-scientific", "Scientific"), ("mode-programmer", "Programmer")] {
+    for (id, words, _) in app.modes() {
+        if paned { break }
         let p = part(.{ id: id.clone(), kind: "row", words: words.clone(), role: "item", into: "mode" })
         p.chosen = .Some(id == "mode-${app.kept.mode}")
         out.push(move p)
@@ -295,28 +331,28 @@ fn App.header(app: App, mut out: Vec<Part>) {
 fn day_words(day: i64, today: i64) -> str {
     if day == today { return "Today" }
     if day == today - 1 { return "Yesterday" }
-    let z = day + 719468
-    let era = z / 146097
-    let doe = z - era * 146097
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-    let mp = (5 * doy + 2) / 153
-    let d = doy - (153 * mp + 2) / 5 + 1
-    let m = if mp < 10 { mp + 3 } else { mp - 9 }
-    let names: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-    "$d ${names[std.num.clamp(m - 1, 0, 11).to_u64()]}"
+    let (_, m, d) = civil(day)
+    "$d ${month_name(m)}"
+}
+
+/// The modes as the menus list them, each with the key that chooses it.
+fn App.modes(app: App) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = [("mode-basic", app.set.basic_name.clone(), "Ctrl+1"), ("mode-scientific", "Scientific", "Ctrl+2"), ("mode-programmer", "Programmer", "Ctrl+3")]
+    if app.set.date == "on" { out.push(("mode-date", "Date calculation", "Ctrl+5")) }
+    out.push(("mode-convert", if app.pages() { "Converter" } else { "Convert" }, "Ctrl+Alt+C"))
+    out
 }
 
 /// The View menu: the mode, and the history where it can be asked for.
 fn App.menus(app: App) -> Vec<Menu> {
     let rows: Vec<MenuRow> = []
-    let modes: [(str, str, str)] = [("basic", app.set.basic_name.clone(), "Ctrl+1"), ("scientific", "Scientific", "Ctrl+2"), ("programmer", "Programmer", "Ctrl+3")]
-    for m in modes {
-        rows.push(MenuRow { id: "mode-${m.0}", words: m.1.clone(), key: m.2.clone(), on: .None, tick: .Some(app.kept.mode == m.0), group: 0u32 })
+    for m in app.modes() {
+        let group = if m.0 == "mode-convert" { 1u32 } else { 0u32 }
+        rows.push(MenuRow { id: m.0.clone(), words: m.1.clone(), key: m.2.clone(), on: .None, tick: .Some("mode-${app.kept.mode}" == m.0), group })
     }
     // a wide window has it beside the keys whether asked or not
-    let asked = !app.wide() && !app.programming()
-    rows.push(MenuRow { id: "history-key", words: "History", key: "Ctrl+H", on: .Some(asked), tick: .Some(app.wide() || app.open && app.tab == "history"), group: 1u32 })
+    let asked = !app.wide() && !app.programming() && !app.converting() && !app.dated()
+    rows.push(MenuRow { id: "history-key", words: "History", key: "Ctrl+H", on: .Some(asked), tick: .Some(app.wide() || app.open && app.tab == "history"), group: 2u32 })
     [Menu { id: "view", rows }]
 }
 
@@ -325,27 +361,28 @@ pub fn whole(app: App) -> str {
     std.json.encode(Answer { parts: app.parts(), menus: app.menus(), gone: [], order: [], title: "Calculator", state: app.saved(), asks: app.clock_asks() })
 }
 
-fn list_ids(parts: [Part]) -> Vec<str> {
-    let out: Vec<str> = []
-    for p in parts { if p.r#in == "history" || p.r#in == "memories" { out.push(p.id.clone()) } }
-    out
-}
-
 /// What differs between two views of the app.
 fn changes(before: [Part], after: Vec<Part>) -> Answer {
     let old: Map<str, str> = Map.new()
     for p in before { old.insert(p.id.clone(), std.json.encode(p)) }
-    let order = list_ids(after.view_of())
-    if std.text.join(list_ids(before), " ") == std.text.join(order, " ") { order.clear() }
     let now: Set<str> = Set.new()
     let parts: Vec<Part> = []
+    let after_ids: Vec<str> = []
     for p in after {
+        after_ids.push(p.id.clone())
         now.insert(p.id.clone())
         let had: str = old.lookup(p.id) ?? ""
         if had != std.json.encode(p) { parts.push(p.clone()) }
     }
     let gone: Vec<str> = []
     for p in before { if !now.contains(p.id) { gone.push(p.id.clone()) } }
+    // the desk keeps a part where it first was and puts a new one last: where that is not the order, the order is said
+    let kept: Vec<str> = []
+    for p in before { if now.contains(p.id) { kept.push(p.id.clone()) } }
+    for p in parts { if !old.contains(p.id) { kept.push(p.id.clone()) } }
+    let order: Vec<str> = []
+    for p in after_ids { order.push(p.clone()) }
+    if std.text.join(kept, " ") == std.text.join(after_ids, " ") { order.clear() }
     Answer { parts, menus: [], gone, order, title: "", state: "", asks: [] }
 }
 
@@ -357,7 +394,7 @@ fn App.stamped(app: App) -> bool {
 /// The time is asked of the desk: a timer's tick says it.
 fn App.clock_asks(app: App) -> Vec<Ask> {
     let asks: Vec<Ask> = []
-    if app.set.history_days == "on" && (app.today == 0 || !app.stamped()) {
+    if app.today == 0 && app.dated() || app.set.history_days == "on" && (app.today == 0 || !app.stamped()) {
         asks.push(Ask { copy: .None, timer: .Some(Timer { ms: 100 }) })
     }
     asks
@@ -381,6 +418,7 @@ fn App.chose(mut app: App, item: str, mut asks: Vec<Ask>) {
 fn App.hear(mut app: App, e: Event) -> Vec<Ask> {
     let asks: Vec<Ask> = []
     let before = app.kept.next
+    let undated = app.today == 0 && !app.dated()
     if e.press is .Some(p) { app.press(p.id) }
     else if e.choose is .Some(c) {
         let item: str = match c.item { .Some(i) => i.clone(), .None => c.id.clone() }
@@ -392,16 +430,20 @@ fn App.hear(mut app: App, e: Event) -> Vec<Ask> {
     else if e.menu_row is .Some(m) { app.press(m.id) }
     else if e.key is .Some(k) {
         let held = false
+        let alt = false
         if k.mods is .Some(mods) {
             for m in mods {
                 let m2: str = std.text.ascii_lower_str(m)
+                if m2 == "alt" { alt = true }
                 if m2 == "ctrl" || m2 == "control" || m2 == "super" || m2 == "cmd" { held = true }
             }
         }
         if !held {
             let id = if app.programming() { app.bit_key(k.name) } else { app.key_id(k.name) }
             if !id.is_empty() { app.press(id) }
-        } else if k.name == "c" || k.name == "C" {
+        } else if alt && (k.name == "c" || k.name == "C") { app.press("mode-convert") }
+        else if k.name == "5" { app.press("mode-date") }
+        else if k.name == "c" || k.name == "C" {
             let (_, below) = app.screen()
             if app.wrong.is_empty() { asks.push(Ask { copy: .Some(Copied { text: below }), timer: .None }) }
         } else if k.name == "1" { app.press("mode-basic") }
@@ -417,9 +459,11 @@ fn App.hear(mut app: App, e: Event) -> Vec<Ask> {
     else if e.size is .Some(v) { app.width = v.w.unwrap_or(app.width) }
     else if e.values is .Some(g) {
         app.set = Values.from_given(g)
-        if app.set.angles == "two" && app.kept.angle == "grad" { app.kept.angle = "deg" }
+        app.fit_values()
         for a in app.clock_asks() { asks.push(a.clone()) }
     }
+    // the date calculation starts at today
+    if undated && app.today == 0 && app.dated() { for a in app.clock_asks() { asks.push(a.clone()) } }
     // a line new in the history takes its day from a tick
     if app.kept.next != before && app.set.history_days == "on" { asks.push(Ask { copy: .None, timer: .Some(Timer { ms: 100 }) }) }
     asks

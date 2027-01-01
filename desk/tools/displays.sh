@@ -235,7 +235,8 @@ until_ "the places too" "HEADLESS-1=0x0 DP-2=1920x0 HDMI-A-1=3840x0" last omarch
 
 pick display.orientation Portrait
 the_question rotation
-key -k Right -k Return
+# (Keep stands on the left, as Windows has it)
+key -k Left -k Return
 until_ "kept" "" asks
 sleep 0.5
 [ "$(screen 1 transform)" = 1 ] || fail "not kept: $(screen 1 transform)"
@@ -251,7 +252,15 @@ until_ "no answer puts it back" 1920 screen 1 width
 say "put back after about $((SECONDS - start_of)) s with no answer"
 [ "$(last omarchy-hyprland-monitor-resolution)" = "--monitor DP-2 1920x1080@60" ] || fail "undo: $(last omarchy-hyprland-monitor-resolution)"
 
-for _ in $(seq 8); do point "to 960 600"; point "wheel 1"; done
+# a screen's most pictures a second is omaplane's own: kept under its name, and no command is run
+calls=$(wc -l <"$state/calls")
+pick display.pictures 24
+until_ "its own most pictures a second" 1 shows display.pictures 'value 4 '
+kept_line() { grep -hs '^app.pictures_on' "${XDG_CONFIG_HOME:-$HOME/.config}/omaplane/settings.conf" || true; }
+until_ "kept under its name" "app.pictures_on = DP-2 24" kept_line
+[ "$(tail -n "+$((calls + 1))" "$state/calls" | grep -cv monitor-state || true)" = 0 ] || fail "a command ran for it: $(tail -n "+$((calls + 1))" "$state/calls")"
+shot pictures
+for _ in $(seq 12); do point "to 960 600"; point "wheel 1"; done
 reach set:screen:2 1
 read -r x1 y1 <<<"$(at set:screen:0)"
 read -r x3 y3 <<<"$(at set:screen:2)"

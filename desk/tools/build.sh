@@ -7,6 +7,8 @@ blood=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood
 mkdir -p build
 # what reads Omarchy's menu, beside the program (src/omarchy_menu_run.blood)
 cp helpers/omarchy-menu.js build/
+# what asks another program's window what is in it (src/agent_link_inside.blood)
+cp helpers/a11y.py build/
 # its stand-ins for Omarchy's two pickers, in a folder that goes first on the PATH of what the menu starts
 mkdir -p build/omarchy-ask
 touch build/omarchy-ask/.omaplane-ask

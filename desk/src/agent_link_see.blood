@@ -7,9 +7,12 @@ const SEE_MOST: u64 = 300
 const SEE_WORDS: u64 = 80
 const SEE_KEPT: u64 = 8
 
-/// A thing on the screen; its place in px, all 0 when it has none.
+/// A thing on the screen; its place in px, all 0 when it has none. `win`: the window it is or is in (0: none).
 @derive(std.Json)
-struct Beheld { kind: str, name: str, words: str = "", state: str = "", x: i64 = 0, y: i64 = 0, w: i64 = 0, h: i64 = 0 }
+struct Beheld { kind: str, name: str, words: str = "", state: str = "", x: i64 = 0, y: i64 = 0, w: i64 = 0, h: i64 = 0, win: u32 = 0 }
+
+/// Whether it has a place, and none of it is on a screen of `w` by `h`.
+fn see_off(s: Beheld, w: i64, h: i64) -> bool { (s.w > 0 || s.h > 0) && (s.x >= w || s.y >= h || s.x + s.w <= 0 || s.y + s.h <= 0) }
 
 /// Words on one line, without control characters, at most `SEE_WORDS` bytes.
 fn see_words(text: str) -> str {
@@ -40,7 +43,7 @@ fn see_at(kind: str, name: str, r: engine.geom.Rect, dy: f32, words: str, state:
 
 fn see_line(s: Beheld) -> str {
     let out = "${s.kind} ${s.name}"
-    if !s.words.is_empty() { out.push(" \"${s.words}\"") }
+    if !s.words.is_empty() && s.words != s.name { out.push(" \"${s.words}\"") }
     if !s.state.is_empty() { out.push(" [${s.state}]") }
     if s.x != 0 || s.y != 0 || s.w != 0 || s.h != 0 { out.push(" ${s.x},${s.y} ${s.w}x${s.h}") }
     out
@@ -115,11 +118,11 @@ fn Page.link_seen(mut p: Page) -> Vec<Beheld> {
     out.push(Beheld { kind: "screen", name: "${p.v.w}x${p.v.h}", words: see_words("look ${kit.shelf.title(p.based)}$night${if keys.is_empty() { "" } else { ", keys: " }}$keys") })
     if p.agent_link.mode != LINK_ALL {
         // what `list` tells, and no more
-        for a in l.apps { out.push(Beheld { kind: "window", name: see_name(a.name), words: see_words(a.title), state: a.state.clone() }) }
+        for a in l.apps { out.push(p.see_window(a)) }
         for a in p.link_parts(typed) {
             out.push(Beheld { kind: if a.role.is_empty() { "part" } else { a.role.clone() }, name: see_name(a.name), state: if a.state == "rest" { "" } else { a.state.clone() }, x: a.x, y: a.y, w: a.w, h: a.h })
         }
-        return out
+        return see_sorted(mut out, p.v.w.to_i64(), p.v.h.to_i64())
     }
     let secret = p.link_secret_up()
     if secret { out.push(Beheld { kind: "note", name: "secret", words: "a secret field is up: words are not told" }) }
@@ -135,14 +138,17 @@ fn Page.link_seen(mut p: Page) -> Vec<Beheld> {
             out.push(Beheld { kind: "notice", name: see_name(n.app), words: see_words("${n.summary}: ${n.body}") })
         }
     }
-    for a in l.apps { out.push(Beheld { kind: "window", name: see_name(a.name), words: see_words(a.title), state: a.state.clone() }) }
+    for a in l.apps { out.push(p.see_window(a)) }
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
     // a name being typed in a Files window
     for win in p.plane.browse.wins {
-        if !win.renaming.is_empty() { out.push(Beheld { kind: "field", name: "fw:${win.id}:rename", words: see_words(win.renaming), state: "typing" }) }
+        if !win.renaming.is_empty() { out.push(Beheld { kind: "field", name: "fw:${win.id}:rename", words: see_words(win.renaming), state: "typing", win: win.id }) }
     }
     let said = see_said(p.v.parts.view_of())
+    // the settings' labels, by their rows
+    let labels: Vec<(str, str)> = []
+    for part in p.v.parts { if part.name.starts_with("set:label:") { labels.push((part.name[10..part.name.len()].clone(), part.text.clone())) } }
     for i in 0..p.v.parts.len() {
         let part = p.v.parts[i].clone()
         if part.name.is_empty() { continue }
@@ -152,13 +158,100 @@ fn Page.link_seen(mut p: Page) -> Vec<Beheld> {
         if role.is_empty() && seen.is_none() { continue }
         let r = if seen is .Some(b) { engine.geom.rect(b[0], b[1], b[2] - b[0], b[3] - b[1]) } else { engine.geom.rect(0.0, 0.0, 0.0, 0.0) }
         let words: str = if secret { "" } else { said[i].clone() }
+        // a scrolled column holds the words of all in it, each told on its own
+        if part.name.starts_with("set:over:") { words = "" }
+        if words.is_empty() && !secret && part.name.starts_with("set:") {
+            let row = see_row(part.name)
+            for l in labels { if l.0 == row { words = l.1.clone() } }
+        }
         let state = state_name(part.state(id, p.plane.model, p.v.seat))
         let shown: str = if state == "rest" { "" } else { state.clone() }
         // where a slider or a knob stands
         let value = part.value(p.plane.model)
         if (role == "slide" || role == "turn") && std.f32.is_finite(value) { shown = "${if shown.is_empty() { "" } else { "$shown " }}at $value" }
-        out.push(see_at(if role.is_empty() { "part" } else { role.clone() }, link_part_name(part.name), r, 0.0, words, shown))
+        let told = see_at(if role.is_empty() { "part" } else { role.clone() }, link_part_name(part.name), r, 0.0, words, shown)
+        told.win = if part.role != desk.scene.NO_ROLE && part.role != 0 { part.role } else if part.name.starts_with("set:") { p.plane.settings_win.id } else { 0u32 }
+        // what of a window's rim the look does not draw takes the pointer and is not seen: its place is told without
+        if role == "app" && part.name.starts_with("slab.") {
+            let hot = p.v.scene.hot_rect(id)
+            if hot.w > 0.0 {
+                let rim = see_px(std.f32.max(desk.scene.RIM - p.look.chrome.frame, 0.0) * r.w / hot.w)
+                told = Beheld { x: told.x + rim, w: std.num.max(told.w - 2 * rim, 0i64), h: std.num.max(told.h - rim, 0i64), ..told }
+            }
+        }
+        out.push(told)
     }
+    see_sorted(mut out, p.v.w.to_i64(), p.v.h.to_i64())
+}
+
+/// The row of the settings that the part `name` belongs to: `set:do:0:ID=2` is `ID`'s.
+fn see_row(name: str) -> str {
+    let words = std.text.split(std.text.split(name, "=")[0], ":")
+    words[words.len() - 1].clone()
+}
+
+/// A window's line: its app and what it calls itself. That it is open, or the desk's own, tells nothing.
+fn Page.see_window(p: Page, a: AppRow) -> Beheld {
+    let app = p.plane.known_as(a.id)
+    let words: str = if a.title.is_empty() || a.title == app { app.clone() } else { "$app: ${a.title}" }
+    let state: str = if a.state == "own" || a.state == "open" || a.state == "running" && p.plane.slab_index(a.id) is .Some(_) { "" } else { a.state.clone() }
+    Beheld { kind: "window", name: see_name(a.name), words: see_words(words), state, win: a.id }
+}
+
+/// The windows `called` names: by their number's name, their app's or what they call themselves.
+fn Page.link_windows(p: Page, called: str) -> Vec<u32> {
+    let low = called.lower()
+    let out: Vec<u32> = []
+    for a in p.list().apps {
+        let app = p.plane.known_as(a.id)
+        if a.name == called || app.lower() == low || a.title.lower() == low || "$app: ${a.title}".lower() == low { out.push(a.id) }
+    }
+    out
+}
+
+/// Each window with its place and, after it, what is in it; a name that stands twice is told apart by `#2`.
+fn see_sorted(mut seen: Vec<Beheld>, w: i64, h: i64) -> Vec<Beheld> {
+    // the part that is the window itself is the window's line
+    let windows: Vec<u64> = []
+    let lined: Set<u32> = Set.new()
+    for i in 0..seen.len() {
+        if seen[i].kind != "window" { continue }
+        windows.push(i)
+        if seen[i].win != 0 { let _ = lined.insert(seen[i].win) }
+    }
+    let gone: Set<u64> = Set.new()
+    for i in 0..seen.len() {
+        let part = seen[i].clone()
+        if part.kind == "window" || part.kind == "in" || (part.w == 0 && part.h == 0) { continue }
+        for k in windows {
+            if seen[k].name != part.name { continue }
+            seen[k] = Beheld { x: part.x, y: part.y, w: part.w, h: part.h, ..seen[k].clone() }
+            let _ = gone.insert(i)
+        }
+    }
+    let out: Vec<Beheld> = []
+    let put: Set<u64> = Set.new()
+    let names: Vec<str> = []
+    for i in 0..seen.len() {
+        if gone.contains(i) || put.contains(i) { continue }
+        if seen[i].kind != "window" && lined.contains(seen[i].win) { continue }
+        let mine: Vec<u64> = [i]
+        if seen[i].kind == "window" {
+            for j in 0..seen.len() { if j != i && seen[j].win == seen[i].win && seen[j].kind != "window" && !gone.contains(j) { mine.push(j) } }
+        }
+        for j in mine {
+            let _ = put.insert(j)
+            let s = seen[j].clone()
+            let n: u32 = 1
+            for other in names { if other == s.name { n += 1 } }
+            names.push(s.name.clone())
+            if n > 1 && (s.w > 0 || s.h > 0) { s.name = "${s.name}#$n" }
+            if s.kind == "window" && see_off(s, w, h) { s.state = if s.state.is_empty() { "off screen" } else { "${s.state}, off screen" } }
+            out.push(s)
+        }
+    }
+    // what is in a window that has no line
+    for i in 0..seen.len() { if !gone.contains(i) && !put.contains(i) { out.push(seen[i].clone()) } }
     out
 }
 
@@ -182,7 +275,7 @@ fn Page.see_hud(p: Page, secret: bool, mut out: Vec<Beheld>) {
         } else if i == desk.hud.DOCK {
             out.push(see_at("bar", "dock", panel, dy, "", ""))
             for t in p.v.dock.targets {
-                let state: str = if !t.item.open.is_empty() { "open ${t.item.open.len()}" } else { "" }
+                let state: str = if t.item.open.len() > 1 { "open ${t.item.open.len()}" } else if !t.item.open.is_empty() { "open" } else { "" }
                 out.push(see_at("key", "dock:${t.item.name}", t.r, dy, "", state))
             }
             for k in 0..std.num.min(p.v.dock.pieces.len(), p.v.dock.piece_spots.len()) {
@@ -230,11 +323,22 @@ fn Page.see_front(p: Page, secret: bool, mut out: Vec<Beheld>) {
     }
 }
 
-/// The lines of what is seen that `want` names ("": all), at most `SEE_MOST`.
-fn link_lines(seen: [Beheld], want: str) -> Vec<str> {
-    let out: Vec<str> = []
+/// The things that `want` names. All of them ("") leaves out what is off the screen and the map's blocks,
+/// which stand for the windows.
+fn see_wanted(seen: [Beheld], want: str, w: i64, h: i64) -> Vec<Beheld> {
+    let out: Vec<Beheld> = []
     for s in seen {
         if !see_match(s, want) { continue }
+        if want.is_empty() && ((s.kind != "window" && see_off(s, w, h)) || (s.kind == "in" && s.name.starts_with("map:"))) { continue }
+        out.push(s.clone())
+    }
+    out
+}
+
+/// Their lines, at most `SEE_MOST`.
+fn link_lines(seen: [Beheld]) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in seen {
         if out.len() >= SEE_MOST {
             out.push("… more: see NAME")
             break
@@ -280,7 +384,26 @@ struct SeePartsSaid { id: i64, done: bool, n: u32, parts: Vec<Beheld> }
 /// `see [NAME]`, whole or `since` an earlier answer's number.
 fn Page.link_see(mut p: Page, ask: LinkAsk) -> str {
     let seen = p.link_seen()
-    let lines = link_lines(seen.view_of(), ask.line)
+    let want: str = ask.line.clone()
+    // `see window NAME`: that window and what is in it, and what lies before the person; no bars
+    let of: str = if want.starts_with("window ") { unquoted(want[7..want.len()].trim()) } else { "" }
+    let wanted: Vec<Beheld> = []
+    if of.is_empty() {
+        wanted = see_wanted(seen.view_of(), want, p.v.w.to_i64(), p.v.h.to_i64())
+    } else {
+        let ids = p.link_windows(of)
+        if ids.is_empty() {
+            let there: Vec<str> = []
+            for s in seen { if s.kind == "window" && there.len() < 20 { there.push("${s.name} (${s.words})") } }
+            return link_plain(ask.id, "there is no window '$of'; say one of: ${std.text.join(there, ", ")}")
+        }
+        for s in seen { if ids.contains(s.win) || see_layer(s.kind) >= 2 { wanted.push(s.clone()) } }
+    }
+    p.link_sight(ask, link_lines(wanted.view_of()), wanted)
+}
+
+/// The answer to a `see`: its lines (kept for `--since`), what came and went since an earlier one, or its parts.
+fn Page.link_sight(mut p: Page, ask: LinkAsk, lines: Vec<str>, wanted: Vec<Beheld>) -> str {
     p.agent_link.sights += 1
     let n = p.agent_link.sights
     let old: Option<Vec<str>> = .None
@@ -294,9 +417,9 @@ fn Page.link_see(mut p: Page, ask: LinkAsk) -> str {
         std.json.encode(SeeSaid { id: ask.id, done: true, n, lines: see_diff(before.view_of(), lines.view_of()) })
     } else if ask.json {
         let parts: Vec<Beheld> = []
-        for s in seen { if see_match(s, ask.line) && parts.len() < SEE_MOST { parts.push(s.clone()) } }
+        for s in wanted { if parts.len() < SEE_MOST { parts.push(s.clone()) } }
         std.json.encode(SeePartsSaid { id: ask.id, done: true, n, parts })
     } else {
-        std.json.encode(SeeSaid { id: ask.id, done: true, n, lines })
+        std.json.encode(SeeSaid { id: ask.id, done: true, n, lines: lines.clone() })
     }
 }

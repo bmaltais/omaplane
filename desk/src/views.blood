@@ -25,6 +25,61 @@ struct Looking {
     /// nothing shown yet). The size it starts with may be the one it was asked for with, and the screen's comes
     /// some pictures later.
     steady: u64 = 0
+    /// The least time between two pictures, ns: its screen's own, or the longer one the person asks for (0: not
+    /// worked out yet).
+    least: u64 = 0
+}
+
+/// How much sooner than `least` a picture may come, so that one in step with the screen is never kept for the next.
+const PACE_SLACK: u64 = 2000000
+
+/// What the setting `app.pictures` may be, in pictures a second (0: as the screen), and a screen's own.
+const MOST_PICTURES: [f32; 4] = [0.0, 60.0, 30.0, 24.0]
+
+/// The least time between two pictures on a screen of `refresh` mHz (0: not known) where `most` a second are asked
+/// for (0: as many as it shows). A compositor may ask for more than the screen shows (Hyprland 0.57 does, with
+/// several screens).
+fn least_between(refresh: i32, most: f32) -> u64 {
+    let screen = if refresh >= 20000 { refresh.to_f32() / 1000.0 } else { 60.0 }
+    (1000000000.0 / (if most <= 0.0 { screen } else { std.f32.min(most, screen) })).to_u64()
+}
+
+/// The place in `MOST_PICTURES` of what the line `app.pictures_on` ("DP-1 60, DVI-I-2 24") says of a screen; none:
+/// it has nothing of its own.
+fn pictures_on(line: str, screen: str) -> Option<u64> {
+    for one in std.text.split(line, ",") {
+        let words = std.text.split(one.trim(), " ")
+        if words.len() != 2 || words[0] != screen { continue }
+        for k in 0..MOST_PICTURES.len() { if words[1] == "${MOST_PICTURES[k].to_u32()}" { return .Some(k) } }
+    }
+    .None
+}
+
+/// That line with `screen` said to have the `choice`th, or nothing of its own. Screens that are away keep theirs.
+fn pictures_line(line: str, screen: str, choice: Option<u64>) -> str {
+    let out: Vec<str> = []
+    for one in std.text.split(line, ",") { if !one.trim().is_empty() && !one.trim().starts_with("$screen ") { out.push(one.trim().clone()) } }
+    if choice is .Some(k) { out.push("$screen ${MOST_PICTURES[k].to_u32()}") }
+    std.text.join(out, ", ")
+}
+
+/// Until when a wanted picture is kept back at `now` (0: it is not).
+fn Looking.kept_until(w: Looking, now: u64) -> u64 {
+    if !w.dirty || w.waiting || w.asked_at == 0 { return 0 }
+    let due = w.asked_at + w.least - std.num.min(w.least, PACE_SLACK)
+    if due > now { due } else { 0 }
+}
+
+/// Each view's pace by the screens as they are; of a window whose screen is not known, the quickest one's.
+fn Page.pace_views(mut p: Page, screens: [outside.OuterScreen]) {
+    let quickest = 0i32
+    for s in screens { quickest = std.num.max(quickest, s.refresh) }
+    for i in 0..p.views.len() {
+        let refresh = quickest
+        for s in screens { if s.name == p.views[i].screen { refresh = s.refresh } }
+        let choice = pictures_on(p.settings.habit.pictures_on, p.views[i].screen) ?? std.f32.clamp(p.settings.habit.pictures, 0.0, 3.0).to_u64()
+        p.views[i].least = least_between(refresh, MOST_PICTURES[choice])
+    }
 }
 
 /// When the meters are to be told that the window is not seen (0: need not be). Once taken in it is no moment to

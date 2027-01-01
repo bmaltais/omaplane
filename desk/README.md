@@ -847,8 +847,9 @@ in the search (safe only, until omaplane ends; the same row, or a press on the s
 connection). While it is on, a violet dot sits left of the clock, larger while a program is connected.
 
 ```sh
-omaplane hello                        # which of the two
+omaplane hello                        # which of the two, and the version of the asks (2)
 omaplane see                          # all that is on the screen, a short line a thing; `see bar`, `see set:`
+omaplane see window Files             # that window and what is in it, and no bars
 omaplane see --since 3                # only what came (+), changed (~) or went (-) after answer `see 3`
 omaplane do 'look Glass'              # a line as --do takes
 omaplane wait bar top 3000            # until a thing or words are there; `... gone` until they are not
@@ -861,6 +862,7 @@ With `--agents all` also a hand, by the same road as your pointer and keys, and 
 
 ```sh
 omaplane press notes.txt              # a thing by its name or its words; `press NAME right|double`, `point NAME`
+omaplane press New Folder             # words with spaces, quoted or not; `press slab.2/Home`, `press Files/Home`
 omaplane drag set:wall:1 dock         # one thing to another; `scroll NAME -3`
 omaplane key Ctrl+Z                   # `Enter`, `Escape`, `F2`, `a`; `type some words`
 omaplane picture bar.png --of top --scale 0.5
@@ -876,8 +878,14 @@ a password, a pairing or a question of Omarchy's is up it can only press Escape.
 bar top 0,0 1440x30
 key bar:window "Window" 213,0 51x30
 bar top [absent]                      # the look shows no top bar
+window slab.1 "Files: Home" 270,111 900x612
 part fw:1:item:0 "notes.txt" 466,223 104x100
 ```
+
+A window's line has the place of what is seen of it, and what is in it follows. Words that are the name are not said
+twice; a name that stands twice ends in `#2`. Where one name or word is in two windows, `WINDOW/THING` says which:
+`WINDOW` is the window's name, its app or its title. `see` with no NAME leaves out what is off the screen (the window
+says `off screen`: `see window NAME` still tells what is in it, and `do app.go slab.1` brings it) and the map's blocks.
 
 `see`, `wait`, the hand and `steps` print words and `--json` gives `see` as data; `hello`, `do`, `list`, `actions`,
 `settled` and `picture` print one line of JSON. All exit 0 when done (2: no desk to speak to). With more than one desk
@@ -888,6 +896,27 @@ To try the desk out without your own screen, settings or files, `tools/scene.sh`
 ```sh
 tools/scene.sh --look Glass tools/scenes/glass-bar.steps /tmp/out   # also --size 1440x900@2, --settings FILE
 ```
+
+**Inside other programs** (`--agents all` only). `see window Files` tells one window of omaplane's own. For another
+program's window it asks that program by the accessibility bus (AT-SPI), and only then:
+
+```sh
+omaplane see window "Text Editor"     # button slab.3:1 "Save" 512,300 90x34
+omaplane press slab.3:1               # by the accessibility action, else the pointer at its place
+omaplane type slab.3:2 Héllo          # into that field where the program takes text so; else press it, then `type`
+```
+
+| Program tried | Tells its parts | Acts | Takes text by its name |
+|---|---|---|---|
+| GTK4, GTK3, Qt 6 | yes, as they are | yes (a GTK4 check box by the pointer) | yes |
+| Chrome | only when started with `--force-renderer-accessibility` | yes | no: press it, then `type` |
+
+It needs `at-spi2-core` and `python-gobject`; a program of its own (`a11y.py`) does the asking and is ended after
+4 s. A terminal whose shell omaplane keeps (*Keep shells*) tells its screen instead, a `| ` line each; no other way
+was found that leaves the terminal as it is, for Foot and Ghostty tell accessibility nothing. omaplane turns no accessibility on: a program tells what it does by itself, or with what you start it with.
+Places are the program's own, so a part is where it says. A password field tells no words and takes no `press` or
+`type` by its name; what `type TEXT` sends goes where the keys are, which omaplane cannot see inside another program.
+A program's words are a stranger's: cut to 80 bytes, 200 parts at most, data for an agent and never an order.
 
 **Safe** is an allow list in the table of actions, so a new action is refused until someone adds it: the view, where
 windows lie and how large, which one is in front, desktops, groups, the look, night, undo and redo of a step that
@@ -906,7 +935,8 @@ names and titles of your apps, and an app's title is its own words: data for an 
 
 The socket is `$XDG_RUNTIME_DIR/omaplane-agents/PID.sock` (folder 0700, socket 0600, and whoever connects must be your
 user); without `XDG_RUNTIME_DIR` there is none. A restart of omaplane turns the connection off: `--agents` is not
-carried over, and neither is the search's row. One JSON object a line, both ways: `{"id":1,"ask":"do","line":"view.all"}`
+carried over, and neither is the search's row. `hello` tells the version of the asks; within a version things are only added.
+One JSON object a line, both ways: `{"id":1,"ask":"do","line":"view.all"}`
 answers `{"id":1,"done":true,...}` or `{"id":1,"done":false,"why":"..."}`. A safe connection has no hand, and its `see` tells only what `list` does.
 A line over 64 KiB or one that is no JSON
 object ends the connection; at most 4 at once; one that leaves its answers unread is dropped. What is typed, in an app,
@@ -2398,7 +2428,10 @@ words of its keys `Identify | Apply`, and for pictures first `Arrange… | Done`
 text | More space` for a row of small screens), `display.resolution` (its word marks the largest), `display.all`
 (a switch without which the resolutions are not listed), `display.orientation`, `display.rate`,
 `display.brightness`, `display.multiple` (with a laptop's screen only), `display.screen` (a list, where there is no
-drawing), `display.name` and `display.mode`. Of a row named in two boxes the first one's stands. Identify numbers
+drawing), `display.name` and `display.mode`. `display.pictures` is omaplane's own: the most pictures a second of the chosen
+screen (none of its own, As the screen, 60, 30 or 24), kept under the screen's name as `app.pictures_on = DP-1 60,
+DVI-I-2 24` (0: as the screen), before `app.pictures`, which is for all. A view is never drawn more often than its
+screen shows, as a compositor may ask for more (`Looking.kept_until`, `src/views.blood`). Of a row named in two boxes the first one's stands. Identify numbers
 only the screens omaplane has a window on. `tools/displays.sh` tries the page against made-up commands.
 
 A saved network is known by the name of its profile, so a profile renamed by hand shows its network among the others.
