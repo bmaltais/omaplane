@@ -27,9 +27,9 @@ join() {
   for part in "$@"; do
     inputs+=(-i "$work/$part.mp4")
     if [ $i -gt 0 ]; then
-      graph+="$last[$i:v]xfade=transition=fade:duration=$over:offset=$(awk -v a=$at -v o="$over" 'BEGIN { printf "%.4f", a - o }')[v$i];"
+      graph+="${last}[$i:v]xfade=transition=fade:duration=$over:offset=$(awk -v a="$at" -v o="$over" 'BEGIN { printf "%.4f", a - o }')[v$i];"
       last="[v$i]"
-      at=$(awk -v a=$at -v o="$over" -v l="$(long_of "$work/$part.mp4")" 'BEGIN { printf "%.4f", a + l - o }')
+      at=$(awk -v a="$at" -v o="$over" -v l="$(long_of "$work/$part.mp4")" 'BEGIN { printf "%.4f", a + l - o }')
     else
       at=$(long_of "$work/$part.mp4")
     fi

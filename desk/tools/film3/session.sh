@@ -29,8 +29,10 @@ if [ -z "${FILM_INSIDE:-}" ]; then
   # the only station
   printf '#EXTM3U\n#EXTINF:-1 group-title="Ambient",Paper Plane Radio\nhttp://45.0.0.1:8765/air\n' >"$dir/cache/vamplifier/playlist.m3u"
   : >"$dir/no-events"
-  timeout 200 python3 "$here/../film2/music.py" "$dir/music.wav" 150 "$dir/no-events"
-  ffmpeg -v error -y -i "$dir/music.wav" -sample_fmt s16 -c:a flac "$dir/music.flac"
+  # the same music for every take, made once: join.sh lays it under the whole film
+  [ -f "$out/music.wav" ] || timeout 200 python3 "$here/../film2/music.py" "$out/music.wav" "${FILM_LONG:-150}" "$dir/no-events"
+  # the station starts where the film's own music is when the app is pressed (MUSIC_AT, seconds), and goes round
+  ffmpeg -v error -y -stream_loop -1 -i "$out/music.wav" -ss "${MUSIC_AT:-0}" -t 150 -sample_fmt s16 -c:a flac "$dir/music.flac"
   # the weather of a made-up country under a storm, under a made-up name
   now=$("$desk/../apps/weather/build/check" files "$dir/wx" "$desk/../apps/weather/testdata" flat-storm)
   mkdir -p "$dir/home/.local/state/omarchy/settings" "$dir/cache/omaplane/weather" "$dir/home/.local/state/musicd"

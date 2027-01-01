@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Makes the loop's short clip: the icon, the plane's flight and the words, at 24 pictures a second with the blur of
-# half a picture's shutter. Needs tools/build.sh --release, foot and ffmpeg; one hidden session at a time.
-#   tools/film2/play.sh OUT_DIR                the film, OUT_DIR/paper-24.mp4
+# Makes the loop's short clip: the icon, the plane's flight and the words, at RATE pictures a second (24 unless said)
+# with the blur of half a picture's shutter. Needs tools/build.sh --release, foot, mpv and ffmpeg; one hidden session
+# at a time.
+#   tools/film2/play.sh OUT_DIR                the film, OUT_DIR/paper-RATE.mp4
 #   tools/film2/play.sh OUT_DIR stills S...    pictures at those seconds of it
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -24,6 +25,7 @@ if [ "${1:-}" = stills ]; then
   run --samples 48 "${args[@]}"
 else
   # written under another name, so that nobody opens half a film
-  run --rate 24 --samples 48 --from 6 --to 17 --out "$out/paper-24.part.mp4"
-  mv "$out/paper-24.part.mp4" "$out/paper-24.mp4"
+  rate=${RATE:-24}
+  run --rate "$rate" --samples "${SAMPLES:-48}" --from 6 --to 17 --out "$out/paper-$rate.part.mp4"
+  mv "$out/paper-$rate.part.mp4" "$out/paper-$rate.mp4"
 fi

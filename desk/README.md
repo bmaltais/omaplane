@@ -55,6 +55,7 @@ tools/objects.sh                                                   # the glowing
 tools/sample.sh                                                    # what a thing's app brings: a made-up land, its feed, and the weather
 tools/sound.sh                                                     # the console's real sound and the apps' own, against a server of its own
 tools/record.sh                                                    # recording the screen: the film, its sound, and how it ends
+tools/film-live.sh                                                 # a film played live minds the Settings window as the desk does
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
@@ -2601,6 +2602,8 @@ file moves, turns and recolours along keys over the thing's age (the format is a
 Its colours are shown as written, with no light of the desk's on them; the desk throws their shadows. For films
 and pictures, so that what only one film needs stays out of the desk. `tools/film2/play.sh OUT` makes one: the
 icon's paper plane flying, and printed words that turn (`tools/film2/paper.py` writes the file and the film's script).
+`tools/film3/film.sh OUT` makes the whole film: that clip as its opening and end, the desk's scenes recorded live in
+hidden sessions, and the join with one music under them all.
 
 ## A film of the desk
 

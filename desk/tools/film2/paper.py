@@ -291,7 +291,7 @@ for p, name in ((shadow_a, "shadow_a"), (shadow_b, "shadow_b"), (wing_b, "b"), (
 for p, fn in animated + [(edge, edge_at)]: p.keys = [(T, *fn(T)) for T in times]
 tile.keys = [(T, IDENT, 0.0) for T in times]
 # name, what the window's corner is on the plane, its size
-WINDOWS = [("list", (-465, 60), (450, 440)), ("tides", (1945, 40), (540, 430)), ("garden", (1180, -430), (600, 370)), ("letters", (190, -430), (620, 360))]
+WINDOWS = [("list", (-560, 60), (450, 440)), ("tides", (1945, 40), (540, 430)), ("garden", (1180, -430), (600, 370)), ("letters", (190, -430), (620, 360))]
 def shown(part_, T):
     """The part's matrix at T, as the desk goes between its keys."""
     i = min(int(T * HZ), len(part_.keys) - 2)
@@ -363,10 +363,17 @@ with open(os.path.join(out, "paper.prop"), "w") as f:
 # ---- the film's script: the desk, its windows, the camera ----
 here = os.path.dirname(os.path.abspath(__file__))
 lines = ["0 app.close console", "0.2 hide", f"{START} thing.start prop"]
+# real windows at their everyday size: three of the shipped pictures, and a terminal
+walls = os.path.abspath(os.path.join(here, "../../../looks/wallpapers"))
+SHOWN = {"list": "mirror-peak", "tides": "rose-coast", "garden": "amber-shore"}
 for k, (name, at, size) in enumerate(WINDOWS):
     t = 0.3 + 0.3 * k
-    lines.append(f"{t:.2f} app.start foot --font=monospace:size=17 --window-size-pixels={size[0]}x{size[1]} sh {here}/window.sh {name}")
-# a window says its name when its words are written (window.sh): the film stands until all four have
+    if name in SHOWN:
+        lines.append(f"{t:.2f} app.start mpv --wayland-app-id={name} --no-config --no-osc --no-terminal --image-display-duration=inf "
+                     f"--keepaspect-window=no --panscan=1.0 --autofit={size[0]}x{size[1]} {walls}/{SHOWN[name]}.jpg")
+    else:
+        lines.append(f"{t:.2f} app.start foot --app-id={name} --font=monospace:size=11 --window-size-pixels={size[0]}x{size[1]} sh {here}/term.sh {name}")
+# the film stands until all four windows are on the plane
 lines.append("2.80 wait " + " ".join(w[0] for w in WINDOWS))
 lines += [f"{2.9 + 0.1 * k:.2f} app.move {name} {at[0]} {at[1]}" for k, (name, at, _) in enumerate(WINDOWS)]
 CAMERA = [(0.0, "960 540 1 0 0"), (2.05, "960 540 1 0 0"), (3.75, "890 300 0.8 37 -12"), (5.35, "1040 320 0.8 40 9"), (7.35, "960 540 1 0 0"), (11.0, "960 540 1 0 0")]

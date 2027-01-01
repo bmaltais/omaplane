@@ -1,10 +1,11 @@
+# shellcheck shell=bash
 # The film's made-up apps, sourced by tour.sh: `made_up DIR WINDOW_SH` writes DIR/share (XDG_DATA_DIRS, so that no
 # installed app is listed) and DIR/icons.
 made_up() {
   local out=$1 id name colour mark file
   mkdir -p "$out/share/applications" "$out/icons"
   # of the system's shared data only what the card's driver is found by
-  cp -r /usr/share/vulkan "$out/share/vulkan"
+  cp -R /usr/share/vulkan "$out/share/vulkan"
   while IFS='|' read -r id name colour mark file size extra; do
     printf '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect x="3" y="3" width="58" height="58" rx="15" fill="#%s"/><path d="%s" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>\n' \
       "$colour" "$mark" >"$out/icons/$id.svg"
