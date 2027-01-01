@@ -286,7 +286,7 @@ worked on.
 lift of the light in a thunderstorm can be drawn over any wallpaper, under the windows. It is off, and nothing is
 fetched: start the program with `OMAPLANE_SKY=rain`, `snow`, or `KIND:AMOUNT:WIND:thunder` with the numbers from 0 to 1
 (`rain:1:0.3:thunder`). Only what moves asks for pictures (24 a second while a drop runs or snow falls, 4 while new drops
-come), none under a maximised window that hides the desktop, and none with reduced motion, where the drops stand.
+come), none under a maximised window, and none with reduced motion, where the drops stand.
 
 ## Omarchy's keys
 
