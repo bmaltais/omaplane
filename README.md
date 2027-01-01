@@ -282,6 +282,12 @@ In both you can have several desktops, work with the files on the desktop, and r
 (`Super+Space` on its desktop) from the search and the settings. They are not exact copies, and both are still being
 worked on.
 
+**Weather on the wallpaper (a first trial, not in Settings).** Drops of water on the glass, snow, and the slow
+lift of the light in a thunderstorm can be drawn over any wallpaper, under the windows. It is off, and nothing is
+fetched: start the program with `OMAPLANE_SKY=rain`, `snow`, or `KIND:AMOUNT:WIND:thunder` with the numbers from 0 to 1
+(`rain:1:0.3:thunder`). Only what moves asks for pictures (24 a second while a drop runs or snow falls, 4 while new drops
+come), none under a maximised window, and none with reduced motion, where the drops stand.
+
 ## Omarchy's keys
 
 While omaplane has the focus, the keys below act on what is in it; everywhere else they do what they always did. The
@@ -548,6 +554,9 @@ Earlier trials (light, text, navigation, menus, materials, hosting) stay on thei
 
 ## Credits
 
+The wallpaper app Ebb (`apps/ebb`): the idea is from Drift for the Mac ([driftwallpaper.com](https://driftwallpaper.com/));
+no code or artwork of it. Its formula is from the `omarchy-drift` plugin.
+
 The text engine of the text editor (`text/`: its buffer, undo and redo, caret and word moves, finding, typing and
 row widths) is taken from [Scarlet](https://github.com/parthchilwerwar/Scarlet) by parthchilwerwar, under the MIT
 licence (the notice in [text/LICENSE](text/LICENSE), where each file comes from in [text/README.md](text/README.md)).
@@ -565,6 +574,12 @@ no copy lies here.
 Many of the calculator's tests of behaviour follow the cases of the tests of
 [Microsoft's calculator](https://github.com/microsoft/calculator) (MIT; the notice stands in
 `apps/calculator/src/facts_tests.blood`). None of its code is in omaplane.
+
+The picture with objects over it that Paint ([apps/paint](apps/paint/README.md)) draws with (`apps/paint/shot/`: pen,
+shapes, arrows and text as objects) is taken from [Bloodshot](https://github.com/eduardozf/bloodshot) by eduardozf,
+under the MIT licence (the notice in [apps/paint/shot/LICENSE](apps/paint/shot/LICENSE), also in the packed app; what
+was taken in [apps/paint/shot/README.md](apps/paint/shot/README.md)). Paint's letters are
+[Selawik](https://github.com/microsoft/Selawik) (SIL OFL, [apps/paint/licenses](apps/paint/licenses)).
 
 Text is drawn with a port of Eric Lengyel's [Slug](https://github.com/EricLengyel/Slug) shaders (MIT). The weather's land is from EOxCloudless 2016 and ESA WorldCover 2021; terms and credits are in [apps/weather/README.md](apps/weather/README.md).
 

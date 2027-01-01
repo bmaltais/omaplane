@@ -1,0 +1,341 @@
+/// Ebb: soft colours that drift, as a wallpaper (desk/README.md, An app's wallpaper). The desk runs it twice: as a
+/// window, where the canvas is the live picture, and on its own as the wallpaper, asked for one picture at a time.
+/// The idea is from Drift for the Mac (driftwallpaper.com); no code or artwork of it. The formula is from
+/// omarchy-drift.
+namespace ebb
+
+const WIDE: u32 = 240
+const HIGH: u32 = 135
+const ASPECT: f32 = 1.7777778
+/// Rest & drift: still for `REST` seconds, then drifting for as long, eased in and out over `EASE`.
+const REST: f32 = 30.0
+const EASE: f32 = 3.0
+/// Between two pictures of the window's own canvas, ms.
+const STEP: u32 = 100
+
+const NAMES: [str; 9] = ["Kiln", "Heather", "Shoal", "Nightfall", "Polar", "Lichen", "Slate", "Peach", "Damson"]
+/// Eight colours for each; fewer pools use the first ones.
+const PALETTES: [[u32; 8]; 9] = [
+    [0xb8402cu32, 0x6e1c34u32, 0xe06a26u32, 0x8c2a1eu32, 0xd98a4au32, 0x541a2au32, 0xa8452fu32, 0xc77b52u32]
+    [0x4d56a8u32, 0x8466a8u32, 0xa8548cu32, 0x7a4462u32, 0x5f6bb8u32, 0x93709fu32, 0xb56a86u32, 0x6f5c96u32]
+    [0x2f94a0u32, 0x25406eu32, 0x47b8a6u32, 0x1d5a8cu32, 0x66c4bcu32, 0x16304fu32, 0x2c7a94u32, 0x8fd0c4u32]
+    [0xd8663cu32, 0x6c3476u32, 0x263a74u32, 0xb84662u32, 0xe8984cu32, 0x3c2466u32, 0x9c4278u32, 0x1e2a58u32]
+    [0x1c8a80u32, 0x274c9cu32, 0x5a4aa8u32, 0x2fb494u32, 0x16306cu32, 0x7460bcu32, 0x44a4c0u32, 0x12384eu32]
+    [0x6f8452u32, 0xa3ad7cu32, 0x45573cu32, 0xbfb98au32, 0x5d7460u32, 0x8f9a76u32, 0x303e34u32, 0xaab495u32]
+    [0x37404au32, 0x62707cu32, 0x1c2129u32, 0x87929cu32, 0x4a545eu32, 0x272d36u32, 0x707a82u32, 0x414a56u32]
+    [0xeaa27au32, 0xd86c74u32, 0xf2c28cu32, 0xb85a86u32, 0xf08c68u32, 0x8c5a8cu32, 0xe47a5cu32, 0xf4d0a4u32]
+    [0x6a2458u32, 0x34204eu32, 0x96325cu32, 0x22183au32, 0x7c3a7au32, 0x4a1838u32, 0xa84a66u32, 0x2c2a5cu32]
+]
+const SPEEDS: [str; 3] = ["Slow", "Medium", "Fast"]
+const RATES: [f32; 3] = [0.25, 0.6, 1.5]
+
+/// What is chosen. `jump`: how many times it was shuffled.
+@repr(C) @derive(Copy)
+pub struct Chosen { palette: u32, blobs: u32, speed: u32, paused: u32, rest: u32, jump: u32 }
+
+/// All zero at first. `time` is the drift's own, `cycle` the seconds into Rest & drift.
+@repr(C) @derive(Copy)
+pub struct State { chosen: Chosen, on: u32, time: f32, cycle: f32 }
+
+@derive(std.Json)
+pub struct Part {
+    id: str
+    kind: str
+    words: str = ""
+    role: str = ""
+    lay: str = ""
+    @std.Json(rename: "in") within: str = ""
+    on: bool = false
+    chosen: bool = false
+    w: u32 = 0
+    h: u32 = 0
+    zoom: f32 = 1.0
+}
+
+@derive(std.Json)
+pub struct Paint { id: str, w: u32, h: u32, rect: Vec<i32> }
+@derive(std.Json, Copy)
+pub struct Timer { ms: u32 }
+@derive(std.Json, Copy)
+pub struct Wall { on: bool }
+@derive(std.Json, Copy)
+pub struct Ask { timer: Option<Timer> = .None, wallpaper: Option<Wall> = .None }
+@derive(std.Json)
+pub struct Answer { parts: Vec<Part>, paint: Option<Paint> = .None, asks: Vec<Ask> = [], state: Option<str> = .None }
+
+fn fresh() -> Chosen { Chosen { palette: 1, blobs: 6, speed: 1, paused: 0, rest: 0, jump: 0 } }
+
+/// The kept words: six numbers; one that is none or out of range leaves its own as it is.
+fn read(text: str, mut c: Chosen) {
+    let top: [u32; 6] = [8, 8, 2, 1, 1, 1000000]
+    let n: u64 = 0
+    let v: u32 = 0
+    let some = false
+    for i in 0..=text.len() {
+        let b = if i < text.len() { text.byte(i) } else { ' ' }
+        if b >= '0' && b <= '9' && v <= 1000000 {
+            v = v * 10 + (b.to_u32() - 48)
+            some = true
+            continue
+        }
+        if some && n < 6 && v <= top[n] {
+            if n == 0 { c.palette = v }
+            if n == 1 && v >= 2 { c.blobs = v }
+            if n == 2 { c.speed = v }
+            if n == 3 { c.paused = v }
+            if n == 4 { c.rest = v }
+            if n == 5 { c.jump = v }
+        }
+        if some { n += 1 }
+        v = 0
+        some = false
+    }
+}
+
+fn kept(c: Chosen) -> str { "${c.palette} ${c.blobs} ${c.speed} ${c.paused} ${c.rest} ${c.jump}" }
+
+/// How fast it drifts now, 0 to 1, `cycle` seconds into Rest & drift.
+fn pace(cycle: f32) -> f32 {
+    if cycle < REST { return 0.0 }
+    let up = (cycle - REST) / EASE
+    let down = (REST * 2.0 - cycle) / EASE
+    let least = if up < down { up } else { down }
+    if least > 1.0 { 1.0 } else if least < 0.0 { 0.0 } else { least }
+}
+
+/// `seconds` go by.
+fn drift(mut s: State, seconds: f32) {
+    if s.chosen.paused != 0 { return }
+    let much = 1.0f32
+    if s.chosen.rest != 0 {
+        s.cycle += seconds
+        if s.cycle >= REST * 2.0 { s.cycle -= REST * 2.0 }
+        much = pace(s.cycle)
+    }
+    s.time += seconds * RATES[s.chosen.speed.to_u64()] * much
+}
+
+/// Milliseconds until the picture changes again.
+fn next_ms(s: State) -> u32 {
+    if s.chosen.paused != 0 { return 3600000u32 }
+    if s.chosen.rest != 0 && s.cycle < REST { return ((REST - s.cycle) * 1000.0).to_u32() + 1 }
+    0
+}
+
+/// The sine of `a` radians, near enough for a drift: the module has no maths of its own to call.
+fn wave(a: f32) -> f32 {
+    let turns = a * 0.15915494
+    let u = turns - turns.to_i64().to_f32()
+    let u = if u >= 0.5 { u - 1.0 } else if u < -0.5 { u + 1.0 } else { u }
+    let v = if u < 0.0 { -u } else { u }
+    let s = 8.0 * u * (1.0 - 2.0 * v)
+    let m = if s < 0.0 { -s } else { s }
+    s * (0.775 + 0.225 * m)
+}
+
+/// exp(-z), near enough and 0 from 16 on.
+fn fall(z: f32) -> f32 {
+    let t = 1.0 - z * 0.0625
+    if t <= 0.0 { return 0.0 }
+    let t = t * t
+    let t = t * t
+    let t = t * t
+    t * t
+}
+
+/// The picture, `WIDE` by `HIGH` RGBA, the rows from `y0` on into `out`. Each blob is `exp(-d²/r²)`, which is the
+/// product of a number for the column and one for the row: both are worked out once.
+fn picture(s: State, y0: u32, rows: u32, mut out: [u8]) {
+    let n = s.chosen.blobs.to_u64()
+    let t = s.time + s.chosen.jump.to_f32() * 97.31
+    let cols: [[f32; 240]; 8] = [[0.0; 240]; 8]
+    let lines: [f32; 8] = [0.0; 8]
+    let tall: [f32; 8] = [0.0; 8]
+    let rr: [f32; 8] = [1.0; 8]
+    let rgb: [[f32; 3]; 8] = [[0.0; 3]; 8]
+    for i in 0..n {
+        let k = i.to_f32()
+        let across = (0.5 + 0.46 * wave(t * 0.31 * (1.0 + 0.17 * k) + k * 2.1)) * ASPECT
+        tall[i] = 0.5 + 0.46 * wave(t * 0.27 * (1.0 + 0.13 * k) + k * 3.7 + 1.5707963)
+        let r = 0.36 + 0.09 * wave(t * 0.2 + k * 1.3)
+        rr[i] = 1.0 / (r * r)
+        for x in 0..240u64 {
+            let d = (x.to_f32() + 0.5) / 240.0 * ASPECT - across
+            cols[i][x] = fall(d * d * rr[i])
+        }
+        let c = PALETTES[s.chosen.palette.to_u64()][i]
+        rgb[i] = [(c >> 16).to_f32(), ((c >> 8) & 255u32).to_f32(), (c & 255u32).to_f32()]
+    }
+    let base = PALETTES[s.chosen.palette.to_u64()][0]
+    let ground: [f32; 3] = [(base >> 16).to_f32() * 0.12, ((base >> 8) & 255u32).to_f32() * 0.12, (base & 255u32).to_f32() * 0.12]
+    for row in 0..rows.to_u64() {
+        let v = ((y0.to_u64() + row).to_f32() + 0.5) / 135.0
+        for i in 0..n {
+            let d = v - tall[i]
+            lines[i] = fall(d * d * rr[i])
+        }
+        for x in 0..240u64 {
+            let (r, g, b, sum) = (ground[0], ground[1], ground[2], 0.12f32)
+            for i in 0..n {
+                let w = cols[i][x] * lines[i]
+                r += rgb[i][0] * w
+                g += rgb[i][1] * w
+                b += rgb[i][2] * w
+                sum += w
+            }
+            let to = 1.0 / sum
+            let at = (row * 240 + x) * 4
+            out[at] = (r * to + 0.5).to_u8()
+            out[at + 1] = (g * to + 0.5).to_u8()
+            out[at + 2] = (b * to + 0.5).to_u8()
+            out[at + 3] = 255u8
+        }
+    }
+}
+
+fn window(s: State) -> Vec<Part> {
+    let c = s.chosen
+    let parts: Vec<Part> = [
+        Part { id: "head", kind: "canvas", w: WIDE, h: HIGH, zoom: 1.5416 }
+        Part { id: "about", kind: "words", words: "Slow colour behind your work.", role: "note" }
+        Part { id: "on", kind: "switch", words: "Wallpaper", on: s.on != 0 }
+        Part { id: "colour", kind: "words", words: "Colour", role: "heading" }
+        Part { id: "atmosphere", kind: "menu", words: "Atmosphere: ${NAMES[c.palette.to_u64()]}", role: "popup" }
+    ]
+    for i in 0..9u64 { parts.push(Part { id: "palette-$i", kind: "row", words: NAMES[i].clone(), within: "atmosphere", chosen: c.palette.to_u64() == i }) }
+    parts.push(Part { id: "motion", kind: "words", words: "Motion", role: "heading" })
+    parts.push(Part { id: "speed", kind: "tabs" })
+    for i in 0..3u64 { parts.push(Part { id: "speed-$i", kind: "row", words: SPEEDS[i].clone(), within: "speed", chosen: c.speed.to_u64() == i }) }
+    parts.push(Part { id: "rest", kind: "switch", words: "Rest & drift", on: c.rest != 0 })
+    parts.push(Part { id: "form", kind: "words", words: "Shape", role: "heading" })
+    parts.push(Part { id: "shape", kind: "box", lay: "row" })
+    parts.push(Part { id: "less", kind: "key", words: "−", within: "shape" })
+    parts.push(Part { id: "blobs", kind: "words", words: "${c.blobs} pools", within: "shape" })
+    parts.push(Part { id: "more", kind: "key", words: "+", within: "shape" })
+    parts.push(Part { id: "foot", kind: "box", lay: "row" })
+    parts.push(Part { id: "use", kind: "key", words: if s.on != 0 { "Stop as wallpaper" } else { "Use as wallpaper" }, within: "foot" })
+    parts.push(Part { id: "pause", kind: "key", words: if c.paused != 0 { "Play" } else { "Pause" }, within: "foot" })
+    parts.push(Part { id: "shuffle", kind: "key", words: "Shuffle", within: "foot" })
+    parts.push(Part { id: "credit", kind: "words", words: "The idea is from Drift for the Mac (driftwallpaper.com).", role: "note" })
+    parts
+}
+
+/// What a press chooses. False: not one of ours.
+fn press(mut s: State, id: str) -> bool {
+    for i in 0..9u64 { if id == "palette-$i" { s.chosen.palette = i.to_u32(); return true } }
+    for i in 0..3u64 { if id == "speed-$i" { s.chosen.speed = i.to_u32(); return true } }
+    if id == "less" { if s.chosen.blobs > 2 { s.chosen.blobs -= 1 } }
+    else if id == "more" { if s.chosen.blobs < 8 { s.chosen.blobs += 1 } }
+    else if id == "rest" {
+        s.chosen.rest = 1 - s.chosen.rest
+        s.cycle = 0.0
+    } else if id == "pause" { s.chosen.paused = 1 - s.chosen.paused }
+    else if id == "shuffle" { s.chosen.jump += 1 }
+    else { return false }
+    true
+}
+
+fn painted(move id: str) -> Option<Paint> { .Some(Paint { id, w: WIDE, h: HIGH, rect: [0, 0, 240, 135] }) }
+
+fn put(move out_answer: Answer, mut out: [u8]) -> u32 {
+    let bytes = std.bytes.of_str(std.json.encode(out_answer))
+    if bytes.len() > out.len() { return 0xffffffffu32 }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+fn member(v: std.json.Value, key: str) -> std.json.Value {
+    try { v.get(key)? } catch { std.NotFound { .. } => std.json.Value.Null }
+}
+
+fn heard(ev: [u8]) -> std.json.Value {
+    let text: str = std.text.from_utf8_slice(ev) catch { std.Malformed { .. } => { return .Null } }
+    std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => .Null }
+}
+
+/// The window's next tick, while it moves.
+fn tick_in(s: State) -> Vec<Ask> {
+    if s.chosen.paused != 0 { return [] }
+    let ms = next_ms(s)
+    [Ask { timer: .Some(Timer { ms: if ms > STEP { ms } else { STEP } }) }]
+}
+
+@export("oa_state_size")
+pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
+
+@export("oa_start")
+pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let v = member(heard(ev), "start")
+    s.chosen = fresh()
+    read(member(v, "state").as_str() ?? "", mut s.chosen)
+    put(Answer { parts: window(s), paint: painted("head"), asks: tick_in(s) }, mut out)
+}
+
+@export("oa_event")
+pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let v = heard(ev)
+    // as the wallpaper: the time gone by, what was chosen meanwhile, and a picture
+    let wall = member(v, "wallpaper")
+    if wall is .Object { .. } {
+        if member(wall, "state").as_str() is .Some(text) { read(text, mut s.chosen) }
+        drift(mut s, std.f64.clamp(member(wall, "ms").as_f64() ?? 0.0, 0.0, 60000.0).to_f32() * 0.001)
+        let ms = next_ms(s)
+        let asks: Vec<Ask> = if ms > 0 { [Ask { timer: .Some(Timer { ms }) }] } else { [] }
+        return put(Answer { parts: [], paint: painted("wallpaper"), asks }, mut out)
+    }
+    if member(v, "tick") is .Object { .. } {
+        drift(mut s, STEP.to_f32() * 0.001)
+        return put(Answer { parts: [], paint: painted("head"), asks: tick_in(s) }, mut out)
+    }
+    let told = member(v, "wallpaper_is")
+    if told is .Object { .. } {
+        s.on = if member(told, "on").as_bool() ?? false { 1u32 } else { 0u32 }
+        return put(Answer { parts: window(s) }, mut out)
+    }
+    let key: str = member(member(v, "key"), "name").as_str() ?? ""
+    let id: str = if key == " " || key == "space" { "pause" } else { member(member(v, "press"), "id").as_str() ?? (member(member(v, "choose"), "item").as_str() ?? "") }
+    if id == "on" || id == "use" {
+        // the desk says whether it is so (`wallpaper_is`)
+        return put(Answer { parts: [], asks: [Ask { wallpaper: .Some(Wall { on: s.on == 0 }) }] }, mut out)
+    }
+    if !press(mut s, id) { return put(Answer { parts: [] }, mut out) }
+    // (the tick that was asked for stays; a new one only after a pause)
+    let asks: Vec<Ask> = if id == "pause" { tick_in(s) } else { [] }
+    put(Answer { parts: window(s), paint: painted("head"), asks, state: .Some(kept(s.chosen)) }, mut out)
+}
+
+/// The rows of the picture; the canvas and the wallpaper are the same one.
+@export("oa_paint")
+pub fn paint(mut s: State, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) {
+    if x == 0 && w == WIDE && y + h <= HIGH { picture(s, y, h, mut out) }
+}
+
+test "what was kept comes back, and a wrong number leaves its own" {
+    let c = fresh()
+    read("3 8 2 1 1 7", mut c)
+    assert kept(c) == "3 8 2 1 1 7"
+    read("9 1 5 3 2", mut c)
+    assert kept(c) == "3 8 2 1 1 7"
+}
+
+test "rest and drift holds still, then drifts; a pause asks for nothing soon" {
+    assert pace(10.0) == 0.0 && pace(45.0) == 1.0
+    let s = State { chosen: fresh(), on: 0, time: 0.0, cycle: 0.0 }
+    s.chosen.rest = 1
+    drift(mut s, 10.0)
+    assert s.time == 0.0 && next_ms(s) > 19000
+    s.chosen.paused = 1
+    assert next_ms(s) == 3600000
+}
+
+test "the picture has the palette's colours and no holes" {
+    let s = State { chosen: fresh(), on: 0, time: 3.0, cycle: 0.0 }
+    let out: Vec<u8> = Vec.filled(240 * 2 * 4, 0u8)
+    picture(s, 60, 2, mut out.items.slice_mut(0, 1920))
+    assert out[3] == 255u8 && out[0] > 0u8
+}
+
+test "the sine is near enough" {
+    assert std.f32.abs(wave(1.5707963) - 1.0) < 0.01 && std.f32.abs(wave(-1.5707963) + 1.0) < 0.01
+    assert std.f32.abs(wave(0.5235988) - 0.5) < 0.01 && std.f32.abs(wave(100.0) - std.f32.sin(100.0)) < 0.02
+}
