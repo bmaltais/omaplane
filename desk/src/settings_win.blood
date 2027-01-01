@@ -54,6 +54,10 @@ struct SettingsWin {
     /// When the wheel or a key last scrolled and when the glide last stepped (std.perf ns; 0: at rest).
     turned: u64 = 0
     stepped: u64 = 0
+    /// Narrow, the column is away; the head's key has it here, in the page's place.
+    unfolded: bool = false
+    /// The person's name, for the block over the column ("": no block).
+    person: str = ""
     /// The chosen page is to be brought into the column's sight.
     seek: bool = false
     /// The pages gone through, for the back and forward keys.
@@ -345,6 +349,10 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
         p.wireless_shows(PagesShown { wifi, bluetooth: page.boxes.any({ b => b.rows.any({ r => r.id.starts_with("bluetooth.") }) }) })
     }
     p.plane.settings_win.heard = if page.boxes.any({ b => b.rows.any({ r => r.id.starts_with("mixer.") }) }) { p.settings_heard() } else { "" }
+    if p.plane.settings_win.person.is_empty() { z.account = 0.0 }
+    // the column shown by the head's key stands where the page is
+    z.unfolded = p.plane.settings_win.unfolded && desk.settings_page.column_away(z)
+    if z.unfolded { page = desk.settings_page.ShownPage { name: page.name.clone(), title: "" } }
     let laid = desk.settings_page.laid_out(z, column, page, (if z.switch_w > 0.0 { z.switch_w } else { p.look.parts.switch_w }, if z.switch_h > 0.0 { z.switch_h } else { p.look.parts.switch_h }))
     let made: Vec<desk.scene.Part> = []
     let stops: Vec<Stop> = []
@@ -380,8 +388,8 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
         if box_colour > 0.0 { box_colour = (kit.behind.tinted((box_colour - 1.0).to_u32(), mean, z.box_night_wall) + 1).to_f32() }
     }
 
-    // the column, scrolled under the search field
-    if laid.side.w > 0.0 {
+    // the column, scrolled under the search field; under a head the field and the name are there without it
+    if laid.side.w > 0.0 || z.head > 0.0 {
         let headed = z.head > 0.0
         if z.side_shadow > 0.0 && !p.night && !headed {
             let cast = piece(desk.scene.SET_CAST, "set:cast", moved(engine.geom.rect(laid.side.x + laid.side.w, laid.side.y + z.side_radius * 0.5, z.side_shadow, laid.side.h - z.side_radius), at, 0.0), top, "")
@@ -438,7 +446,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
         field.at = [caret.to_f32(), anchor.to_f32()]
         field.fixed = if p.plane.settings_win.typing { 1.0 } else { 0.0 }
         made.push(move field)
-        if headed {
+        if headed && !desk.settings_page.column_away(z) {
             let name = words("set:name", moved(engine.geom.rect(laid.back.x + laid.back.w + 6.0, 0.0, std.f32.max(laid.search.x - laid.back.x - laid.back.w - 14.0, 0.0), z.head), at, 0.0), top, SETTINGS_TITLE, z.size_small, engine.palette.INK)
             made.push(move name)
         }
@@ -462,6 +470,22 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
         p.plane.settings_win.side = std.f32.clamp(p.plane.settings_win.side, 0.0, most)
         let up = std.f32.round(p.plane.settings_win.side)
         let cut: [f32; 2] = [at[1] + from, at[1] + until]
+        if laid.account.h > 0.0 && laid.account.y + laid.account.h - up > from {
+            let who: str = p.plane.settings_win.person.clone()
+            let across = std.f32.round(laid.account.h * 0.75)
+            let disc = moved(engine.geom.rect(laid.account.x + 6.0, laid.account.y + std.f32.round((laid.account.h - across) * 0.5), across, across), at, up)
+            let round = piece(desk.scene.SET_PICK, "set:account:disc", disc, on, "")
+            round.cut = cut
+            made.push(move round)
+            let letter = words("set:account:letter", disc, on, desk.scene.first_letter(who), std.f32.round(across * 0.42), engine.palette.ON_FILL)
+            letter.at = [0.0, 1.0]
+            letter.cut = cut
+            made.push(move letter)
+            let name = words("set:account:name", engine.geom.rect(disc.x + across + 16.0, disc.y, std.f32.max(laid.account.w - across - 28.0, 0.0), across), on, who, z.size, engine.palette.INK)
+            name.weight = 700
+            name.cut = cut
+            made.push(move name)
+        }
         for i in 0..laid.items.len() {
             let item = laid.items[i]
             let entry = column[i].clone()
@@ -505,6 +529,15 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
         }
     }
     p.plane.settings_win.side_edge = laid.side.x + laid.side.w
+    if laid.menu.w > 0.0 {
+        let key = piece(desk.scene.SET_NAV, "set:menu", moved(laid.menu, at, 0.0), top, "")
+        key.fixed = 1.0
+        key.extra = 2.0
+        key.rank = 0
+        stops.push(Stop { name: "set:menu", column: false, top: laid.menu.y, bottom: laid.menu.y + laid.menu.h })
+        if hand == "set:menu" { ringed = .Some(key.r) }
+        made.push(move key)
+    }
 
     // the page's name, and the keys back and forward
     if z.nav > 0.0 {
@@ -987,6 +1020,10 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
         p.settings_pick(what[5..what.len()].clone())
         return
     }
+    if what == "menu" {
+        p.settings_unfold()
+        return
+    }
     if what.starts_with("theme:") {
         p.settings_look_picture(std.num.parse_u64(what[6..what.len()].clone()) catch { std.Malformed { .. } | std.Overflow => { return } })
         return
@@ -1211,6 +1248,7 @@ fn Page.settings_light(mut p: Page, x: f32, y: f32) {
 
 /// The window shows the page `page`, and searches for nothing; the one before is kept for the back key.
 fn Page.settings_goto(mut p: Page, page: str) {
+    p.plane.settings_win.unfolded = false
     let was: str = p.plane.settings_win.page.clone()
     if !was.is_empty() && !page.is_empty() && was != page {
         p.plane.settings_win.past.push(was.clone())
@@ -1240,6 +1278,7 @@ fn Page.settings_back(mut p: Page, on: bool) {
 
 /// The search field holds `text`, and the page is shown from its top.
 fn Page.settings_find(mut p: Page, text: str) {
+    p.plane.settings_win.unfolded = false
     p.plane.settings_win.query = desk.scene.Editor { text: text.clone(), caret: text.len(), anchor: text.len() }
     p.settings_top()
     p.settings_redraw()
@@ -1456,6 +1495,14 @@ fn Page.settings_hand_key(mut p: Page, key: u32, mods: u32) -> bool needs { host
     true
 }
 
+/// The head's key of a narrow window: the column comes to where the page is, or goes again.
+fn Page.settings_unfold(mut p: Page) {
+    p.plane.settings_win.unfolded = !p.plane.settings_win.unfolded
+    p.plane.settings_win.side = 0.0
+    p.plane.settings_win.side_to = 0.0
+    p.settings_redraw()
+}
+
 /// The keys go to the row `name` of the page, which is scrolled into sight.
 fn Page.settings_hand_on(mut p: Page, name: str) {
     p.settings_on_page(!name.starts_with("set:page:"))
@@ -1467,7 +1514,7 @@ fn Page.settings_hand_on(mut p: Page, name: str) {
     let under: f32 = if win.bare { 2.0 * win.keys_at[1] } else { 56.0 }
     for s in win.stops {
         // the title's line does not scroll
-        if s.name != name || name == "set:back" { continue }
+        if s.name != name || name == "set:back" || name == "set:menu" { continue }
         let to = std.f32.clamp(win.to, s.bottom + 10.0 - tall, std.f32.max(s.top - under - 36.0, 0.0))
         p.plane.settings_win.to = std.f32.clamp(to, 0.0, win.most)
         p.settings_glides()
@@ -1490,6 +1537,10 @@ fn Page.settings_use(mut p: Page, name: str, way: i32) needs { host.wire.Wire, h
     }
     if what.starts_with("net:") {
         if way == 0 { p.settings_net(what[4..what.len()].clone(), -1) }
+        return
+    }
+    if what == "menu" {
+        if way == 0 { p.settings_unfold() }
         return
     }
     for prefix in ["link:page.", "key:", "pick:", "wall:", "theme:"] {
