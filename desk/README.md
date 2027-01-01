@@ -301,6 +301,7 @@ A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Gl
 | `maximised_stays` | 1 (and unsaid): on a flat desktop a maximised window keeps its size and place when another comes over it (see "A maximised window stays maximised"). 0: it steps back to its place, scaled down |
 | `minimise_to_bar` | 1: on a flat desktop a minimised window leaves it for the bar that shows the apps (below, "Minimising"). 0 as shipped: a tile where it stood |
 | `bare_keys` | 0: on a flat desktop bare letters, digits (but `1` to `6`, the look's switches) and Space do nothing on the ground, and menus show no such key; `/`, `Esc` and everything with `Ctrl`, `Alt` or `Super` stay. In a menu, typing then jumps to the row by its name. 1 as shipped |
+| `widgets` | 1: widgets on the ground of a flat desktop, and `widget_step`, the px of their grid (below, "Widgets on the desktop"). 0 as shipped |
 | `console` | 0: a desk that remembers nothing yet starts with the console closed; it opens from the search, its key or the sound tab, and what the desk remembers of it wins. 1, as shipped, starts with it |
 | `icons` | 1: the desktop folder's icons on the ground (below). 0 as shipped |
 | `icon_size`, `icon_text` | a picture's side and a name's letters, px (64, 12) |
@@ -455,6 +456,25 @@ over the wallpaper's colour, with a small grey close key, and no name in the bar
 card) with `quick_plate_day` and `quick_plate_night` (the grey's level); `quick_corner`; `quick_fixed = 1` (a text
 in fixed-width letters, long lines wrapped, in a field); `quick_page_wide = 1` (a landscape PDF page as wide as the
 window may be, not only as long as it may be high).
+
+### Widgets on the desktop
+
+A look with `[desk] widgets = 1` (Glass) has widgets on the ground of a flat desktop: over the wallpaper, under every
+window. They are Notification Center's own (the same drawings, sizes, colours and readings, from its file), so a look
+needs that file too. "Edit Widgets" in the desktop's menu, and the key of that name under Notification Center's cards
+(`widgets.edit [on|off]`), take the windows out of the way and put up a pane at the screen's foot with one widget of
+each kind. A press on one adds it at the first free place, down the left and then across; each widget then has a
+round minus that takes it off, and can be dragged. It comes to rest on a grid of `widget_step` px (90), never over
+another. "Done", `Esc` or a press on the empty desktop ends it. Outside editing a widget takes no drag.
+
+- What is there and where is the person's: the line `look.NAME.desktop.widgets = kind@column,row@screen ...` of the
+  settings file, kept by look; a look can put none there. Every change is a step of `Ctrl+Z`, and "Restore NAME" drops
+  them with the look's other lines. One whose screen is gone is shown on the first.
+- The desktop's icons give way to them and come back when they go.
+- They are built anew only when what they say or where they are changes: the clock once a minute (or as the clock's
+  seconds say), load and memory once a minute; one that a single window covers does not count.
+- Each plate is solid, never see-through glass.
+- `src/widgets.blood` (the grid, what is kept), `src/widgets_view.blood`; `tools/widgets.sh` tries it all.
 
 ### Show the desktop
 
@@ -1750,7 +1770,7 @@ next turn of the desk (at the latest when the minute turns). With `[bar] none_pl
 of an empty pane stand alone over the wallpaper. Where the panes are not
 see-through glass, each card and widget has a solid plate of its own.
 
-`[bar]` holds its sizes, words, colours and the time it takes; `[calendar]`, `[clock]`, `[load]` and `[battery]` are
+`[bar]` holds its sizes, words, colours and the time it takes; `edit` is the word of the key under the widgets that edits the desktop's ("Widgets on the desktop"). `[calendar]`, `[clock]`, `[load]` and `[battery]` are
 the widgets (`piece = round`: small, two beside each other; `wide`: a row, `tall` high), in that order.
 `tools/notices.sh` tries it, and the pane over Skylight's month, with a made-up home and made-up notices.
 
