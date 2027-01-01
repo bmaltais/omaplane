@@ -237,11 +237,14 @@ rests() { # what: no frame and no processor time while nothing happens
   sleep 1
   # what each of them changed: seen twice under load (three pictures), the cause not known
   [ "$(frames)" = "$a" ] || { awk -v a="$a" '/^frame/ { n++ } n > a' "$dir/desk.log" | cut -c1-300; fail "$1: frames at rest: $a -> $(frames)"; }
-  [ $(($(ticks) - t)) -gt 2 ] || return 0
-  # other work on the machine makes a tick or two more of one second: one that is busy is so in the next as well
-  t=$(ticks)
-  sleep 1
-  [ $(($(ticks) - t)) -le 2 ] || fail "$1: $(($(ticks) - t)) ticks of processor time at rest, twice"
+  # other work on the machine makes a tick or two more of one second, and a start's last work may still run: a desk
+  # that is busy is so in each of them
+  for _ in 1 2 3 4 5; do
+    [ $(($(ticks) - t)) -gt 2 ] || return 0
+    t=$(ticks)
+    sleep 1
+  done
+  fail "$1: $(($(ticks) - t)) ticks of processor time a second at rest"
 }
 # how many pixels of two pictures differ, within a crop if one is given
 differ() { # picture, picture, crop
