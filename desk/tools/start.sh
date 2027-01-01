@@ -309,6 +309,10 @@ part_start() {
   open_it
   press_on key 0
   await "the power menu" launcher "<Restart omaplane "
+  # in Windows' order, where Omarchy's rows are there
+  if [[ "$(last launcher)" == *"<Shut down "* ]]; then
+    [[ "$(last launcher)" == *"<Lock "*"<Sleep "*"<Shut down "*"<Restart "* ]] || fail "the power menu's order: $(last launcher)"
+  fi
   has "and quit" launcher "<Quit omaplane "
   shot power
   press_on line "Quit omaplane"

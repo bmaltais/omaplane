@@ -751,7 +751,7 @@ setting ("Double-click a window's title bar to": as the look, fill, minimise, no
 **The places** (`[title_keys] places_ms`, Glass 830): resting on the maximize key opens a small pane of pictures
 under it: a half of the screen (left, right, top, bottom); fill, or the window and the ones next in front on its
 screen side by side (two, one and two quarters, four); and full screen. It closes when the pointer has left it for
-`places_leave_ms` (0.4 s; Glass 1.5 s), on `Esc` and on a press elsewhere. `app.arrange how=left-right` does the same from `--do`.
+`places_leave_ms` (0.4 s; 0: they stay, as in Glass), on `Esc` and on a press elsewhere. Full Screen has a list beside it: Entire, Left, Right of Screen (a half of the room for windows, not a full-screen split). `app.arrange how=left-right` does the same from `--do`.
 
 **Maximised with a border:** the same, but the window stops short of the screen's edges and stays the solid it is:
 its rim, rounded corners, bar and shadow, the desk seen round it. A pixel of the app is still one of the screen. The
@@ -929,7 +929,11 @@ beside it to close.
 With nothing typed you get your open apps, last used first, without the one you are in on top: so `Super+Space`,
 `Enter` goes to the other app, and again comes back. Then come the apps you start most. A look may open with the field
 alone (`[search] bare`; Glass does): `Down` or `Tab` then brings that list, so there it is `Super+Space`, `Down`,
-`Enter`. A sum typed (`12*7`, `(2+3)×4`, `17%5` for what is left over, `2^10`) has its result on top, and `Enter`
+`Enter`. Where rows of one app would read alike (Glass, and the flyout below), an app with an open window is listed
+as that window only (`Shift+Enter` starts another). Where a look says `[search] earlier = 1` (Glass), `Up` on the top
+row of an empty field brings back what you searched for before and took a row of, again for the one before: kept in
+memory while omaplane runs, never written to a file or a log, nothing of what Omarchy's menu asked you, and nothing
+while "Show recently opened items" is off. A sum typed (`12*7`, `(2+3)×4`, `17%5` for what is left over, `2^10`) has its result on top, and `Enter`
 copies it. Typing finds the start of a
 word before the middle of one, forgives one slip, and remembers what you picked for the same letters (kept in
 `~/.local/state/omaplane/launch-history`).
@@ -960,7 +964,11 @@ opens it from its bar's box (`open finder`) and by `Super+Space`, over the box, 
 of its own where the bar shows no box). At rest it has Suggested apps, Quick searches (pills, the file's) and Top
 apps; with words typed, tabs, the best match over groups, and what can be done with it at the right: Open, pin to
 Start or the taskbar, Open file location, Uninstall (Omarchy's own Remove row, which asks first). Words typed in
-Start's field go on there. Its place, size, tabs, words and signs are the file's.
+Start's field go on there. An arrow before the tabs goes back to the rest view, and every row under the best match
+ends in a chevron. With `named = 1` the rows of one bar or thing, which the look has no name for (`[row_words]`),
+are listed only where no setting with a name is found. A setting's sign is its page's; Omarchy's rows and the actions take theirs from the settings
+file's `[finds]` (`omarchy.install` and so on, by the menu a row is in). Its place, size, tabs, words and signs are
+the file's.
 
 **Omarchy's menu** (on Omarchy, in every look). Every action of `Super+Space`'s menu there is found here too, your
 own entries with it (`~/.config/omarchy/extensions/omarchy-menu.jsonc`). There is no list of ours:
@@ -1366,10 +1374,13 @@ A dock that says `full` is a bar over the whole width (below).
 room` (see "Room for bars");
 of its `apps` piece, `icon plate tile dot gap split squeeze line_share line_inset ends_grow label label_gap label_solid
 label_tint label_tail label_fade count
-grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends new_window show_all hide
+grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends new_window show_all hide remove remove_past drop_files
 menu_tail click middle right drag` (`new_window`, `show_all`: the words of those two rows of a key's menu, Glass: the
 Mac's "New Window" and "Show All Windows"; `hide`: a row that puts the app's windows into its key, `apps.hide`, shown
-only where the file has the words; `line_share` above 0: the line between the parts is 1 px of the ink at that share,
+only where the file has the words; `remove` with `remove_past` (a
+plain number of px): a kept app's key dragged that far from the dock goes with the pointer, says the word, and let go
+there is no longer kept (`Ctrl+Z` takes it back); `drop_files = yes`: the desktop's files let go on an app's key open
+there, where the app takes their kind, and on the bin's go to the Trash; `line_share` above 0: the line between the parts is 1 px of the ink at that share,
 ending `line_inset` inside the pane; `ends_grow`: the pictures of the places at the end are that much larger;
 `label_solid = no` with `label_tint`: the name's plate is a pane of the dock's glass with that share of white, at
 night near black; `count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
@@ -1453,7 +1464,9 @@ from the right; the first stays. With a menu open, the pointer on another title 
 | `{a/b}` in the words | `a` while what the row switches is off, `b` while it is on: the window's full screen (`app.maximize`), `fullscreen`, `view.windows`, `view.desktop`, `night` or `hud.arrange` |
 | `Head / Name` | `Name` in the submenu `Head` |
 
-A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
+A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{recent}` (the apps
+started and the files used of late; none where recent things are switched off), `{quit_apps}` (the open windows by
+app, each asked about before it is closed), `{close}` (the window
 in use), `{windows}` (its app's windows, the one in use ticked), `{desks}` (the window to another desktop: `Move to / {desks}`), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
 `{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
@@ -2061,7 +2074,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `sign_round` | 0 | the corner of the square sign, up to 3 |
 | `full_screen` | 0 | 1: a press on the maximize key goes to full screen, with `Alt` it fills (below) |
 | `places_ms` | 0 | above 0: resting on the maximize key this long (up to 3000) opens the places (below) |
-| `places_leave_ms` | 400 | how long the places stay once the pointer has left them |
+| `places_leave_ms` | 400 | how long the places stay once the pointer has left them (0: until Esc or a press) |
 | `screen_minimise` | 1 | 0: in full screen the minimise key is greyed and does nothing |
 | `info_maximize` | 0 | Get Info's maximize key, which does nothing: 0 none, 1 greyed, 2 in its colour (for a key that is a disc) |
 | `[title_bar] down_after_ms`, `down_ms`, `down_black` | 0, 0, 0 | the bars brought down in full screen: the rest at the top edge before they come, how long they slide (0: the look's time for a change), 1: the top bar is solid black then |
@@ -2069,6 +2082,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `[title_bar] icon`, `x` | 16, 0 | the app's icon: its width, and how far in from the window's corner it starts (0: beside the keys); the name follows it |
 | `[title_bar] gap` | 8 | from the icon's tile, which begins 1 before the icon, to the name |
 | `one_name` | 0 | 1: the window's title alone, else the app's name, in place of both |
+| `ink_night_share`, `pale_night_share`, `behind_night_share` | 1 | under 1: by night the name in use, the one behind and the keys of a window behind are white over the bar at that share, so that they follow the bar's colour |
 | `ink_day`, `ink_night`, `pale_day`, `pale_night` | the look's ink and muted ink | the name of the window in use and of the others (their icons fade with it); said with `ink_day` |
 | `line_day`, `line_night` | none | a hairline under the bar, in place of the accent's line of the window in use; said with `line_day` |
 | `[menu_row] fill` | 0 | 1: the chosen or pointed row is filled with the accent, its words in white or ink, whichever reads |

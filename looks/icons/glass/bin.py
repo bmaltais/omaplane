@@ -21,8 +21,10 @@ given = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OUT = Path(given[0]) if given else Path(__file__).resolve().parent
 SAMPLES = int(given[1]) if len(given) > 1 else 256
 SIDE = 256
-TALL, FOOT, MOUTH = 2.3, 0.80, 1.06
+# as broad for its height as the Mac's bin (47 x 53 on the dock)
+TALL, FOOT, MOUTH = 1.995, 0.825, 1.09
 AROUND, RIBS = 360, 60
+MIDDLE = TALL / 2 + 0.12
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -106,6 +108,7 @@ def pail(low):
         for n in range(count):
             turn = 2 * math.pi * (n + 0.5 * layer) / count + random.uniform(-0.2, 0.2)
             at = (ring * math.cos(turn), ring * math.sin(turn), height + random.uniform(-0.05, 0.08))
+            at = (at[0] * MOUTH / 1.06, at[1] * MOUTH / 1.06, at[2] * TALL / 2.3)
             rubbish.append(ball(at, random.uniform(0.43, 0.49), len(rubbish) + 1, paper, 2 if low else 4))
     return made, rubbish
 
@@ -135,7 +138,7 @@ eye = bpy.data.cameras.new("eye")
 eye.type, eye.ortho_scale = "ORTHO", 3.02
 seen = bpy.data.objects.new("eye", eye)
 tilt = math.radians(20)
-seen.location = (0, -10 * math.cos(tilt), 1.27 + 10 * math.sin(tilt))
+seen.location = (0, -10 * math.cos(tilt), MIDDLE + 10 * math.sin(tilt))
 seen.rotation_euler = (math.radians(90) - tilt, 0, 0)
 scene.collection.objects.link(seen)
 scene.camera = seen
@@ -160,4 +163,4 @@ for one in list(whole) + rubbish:
 whole, rubbish = pail(True)
 bpy.context.view_layer.update()
 for name, full in (("bin-empty", False), ("bin-full", True)):
-    meshes.write(OUT / f"{name}.mesh", whole + (rubbish if full else []), Vector((0, 0, 1.27)), 3.02, tilt)
+    meshes.write(OUT / f"{name}.mesh", whole + (rubbish if full else []), Vector((0, 0, MIDDLE)), 3.02, tilt)

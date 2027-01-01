@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The menus a look says as a whole (`desktop_menu`, `icon_menu`, `title_menu` and the top bar's File), by a right
 # click on a flat desktop, day and night in the pictures.
-#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night] [acts] [icons] [icons-glass] [edit]]     (no part: all of them)
+#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night] [acts] [icons] [icons-glass] [edit] [dockacts]]     (no part: all of them)
 # WALL: a picture to stand behind, in place of a made one.
 # shellcheck disable=SC2329,SC2154
 set -euo pipefail
@@ -19,6 +19,7 @@ entries() {
   echo 'Categories=System;TerminalEmulator;' >>"$out/data/applications/term.desktop"
 }
 folder=desktop
+extra=()
 
 # desk_of LOOK NIGHT
 desk_of() {
@@ -29,7 +30,7 @@ desk_of() {
   printf 'look = %s\nwallpaper.show = Picture\nwallpaper.file = %s\napp.night = %s\n' "$1" "$dir/wall.png" "$2" >"$XDG_CONFIG_HOME/omaplane/settings.conf"
   printf "printf '\\\\033[?25l'; sleep 600\n" >"$dir/idle.sh"
   run --values ../looks --demo-sound --app-wait 2 --do 'app.close console' \
-    --do "app.start foot -a notes -T Notes -W 60x18 sh $dir/idle.sh" --do 'app.move slab.1 300 240'
+    --do "app.start foot -a notes -T Notes -W 60x18 sh $dir/idle.sh" --do 'app.move slab.1 300 240' "${extra[@]}"
   await "the look is there" state "look $1 "
   await "the app is there" plane "slab.1 running"
   sleep 2
@@ -357,9 +358,75 @@ part_icons-glass() {
   double $(icon beta.txt); sleep 1.5
   grep -qF "xdg-open|$dir/$folder/beta.txt|" "$dir/opened" || fail "a double click: $(cat "$dir/opened" 2>&1)"
 }
+# Glass's dock and menus as the Mac's: Recent Items and Quit an App under the sign, the green key's list beside Full
+# Screen, a file let go on an app's key, and a kept app dragged far off the dock, taken back by Undo.
+part_dockacts() {
+  local x y kx ky
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"%s/dropped"\n[ $# -gt 0 ] || exec foot -a reader sleep 600\n' "$out/dockacts" >"$out/reader.sh"; chmod +x "$out/reader.sh"
+  entry reader Reader "$out/reader.sh %f"
+  echo 'MimeType=text/plain;' >>"$out/data/applications/reader.desktop"
+  echo 'beans' >"$out/dockacts/old plan.txt"
+  printf '<?xml version="1.0"?>\n<xbel version="1.0">\n<bookmark href="file://%s/old%%20plan.txt" added="2026-12-30T10:00:00Z" modified="2026-12-30T10:00:00Z" visited="2026-12-30T10:00:00Z">\n</bookmark>\n</xbel>\n' "$out/dockacts" >"$out/data/recently-used.xbel"
+  extra=(--do 'app.start reader' --do 'apps.keep reader on=true')
+  desk_of Glass Day
+  await "Reader is there" plane "slab.2 running"
+  sleep 1
+  click 900 700; sleep 0.4
+  # the sign's menu
+  click 27 15; sleep 0.9
+  # shellcheck disable=SC2046
+  point "to $(spot 'Recent Items')"; sleep 0.9; grim "$dir/recent.png"
+  say "Recent: $(last menu | grep -oE '\[sub [^]]*\]' | paste -sd' ')"
+  has "a recent file" menu "[sub old plan.txt "
+  # shellcheck disable=SC2046
+  point "to $(spot 'Quit an App…')"; sleep 0.9; grim "$dir/force.png"
+  say "Quit an App: $(last menu | grep -oE '\[sub [^]]*\]' | paste -sd' ')"
+  has "the open app is listed" menu "[sub notes "
+  # shellcheck disable=SC2046
+  click $(spot notes); sleep 1; grim "$dir/force-asks.png"
+  press -k Escape; sleep 0.8
+  has "kept open by Escape" plane "slab.1 running"
+  # the green key's list
+  x=$(($(of slab.1 1) + 62)) y=$(($(of slab.1 2) - 16))
+  point "to $x $y"; sleep 1.4; grim "$dir/green.png"
+  point "to $((x + 60)) $((y + 195))"; sleep 0.9; grim "$dir/green-sides.png"
+  say "Full Screen: $(last menu | grep -oE '\[sub [^]]*\]' | paste -sd' ')"
+  has "the sides" menu "[sub Left of Screen "
+  point "to 1500 800"; sleep 2.5; grim "$dir/green-stays.png"
+  has "the places stay" menu "open true"
+  # shellcheck disable=SC2046
+  point "to $((x + 60)) $((y + 195))"; sleep 0.9
+  # shellcheck disable=SC2046
+  click $(spot 'Left of Screen'); sleep 1.5; grim "$dir/green-left.png"
+  say "Left of Screen: $(place slab.1)"
+  # an app kept in the dock, and a file let go on it
+  click 900 700; sleep 0.4
+  # shellcheck disable=SC2046
+  read -r kx ky <<<"$(key_of Reader)"
+  [ -n "$kx" ] || fail "no key of Reader: $(last dock)"
+  point "to 1854 70"; point down; point "to 1400 500"; point "to $kx $ky"; sleep 0.5; point up; sleep 1.5
+  grim "$dir/dropped.png"
+  grep -qF "$dir/$folder/beta.txt" "$dir/dropped" || fail "the drop: $(cat "$dir/dropped" 2>&1)"
+  [ -f "$dir/$folder/beta.txt" ] || fail "the drop moved the file"
+  click 900 700; sleep 0.6
+  # far off the dock
+  read -r kx ky <<<"$(key_of Reader)"
+  grim "$dir/ends.png"
+  point "to $kx $ky"; point down; point "to $kx $((ky - 100))"; point "to $kx $((ky - 300))"; sleep 0.8; grim "$dir/remove.png"
+  point up; sleep 1.2
+  [[ "$(last dock)" != *"[Reader:"*"* "* ]] || fail "still kept: $(last dock)"
+  grim "$dir/removed.png"
+  say "removed: $(last dock)"
+  click 900 700; sleep 0.4
+  press -M ctrl -k z -m ctrl; sleep 1.2
+  has "Undo brings it back" dock "* "
+  [[ "$(last dock)" == *"[Reader:"*"*"* ]] || fail "not back: $(last dock)"
+  say "undone: $(last dock)"
+}
+key_of() { last dock | sed -n "s/.*\[$1:[0-9]*\*\? \([0-9]*\),\([0-9]*\)\].*/\1 \2/p"; }
 part_glass() { glass Day; }
 part_glass-night() { glass Night; }
 part_skylight() { skylight Day; }
 part_skylight-night() { skylight Night; }
 
-checks menus "$@" -- glass skylight glass-night skylight-night acts icons icons-glass edit
+checks menus "$@" -- glass skylight glass-night skylight-night acts icons icons-glass edit dockacts
