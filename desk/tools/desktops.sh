@@ -154,6 +154,67 @@ part_late() {
   [ "$(of slab.1 1)" -gt 3000 ] || fail "the late window is not on the desktop in use: $(place slab.1)"
 }
 
+# the slide, slowed to seconds: both desktops seen half way, close beside one another; turned round and cut short
+# by a press it leaves nothing aside. Pictures at four times in each look.
+painted() { magick "$1" -fuzz 8% -fill black +opaque "$2" -fuzz 0 -fill white +opaque black -format '%[fx:round(mean*w*h)]' info:; }
+across() { wtype -s 60 -M logo -M ctrl -k "$1" -m ctrl -m logo; }
+part_slide() {
+  entry test-red Red 'foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=cc2222 -a test-red -T Red sleep 600'
+  entry test-green Green 'sh -c "sleep 5; exec foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=22aa22 -a test-green -T Green sleep 600"'
+  local look n t r g
+  for look in Glass Skylight; do
+    rm -rf "$XDG_STATE_HOME" "$XDG_CONFIG_HOME/omaplane"
+    run --preset "$look" --change overall.speed=7 --do 'app.close console' --do 'app.start test-red' --do 'app.start test-green'
+    await "$look: Red's window" apps "1 "
+    across d
+    await "$look: a second desktop" desktops "at 2 of 2"
+    await "$look: Green's window" apps "2 "
+    sleep 4
+    settle
+    shot "$look-second"
+    across Left
+    n=0
+    for t in 0.1 0.35 0.2 0.2 0.25 1.2; do
+      sleep $t
+      n=$((n + 1))
+      grim "$dir/$look-slide$n.png"
+    done
+    sleep 4
+    settle
+    shot "$look-first"
+    # (a window's keys have a little of each colour: a window's body is far more)
+    local bg half=0
+    bg=$(painted "$dir/$look-first.png" '#22aa22')
+    for n in 1 2 3 4 5 6; do
+      r=$(painted "$dir/$look-slide$n.png" '#cc2222') g=$(painted "$dir/$look-slide$n.png" '#22aa22')
+      say "$look, picture $n of the slide: $r px of Red, $g of Green"
+      [ "$r" -le 20000 ] || [ "$g" -le 20000 ] || half=$n
+    done
+    say "$look: both desktops are seen in picture $half"
+    [ "$half" != 0 ] || fail "$look: both desktops are not seen half way"
+    [ "$bg" -lt 5000 ] || fail "$look: the desktop left is still seen"
+    # turned round midway
+    across Right
+    sleep 1
+    across Left
+    sleep 5
+    settle
+    shot "$look-turned"
+    n=$(differ "$dir/$look-first.png" "$dir/$look-turned.png" "1920x900+0+60")
+    say "$look: turned round, $n pixels differ from the desktop at rest"
+    [ "$n" -lt 500 ] || fail "$look: a turned slide leaves something behind"
+    # a press ends it at once
+    across Right
+    sleep 0.6
+    click 1900 600
+    sleep 0.3
+    shot "$look-cut"
+    n=$(differ "$dir/$look-second.png" "$dir/$look-cut.png" "1920x900+0+60")
+    say "$look: cut short by a press, $n pixels differ from the desktop at rest"
+    [ "$n" -lt 500 ] || fail "$look: a press did not end the slide"
+  done
+}
+
 # All windows' strip by hand, in each look: one more, a card dragged onto it, a press there, one closed, undone
 super_e() { press -M logo -k e -m logo; }
 # the x and y of `{NAME x,y ...}` of the strip, and of the shut after it
@@ -256,4 +317,4 @@ strip_part() { # look, a y on the strip
 part_glass() { strip_part Glass 12; }
 part_skylight() { strip_part Skylight 940; }
 
-checks desktops "$@" -- one two three late glass skylight
+checks desktops "$@" -- one two three late slide glass skylight

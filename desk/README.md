@@ -471,6 +471,10 @@ widest screen again and 200; when a screen comes or goes, everything moves by th
   `Super+Ctrl+Left`, `Right` and `D` are Omarchy's and stay Omarchy's; omaplane has them only where they are not bound.
 - Going to a window (its icon, the search, a window that asks) goes to its desktop. All screens change together.
   The slide is the look's `[desktops]` (`ms`, `x1 y1 x2 y2`); none with reduced motion.
+- **The slide** (`src/desk_slide.blood`) does not cross the stride: the desktop left is drawn close beside the new
+  one, `slide_gap` px between the screens' edges (48, chosen), and the view begins that much away. Its windows are
+  drawn aside (`Object.off`) and nothing of it is kept; each screen slides its own width. A turn midway goes on from
+  what is seen; a press ends it at once. Several desktops away is one step. The wallpaper stands still.
 - The plane's file has one more line, `@desktops count N at K stride S left X span W`, which an older omaplane
   passes over. With one desktop there is no line and nothing is other than without desktops.
 - **The strip** (`src/strip.blood`, `strip_draw.blood`): All windows shows the desktops, with one too, each a small
