@@ -1,0 +1,954 @@
+/// Geometry, and coverage by signed area.
+namespace sg
+
+/// `std.f32.min` and `max`, which in some builds call a function for each number to see whether it is one: up to 3% of a page of
+/// text. With something that is not a number they give the other one too.
+@inline(always)
+pub fn min32(a: f32, b: f32) -> f32 { if a < b || b != b { a } else { b } }
+@inline(always)
+pub fn max32(a: f32, b: f32) -> f32 { if a > b || b != b { a } else { b } }
+
+@derive(Copy)
+pub struct Mat {
+    pub a: f64 = 1.0
+    pub b: f64 = 0.0
+    pub c: f64 = 0.0
+    pub d: f64 = 1.0
+    pub e: f64 = 0.0
+    pub f: f64 = 0.0
+}
+
+/// First `m`, then `n`.
+pub fn Mat.then(m: Mat, n: Mat) -> Mat {
+    Mat {
+        a: m.a * n.a + m.b * n.c
+        b: m.a * n.b + m.b * n.d
+        c: m.c * n.a + m.d * n.c
+        d: m.c * n.b + m.d * n.d
+        e: m.e * n.a + m.f * n.c + n.e
+        f: m.e * n.b + m.f * n.d + n.f
+    }
+}
+@inline(always)
+pub fn Mat.x(m: Mat, x: f64, y: f64) -> f64 { m.a * x + m.c * y + m.e }
+@inline(always)
+pub fn Mat.y(m: Mat, x: f64, y: f64) -> f64 { m.b * x + m.d * y + m.f }
+pub fn Mat.same(m: Mat, n: Mat) -> bool { m.a == n.a && m.b == n.b && m.c == n.c && m.d == n.d && m.e == n.e && m.f == n.f }
+/// A number for the pair of a matrix and `seed`, to find again what was made with them.
+@overflow(wrap)
+pub fn Mat.key(m: Mat, seed: u64) -> u64 {
+    let h = seed
+    for v in [m.a, m.b, m.c, m.d, m.e, m.f] {
+        h = (h ^ v.to_bits()) * 0x9e3779b97f4a7c15
+        h ^= h >> 29
+    }
+    h
+}
+pub fn Mat.det(m: Mat) -> f64 { m.a * m.d - m.b * m.c }
+/// How much lengths grow, on average.
+pub fn Mat.scale(m: Mat) -> f64 { std.f64.abs(m.det()).sqrt() }
+
+pub fn Mat.inverse(m: Mat) -> Option<Mat> {
+    let det = m.det()
+    if !(std.f64.abs(det) > 1e-30) || !std.f64.is_finite(det) { return .None }
+    let k = 1.0 / det
+    .Some(Mat { a: m.d * k, b: -m.b * k, c: -m.c * k, d: m.a * k, e: (m.c * m.f - m.d * m.e) * k, f: (m.b * m.e - m.a * m.f) * k })
+}
+
+/// The point that `m` takes to (x, y). Taking away where the matrix goes before anything else keeps a bit or two that the
+/// inverse as a matrix loses, where most of the product is taken away again.
+@inline(always)
+pub fn Mat.back(m: Mat, x: f64, y: f64) -> (f64, f64) {
+    let u = x - m.e
+    let v = y - m.f
+    // two divisions would be a little more exact, but the last bits would not be those of whoever inverts the matrix first
+    if m.b == 0.0 && m.c == 0.0 { return (u * (1.0 / m.a), v * (1.0 / m.d)) }
+    if m.a == 0.0 && m.d == 0.0 { return (v * (1.0 / m.b), u * (1.0 / m.c)) }
+    let det = m.det()
+    ((u * m.d - v * m.c) / det, (v * m.a - u * m.b) / det)
+}
+
+/// How a page is seen: its box, its quarter turns, and the size in pixels. Its matrix is that of `facing`.
+@derive(Copy)
+pub struct View { pub b: Box4, pub turn: u32 = 0, pub w: f64 = 1.0, pub h: f64 = 1.0, pub m: Mat = Mat {} }
+
+/// The point of the page under a pixel, from the numbers of the box and not from those of the matrix, that are rounded already.
+pub fn View.back(v: View, x: f64, y: f64) -> (f64, f64) {
+    let bw = v.b.x1 - v.b.x0
+    let bh = v.b.y1 - v.b.y0
+    if v.turn == 0 { return (v.b.x0 + x * bw / v.w, v.b.y1 - y * bh / v.h) }
+    if v.turn == 1 { return (v.b.x0 + y * bw / v.h, v.b.y0 + x * bh / v.w) }
+    if v.turn == 2 { return (v.b.x1 - x * bw / v.w, v.b.y0 + y * bh / v.h) }
+    (v.b.x1 - y * bw / v.h, v.b.y1 - x * bh / v.w)
+}
+
+@derive(Copy)
+pub struct Box4 { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
+
+pub fn Mat.box(m: Mat, r: Box4) -> Box4 {
+    let xs: [f64; 4] = [m.x(r.x0, r.y0), m.x(r.x1, r.y0), m.x(r.x0, r.y1), m.x(r.x1, r.y1)]
+    let ys: [f64; 4] = [m.y(r.x0, r.y0), m.y(r.x1, r.y0), m.y(r.x0, r.y1), m.y(r.x1, r.y1)]
+    let q = Box4 { x0: xs[0], y0: ys[0], x1: xs[0], y1: ys[0] }
+    for i in 1..4 {
+        q.x0 = std.f64.min(q.x0, xs[i])
+        q.y0 = std.f64.min(q.y0, ys[i])
+        q.x1 = std.f64.max(q.x1, xs[i])
+        q.y1 = std.f64.max(q.y1, ys[i])
+    }
+    q
+}
+
+pub fn Box4.meet(a: Box4, b: Box4) -> Box4 {
+    Box4 { x0: std.f64.max(a.x0, b.x0), y0: std.f64.max(a.y0, b.y0), x1: std.f64.min(a.x1, b.x1), y1: std.f64.min(a.y1, b.y1) }
+}
+pub fn Box4.empty(a: Box4) -> bool { !(a.x1 > a.x0 && a.y1 > a.y0) }
+
+/// A straight side in device space, in its drawing direction.
+@derive(Copy)
+pub struct Edge { pub x0: f32, pub y0: f32, pub x1: f32, pub y1: f32 }
+
+/// Whole pixels: x0 <= x < x1.
+@derive(Copy)
+pub struct Rect { pub x0: i32 = 0, pub y0: i32 = 0, pub x1: i32 = 0, pub y1: i32 = 0 }
+pub fn Rect.empty(r: Rect) -> bool { r.x1 <= r.x0 || r.y1 <= r.y0 }
+/// The same on a grid `k` times finer.
+pub fn Rect.times(r: Rect, k: i32) -> Rect { Rect { x0: r.x0 * k, y0: r.y0 * k, x1: r.x1 * k, y1: r.y1 * k } }
+/// The smallest one with both inside.
+fn Rect.join(a: Rect, b: Rect) -> Rect {
+    if a.empty() { return b }
+    if b.empty() { return a }
+    Rect { x0: std.num.min<i32>(a.x0, b.x0), y0: std.num.min<i32>(a.y0, b.y0), x1: std.num.max<i32>(a.x1, b.x1), y1: std.num.max<i32>(a.y1, b.y1) }
+}
+pub fn Rect.meet(a: Rect, b: Rect) -> Rect {
+    Rect { x0: std.num.max<i32>(a.x0, b.x0), y0: std.num.max<i32>(a.y0, b.y0), x1: std.num.min<i32>(a.x1, b.x1), y1: std.num.min<i32>(a.y1, b.y1) }
+}
+pub fn Box4.out(b: Box4) -> Rect {
+    Rect { x0: std.f64.floor(b.x0).to_i32(), y0: std.f64.floor(b.y0).to_i32(), x1: std.f64.ceil(b.x1).to_i32(), y1: std.f64.ceil(b.y1).to_i32() }
+}
+
+/// Signed area per pixel over a rectangle. After `row`, the cells of that row are zero again.
+pub struct Acc {
+    cells: Vec<f32> = []
+    lo: Vec<i32> = []
+    hi: Vec<i32> = []
+    stride: i32 = 0
+    r: Rect = Rect {}
+}
+
+pub fn Acc.begin(mut a: Acc, r: Rect) {
+    a.r = r
+    a.stride = r.x1 - r.x0 + 3
+    let h = (r.y1 - r.y0).to_u64()
+    let n = a.stride.to_u64() * h
+    while a.cells.len() < n { a.cells.append_move(Vec.filled(n - a.cells.len(), 0.0)) }
+    a.lo.clear()
+    a.hi.clear()
+    for _i in 0..h {
+        a.lo.push(2147483647)
+        a.hi.push(-1)
+    }
+}
+
+/// Edges times `zoom`, for bands with more detail than the page.
+pub fn Acc.add(mut a: Acc, edges: [Edge], zoom: f32) {
+    let ox = a.r.x0.to_f32()
+    let oy = a.r.y0.to_f32()
+    let w = (a.r.x1 - a.r.x0).to_f32()
+    let h = (a.r.y1 - a.r.y0).to_f32()
+    for e in edges {
+        let x0 = e.x0 * zoom - ox
+        let y0 = e.y0 * zoom - oy
+        let x1 = e.x1 * zoom - ox
+        let y1 = e.y1 * zoom - oy
+        let dir: f32 = 1.0
+        if y0 > y1 {
+            let t = x0
+            x0 = x1
+            x1 = t
+            t = y0
+            y0 = y1
+            y1 = t
+            dir = -1.0
+        }
+        if !(y1 > 0.0 && y0 < h && y1 > y0) { continue }
+        let k = (x1 - x0) / (y1 - y0)
+        if y0 < 0.0 {
+            x0 -= k * y0
+            y0 = 0.0
+        }
+        if y1 > h {
+            x1 = x0 + k * (h - y0)
+            y1 = h
+        }
+        if x0 >= 0.0 && x1 >= 0.0 && x0 <= w && x1 <= w {
+            a.line(x0, y0, x1, y1, k, dir)
+            continue
+        }
+        if x0 >= w && x1 >= w {
+            a.beyond(y0, y1)
+            continue
+        }
+        if x0 <= 0.0 && x1 <= 0.0 {
+            a.line(0.0, y0, 0.0, y1, 0.0, dir)
+            continue
+        }
+        // it crosses a side: cut where it does
+        let ya = if x0 < 0.0 || x1 < 0.0 { std.f32.clamp(y0 - x0 / k, y0, y1) } else { -1.0 }
+        let yb = if x0 > w || x1 > w { std.f32.clamp(y0 + (w - x0) / k, y0, y1) } else { -1.0 }
+        let c0 = y0
+        let cx = x0
+        let first = ya
+        let second = yb
+        if ya < 0.0 || (yb >= 0.0 && yb < ya) {
+            first = yb
+            second = ya
+        }
+        for i in 0..3 {
+            let c1 = if i == 0 { first } else if i == 1 { second } else { y1 }
+            if c1 < 0.0 { continue }
+            let nx = if i == 2 { x1 } else if c1 == ya { 0.0 } else { w }
+            let mid = (cx + nx) * 0.5
+            if c1 > c0 {
+                if mid <= 0.0 { a.line(0.0, c0, 0.0, c1, 0.0, dir) } else if mid >= w { a.beyond(c0, c1) } else {
+                    a.line(std.f32.clamp(cx, 0.0, w), c0, std.f32.clamp(nx, 0.0, w), c1, k, dir)
+                }
+                c0 = c1
+            }
+            cx = nx
+        }
+    }
+}
+
+/// A side past the right end adds nothing, but the row stays covered up to there.
+priv fn Acc.beyond(mut a: Acc, y0: f32, y1: f32) {
+    let to = std.num.min<u64>(std.f32.ceil(y1).to_u64(), a.hi.len())
+    for y in y0.to_u64()..to { a.hi[y] = a.stride - 2 }
+}
+
+@overflow(wrap)
+priv fn Acc.line(mut a: Acc, x0: f32, y0: f32, x1: f32, y1: f32, k: f32, dir: f32) {
+    let stride = a.stride.to_u64()
+    let w = (a.stride - 3).to_f32()
+    let rows = a.lo.len()
+    let y = y0.to_u64()
+    let x = x0
+    let top = y0
+    while y < rows {
+        let yf = y.to_f32()
+        let end = if y1 < yf + 1.0 { y1 } else { yf + 1.0 }
+        let dy = end - top
+        if dy <= 0.0 { break }
+        let next = x + k * dy
+        if next < 0.0 { next = 0.0 }
+        if next > w { next = w }
+        let d = dy * dir
+        let l = if x < next { x } else { next }
+        let r = if x < next { next } else { x }
+        let li = l.to_i32()
+        let lf = li.to_f32()
+        let ri = r.to_i32()
+        if ri.to_f32() < r { ri += 1 }
+        if a.lo[y] > li { a.lo[y] = li }
+        let base = y * stride + li.to_u64()
+        if ri <= li + 1 {
+            let xm = d * (0.5 * (x + next) - lf)
+            a.cells[base] += d - xm
+            a.cells[base + 1] += xm
+            if a.hi[y] < li + 2 { a.hi[y] = li + 2 }
+        } else {
+            let s = 1.0 / (r - l)
+            let f0 = l - lf
+            let a0 = 0.5 * s * (1.0 - f0) * (1.0 - f0)
+            let f1 = r - ri.to_f32() + 1.0
+            let am = 0.5 * s * f1 * f1
+            let n = (ri - li).to_u64()
+            a.cells[base] += d * a0
+            if n == 2 { a.cells[base + 1] += d * (1.0 - a0 - am) } else {
+                let a1 = s * (1.5 - f0)
+                a.cells[base + 1] += d * (a1 - a0)
+                for i in 2..n - 1 { a.cells[base + i] += d * s }
+                let a2 = a1 + (n - 3).to_f32() * s
+                a.cells[base + n - 1] += d * (1.0 - a2 - am)
+            }
+            a.cells[base + n] += d * am
+            if a.hi[y] < ri + 1 { a.hi[y] = ri + 1 }
+        }
+        x = next
+        top = end
+        y += 1
+    }
+}
+
+@inline(always)
+priv fn covered(sum: f32, eo: bool) -> f32 {
+    let v = std.f32.abs(sum)
+    if eo {
+        v = v - 2.0 * std.f32.floor(v * 0.5)
+        if v > 1.0 { v = 2.0 - v }
+    } else if v > 1.0 { v = 1.0 }
+    v
+}
+
+@inline(always)
+priv fn shade_of(sum: f32, eo: bool) -> u8 { (covered(sum, eo) * 255.0 + 0.5).to_u8() }
+
+/// Running sums of signed areas as coverage, clearing them.
+priv fn add_up(mut line: [f32], mut dst: [u8], eo: bool) {
+    let sum: f32 = 0.0
+    let n = std.num.min<u64>(line.len(), dst.len())
+    let x: u64 = 0
+    while x < n {
+        // most rows are long runs without a side
+        if x + 16 <= n && (std.simd.f32x8.load_slice(line, x) == std.simd.f32x8.splat(0.0)).bitmask() == 255 && (std.simd.f32x8.load_slice(line, x + 8) == std.simd.f32x8.splat(0.0)).bitmask() == 255 {
+            let v = shade_of(sum, eo)
+            std.simd.u8x16.store(std.simd.u8x16.splat(v), mut dst, x)
+            x += 16
+            while x + 32 <= n && (std.simd.f32x8.load_slice(line, x) == std.simd.f32x8.splat(0.0)).bitmask() == 255 && (std.simd.f32x8.load_slice(line, x + 8) == std.simd.f32x8.splat(0.0)).bitmask() == 255 && (std.simd.f32x8.load_slice(line, x + 16) == std.simd.f32x8.splat(0.0)).bitmask() == 255 && (std.simd.f32x8.load_slice(line, x + 24) == std.simd.f32x8.splat(0.0)).bitmask() == 255 {
+                std.simd.u8x32.store(std.simd.u8x32.splat(v), mut dst, x)
+                x += 32
+            }
+            continue
+        }
+        let k = std.num.min<u64>(x + 8, n)
+        while x < k {
+            sum += line[x]
+            line[x] = 0.0
+            dst[x] = shade_of(sum, eo)
+            x += 1
+        }
+    }
+}
+
+/// Coverage of row `y` (from the top of the rectangle) into `out`, one byte per pixel. Returns the range that may
+/// be other than zero, and clears the row.
+pub fn Acc.row(mut a: Acc, y: u64, eo: bool, mut out: [u8]) -> (u64, u64) {
+    let lo = a.lo[y]
+    let w = a.stride - 3
+    if a.hi[y] < 0 { return (0, 0) }
+    if lo > w {
+        return (0, 0)
+    }
+    let from = lo.to_u64()
+    let to = std.num.min<i32>(a.hi[y], w).to_u64()
+    let base = y * a.stride.to_u64()
+    if to > from { add_up(mut a.cells.slice_mut(base + from, base + to), mut out[from..to], eo) }
+    let end = a.stride.to_u64()
+    let x = to
+    while x < end && x <= a.hi[y].to_u64() {
+        a.cells[base + x] = 0.0
+        x += 1
+    }
+    (from, to)
+}
+
+/// The coverage of a row of a few pixels as it is, clearing it.
+fn Acc.parts(mut a: Acc, y: u64, eo: bool, mut out: [f32]) {
+    let base = y * a.stride.to_u64()
+    let sum: f32 = 0.0
+    for x in 0..a.stride.to_u64() {
+        sum += a.cells[base + x]
+        a.cells[base + x] = 0.0
+        if x < out.len() { out[x] = covered(sum, eo) }
+    }
+}
+
+/// The most that the parts of a stroke may cover of a pixel, all together, for their areas to be added even if some
+/// of them lie on others: that is also the most that the result can be wrong.
+const FAINT: f32 = 0.0625
+
+/// Whether no pixel is covered more than that. If not, it is all zero again.
+pub fn Acc.faint(mut a: Acc) -> bool {
+    let w = (a.stride - 3).to_u64()
+    let most: f32 = 0.0
+    for y in 0..a.lo.len() {
+        if a.hi[y] < 0 { continue }
+        let sum: f32 = 0.0
+        let base = y * a.stride.to_u64()
+        for x in std.num.min<u64>(a.lo[y].to_u64(), w)..std.num.min<u64>(a.hi[y].to_u64(), w) {
+            sum += a.cells[base + x]
+            most = max32(most, std.f32.abs(sum))
+        }
+        if most > FAINT { break }
+    }
+    if most <= FAINT { return true }
+    fill(mut a.cells.slice_mut(0, a.lo.len() * a.stride.to_u64()), 0.0)
+    false
+}
+
+/// Points per pixel, down and across, where `Dense` counts turns. Those across cost less: a side is noted once a row.
+const DOWN: u64 = 16
+/// A multiple of 32, as a finer grid takes a quarter of them and they are read by sixteens.
+const ACROSS: u64 = 512
+/// Sides that are put in order across the row before they are counted, and the points of a column of that order.
+const NOTED: u64 = 131072
+/// Sides up to which their turns fit in 16 bits, whichever way they go.
+const MOST_TURNS: u64 = 32767
+const COLUMN: u64 = 2048
+/// Sides of a stroke from which it is worth looking for folds.
+pub const FOLDED: u64 = 256
+/// Points across a pixel for those of the picture of a group, which has several pixels for each one of the page.
+const FOLDS: u64 = 64
+
+/// A side in a row of pixels: `x + k * row` is where it crosses, in the rows of points `a..b` of that row.
+@derive(Copy)
+struct Crossing { x: f32 = 0.0, k: f32 = 0.0, a: u8 = 0, b: u8 = 0, dir: i16 = 0 }
+
+/// Coverage of outlines that pile up many times over each pixel, where adding areas would count twice what is painted
+/// twice: it follows the turns along lines finer than a pixel.
+pub struct Dense {
+    // sides that cross the band: where they are at its top, how they lean, and the rows of points they reach
+    x: Vec<f32> = []
+    k: Vec<f32> = []
+    a: Vec<u32> = []
+    b: Vec<u32> = []
+    dir: Vec<i16> = []
+    turns: Vec<i16> = []
+    /// The same, for a row of pixels where more sides turn one way than `turns` can count. So many shapes one over another are
+    /// rare, and wider numbers everywhere would take twice the memory. `many` is whether the band has as many, and then each row is asked.
+    many: bool = false
+    wide: Vec<i32> = []
+    /// From one row of points to the next in `turns`.
+    apart: u64 = 0
+    /// Some of the sides of a row of pixels, by columns, and where each column begins.
+    near: Vec<Crossing> = []
+    columns: Vec<u32> = []
+    hits: Vec<u32> = []
+    /// How many sides of the row of pixels pass through each of them.
+    busy: Vec<i32> = []
+    // the sides that reach each row of pixels: `sides[from[y]..from[y + 1]]`
+    from: Vec<u32> = []
+    sides: Vec<u32> = []
+    w: u64 = 0
+    across: u64 = ACROSS
+    down: u64 = DOWN
+}
+
+/// Whether the edges cross each row of the rectangle more times than it has pixels, but not so many that `Dense`,
+/// which notes every side in every row and works on several bands at once, takes gigabytes. With `few`, only if they are not so many.
+pub fn piled(edges: [Edge], r: Rect, zoom: f32, few: bool = false) -> bool {
+    if edges.len() < (if few { FOLDED } else { 2048 }) || edges.len() > 8000000 { return false }
+    let step = std.num.max<u64>(edges.len() / 1024, 1)
+    let i: u64 = 0
+    let sum: f32 = 0.0
+    let n: f32 = 0.0
+    let top = r.y0.to_f32() / zoom
+    let end = r.y1.to_f32() / zoom
+    while i < edges.len() {
+        let e = edges[i]
+        let v = min32(max32(e.y0, e.y1), end) - max32(min32(e.y0, e.y1), top)
+        if v > 0.0 { sum += v }
+        n += 1.0
+        i += step
+    }
+    let all = sum / n * edges.len().to_f32() * zoom
+    all < 50000000.0 && (few || all > ((r.x1 - r.x0).to_i64() * (r.y1 - r.y0).to_i64()).to_f32())
+}
+
+pub fn Dense.begin(mut q: Dense, edges: [Edge], r: Rect, zoom: f32, few: bool = false) {
+    q.w = (r.x1 - r.x0).to_u64()
+    // a finer grid has part of the points of a pixel in each of its own
+    q.across = if few { std.num.max<u64>(FOLDS / zoom.to_u64(), 16) } else { ACROSS / zoom.to_u64() }
+    q.down = if few { std.num.max<u64>(DOWN / zoom.to_u64(), 4) } else if zoom > 1.0 { DOWN / 2 } else { DOWN }
+    q.x.clear()
+    q.k.clear()
+    q.a.clear()
+    q.b.clear()
+    q.dir.clear()
+    q.hits = Vec.filled(q.w, 0)
+    let rows = (r.y1 - r.y0).to_f32() * q.down.to_f32()
+    for e in edges {
+        // in rows of points, whose centres are at the halves
+        let y0 = (e.y0 * zoom - r.y0.to_f32()) * q.down.to_f32() - 0.5
+        let y1 = (e.y1 * zoom - r.y0.to_f32()) * q.down.to_f32() - 0.5
+        let lo = std.f32.clamp(std.f32.ceil(min32(y0, y1)), 0.0, rows)
+        let hi = std.f32.clamp(std.f32.ceil(max32(y0, y1)), 0.0, rows)
+        if hi <= lo { continue }
+        let k = (e.x1 - e.x0) * zoom / (y1 - y0)
+        q.x.push((e.x0 * zoom - r.x0.to_f32() - k * y0) * q.across.to_f32() + 0.5)
+        q.k.push(k * q.across.to_f32())
+        q.a.push(lo.to_u32())
+        q.b.push(hi.to_u32())
+        q.dir.push(if y1 > y0 { 1 } else { -1 })
+    }
+    let h = (r.y1 - r.y0).to_u64()
+    let most = q.by_rows(h)
+    if most > MOST_TURNS && q.join_same() { most = q.by_rows(h) }
+    // Each row leaves them at zero. Rows a whole number of memory pages apart would push one another out of the cache.
+    q.apart = q.w * q.across + 273
+    let up: i64 = 0
+    let down: i64 = 0
+    for d in q.dir { if d > 0 { up += d.to_i64() } else { down -= d.to_i64() } }
+    q.many = std.num.max<i64>(up, down) > MOST_TURNS.to_i64()
+    if q.turns.len() < q.apart * q.down { q.turns = Vec.filled(q.apart * q.down, 0) }
+    let noted = std.num.min<u64>(most, NOTED)
+    if q.near.len() < noted { q.near = Vec.filled(noted, Crossing {}) }
+    q.columns = Vec.filled(q.w * q.across / COLUMN + 3, 0)
+}
+
+/// Finds which sides reach each row of pixels. Returns how many there are in the row that has most.
+priv fn Dense.by_rows(mut q: Dense, h: u64) -> u64 {
+    q.from = Vec.filled(h + 2, 0)
+    for i in 0..q.a.len() {
+        for y in q.a[i].to_u64() / q.down..(q.b[i].to_u64() - 1) / q.down + 1 { q.from[y + 2] += 1 }
+    }
+    for y in 2..h + 2 { q.from[y] += q.from[y - 1] }
+    q.sides = Vec.filled(q.from[h + 1].to_u64(), 0)
+    for i in 0..q.a.len() {
+        for y in q.a[i].to_u64() / q.down..(q.b[i].to_u64() - 1) / q.down + 1 {
+            q.sides[q.from[y + 1].to_u64()] = i.to_u32()
+            q.from[y + 1] += 1
+        }
+    }
+    let most: u64 = 0
+    for y in 0..h { most = std.num.max<u64>(most, (q.from[y + 1] - q.from[y]).to_u64()) }
+    most
+}
+
+/// Sides in the same place become one with the turns of all: a shape written many thousands of times takes as long as a few. Whether there were any.
+/// One that is not found in a few steps stays apart, so no choice of places makes it slow.
+@overflow(wrap)
+priv fn Dense.join_same(mut q: Dense) -> bool {
+    let n = q.x.len()
+    let bits: u32 = 1
+    while (1u64 << bits) < n * 2 { bits += 1 }
+    // one more than their place in `first`
+    let table: Vec<u32> = Vec.filled(1u64 << bits, 0)
+    let turns: Vec<i64> = []
+    let first: Vec<u32> = []
+    for i in 0..n {
+        let h = (std.f32.to_bits(q.x[i]).to_u64() << 32) | std.f32.to_bits(q.k[i]).to_u64()
+        h = (h ^ (h >> 29)) * 0x9e3779b97f4a7c15 + ((q.a[i].to_u64() << 32) | q.b[i].to_u64())
+        h = ((h ^ (h >> 32)) * 0x9e3779b97f4a7c15) >> (64 - bits)
+        let found = false
+        for step in 0u64..8 {
+            let at = (h + step) & ((1u64 << bits) - 1)
+            if table[at] == 0 {
+                table[at] = turns.len().to_u32() + 1
+                break
+            }
+            let j = first[(table[at] - 1).to_u64()].to_u64()
+            if q.x[j] == q.x[i] && q.k[j] == q.k[i] && q.a[j] == q.a[i] && q.b[j] == q.b[i] {
+                turns[(table[at] - 1).to_u64()] += q.dir[i].to_i64()
+                found = true
+                break
+            }
+        }
+        if !found {
+            turns.push(q.dir[i].to_i64())
+            first.push(i.to_u32())
+        }
+    }
+    if first.len() == n { return false }
+    let o = Dense {}
+    for j in 0..first.len() {
+        let i = first[j].to_u64()
+        // no more than fit in 16 bits at a time
+        while turns[j] != 0 {
+            let some = std.num.clamp<i64>(turns[j], -32767, 32767)
+            turns[j] -= some
+            o.x.push(q.x[i])
+            o.k.push(q.k[i])
+            o.a.push(q.a[i])
+            o.b.push(q.b[i])
+            o.dir.push(some.to_i16())
+        }
+    }
+    q.x = std.mem.take(mut o.x)
+    q.k = std.mem.take(mut o.k)
+    q.a = std.mem.take(mut o.a)
+    q.b = std.mem.take(mut o.b)
+    q.dir = std.mem.take(mut o.dir)
+    true
+}
+
+/// Whether the turns of some of the sides do not fit in 16 bits. What is added up begins at zero in each row of pixels, so those of the others do not count.
+priv fn Dense.too_many(q: Dense, sides: [u32]) -> bool {
+    let up: i64 = 0
+    let down: i64 = 0
+    for i in sides {
+        let d = q.dir[i.to_u64()].to_i64()
+        if d > 0 { up += d } else { down -= d }
+    }
+    std.num.max<i64>(up, down) > MOST_TURNS.to_i64()
+}
+
+@overflow(wrap)
+pub fn Dense.row(mut q: Dense, y: u64, eo: bool, mut out: [u8]) {
+    let n = q.w * q.across
+    let top = n.to_f32()
+    for i in 0..q.w { q.hits[i] = 0 }
+    q.busy.clear()
+    for _i in 0..q.w + 2 { q.busy.push(0) }
+    let first = q.from[y].to_u64()
+    let last = q.from[y + 1].to_u64()
+    let many = q.many && q.too_many(q.sides[first..last])
+    if many && q.wide.len() < q.apart * q.down { q.wide = Vec.filled(q.apart * q.down, 0) }
+    let start = (y * q.down).to_u32()
+    let end = start + q.down.to_u32()
+    let done = first
+    // A row of points is a megabyte: sides taken as they come would find none of it in the cache. So many of them are put in
+    // order, by where they enter the row, and then those that follow one another write near one another.
+    while done < last {
+        let to = std.num.min<u64>(done + NOTED, last)
+        for c in 0..q.columns.len() { q.columns[c] = 0 }
+        for l in done..to {
+            let i = q.sides[l].to_u64()
+            q.columns[column(q.x[i], q.k[i], start, top) + 2] += 1
+        }
+        for c in 2..q.columns.len() { q.columns[c] += q.columns[c - 1] }
+        for l in done..to {
+            let i = q.sides[l].to_u64()
+            let (x, k) = (q.x[i], q.k[i])
+            let c = column(x, k, start, top) + 1
+            // in the rows of points that it crosses, and in no other
+            let from = std.num.max<u32>(q.a[i], start) - start
+            let upto = std.num.min<u32>(q.b[i], end) - start
+            q.near[q.columns[c].to_u64()] = Crossing { x: x, k: k, a: from.to_u8(), b: upto.to_u8(), dir: q.dir[i] }
+            q.columns[c] += 1
+            // it goes one way, so in the other rows it is between these two
+            let one = point_at(x, k, start + from, top) / q.across
+            let other = point_at(x, k, start + upto - 1, top) / q.across
+            q.busy[std.num.min<u64>(one, other)] += 1
+            q.busy[std.num.max<u64>(one, other) + 1] -= 1
+        }
+        if many {
+            for c in q.near.view_of()[0..to - done] {
+                let at = c.a.to_u64() * q.apart
+                for row in start + c.a.to_u32()..start + c.b.to_u32() {
+                    q.wide[at + min32(max32(c.x + c.k * row.to_f32(), 0.0), top).to_u32().to_u64()] += c.dir.to_i32()
+                    at += q.apart
+                }
+            }
+            done = to
+            continue
+        }
+        let turns = q.turns.slice_mut(0, q.apart * q.down)
+        for c in q.near.view_of()[0..to - done] {
+            let at = c.a.to_u64() * q.apart
+            if top < 8388608.0 {
+                let from = c.a.to_u64()
+                let upto = c.b.to_u64()
+                if from < 8 {
+                    let p = eight_places(c.x, c.k, start.to_f32(), top)
+                    for s in from..std.num.min<u64>(upto, 8) {
+                        turns[at + (std.f32.to_bits(p[s]) & 0x7fffff).to_u64()] += c.dir
+                        at += q.apart
+                    }
+                }
+                if upto > 8 {
+                    let p = eight_places(c.x, c.k, start.to_f32() + 8.0, top)
+                    for s in std.num.max<u64>(from, 8)..upto {
+                        turns[at + (std.f32.to_bits(p[s - 8]) & 0x7fffff).to_u64()] += c.dir
+                        at += q.apart
+                    }
+                }
+                continue
+            }
+            for row in start + c.a.to_u32()..start + c.b.to_u32() {
+                turns[at + min32(max32(c.x + c.k * row.to_f32(), 0.0), top).to_u32().to_u64()] += c.dir
+                at += q.apart
+            }
+        }
+        done = to
+    }
+    for i in 1..q.w { q.busy[i] += q.busy[i - 1] }
+    for s in 0..q.down { if many { q.count_wide(s * q.apart, eo) } else { q.count(s * q.apart, eo) } }
+    let all = (q.down * q.across).to_u32()
+    for i in 0..q.w { out[i] = ((q.hits[i] * 255 + all / 2) / all).to_u8() }
+}
+
+/// Where a side crosses eight rows of points, as whole numbers in the low 23 bits: a number plus 2^23 has no room for a fraction.
+@inline(always)
+priv fn eight_places(x: f32, k: f32, row: f32, top: f32) -> [f32; 8] {
+    let rows = std.simd.f32x8.splat(row) + std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+    let zero = std.simd.f32x8.splat(0.0)
+    let end = std.simd.f32x8.splat(top)
+    let big = std.simd.f32x8.splat(8388608.0)
+    let v = std.simd.f32x8.splat(x) + std.simd.f32x8.splat(k) * rows
+    v = std.simd.f32x8.select(v > zero, v, zero)
+    v = std.simd.f32x8.select(v < end, v, end)
+    // the nearest one, and the one before if that is past it
+    let near = v + big
+    std.simd.f32x8.to_array(std.simd.f32x8.select(near - big > v, near - std.simd.f32x8.splat(1.0), near))
+}
+
+@inline(always)
+priv fn point_at(x: f32, k: f32, row: u32, top: f32) -> u64 { min32(max32(x + k * row.to_f32(), 0.0), top).to_u32().to_u64() }
+
+@inline(always)
+priv fn column(x: f32, k: f32, row: u32, top: f32) -> u64 { point_at(x, k, row, top) / COLUMN }
+
+/// Adds to each pixel the points of a row that are inside, and leaves the row at zero.
+@overflow(wrap)
+priv fn Dense.count(mut q: Dense, base: u64, eo: bool) {
+    let t: i16 = 0
+    for i in 0..q.w {
+        if q.busy[i] == 0 {
+            if (if eo { t & 1 } else { t }) != 0 { q.hits[i] += q.across.to_u32() }
+            continue
+        }
+        let c: u32 = 0
+        let j = base + i * q.across
+        let end = j + q.across
+        while j < end {
+            // most of the points have no side: from one that has to the next all are as the first
+            let some = (std.simd.i16x16.load_slice(q.turns, j) == std.simd.i16x16.splat(0)).bitmask() ^ 0xffff
+            let at: u32 = 0
+            while some != 0 {
+                let p = some.trailing_zeros()
+                if (if eo { t & 1 } else { t }) != 0 { c += p - at }
+                t += q.turns[j + p.to_u64()]
+                q.turns[j + p.to_u64()] = 0
+                at = p
+                some &= some - 1
+            }
+            if (if eo { t & 1 } else { t }) != 0 { c += 16 - at }
+            j += 16
+        }
+        q.hits[i] += c
+    }
+    q.turns[base + q.w * q.across] = 0
+}
+
+/// The same with the numbers of `wide`.
+@overflow(wrap)
+priv fn Dense.count_wide(mut q: Dense, base: u64, eo: bool) {
+    let t: i32 = 0
+    for i in 0..q.w {
+        if q.busy[i] == 0 {
+            if (if eo { t & 1 } else { t }) != 0 { q.hits[i] += q.across.to_u32() }
+            continue
+        }
+        let c: u32 = 0
+        for j in base + i * q.across..base + (i + 1) * q.across {
+            t += q.wide[j]
+            q.wide[j] = 0
+            if (if eo { t & 1 } else { t }) != 0 { c += 1 }
+        }
+        q.hits[i] += c
+    }
+    q.wide[base + q.w * q.across] = 0
+}
+
+/// Coverage of a whole small shape, for glyph and cell masks and tests.
+pub fn cover(edges: [Edge], r: Rect, eo: bool) -> Vec<u8> {
+    let a = Acc {}
+    let w = (r.x1 - r.x0).to_u64()
+    let h = (r.y1 - r.y0).to_u64()
+    let out: Vec<u8> = Vec.filled(w * h, 0)
+    a.begin(r)
+    a.add(edges, 1.0)
+    for y in 0..h {
+        let line = out.slice_mut(y * w, y * w + w)
+        let _r = a.row(y, eo, mut line)
+    }
+    out
+}
+
+test "coverage of a square with fractional sides" {
+    let e: Vec<Edge> = [Edge { x0: 1.5, y0: 0.5, x1: 1.5, y1: 2.0 }, Edge { x0: 1.5, y0: 2.0, x1: 3.0, y1: 2.0 }, Edge { x0: 3.0, y0: 2.0, x1: 3.0, y1: 0.5 }, Edge { x0: 3.0, y0: 0.5, x1: 1.5, y1: 0.5 }]
+    let c = cover(e, Rect { x0: 0, y0: 0, x1: 4, y1: 2 }, false)
+    assert c == [0, 64, 128, 0, 0, 128, 255, 0]
+    // cut by the left and right ends of the window
+    let d = cover(e, Rect { x0: 2, y0: 0, x1: 3, y1: 2 }, false)
+    assert d == [128, 255]
+}
+
+test "a shape written 65536 times is not one that was never written" {
+    // all in one place, and each a little apart from the others so that none is joined
+    for step in [0.0f32, 0.0000005] {
+        let e: Vec<Edge> = []
+        for i in 0..65536 {
+            let x = 0.5 + i.to_f32() * step
+            e.push(Edge { x0: x, y0: 0.0, x1: x, y1: 1.0 })
+            e.push(Edge { x0: 2.0, y0: 1.0, x1: 2.0, y1: 0.0 })
+        }
+        let r = Rect { x1: 3, y1: 1 }
+        let q = Dense {}
+        q.begin(e, r, 1.0)
+        assert q.many && (step > 0.0 || q.x.len() < 10)
+        let out: [u8; 3] = [0; 3]
+        q.row(0, false, mut out)
+        assert out[0] > 110 && out[0] <= 128 && out[1] == 255 && out[2] == 0
+        q.row(0, true, mut out)
+        assert out[1] == 0 && out[2] == 0
+    }
+}
+
+test "pixels without sides and rows with few take the points that are inside, one by one" {
+    // sides of all slopes, some almost flat or out of the row, and in the next one more than 16 bits can count
+    let e: Vec<Edge> = []
+    let s: u32 = 7
+    for _i in 0..60 {
+        let p: [f32; 4] = [0.0; 4]
+        for k in 0..4 {
+            s = (s * 1103 + 12345) % 65536
+            p[k] = s.to_f32() / 65536.0
+        }
+        e.push(Edge { x0: p[0] * 14.0 - 2.0, y0: p[1], x1: p[2] * 14.0 - 2.0, y1: if p[3] < 0.3 { p[1] + 0.1 } else { p[3] } })
+        e.push(Edge { x0: 3.0 + p[0], y0: p[1], x1: 3.0 + p[0], y1: p[2] })
+    }
+    let few = e.len()
+    for i in 0..MOST_TURNS + 9 { e.push(Edge { x0: 4.0 + i.to_f32() * 0.000002, y0: 1.0, x1: 5.0, y1: 2.0 }) }
+    for zoom in [1.0f32, 4.0] {
+        let z = zoom.to_i32()
+        let q = Dense {}
+        q.begin(e, Rect { x1: 10 * z, y1: 2 * z }, zoom)
+        assert q.many
+        let w = q.w
+        for y in 0..z.to_u64() {
+            for eo in [false, true] {
+                let out: Vec<u8> = Vec.filled(w, 0)
+                q.row(y, eo, mut out)
+                let hits: Vec<u32> = Vec.filled(w, 0)
+                for row in y * q.down..(y + 1) * q.down {
+                    let turns: Vec<i32> = Vec.filled(w * q.across + 1, 0)
+                    for i in 0..few {
+                        if i >= q.x.len() || row < q.a[i].to_u64() || row >= q.b[i].to_u64() { continue }
+                        turns[point_at(q.x[i], q.k[i], row.to_u32(), (w * q.across).to_f32())] += q.dir[i].to_i32()
+                    }
+                    let t: i32 = 0
+                    for j in 0..w * q.across {
+                        t += turns[j]
+                        if (if eo { t & 1 } else { t }) != 0 { hits[j / q.across] += 1 }
+                    }
+                }
+                let all = (q.down * q.across).to_u32()
+                for i in 0..w { assert out[i].to_u32() == (hits[i] * 255 + all / 2) / all }
+            }
+        }
+        // only the row that needs them has the wide numbers
+        assert q.wide.is_empty()
+        let out: Vec<u8> = Vec.filled(w, 0)
+        q.row(z.to_u64(), false, mut out)
+        assert !q.wide.is_empty()
+    }
+}
+
+test "a shape written many times covers the same as once" {
+    let e: Vec<Edge> = []
+    for _i in 0..1000 {
+        e.push(Edge { x0: 0.5, y0: 0.0, x1: 0.5, y1: 1.0 })
+        e.push(Edge { x0: 0.5, y0: 1.0, x1: 2.0, y1: 1.0 })
+        e.push(Edge { x0: 2.0, y0: 1.0, x1: 2.0, y1: 0.0 })
+        e.push(Edge { x0: 2.0, y0: 0.0, x1: 0.5, y1: 0.0 })
+    }
+    let r = Rect { x1: 3, y1: 1 }
+    assert piled(e, r, 1.0)
+    let q = Dense {}
+    q.begin(e, r, 1.0)
+    let out: [u8; 3] = [0; 3]
+    q.row(0, false, mut out)
+    assert out == [128, 255, 0]
+}
+
+priv fn post(x: f32, w: f32) -> Vec<Edge> { [Edge { x0: x, y0: 0.0, x1: x, y1: 4.0 }, Edge { x0: x + w, y0: 4.0, x1: x + w, y1: 0.0 }] }
+
+test "a faint stroke is known by the most that it covers" {
+    let a = Acc {}
+    let r = Rect { x1: 4, y1: 4 }
+    a.begin(r)
+    a.add(post(1.5, 0.03), 1.0)
+    a.add(post(2.5, 0.05), 1.0)
+    assert a.faint()
+    a.add(post(1.6, 0.04), 1.0)
+    // too much in one pixel, and then nothing is left of it
+    assert !a.faint()
+    for c in a.cells { assert c == 0.0 }
+}
+
+test "the smaller and the larger of two, also if one is not a number" {
+    let none = std.f32.from_bits(0x7fc00000)
+    assert min32(1.0, 2.0) == 1.0 && min32(2.0, 1.0) == 1.0 && min32(none, 1.0) == 1.0 && min32(1.0, none) == 1.0
+    assert max32(1.0, 2.0) == 2.0 && max32(2.0, 1.0) == 2.0 && max32(none, 1.0) == 1.0 && max32(1.0, none) == 1.0
+}
+
+/// How far from (x, y) `n` takes (u, v), with each product rounded only once.
+priv fn off(n: Mat, u: f64, v: f64, x: f64, y: f64) -> f64 {
+    std.f64.abs(std.f64.fma(n.a, u, std.f64.fma(n.c, v, n.e - x))) + std.f64.abs(std.f64.fma(n.b, u, std.f64.fma(n.d, v, n.f - y)))
+}
+
+test "the point of the page under a pixel is that of its matrix" {
+    let b = Box4 { x0: 10.5, y0: -20.0, x1: 610.5, y1: 772.0 }
+    for turn in 0u32..4 {
+        let (w, h) = if turn & 1 == 1 { (1000.0f64, 757.5757f64) } else { (757.5757f64, 1000.0f64) }
+        let m = facing(b, turn, w, h)
+        for (x, y) in [(0.5f64, 0.5f64), (300.5, 41.5), (756.5, 720.5)] {
+            let (u, v) = View { b, turn, w, h, m }.back(x, y)
+            assert std.f64.abs(m.x(u, v) - x) < 1e-9 && std.f64.abs(m.y(u, v) - y) < 1e-9
+        }
+    }
+    // and from the left the nearest number to it
+    let square = View { b: Box4 { x0: 0.0, y0: 0.0, x1: 1000.0, y1: 1000.0 }, w: 992.0, h: 992.0 }
+    for i in 0..992 {
+        let x = i.to_f64() + 0.5
+        let (u, v) = square.back(x, x)
+        assert u == x * 1000.0 / 992.0 && v == 1000.0 - u
+    }
+}
+
+test "going back through a matrix loses less than its inverse" {
+    // a function as wide as a page: most of the product with the inverse is taken away again
+    let m = Mat { a: 377.2019161857, d: 377.2019161857, e: 621.0063747124, f: 517.01180642 }
+    let turned = Mat { a: 300.5, b: 120.25, c: -120.25, d: 300.5, e: 621.0063747124, f: 517.01180642 }
+    for n in [m, turned] {
+        let inv = n.inverse() ?? return assert false
+        let mine: f64 = 0.0
+        let other: f64 = 0.0
+        for i in 0..1000 {
+            let x = i.to_f64() + 0.5
+            let y = 1000.0 - x * 0.7
+            let (u, v) = n.back(x, y)
+            mine += off(n, u, v, x, y)
+            other += off(n, inv.x(x, y), inv.y(x, y), x, y)
+        }
+        assert mine < other
+    }
+    // turned by a quarter it is the same as upright with x and y the other way round, to the last bit
+    let quarter = Mat { a: 0.0, b: 377.2019161857, c: -311.7, d: 0.0, e: 621.0063747124, f: 517.01180642 }
+    let upright = Mat { a: 377.2019161857, d: -311.7, e: 517.01180642, f: 621.0063747124 }
+    for i in 0..1000 {
+        let x = i.to_f64() + 0.5
+        let y = 1000.0 - x * 0.7
+        assert quarter.back(x, y) == upright.back(y, x)
+    }
+}
+
+test "places eight at a time are those one by one" {
+    for (x, k) in [(0.0f32, 0.0f32), (12.5, 0.37), (-3.0, 0.9), (700.0, -91.3), (511990.0, 3.7), (1.0, -0.125), (99.99, 1000000.0)] {
+        for row in [0u32, 8, 16000] {
+            let p = eight_places(x, k, row.to_f32(), 512000.0)
+            for s in 0u32..8 { assert std.f32.to_bits(p[s.to_u64()]) & 0x7fffff == min32(max32(x + k * (row + s).to_f32(), 0.0), 512000.0).to_u32() }
+        }
+    }
+}
+
+test "hairs far thinner than a pixel, many in each, cover what they have" {
+    let e: Vec<Edge> = []
+    let r = Rect { x0: 0, y0: 0, x1: 40, y1: 2 }
+    // 0.004 wide, from places that repeat only after many pixels
+    let x: f32 = 0.0
+    while x < 40.0 {
+        e.push(Edge { x0: x, y0: 0.0, x1: x + 0.003, y1: 2.0 })
+        e.push(Edge { x0: x + 0.007, y0: 2.0, x1: x + 0.004, y1: 0.0 })
+        x += 0.0157
+    }
+    let q = Dense {}
+    q.begin(e, r, 1.0)
+    let out: Vec<u8> = Vec.filled(40, 0)
+    q.row(0, false, mut out)
+    // 0.004 of each 0.0157, but for the ends of the row
+    for i in 1..39 { assert out[i] >= 63 && out[i] <= 67 }
+    // thirty times over, more sides than are put in order at once: the same points are inside
+    let more: Vec<Edge> = []
+    for _i in 0..30 { for one in e { more.push(one) } }
+    let many = Dense {}
+    many.begin(more, r, 1.0)
+    assert more.len() > NOTED
+    let again: Vec<u8> = Vec.filled(40, 0)
+    for y in 0..2 {
+        q.row(y, false, mut out)
+        many.row(y, false, mut again)
+        assert out == again
+    }
+}

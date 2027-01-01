@@ -1,0 +1,176 @@
+/// The sample app with a canvas: a line where the pointer goes. It paints its own pixels (`oa_paint`) and hears the
+/// pointer in strokes (desk/README.md, Apps in one file). The left button draws dark, the right one red, `Escape`
+/// takes back the stroke being drawn.
+namespace scribble
+
+const WIDE: i32 = 480
+const HIGH: i32 = 300
+/// Half the pen's width.
+const PEN: i32 = 2
+/// Lines kept, the oldest making room.
+const MOST: u32 = 4000
+
+@repr(C) @derive(Copy)
+pub struct Line { x0: i16, y0: i16, x1: i16, y1: i16, red: u16 }
+
+/// All zero at first. `made` counts every line ever drawn, `first` the lines before the stroke under way.
+@repr(C) @derive(Copy)
+pub struct State { made: u32, cleared: u32, first: u32, twice: u32, x: i16, y: i16, lines: [Line; 4000] }
+
+@derive(std.Json)
+pub struct Part {
+    id: str
+    kind: str
+    words: str = ""
+    lay: str = ""
+    @std.Json(rename: "in") within: str = ""
+    on: bool = false
+    w: u32 = 0
+    h: u32 = 0
+    zoom: u32 = 0
+}
+
+@derive(std.Json)
+pub struct Paint { id: str, w: u32, h: u32, rect: Vec<i32> }
+
+@derive(std.Json)
+pub struct Answer { parts: Vec<Part>, paint: Option<Paint> = .None }
+
+/// What is to be painted again: left, top, right, bottom; none while `left` is not under `right`.
+@derive(Copy)
+struct Area { left: i32 = 480, top: i32 = 300, right: i32 = 0, bottom: i32 = 0 }
+
+fn Area.add(mut a: Area, x: i32, y: i32) {
+    a.left = std.num.max(std.num.min(a.left, x - PEN), 0i32)
+    a.top = std.num.max(std.num.min(a.top, y - PEN), 0i32)
+    a.right = std.num.min(std.num.max(a.right, x + PEN + 1), WIDE)
+    a.bottom = std.num.min(std.num.max(a.bottom, y + PEN + 1), HIGH)
+}
+
+fn canvas(s: State) -> Part { Part { id: "canvas", kind: "canvas", w: WIDE.to_u32(), h: HIGH.to_u32(), zoom: s.twice + 1 } }
+
+fn whole(s: State) -> Vec<Part> {
+    [
+        Part { id: "keys", kind: "box", lay: "row" }
+        Part { id: "clear", kind: "key", words: "Clear", within: "keys" }
+        Part { id: "twice", kind: "switch", words: "Twice as large", within: "keys", on: s.twice != 0 }
+        canvas(s)
+    ]
+}
+
+fn put(move parts: Vec<Part>, area: Area, mut out: [u8]) -> u32 {
+    let paint: Option<Paint> = if area.left < area.right && area.top < area.bottom {
+        .Some(Paint { id: "canvas", w: WIDE.to_u32(), h: HIGH.to_u32(), rect: [area.left, area.top, area.right - area.left, area.bottom - area.top] })
+    } else { .None }
+    let bytes = std.bytes.of_str(std.json.encode(Answer { parts, paint }))
+    if bytes.len() > out.len() { return 0xffffffffu32 }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+fn member(v: std.json.Value, key: str) -> std.json.Value {
+    try { v.get(key)? } catch { std.NotFound { .. } => std.json.Value.Null }
+}
+
+/// A coordinate, held to what a line's ends can be.
+fn place(v: std.json.Value) -> i32 { std.f64.clamp(v.as_f64() ?? 0.0, -2000.0, 2000.0).to_i32() }
+
+fn line(mut s: State, x: i32, y: i32, red: bool, mut area: Area) {
+    let from = (s.x.to_i32(), s.y.to_i32())
+    s.lines[(s.made % MOST).to_u64()] = Line { x0: s.x, y0: s.y, x1: x.to_i16(), y1: y.to_i16(), red: if red { 1u16 } else { 0u16 } }
+    s.made += 1
+    s.x = x.to_i16()
+    s.y = y.to_i16()
+    area.add(from.0, from.1)
+    area.add(x, y)
+}
+
+fn all() -> Area { Area { left: 0, top: 0, right: WIDE, bottom: HIGH } }
+
+fn stroke(mut s: State, v: std.json.Value, mut area: Area) {
+    let phase: str = member(v, "phase").as_str() ?? ""
+    if phase == "cancel" {
+        s.made = s.first
+        area = all()
+        return
+    }
+    let red = (member(v, "button").as_str() ?? "") == "right"
+    let .List { items } = member(v, "points") else { return }
+    for i in 0..items.len() {
+        let .List { items: at } = items[i] else { continue }
+        if at.len() < 2 { continue }
+        let (x, y) = (place(at[0]), place(at[1]))
+        if phase == "down" && i == 0 {
+            s.first = s.made
+            s.x = x.to_i16()
+            s.y = y.to_i16()
+        }
+        line(mut s, x, y, red, mut area)
+    }
+}
+
+fn heard(ev: [u8]) -> std.json.Value {
+    let text: str = std.text.from_utf8_slice(ev) catch { std.Malformed { .. } => { return .Null } }
+    std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => .Null }
+}
+
+@export("oa_state_size")
+pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
+
+@export("oa_start")
+pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 { put(whole(s), all(), mut out) }
+
+@export("oa_event")
+pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let v = heard(ev)
+    let parts: Vec<Part> = []
+    let area = Area {}
+    let pressed: str = member(member(v, "press"), "id").as_str() ?? ""
+    if member(v, "stroke") is .Object { .. } { stroke(mut s, member(v, "stroke"), mut area) }
+    else if pressed == "clear" {
+        s.cleared = s.made
+        area = all()
+    } else if pressed == "twice" {
+        s.twice = 1 - s.twice
+        parts.push(Part { id: "twice", kind: "switch", words: "Twice as large", within: "keys", on: s.twice != 0 })
+        parts.push(canvas(s))
+    }
+    put(move parts, area, mut out)
+}
+
+/// Whether the pixel is within the pen of the line: its distance to the segment, without a root.
+fn near(l: Line, x: i32, y: i32) -> bool {
+    let (ax, ay) = (l.x0.to_i32(), l.y0.to_i32())
+    let (dx, dy) = (l.x1.to_i32() - ax, l.y1.to_i32() - ay)
+    let (px, py) = (x - ax, y - ay)
+    let long = (dx.to_i64() * dx.to_i64() + dy.to_i64() * dy.to_i64())
+    let along = std.num.max(std.num.min(px.to_i64() * dx.to_i64() + py.to_i64() * dy.to_i64(), long), 0i64)
+    let (cx, cy) = if long == 0 { (px.to_i64(), py.to_i64()) } else { (px.to_i64() * long - along * dx.to_i64(), py.to_i64() * long - along * dy.to_i64()) }
+    let scale = if long == 0 { 1i64 } else { long }
+    // (a quarter over the radius, so that the line has no notches)
+    (cx / scale) * (cx / scale) + (cy / scale) * (cy / scale) <= (PEN * PEN + 1).to_i64()
+}
+
+/// The rectangle's pixels, RGBA, into `out`: white paper and the lines that cross it.
+@export("oa_paint")
+pub fn paint(mut s: State, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) {
+    for i in 0..out.len() { out[i] = 255u8 }
+    let (left, top, wide, high) = (x.to_i32(), y.to_i32(), w.to_i32(), h.to_i32())
+    let oldest = if s.made > MOST { s.made - MOST } else { 0u32 }
+    for n in std.num.max(oldest, s.cleared)..s.made {
+        let l = s.lines[(n % MOST).to_u64()]
+        let x0 = std.num.max(std.num.min(l.x0, l.x1).to_i32() - PEN, left)
+        let x1 = std.num.min(std.num.max(l.x0, l.x1).to_i32() + PEN + 1, left + wide)
+        let y0 = std.num.max(std.num.min(l.y0, l.y1).to_i32() - PEN, top)
+        let y1 = std.num.min(std.num.max(l.y0, l.y1).to_i32() + PEN + 1, top + high)
+        for py in y0..y1 {
+            for px in x0..x1 {
+                if !near(l, px, py) { continue }
+                let at = ((py - top) * wide + px - left).to_u64() * 4
+                out[at] = if l.red != 0 { 214u8 } else { 32u8 }
+                out[at + 1] = if l.red != 0 { 48u8 } else { 32u8 }
+                out[at + 2] = if l.red != 0 { 49u8 } else { 38u8 }
+            }
+        }
+    }
+}

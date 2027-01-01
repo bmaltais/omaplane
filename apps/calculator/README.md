@@ -10,7 +10,20 @@ looks. What differs between looks is data: the **values** listed in `app.toml` a
   right. Knows nothing of keys.
 - `src/`: the app. `act.blood` what keys do, `view.blood` what shows, `state.blood` what is held, `convert.blood` the
   units and converters, `date.blood` the date calculation.
-- Tests: `blood test reckon`, `blood test calculator` (a few seconds).
+- Tests: `blood test reckon`, `blood test calculator` (a few seconds). `src/facts_tests.blood` holds what the two
+  real calculators show, one line per case (`keys | line above | number`); a difference found goes there first.
+
+## Keys of the keyboard
+
+Besides digits and signs: Enter, Backspace, Delete, Esc, Ctrl+C, Ctrl+1/2/3/5, Ctrl+H. Windows' own also work: F9
+sign, r q @ y p s o t l n x e, Ctrl+M/P/R/L (memory), Ctrl+Shift+D (empty the history), F3 F4 F5 (angle, in
+Scientific), and in Programmer F5 to F8 (HEX, DEC, OCT, BIN) and F12 F2 F3 F4 (QWORD to BYTE).
+
+## What follows from `functions`
+
+`at-once` is the Windows face, and with it: a number typed over a result takes the same operation again at `=`;
+Standard and Scientific do not pass a number to each other; Backspace takes only typed digits; an angle function says
+its unit (`sin₀(`); the line above an error ends at the operator.
 
 ## Values (`[app]` in a look file; `[values.*]` in `app.toml`)
 
@@ -54,5 +67,7 @@ Boxes: `main`, `top`, `screen`, `basic`, `scientific`, `programmer`, `memory-row
 
 No RPN or graphs; no currency among the converters (an app has no network). No `Rand` (an app has no chance numbers); |x| stands there. No compact always-on-top
 window. Programmer: the Mac's 64 bits are not clickable; no ASCII or Unicode view, no memory, no choice between
-arithmetic, logical and through-carry shifts, no hiding of the bits. Trigonometry has no hyperbolic sec, csc, cot.
-A line of history is one line. Factorial is of whole numbers only.
+arithmetic, logical and through-carry shifts, no hiding of the bits. Trigonometry has no hyperbolic sec, csc, cot;
+no →dms and →deg. A line of history is one line. Factorial is of whole numbers only. A number of the memory's list
+has MC, M+, M− in its menu (right button), not as keys under the pointer. No menu for the Mac's Decimal Places or
+to hide the thousands separator. A number too small to hold shows 0 where Windows says Overflow.

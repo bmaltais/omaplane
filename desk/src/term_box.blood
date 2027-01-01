@@ -1,0 +1,194 @@
+/// A window's terminal (part kind `terminal`, README "Apps in one file"): what the desk holds of it, and the socket
+/// to its program (../../term), which has the shell. The desk gets rows and sends keys; the app gets neither.
+namespace desk.app
+
+const TERM_PROGRAM: str = "omaplane-terminal"
+/// The socket of a program just started is tried this often, and for this long.
+const TERM_TRY_NS: u64 = 20000000
+const TERM_GIVE_UP_NS: u64 = 5000000000
+/// Presses this close in time and place are one run: a word at the second, a line at the third.
+const TERM_AGAIN_NS: u64 = 400000000
+/// What waits to go to a program at the most.
+const TERM_OUT_MOST: u64 = 4194304
+
+struct TermBox {
+    /// The socket's path, our end of it (-1: none), what came in part and what is still to go.
+    path: str = ""
+    fd: i32 = -1
+    heard: Vec<u8> = []
+    out: Vec<u8> = []
+    /// When it was started or found, and when it is tried next (0: connected or given up).
+    since: u64 = 0
+    try_at: u64 = 0
+    /// Why there is no shell to type into, "" while there is or may be.
+    dead: str = ""
+    /// What the program says of itself, for one found after a restart.
+    app: str = ""
+    /// The id of the part that shows it, and whether the last picture of the window had it.
+    part: str = ""
+    drawn: bool = false
+    /// The grid asked for, and the one told to the program.
+    cols: u64 = 0
+    rows: u64 = 0
+    told: [u64; 2] = [0; 2]
+    /// The screen: its rows, the cursor, how far back the view is and how far it may be, the program's title.
+    lines: Vec<termwire.Row> = []
+    crow: u32 = 0
+    ccol: u32 = 0
+    cursor: u32 = 0
+    at: u64 = 0
+    back: u64 = 0
+    title: str = ""
+    /// A column's width in ems of the fixed-width family (0: not measured yet).
+    cell: f32 = 0.0
+    size: f32 = 14.0
+    /// The last press: when, on which cell, which of a run, and whether it is dragged.
+    pressed_at: u64 = 0
+    pressed_on: [u32; 2] = [0; 2]
+    presses: u32 = 0
+    dragging: bool = false
+    /// A copy was asked for: only then is what the program sends put on the clipboard.
+    copying: bool = false
+    /// The paste that waits for the person's yes.
+    unsure: str = ""
+    /// The window was asked to close and the program is being asked what runs; then the person said yes.
+    closing: bool = false
+}
+
+fn term_folder() -> str needs { std.sys.Env } {
+    let runtime: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if runtime.starts_with("/") { "$runtime/omaplane-terminals" } else { "" }
+}
+
+/// One try at the program's socket.
+fn TermBox.connect(mut t: TermBox) needs { desk.ffi.Proc } {
+    let .Some(address) = link_address(t.path) else {
+        t.dead = "its socket's path is too long"
+        t.try_at = 0
+        return
+    }
+    // SOCK_STREAM, SOCK_CLOEXEC
+    let fd = desk.ffi.Proc.socket(1, 1 | 524288, 0)
+    if fd >= 0 && desk.ffi.Proc.connect(fd, address, 110u32) == 0 && link_ours(fd) {
+        t.fd = fd
+        t.try_at = 0
+        return
+    }
+    if fd >= 0 { let _ = desk.ffi.Proc.close(fd) }
+    let now = std.perf.now_ns()
+    if now - t.since > TERM_GIVE_UP_NS {
+        t.dead = "The shell could not be started."
+        t.try_at = 0
+    } else {
+        t.try_at = now + TERM_TRY_NS
+    }
+}
+
+fn TermBox.say(mut t: TermBox, said: termwire.To) needs { desk.ffi.Proc } {
+    if t.fd < 0 || t.out.len() > TERM_OUT_MOST { return }
+    let line: str = std.json.encode(said)
+    t.out.push_bytes(std.bytes.of_str(line).view_of())
+    t.out.push(10u8)
+    t.flush()
+}
+
+fn TermBox.flush(mut t: TermBox) needs { desk.ffi.Proc } {
+    while t.fd >= 0 && !t.out.is_empty() {
+        let n = std.num.min(t.out.len(), 65536u64)
+        // MSG_NOSIGNAL, MSG_DONTWAIT
+        let put = desk.ffi.Proc.send(t.fd, t.out.view_of()[0..n], n, 16384 | 64)
+        if put <= 0 { break }
+        t.out = t.out.view_of()[put.to_u64()..t.out.len()].to_vec()
+    }
+}
+
+/// Gives up the connection; the program goes on unless it was told to end.
+fn TermBox.drop_link(mut t: TermBox) needs { desk.ffi.Proc } {
+    if t.fd >= 0 { let _ = desk.ffi.Proc.close(t.fd) }
+    t.fd = -1
+    t.heard = []
+    t.out = []
+    t.try_at = 0
+}
+
+/// Ends the program and its shell.
+fn TermBox.end(mut t: TermBox) needs { desk.ffi.Proc } {
+    t.say(termwire.To { k: "close", yes: true })
+    t.drop_link()
+}
+
+/// Reads what is there. None: nothing whole; lines otherwise. The second is false when the program is gone or said
+/// too much.
+fn TermBox.listen(mut t: TermBox) -> (Vec<str>, bool) needs { desk.ffi.Proc } {
+    let lines: Vec<str> = []
+    if t.fd < 0 { return (lines, true) }
+    let there = true
+    let room: Vec<u8> = Vec.filled(65536u64, 0u8)
+    for _ in 0..32 {
+        // MSG_DONTWAIT
+        let got = desk.ffi.Proc.recv(t.fd, mut room.slice_mut(0, 65536u64), 65536u64, 64)
+        if got == 0 { there = false }
+        if got <= 0 { break }
+        t.heard.push_bytes(room[0..got.to_u64()])
+        if t.heard.len() > termwire.MOST_FROM {
+            there = false
+            break
+        }
+    }
+    let from: u64 = 0
+    for i in 0..t.heard.len() {
+        if t.heard[i] != 10u8 { continue }
+        let text: str = try { std.text.from_utf8_slice(t.heard.view_of()[from..i])?.clone() } catch { std.Malformed { .. } => "not text" }
+        lines.push(text)
+        from = i + 1
+    }
+    if from > 0 { t.heard = t.heard.view_of()[from..t.heard.len()].to_vec() }
+    (lines, there)
+}
+
+/// A line of the program's, read strictly: none when it is not one of the messages.
+fn term_said(line: str) -> Option<termwire.From> {
+    let said: termwire.From = std.json.decode<termwire.From>(line) catch { std.json.Bad { .. } => { return .None } }
+    if said.v != termwire.VERSION || said.cols.to_u64() > termwire.MOST_COLS || said.rows.to_u64() > termwire.MOST_ROWS { return .None }
+    for row in said.lines {
+        if row.r >= said.rows || row.runs.len() > termwire.MOST_COLS || row.grounds.len() > termwire.MOST_COLS { return .None }
+        if row.from > said.cols || row.to > said.cols { return .None }
+        for run in row.runs { if run.c >= said.cols || run.e > said.cols || run.e < run.c || run.t.len() > 8192 { return .None } }
+        for g in row.grounds { if g.c >= said.cols || g.e > said.cols || g.e < g.c { return .None } }
+    }
+    .Some(said)
+}
+
+fn term_row_copy(row: termwire.Row) -> termwire.Row {
+    let runs: Vec<termwire.Run> = []
+    for r in row.runs { runs.push(termwire.Run { c: r.c, e: r.e, t: bundle_words_kept(r.t), f: r.f, b: r.b, a: r.a }) }
+    let grounds: Vec<termwire.Ground> = []
+    for g in row.grounds { grounds.push(termwire.Ground { c: g.c, e: g.e, b: g.b }) }
+    termwire.Row { r: row.r, grounds, runs, from: row.from, to: row.to }
+}
+
+/// A run's letters without control ones: the program sends none, and none is drawn.
+fn bundle_words_kept(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        let u: u32 = c
+        std.text.push_char(mut out, if u < 32 || u >= 127 && u < 160 { std.text.Char(32u32) } else { c })
+    }
+    out
+}
+
+/// The screen as told, taken over.
+fn TermBox.take_screen(mut t: TermBox, said: termwire.From) {
+    let rows = said.rows.to_u64()
+    if t.lines.len() != rows {
+        t.lines = []
+        for i in 0..rows { t.lines.push(termwire.Row { r: i.to_u32(), grounds: [], runs: [], from: 0u32, to: 0u32 }) }
+    }
+    for row in said.lines { t.lines[row.r.to_u64()] = term_row_copy(row) }
+    t.crow = said.crow
+    t.ccol = said.ccol
+    t.cursor = said.cursor
+    t.at = said.at
+    t.back = said.back
+    t.title = bundle_words(said.title, 80)
+}
