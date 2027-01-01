@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# An app's wallpaper, on Ebb in a hidden sway: chosen by the person's press, going on with the window closed, still
+# while a maximised window covers it, back after a restart, gone when another wallpaper is chosen, and the former
+# one left where the app cannot run. With `measure`, what it costs: pictures, card and processor time at rest.
+#   tools/ebb-app.sh [OUT [glass|sky|plain [screens [measure]]]]
+# shellcheck disable=SC2329  # `stop` is run by the trap
+# shellcheck disable=SC2015
+set -u
+cd "$(dirname "$0")/.." || exit 1
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
+source tools/fresh.sh
+if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
+  out=$(realpath -m "${1:-$(fresh_out ebb-app)}")
+  mkdir -p "$out"
+  [ -x build/desk ] || tools/build.sh
+  tools/pack-app.sh ../apps/ebb "$out" >/dev/null || exit 1
+  clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer" || exit 1
+  exec nice tools/headless.sh timeout 180 "$PWD/tools/ebb-app.sh" "$out" "${2:-glass}" "${3:-1}" "${4:-}"
+fi
+out=$1
+case ${2:-glass} in
+  sky) look=Skylight ;;
+  plain) look=Moulded ;;
+  *) look=Glass ;;
+esac
+screens=${3:-1}
+name=${2:-glass}-$screens
+S=$OMAPLANE_HEADLESS
+export HOME=$S/home XDG_CACHE_HOME=$S/cache XDG_CONFIG_HOME=$S/home/.config XDG_STATE_HOME=$S/home/.state
+[ -d "$S" ] && [ "${XDG_DATA_HOME:-}" = "$S/data" ] || { echo "ebb-app: not a scratch home"; exit 9; }
+mkdir -p "$HOME/Applications" "$XDG_CONFIG_HOME"
+cp "$out/Ebb.omaplane" "$HOME/Applications/"
+if [ "${3:-1}" = 2 ]; then
+  SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock)
+  export SWAYSOCK
+  swaymsg -q create_output && swaymsg -q output "*" resolution 1920x1080 || echo "ebb-app: FAILED: no second screen"
+  sleep 1
+fi
+
+mkfifo "$S/p.fifo"
+"$out/pointer" <"$S/p.fifo" &
+ptr=$!
+exec 3>"$S/p.fifo"
+log=$out/$name.log
+desk=0
+start() {
+  build/desk ${EBB_FLAGS:-} --demo-sound --stats --times --preset "$look" --agents all --do 'app.close console' "$@" >>"$log" 2>&1 &
+  desk=$!
+}
+stop() {
+  kill "$desk" 2>/dev/null; wait "$desk" 2>/dev/null
+  tools/end-shells.sh >/dev/null 2>&1
+  kill "$ptr" 2>/dev/null
+}
+trap stop EXIT
+failed=0
+fail() { echo "ebb-app: FAILED: $*"; failed=1; }
+act() { timeout 20 build/desk "do" "$1" >>"$out/act.log" 2>&1 || fail "do $1"; sleep 0.5; }
+point() { echo "$*" >&3; sleep 0.05; }
+last() { grep "bundles:" "$log" | tail -1; }
+wall() { last | grep -o 'wallpaper-app [^{]*' | tail -1; }
+pictures() { wall | sed -n 's/.* pictures \([0-9]*\).*/\1/p'; }
+# presses the part of that name in the app's window
+press() {
+  local at
+  # the part's place on the screen: a second screen lies to the right, and the pointer's 1920 are both's width
+  at=$(grep "bundles:" "$log" | grep "p~$1 " | tail -1 | NAME="$1" N="$screens" python3 -I -c 'import os,re,sys
+l=sys.stdin.read(); m=re.findall(r"\[p~"+os.environ["NAME"]+r" (-?\d+),(-?\d+)\]", l)
+if m:
+    x,y=map(int,m[-1]); x+=1920 if l.startswith("2.") else 0; print(x//int(os.environ["N"]),y)')
+  [ -n "$at" ] || { fail "no part $1"; return; }
+  point "to $at"; point down; point up; sleep 1
+}
+shot() { grim "$out/$name-$1.png" || fail "no picture $1"; }
+# more pictures in two seconds, or none
+goes() { local a; a=$(pictures); sleep 2; [ "$(pictures)" -gt "${a:-0}" ] 2>/dev/null; }
+ticks() { local n=0 p; for p in "$@"; do n=$((n + $(awk '{print $14 + $15}' "/proc/$p/stat" 2>/dev/null || echo 0))); done; echo "$n"; }
+under() { local p; for p in $(pgrep -P "$1"); do echo "$p"; under "$p"; done; }
+runner() { local p; p=$(wall | sed -n 's/.* pid \([0-9]*\).*/\1/p'); [ "${p:-0}" -gt 0 ] && { echo "$p"; under "$p"; }; }
+# ten seconds of a still desktop: pictures drawn, the card's ms a second, processor % of the desk and of the runner
+measure() {
+  local r d0 r0 from
+  r=$(runner | tr '\n' ' ')
+  from=$(wc -l <"$log"); d0=$(ticks "$desk")
+  # shellcheck disable=SC2086
+  r0=$(ticks $r)
+  sleep 10
+  # shellcheck disable=SC2086
+  tail -n +"$from" "$log" | awk -v what="$name $1" -v d=$(($(ticks "$desk") - d0)) -v r=$(($(ticks $r) - r0)) -v hz="$(getconf CLK_TCK)" '
+    /^wallpaper frame:/ { n++; card += $(NF - 1) }
+    /^frame [0-9]/ { f++ }
+    END { printf "%-28s frames/s %5.1f  card ms/s %6.2f (%4.2f a picture)  desk %5.1f%%  runner %5.1f%%\n", what, f / 10, card / 10000, n ? card / n / 1000 : 0, d * 10 / hz, r * 10 / hz }'
+}
+
+# with two screens the pointer reaches neither reliably: the choice is laid down as the desk keeps it
+if [ "$screens" = 2 ]; then
+  mkdir -p "$XDG_STATE_HOME/omaplane/apps"
+  printf '%s\n0 \n' "$HOME/Applications/Ebb.omaplane" >"$XDG_STATE_HOME/omaplane/apps/wallpaper"
+fi
+start
+for _ in $(seq 200); do last | grep -q '<Ebb>' && break; sleep 0.1; done
+sleep 3
+[ "${4:-}" = measure ] && { measure wash; measure wash; }
+if [ "$screens" = 1 ]; then
+  act "omaplane.app file=$HOME/Applications/Ebb.omaplane"
+  sleep 2.5
+  last | grep -q 'id <org.omaplane.ebb>' || fail "the window did not open"
+  shot window
+  [ -z "$(wall)" ] || fail "an app is the wallpaper unasked"
+  press use
+  [ -n "$(pictures)" ] || fail "no picture after the press"
+  goes || fail "it does not move"
+  shot chosen
+  # what is chosen in the window reaches the wallpaper
+  press pause
+  sleep 1
+  goes && fail "a pause in the window does not stop the wallpaper"
+  press pause
+  goes || fail "it does not go on after the pause"
+  ebb=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
+  act "app.close slab.$ebb"
+  goes || fail "it stops with the window closed"
+  shot closed
+else
+  sleep 2
+  goes || fail "it does not move"
+  shot chosen
+fi
+if [ "${4:-}" = measure ]; then measure moving; measure moving; fi
+# a window over the whole screen
+kill "$desk"; wait "$desk" 2>/dev/null
+start --app foot --app-wait 3
+sleep 5
+goes || fail "it does not come back after a restart"
+shot back
+act 'app.maximize slab.1 on'
+sleep 2
+if [ "${3:-1}" = 1 ]; then goes && fail "pictures are asked while a maximised window covers it"; fi
+shot covered
+if [ "${3:-1}" = 1 ]; then
+  # and with a second window over the maximised one
+  act "omaplane.app file=$HOME/Applications/Ebb.omaplane"
+  sleep 2
+  goes && fail "pictures are asked with a window over a maximised one"
+  shot covered-over
+  over=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
+  act "app.close slab.$over"
+fi
+if [ "${4:-}" = measure ]; then measure covered; measure covered; fi
+act 'app.maximize slab.1 off'
+sleep 1
+goes || fail "it does not go on when uncovered"
+if [ "${4:-}" = measure ]; then
+  # rest and drift, as kept: measured in its first half minute, which is still
+  kill "$desk"; wait "$desk" 2>/dev/null
+  echo "1 6 1 0 1 0" >"$XDG_STATE_HOME/omaplane/apps/org.omaplane.ebb.state"
+  start
+  sleep 5
+  measure resting; measure resting
+fi
+# another wallpaper chosen by the person ends it
+act 'setting.set id=wallpaper.show value=1'
+sleep 1
+[ -z "$(wall)" ] || fail "it stays though another wallpaper was chosen"
+shot other
+grep -m3 "wallpaper's app stopped\|desk: wallpaper:" "$log"
+[ $failed = 0 ] && echo "ebb-app: ok ($name), pictures in $out"
+exit $failed

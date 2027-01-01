@@ -418,6 +418,9 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
     // when the things next move (0: none does, or a picture is still on its way), and whether they just did
     let turning: u64 = 0
     let turned = false
+    // when the weather is next drawn (0: it stands, or nothing of it is seen), and was last due
+    let sky_at: u64 = 0
+    let sky_was: u64 = 0
     // until when they move at their quickest, and the time from one picture of them to the next
     let lively: u64 = 0
     let beat: u64 = THING_PERIOD
@@ -452,7 +455,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             for due in [p.v.pointing.due, p.menu_deadline(), p.places_deadline(), p.v.dnd.due, p.hud_deadline(), p.v.overview.due, p.v.dock.hold_due, p.v.tips.rest.next(), p.said_due(), p.switch_deadline(), p.v.hud.bar.bell_due, unseen] { next = sooner(next, due) }
         }
         p.turn_to(p.keys_at)
-        for due in [p.sharp.due, p.plane.feed_due(), if scripted { 0u64 } else { p.models_due() }, if scripted { 0u64 } else { p.system_due() }, if scripted { 0u64 } else { p.release_due() }, if scripted { 0u64 } else { p.displays_due() }, if scripted { 0u64 } else { p.omenu_due() }, if scripted { 0u64 } else { p.files_due() }, if scripted { 0u64 } else { p.wireless_due() }, turning, again, owed, written.due(), p.reopen_due(), if scripted { 0u64 } else { p.restarting.due }, p.looking.due, p.desktop_due(), p.desktop.tip.due, p.banners_due()] { next = sooner(next, due) }
+        for due in [p.sharp.due, p.plane.feed_due(), if scripted { 0u64 } else { p.models_due() }, if scripted { 0u64 } else { p.system_due() }, if scripted { 0u64 } else { p.release_due() }, if scripted { 0u64 } else { p.displays_due() }, if scripted { 0u64 } else { p.omenu_due() }, if scripted { 0u64 } else { p.files_due() }, if scripted { 0u64 } else { p.wireless_due() }, turning, again, owed, written.due(), p.reopen_due(), if scripted { 0u64 } else { p.restarting.due }, p.looking.due, p.desktop_due(), p.desktop.tip.due, p.banners_due(), sky_at] { next = sooner(next, due) }
         // a closed console holds no connection to the players, and no app's column
         if !p.wants_players() && p.mixer.holds() {
             p.mixer.shut()
@@ -521,7 +524,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         let ms = wait_ms(next)
         let ms = if p.icons.waiting == 0 && !p.wall.loading { ms } else if ms < 0 { ICON_WAIT } else { std.num.min(ms, ICON_WAIT) }
         p.clip_giving()
-        let ms = p.file_apps_wait(p.bundle_wait(p.viewer_wait(p.browse_wait(p.quick_wait(p.desktop_wait(ms))))))
+        let ms = p.file_apps_wait(p.appwall_wait(p.bundle_wait(p.viewer_wait(p.browse_wait(p.quick_wait(p.desktop_wait(ms)))))))
         // a paced window that could not take its picture is tried again soon
         let ms = if !held_back { ms } else if ms < 0 { PACE_WAIT } else { std.num.min(ms, PACE_WAIT) }
         // the apps' host may have ended under us
@@ -559,6 +562,15 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             p.moved_at = now
             turning = 0
             turned = true
+        }
+        // what falls moves on, in the views that show it; one still waiting draws it as its frame comes
+        if !filming && sky_at != 0 && std.perf.now_ns() >= sky_at {
+            sky_was = sky_at
+            sky_at = 0
+            for i in 0..p.views.len() {
+                p.turn_to(i)
+                if p.sky_seen() && !p.views[i].unseen { p.views[i].dirty = true }
+            }
         }
         for i in 0..p.views.len() {
             p.turn_to(i)
@@ -759,6 +771,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         p.looks_mind()
         p.banners_turn()
         p.wall_mind(g, walls, walled)
+        if !scripted { p.appwall_turn(g) }
         p.skin_mind(g, skins, skinned)
         // a look, a setting, the dock or what a feed said is shown on all views
         p.tell_all()
@@ -871,6 +884,20 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             beat = if quick || pace <= 0.0 { THING_PERIOD } else { (THING_SECOND / pace).to_u64() }
             turning = std.num.max(p.moved_at + beat, 1)
         }
+        // covered, hidden by another window or asleep (no picture is taken): no beat is kept
+        let beat_now = sky_beat(p.sky, sky_time(p.sky, std.perf.now_ns(), p.v.anim.reduced), p.v.anim.reduced)
+        let shown = false
+        for i in 0..p.views.len() {
+            p.turn_to(i)
+            if p.sky_seen() && !p.views[i].unseen { shown = true }
+        }
+        p.turn_to(p.keys_at)
+        if beat_now == 0 || !shown {
+            sky_at = 0
+        } else if sky_at == 0 {
+            // from when it was due, not from now, or each beat comes late by what the picture took
+            sky_at = std.num.max(sky_was + beat_now, std.perf.now_ns())
+        }
         held_back = false
         if filming {
             if g != 0 && films[0].wait() == 0 {
@@ -941,6 +968,10 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
                         }
                         spent = 0
                         p.plane.sent = 0
+                    }
+                    if times && p.plane.bundles.wall.fresh {
+                        std.sys.Stdio.write_out("wallpaper frame: processor ${(std.perf.now_ns() - now) / 1000} us, card ${engine.ffi.Gpu.time(g) / 1000} us\n")?
+                        p.plane.bundles.wall.fresh = false
                     }
                     if times && p.v.camera.moving() {
                         std.sys.Stdio.write_out("camera frame: card ${engine.ffi.Gpu.time(g) / 1000} us\n")?

@@ -1,0 +1,305 @@
+/// An app's wallpaper (../README.md, An app's wallpaper): an app of one file that says `wallpaper = true` may be
+/// chosen as the ground's picture, by the person's press alone. It then runs a second time with no window, boxed as
+/// ever, and is asked for one small picture at a time, which goes to the card as a wallpaper's picture does. One that
+/// ends, hangs or answers wrongly leaves its last picture, or the wallpaper there was.
+namespace desk.app
+
+const APPWALL_W: u32 = 240
+const APPWALL_H: u32 = 135
+/// The least time between two pictures: about 12 a second.
+const APPWALL_STEP_NS: u64 = 83000000
+/// A run as long as this is started again when it ends (its bound on processor time ends it after hours).
+const APPWALL_AGAIN_NS: u64 = 60000000000
+
+/// The chosen app, and its run.
+struct AppWall {
+    /// The app's file ("": none), and the person's wallpaper setting when it was chosen: another choice ends it.
+    path: str = ""
+    over: str = ""
+    /// The choice kept from before was looked up.
+    read: bool = false
+    run: Piped = Piped {}
+    /// The file in memory the runner paints into (-1: none).
+    fd: i32 = -1
+    /// A line is sent whose answer is still to come, and since when.
+    asked: bool = false
+    due: u64 = 0
+    last: u64 = 0
+    since: u64 = 0
+    /// What the app kept, and whether it is still to be told.
+    state: str = ""
+    changed: bool = false
+    /// The picture as it goes to the card, and whether the card has not got it.
+    pixels: Vec<u8> = []
+    dirty: bool = false
+    /// A picture of it is on the card.
+    shown: bool = false
+    /// It ended or answered wrongly: not asked again until chosen anew.
+    failed: bool = false
+    pictures: u64 = 0
+    /// For `--times`: the next frame drawn shows a new picture.
+    fresh: bool = false
+}
+
+/// Whether an answer may set or take the wallpaper: only the answer to the person's own press or key, and only of an
+/// app that says it offers one.
+priv fn appwall_may_set(by_hand: bool, offers: bool) -> bool { by_hand && offers }
+
+/// Whether the next picture is asked for now: none while no screen shows the wallpaper; with reduced motion only the
+/// first and one after a change of what was chosen.
+priv fn appwall_wanted(seen: bool, reduced: bool, shown: bool, changed: bool, now: u64, due: u64) -> bool {
+    if !seen { return false }
+    if !shown || changed { return true }
+    !reduced && now >= due
+}
+
+/// When the next picture is due: as late as the app asks, never sooner than the step.
+fn appwall_next(now: u64, asked_ms: u64) -> u64 { now + std.num.max(std.num.min(asked_ms, 86400000u64) * 1000000, APPWALL_STEP_NS) }
+
+/// Whether one that ends after this long a run is left as it is, and not started again.
+fn appwall_given_up(ran_ns: u64) -> bool { ran_ns < APPWALL_AGAIN_NS }
+
+/// Whether what an answer says was painted is the wallpaper's picture, whole.
+fn appwall_whole(paint: CanvasPaint) -> bool {
+    paint.id == "wallpaper" && paint.w == APPWALL_W && paint.h == APPWALL_H && paint.rect == [0u32, 0u32, APPWALL_W, APPWALL_H]
+}
+
+/// What is kept of the choice: the app's file and the setting it lies over, a line each.
+fn appwall_read(text: str) -> (str, str) {
+    let lines: Vec<str> = text.split("\n")
+    if lines.len() < 2 || !lines[0].starts_with("/") { return ("", "") }
+    (lines[0].clone(), lines[1].clone())
+}
+
+fn Page.appwall_over(p: Page) -> str { "${p.settings.habit.wall_show.to_u32()} ${p.settings.habit.wall_file}" }
+
+fn appwall_choice_file() -> Option<str> needs { std.sys.Env } { state_file("apps/wallpaper") }
+
+fn Page.appwall_keep(mut p: Page) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    let .Some(file) = appwall_choice_file() else { return }
+    let live = p.plane.bundles.wall
+    let why = write_whole(file, if live.path.is_empty() { "" } else { "${live.path}\n${live.over}\n" })
+    if !why.is_empty() { std.sys.Stdio.eprintln("desk: not kept: $why") }
+}
+
+/// The run ends; what is on the card stays.
+fn Page.appwall_end(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    p.plane.bundles.wall.run.end(mut p.plane.uncollected)
+    p.plane.bundles.wall.asked = false
+    let fd = p.plane.bundles.wall.fd
+    if fd >= 0 { let _ = desk.ffi.Proc.close_fd(fd) }
+    p.plane.bundles.wall.fd = -1
+}
+
+/// The app at `path` is the wallpaper from its first picture on ("": no app, the wallpaper there was).
+fn Page.appwall_choose(mut p: Page, path: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    p.appwall_end()
+    let shown = p.plane.bundles.wall.shown
+    // another app in the place of one keeps its last picture until its own first
+    p.plane.bundles.wall = AppWall { path: path.clone(), over: p.appwall_over(), read: true, shown: shown && !path.is_empty() }
+    if path.is_empty() && shown { p.wall.stale = true }
+    p.appwall_keep()
+    p.settings_redraw()
+}
+
+/// A window's app was heard: what it kept goes to the wallpaper, and its ask to be the wallpaper or not.
+fn Page.appwall_heard(mut p: Page, k: u64, state: Option<str>, ask: Option<bool>, by_hand: bool) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    let path: str = p.plane.bundles.wins[k].info.path.clone()
+    if state is .Some(text) && path == p.plane.bundles.wall.path && text != p.plane.bundles.wall.state {
+        p.plane.bundles.wall.state = text.clone()
+        p.plane.bundles.wall.changed = true
+    }
+    let .Some(on) = ask else { return }
+    if !appwall_may_set(by_hand, p.plane.bundles.wins[k].info.wallpaper) { return }
+    if on { p.appwall_choose(path) } else if path == p.plane.bundles.wall.path { p.appwall_choose("") }
+}
+
+/// The apps that offer a wallpaper are told whether they are it.
+fn Page.appwall_tell(mut p: Page) {
+    for k in 0..p.plane.bundles.wins.len() {
+        let w = p.plane.bundles.wins[k]
+        if !w.info.wallpaper || !w.answered || !w.why.is_empty() { continue }
+        let on = w.info.path == p.plane.bundles.wall.path
+        if w.told_wall == .Some(on) { continue }
+        p.plane.bundles.wins[k].told_wall = .Some(on)
+        p.bundle_send(k, "{\"wallpaper_is\":{\"on\":$on}}", false)
+    }
+}
+
+/// Whether any screen shows any of the wallpaper: a view with no window filling it, whose last picture the compositor
+/// has taken up (none is, while the screen sleeps or another program covers the view).
+fn Page.appwall_seen(p: Page) -> bool {
+    for i in 0..p.views.len() {
+        let covered = if i == p.at { p.sky_covered() } else { p.ground_covered(p.views[i].view) }
+        if !covered && !p.views[i].waiting { return true }
+    }
+    false
+}
+
+/// A line to the app; its answer is waited for.
+fn Page.appwall_send(mut p: Page, line: str) {
+    p.plane.bundles.wall.run.out.push_bytes(std.bytes.of_str("$line\n").view_of())
+    p.plane.bundles.wall.asked = true
+    p.plane.bundles.wall.run.since = std.perf.now_ns()
+}
+
+fn Page.appwall_start(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let path: str = p.plane.bundles.wall.path.clone()
+    // only an app that is listed (in ~/Applications) and says it offers one
+    let id: str = ""
+    for a in p.plane.bundles.apps { if a.path == path && a.why.is_empty() && a.wallpaper { id = a.id.clone() } }
+    if id.is_empty() { return }
+    let folder = own_folder()
+    let runner = "$folder/$RUNNER"
+    if !there(runner) || !there(BUNDLE_BOX) || !there(BUNDLE_BOUNDS) { return }
+    let fd = canvas_memory()
+    if fd < 0 { return }
+    p.plane.bundles.wall.fd = fd
+    p.plane.bundles.wall.run.extra = fd
+    let why: str = ""
+    p.plane.bundles.wall.run.start(runner_argv(runner, path, false), true, mut why)
+    if !why.is_empty() {
+        std.sys.Stdio.eprintln("desk: the wallpaper's app: $why")
+        p.plane.bundles.wall.failed = true
+        p.appwall_end()
+        return
+    }
+    let stem = bundle_kept_stem(id, path)
+    let state: str = ""
+    if bundle_state_file(stem) is .Some(file) { if said_in(file) is .Some(text) && text.len() <= BUNDLE_STATE { state = text } }
+    p.plane.bundles.wall.state = state.clone()
+    p.plane.bundles.wall.changed = false
+    p.plane.bundles.wall.since = std.perf.now_ns()
+    p.plane.bundles.wall.due = 0
+    p.plane.bundles.wall.pictures = 0
+    p.appwall_send("{\"start\":{\"abi\":1,\"state\":${quoted_json(state)},\"view\":{\"w\":0,\"h\":0},\"values\":{}}}")
+}
+
+/// It ended, hung or answered wrongly.
+fn Page.appwall_stop(mut p: Page, why: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Stdio } {
+    let ran = std.perf.now_ns() - p.plane.bundles.wall.since
+    p.plane.bundles.wall.failed = appwall_given_up(ran)
+    p.appwall_end()
+    std.sys.Stdio.eprintln("desk: the wallpaper's app stopped: $why")
+}
+
+/// One answer: a picture of the wallpaper's own size and name, and when the next is worth asking. The answer to
+/// `start` is the window's and is dropped.
+fn Page.appwall_answer(mut p: Page, line: str, first: bool) needs { desk.ffi.Proc, launch.Posix, std.sys.Stdio } {
+    let said = bundle_said(line)
+    if !said.why.is_empty() {
+        p.appwall_stop(said.why)
+        return
+    }
+    if first { return }
+    p.plane.bundles.wall.due = appwall_next(p.plane.bundles.wall.last, said.timer)
+    let .Some(paint) = said.paint else { return }
+    if !appwall_whole(paint) {
+        p.appwall_stop("its picture is not ${APPWALL_W} by ${APPWALL_H}")
+        return
+    }
+    let bytes = APPWALL_W.to_u64() * APPWALL_H.to_u64() * 4
+    if p.plane.bundles.wall.pixels.len() != bytes { p.plane.bundles.wall.pixels = Vec.filled(bytes, 0u8) }
+    if desk.ffi.Proc.pread(p.plane.bundles.wall.fd, mut p.plane.bundles.wall.pixels, bytes, 0i64) != bytes.to_i64() { return }
+    // a wallpaper has no holes
+    for i in 0..bytes / 4 { p.plane.bundles.wall.pixels[i * 4 + 3] = 255u8 }
+    p.plane.bundles.wall.dirty = true
+    p.plane.bundles.wall.pictures += 1
+}
+
+/// The picture to the card, in place of the wallpaper's.
+fn Page.appwall_upload(mut p: Page, g: u64) needs { std.sys.Stdio, engine.ffi.Wallpaper } {
+    if g == 0 || !p.plane.bundles.wall.dirty { return }
+    p.plane.bundles.wall.dirty = false
+    if !engine.ffi.Wallpaper.picture(g, APPWALL_W, APPWALL_H, p.plane.bundles.wall.pixels.view_of()) { return }
+    p.plane.bundles.wall.shown = true
+    p.plane.bundles.wall.fresh = true
+    // a picture still being read is not to be laid over it
+    p.wall.loading = false
+    p.wall.stale = false
+    if p.wall.kind != 2 || p.wall.way != 0 {
+        p.wall.kind = 2
+        p.wall.way = 0
+        p.wall.thumb = kit.behind.Thumb.of(p.plane.bundles.wall.pixels.view_of(), APPWALL_W, APPWALL_H)
+        p.wall.taken += 1
+    }
+    p.wall_news(WallNews { changed: true })
+}
+
+/// Once a turn of the loop.
+fn Page.appwall_turn(mut p: Page, g: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, engine.ffi.Wallpaper } {
+    if !p.plane.bundles.wall.read {
+        p.plane.bundles.wall.read = true
+        if appwall_choice_file() is .Some(file) {
+            let (path, over) = appwall_read(said_in(file) ?? "")
+            p.plane.bundles.wall.path = path
+            p.plane.bundles.wall.over = over
+        }
+    }
+    p.appwall_tell()
+    if p.plane.bundles.wall.path.is_empty() { return }
+    // the person chose a wallpaper since: that one is shown
+    if p.appwall_over() != p.plane.bundles.wall.over {
+        p.appwall_choose("")
+        return
+    }
+    if p.plane.bundles.wall.failed { return }
+    if p.plane.bundles.wall.run.pid == 0 {
+        p.appwall_start()
+        return
+    }
+    p.plane.bundles.wall.run.flush()
+    let over = p.plane.bundles.wall.run.listen(REPLY_MOST)
+    while p.plane.bundles.wall.run.pid != 0 {
+        let .Some(line) = p.plane.bundles.wall.run.line() else { break }
+        let first = p.plane.bundles.wall.last == 0 || p.plane.bundles.wall.last < p.plane.bundles.wall.since
+        p.plane.bundles.wall.asked = false
+        p.appwall_answer(line, first)
+    }
+    p.appwall_upload(g)
+    if p.plane.bundles.wall.run.pid == 0 { return }
+    if over {
+        p.appwall_stop("it ended")
+        return
+    }
+    let now = std.perf.now_ns()
+    let live = p.plane.bundles.wall
+    if live.asked {
+        if now - live.run.since > REPLY_NS { p.appwall_stop("it does not answer") }
+        return
+    }
+    if !appwall_wanted(p.appwall_seen(), p.v.anim.reduced, live.shown && live.pictures > 0, live.changed, now, live.due) { return }
+    // the time gone by, a cover not counted; a pause ends with a change, which counts none either
+    let ms = if live.last < live.since { 0u64 } else { std.num.min((now - live.last) / 1000000, 200u64) }
+    let ms = if live.changed { 0u64 } else if live.due > live.last + 200000000 { (now - live.last) / 1000000 } else { ms }
+    let told: str = if live.changed { ",\"state\":${quoted_json(live.state)}" } else { "" }
+    p.plane.bundles.wall.changed = false
+    p.plane.bundles.wall.last = now
+    p.appwall_send("{\"wallpaper\":{\"w\":$APPWALL_W,\"h\":$APPWALL_H,\"ms\":$ms$told}}")
+    p.plane.bundles.wall.run.flush()
+}
+
+/// How long the loop may sleep for it. While nothing of the wallpaper is seen no picture is due: whatever uncovers
+/// it wakes the loop.
+fn Page.appwall_wait(p: Page, ms: i32) -> i32 {
+    let live = p.plane.bundles.wall
+    if live.run.pid == 0 { return ms }
+    let most: i64 = if !live.run.out.is_empty() { 5 }
+        else if live.asked { 1000 }
+        else if !p.appwall_seen() || p.v.anim.reduced && live.pictures > 0 { -1 }
+        else {
+            let now = std.perf.now_ns()
+            if live.due <= now { 0i64 } else { ((live.due - now) / 1000000 + 1).to_i64() }
+        }
+    if most < 0 { return ms }
+    let soon: i32 = std.num.min(most, 3600000i64).to_i32()
+    if ms < 0 { soon } else { std.num.min(ms, soon) }
+}
+
+/// For the checks (--stats).
+fn Page.appwall_line(p: Page) -> str {
+    let live = p.plane.bundles.wall
+    if live.path.is_empty() { return "" }
+    let state: str = if live.failed { "stopped" } else if live.run.pid == 0 { "not-running" } else { "running" }
+    " wallpaper-app $state pid ${live.run.pid} pictures ${live.pictures} shown ${live.shown} seen ${p.appwall_seen()}"
+}

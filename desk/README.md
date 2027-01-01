@@ -765,7 +765,7 @@ window. It is a first version.
 - **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []` or `["files"]`, `opens`, `page = true` for an app that shows a page, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
-  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/markdown` one with a page; `apps/calculator` and `apps/text-editor` larger ones.
+  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/paint` a larger one on it, `apps/markdown` one with a page; `apps/calculator` and `apps/text-editor` larger ones.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
   `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`, `link`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
@@ -842,8 +842,11 @@ window. It is a first version.
     `save` (the file of `handle`, or with none the one this window was given last; without a file it is `save_as`),
     `save_as` (`name`: offered) and `reload` (an app with no box: the file of `handle` is read again, with no chooser;
     it is heard of as `opened` with the same handle; not when its name leads elsewhere by now). Files are not
-    watched, so an app that reads one offers this itself. `{"file":{"do":"edited","on":true}}` says there are unsaved changes (for an app
-    with no box of text; the box knows of its own). Only an answer to a press, a key or a menu row may ask.
+    watched, so an app that reads one offers this itself. `{"file":{"do":"edited","on":true,"name","types"}}` says there
+    are unsaved changes (for an app with no box of text; the box knows of its own), with the name and endings a save is
+    offered when the desk itself asks for one, as from the question at closing. `{"file":{"do":"drop","handle"}}` lets a
+    handle go, as of a file the app could not read, so that no later save reaches it. Only an answer to a press, a key
+    or a menu row may ask for a chooser or a write.
   - Events: `{"file":{"opened":{"id","handle","name","bytes"}}}`, `{"file":{"saved":{…}}}`, `{"file":{"new":{"id"}}}`,
     `{"file":{"cancelled":{}}}`, `{"file":{"failed":{"why"}}}`. A handle is the app's alone, made by the desk, and
     dies with the window; none is kept over a restart of the desk. An app with no box also loses its handles when it
@@ -898,6 +901,13 @@ window. It is a first version.
 {"parts":[{"id":"c","kind":"canvas","w":320,"h":200,"zoom":2}],"paint":{"id":"c","w":320,"h":200,"rect":[0,0,320,200]}}
 ```
 
+- **A colour of the app's own.** A `key` may say `"swatch":"#rrggbb"`: a well of paint, drawn in that colour in every
+  look, with the theme's `border` and, when `on` or `chosen`, a ring of the ink (`apps/paint`). With the theme's
+  `shape = "round"` it is a circle in the middle of its room.
+- **A key's sign.** A `key` may say `"sign":[{"line":[x1,y1,x2,y2]},{"fill":[x,y,w,h]}]`: a small drawing in place of
+  its words, in a box of 32 by 32 with whole numbers, drawn in the ink of the key; a `fill` is a solid piece with
+  rounded corners. At most 48 strokes; a sign with anything wrong in it is none, and the words stand. The words stay
+  the key's name: on a tag under the pointer, and for agents.
 - **A page** (`"kind":"page"`, one in a window; `apps/markdown`): formatted text that the desk lays out in the look's
   letters, wraps to the part's width, scrolls (wheel, touchpad, the bar, arrows, `PageUp`, `PageDown`, `space`,
   `Home`, `End`), chooses (a drag; twice a word, three times the block, or a line of code or of a table; `Ctrl+A`) and
@@ -920,6 +930,36 @@ window. It is a first version.
   - A look's values: `[page]` `size`, `code_size`, `h1`…`h6`, `line` (a row's height in hundredths), `gap`, `margin`,
     `indent`, `width` (the widest the text is set); `[day.page]`, `[night.page]` `fill`, `words`, `heading`, `muted`,
     `link`, `code_fill`, `code_words`, `line`, `select`. Without any, the look's own colours.
+- **An app's wallpaper** (`wallpaper = true` in `app.toml`; `apps/ebb`). The app may ask to be the ground's picture,
+  `{"wallpaper":{"on":true}}` in `asks`, and only the answer to a press or a key counts: no app sets itself and no
+  look can name one. The window is told `{"wallpaper_is":{"on":…}}`.
+  - It then runs a second time with no window, in a runner and a box of its own as ever, and goes on when the window
+    is closed. It gets `start` (with what the app kept; the answer's parts are dropped), then
+    `{"wallpaper":{"w":240,"h":135,"ms":N}}`, `ms` the time gone by, and `state` when the window's app kept another.
+    It answers with `paint` of a canvas `wallpaper` of that size, whole, and `oa_paint` paints it. A `timer` ask says
+    when the next picture is worth asking; with no `paint` the last one stays.
+  - At most 12 pictures a second. None while no screen shows the wallpaper (a maximised or full-screen window over
+    each, with other windows over it or not; another program over omaplane; screens asleep); with reduced motion only a still one.
+  - It lies over the wallpaper as a picture that fills the screen, dithered at full size. One that ends, hangs or
+    answers wrongly leaves its last picture, or the wallpaper there was if it had none.
+  - It comes back after a restart. Only an app in `~/Applications` can be one. Turned off, or with another wallpaper
+    chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
+  - The check: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`.
+
+  What Ebb costs on an RTX 3090, a still desktop at 1920x1080 (`measure`; processor as a share of one core):
+
+  | a still desktop | pictures/s | card, ms/s | desk | runner |
+  |---|---|---|---|---|
+  | Glass, the wash | 0 | 0 | 0.0 % | none |
+  | Glass, Ebb moving | 12 | 7.1, 10.4 | 7.0, 7.2 % | 1.5, 1.5 % |
+  | Skylight, Ebb moving | 12 | 8.4, 9.8 | 4.9, 5.0 % | 1.3, 1.3 % |
+  | Glass, two screens | 12 on each | 7.8, 7.3 on each | 7.0, 6.7 % | 1.3, 1.3 % |
+  | Skylight, two screens | 12 on each | 15.8, 6.1 on each | 6.7, 6.4 % | 1.3, 1.5 % |
+  | resting, or covered by a maximised window | 0 | 0 | 0.0 to 0.2 % | 0.0 % |
+
+  With two screens and one of them covered, both are still drawn (12 pictures/s each). The card's time a picture
+  went from 0.5 to 2.3 ms between runs, on a card other programs used meanwhile; with `--no-glass` it was the same.
+
 - **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
   opens that menu, the desk's rows in it; a window with such words has no menu sign.
 - **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
@@ -932,8 +972,9 @@ window. It is a first version.
   written on the desk's own loop, so a slow drive holds the desk.
 
 The checks: `tools/omaplane-app.sh OUT [glass|sky|plain]`, and `tools/canvas-window.sh` (the canvas in a window) and
-`tools/canvas-runner.sh` (the runner against apps that paint wrongly), and `tools/page-app.sh [OUT [glass|sky|plain]]`
-(a page and a file opened, on the Markdown viewer), the windows in hidden sessions.
+`tools/canvas-runner.sh` (the runner against apps that paint wrongly), `tools/paint-app.sh` (Paint) and
+`tools/page-app.sh [OUT [glass|sky|plain]]` (a page and a file opened, on the Markdown viewer), the windows in hidden
+sessions.
 
 ### A terminal
 
@@ -2618,6 +2659,8 @@ The keys **Forget**, **Disconnect** and **Cancel** are reached by the pointer on
 
 ## Wallpaper
 
+An app of one file may be the wallpaper too (Apps in one file, An app's wallpaper).
+
 The ground can show a wash of colour or a picture of your own in place of its one colour. It is fixed to the screen
 (each screen fits it for itself) and does not move with the camera; shadows fall on it and panes of glass blur it.
 
@@ -2898,7 +2941,7 @@ pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by
 
 **Glass for panes** (`[see-through]` of a look) is a material file of its own kind, `materials/glass-pane.toml` or
 `materials/glass-NAME.toml`, six at the most: blur, tint by day and night (its share over a calm ground and over
-one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), `bend_end` (with `bend_reach`: over the rim's width, the bend ends this deep instead, where a tight corner makes the rim narrower than its tail), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
+one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), `bend_end` (with `bend_reach`: over the rim's width, the bend ends this deep instead, where a tight corner makes the rim narrower than its tail; without `bend_reach`: the bend is a dome's, this deep), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
 inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
 plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), `colour_past` (1: the colour behind, made stronger, is cut only after the tint
 is over it), `night_add` (0 to 1: how far the rim's light adds at night instead of mixing toward white), `outline_day` and `outline_night` (a 1 px dark line just
