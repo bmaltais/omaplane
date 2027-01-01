@@ -100,7 +100,7 @@ part_skylight() {
   run "${trial[@]}"
   await "the bar" dock "{clock "
   settle
-  ! last dock | grep -q '{signs ' || fail "a sign with no watcher: $(last dock)"
+  ! grep -q '{signs ' <<<"$(last dock)" || fail "a sign with no watcher: $(last dock)"
   ! grep -q '^host registered' "$dir/stand.log" || fail "registered with no watcher"
   shot no-watcher
   tell_stand watch
@@ -132,7 +132,7 @@ part_skylight() {
   settle
   has "a row that cannot be chosen and a tick" menu "✓Do not disturb"
   has "a dim row" menu "dim:Offline"
-  ! last menu | grep -q 'Hidden' || fail "a hidden row is shown"
+  ! grep -q 'Hidden' <<<"$(last menu)" || fail "a hidden row is shown"
   grim "$dir/menu.png"
   read -r x y <<<"$(entry_of 'Open chat')"
   click "$x" "$y"
@@ -191,8 +191,8 @@ part_skylight() {
   settle
   rests "with signs in the bar"
   tell_stand unwatch
-  for _ in $(seq 100); do ! last dock | grep -q '{signs ' && break; sleep 0.1; done
-  ! last dock | grep -q '{signs ' || fail "the watcher gone, the chevron stays: $(last dock)"
+  for _ in $(seq 100); do ! grep -q '{signs ' <<<"$(last dock)" && break; sleep 0.1; done
+  ! grep -q '{signs ' <<<"$(last dock)" || fail "the watcher gone, the chevron stays: $(last dock)"
 
   # by night
   tell_stand watch
@@ -224,7 +224,7 @@ part_glass() {
   run "${trial[@]}"
   await "the signs in the top bar" top "[signs-5 "
   settle
-  ! last top | grep -q '\[signs-4 ' || fail "a passive one is shown: $(last top)"
+  ! grep -q '\[signs-4 ' <<<"$(last top)" || fail "a passive one is shown: $(last top)"
   shot bar
   read -r x y <<<"$(top_key 2)"
   press "$x" "$y"
@@ -250,8 +250,8 @@ part_glass() {
   no_menu
   settle
   tell_stand remove chat
-  for _ in $(seq 100); do ! last top | grep -q '\[signs-1 ' && break; sleep 0.1; done
-  ! last top | grep -q '\[signs-1 ' || fail "a sign that is gone stays: $(last top)"
+  for _ in $(seq 100); do ! grep -q '\[signs-1 ' <<<"$(last top)" && break; sleep 0.1; done
+  ! grep -q '\[signs-1 ' <<<"$(last top)" || fail "a sign that is gone stays: $(last top)"
   run --change app.night=1 "${trial[@]}"
   await "by night" top "[signs-2 "
   settle
