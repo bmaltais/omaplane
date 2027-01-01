@@ -144,6 +144,9 @@ click "$px" "$py"
 # a safe look at the screen does not tell the page's words
 timeout 20 build/desk see >"$out/see.txt" 2>&1
 grep -q 'It shows a text with' "$out/see.txt" && fail "an agent is told the page" || echo "  ok: no agent is told the page's words"
+act 'night on=true'
+shot night
+act 'night on=false'
 wide=$(last | sed -nE 's/.* wide ([0-9]+).*/\1/p')
 act 'app.resize app=Markdown width=520 height=480'
 says "resized: wrapped again" ' wide [1-5][0-9][0-9]\b'

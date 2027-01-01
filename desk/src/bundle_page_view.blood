@@ -55,7 +55,7 @@ fn page_way(b: PBlock, flags: u32) -> u32 {
 fn page_weight(way: u32) -> u32 { if (way & 8) != 0 { 700u32 } else if (way & 1) != 0 { 600u32 } else { 400u32 } }
 
 fn page_style(mut ty: engine.text.Type, way: u32) -> u64 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
-    ty.page_style(page_weight(way), (way & 4) != 0, (way & 2) != 0)
+    ty.page_style(page_weight(way), (way >> 1) & 3)
 }
 
 fn PageBox.lay(mut g: PageBox, mut ty: engine.text.Type, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
@@ -117,7 +117,7 @@ fn PageBox.settle(mut g: PageBox, mut ty: engine.text.Type) needs { engine.ffi.H
     g.left = std.f32.floor(std.f32.max((g.w - column) * 0.5, 0.0))
     if g.to is .Some(i) {
         g.top = std.num.min(i, n - 1)
-        g.off = if g.top == 0 { 0.0 } else { g.high(mut ty, g.top) * 0.0 }
+        g.off = 0.0
     }
     if g.frac is .Some(f) {
         let at = std.f32.clamp(f, 0.0, 1.0) * n.to_f32()
@@ -283,12 +283,13 @@ fn bundle_page_draw(mut boxed: Vec<PageBox>, mut l: Laid, theme: BundleTheme, ni
         let b = g.doc[i]
         let col = x + g.left
         let text_left = col + laid.left
+        let across = std.f32.max(std.f32.min(laid.wide, x + w - text_left), 0.0)
         // bars of quotes, a code block's ground, a table's lines, a rule
         for q in 0..b.quote.to_u64() { l.fill("q~$n.$q", col + q.to_f32() * set.indent + 3.0, top + laid.above, 3.0, laid.h - laid.above, line_ground, 1.5) }
-        if b.kind == P_CODE { l.fill("cg~$n", text_left - PAGE_CELL_PAD, top + laid.above, laid.wide + 2.0 * PAGE_CELL_PAD, laid.h - laid.above, code_ground, 6.0) }
-        if b.kind == P_RULE { l.fill("hr~$n", text_left, top + laid.above + 4.0, laid.wide, 1.0, line_ground, 0.0) }
+        if b.kind == P_CODE { l.fill("cg~$n", text_left - PAGE_CELL_PAD, top + laid.above, across + 2.0 * PAGE_CELL_PAD, laid.h - laid.above, code_ground, 6.0) }
+        if b.kind == P_RULE { l.fill("hr~$n", text_left, top + laid.above + 4.0, across, 1.0, line_ground, 0.0) }
         if b.kind == P_TABLE {
-            for r in 0..laid.rules.len() { l.fill("tl~$n.$r", text_left, top + laid.rules[r], laid.wide, if r == 1 { 2.0 } else { 1.0 }, line_ground, 0.0) }
+            for r in 0..laid.rules.len() { l.fill("tl~$n.$r", text_left, top + laid.rules[r], across, if r == 1 { 2.0 } else { 1.0 }, line_ground, 0.0) }
         }
         let main = if b.kind == P_CODE { set.code } else if b.head > 0 { set.heads[(b.head - 1).to_u64()] } else { set.size }
         if (b.mark == "☐" || b.mark == "☑") && !laid.lines.is_empty() {
@@ -321,6 +322,7 @@ fn bundle_page_draw(mut boxed: Vec<PageBox>, mut l: Laid, theme: BundleTheme, ni
                 if page_before(a, to_at) && page_before(from_at, z) {
                     let s0 = if a.block == i && a.at > piece.from { page_x_of(words, chars.view_of(), a.at - piece.from) } else { 0.0 }
                     let s1 = if z.block == i && z.at < piece.to { page_x_of(words, chars.view_of(), z.at - piece.from) } else { piece.w }
+                    let s1 = std.f32.min(s1, x + w - px)
                     if s1 > s0 {
                         let at = l.put(desk.scene.SET_FILL, "s~$n", std.f32.floor(px + s0), ly, std.f32.round(s1 - s0), line.h, "")
                         l.parts[at].colour = chosen.token ?? engine.palette.FILL
@@ -328,6 +330,8 @@ fn bundle_page_draw(mut boxed: Vec<PageBox>, mut l: Laid, theme: BundleTheme, ni
                     }
                 }
                 let shown: str = words.trim_end().clone()
+                // nothing is drawn past the part's right side: a row that could not be wrapped is cut there
+                if px + page_x_of(words, chars.view_of(), shown.len()) > x + w { shown = shown[0..page_char_at(shown, chars.view_of(), std.f32.max(x + w - px - 4.0, 0.0))].clone() }
                 if shown.is_empty() { continue }
                 let trimmed = page_x_of(words, chars.view_of(), shown.len())
                 let r = if piece.run < b.runs.len() { b.runs[piece.run].link.clone() } else { "" }
@@ -473,6 +477,14 @@ fn Page.bundle_page_turn(mut p: Page, k: u64) needs { engine.ffi.Hb, engine.ffi.
     if p.plane.bundles.wins[k].page.is_empty() || !p.plane.bundles.wins[k].page[0].stale || p.plane.bundles.wins[k].page[0].w < 1.0 { return }
     p.plane.bundles.wins[k].page[0].settle(mut p.text)
     p.settings_redraw()
+}
+
+/// What was measured and laid is forgotten.
+fn Page.bundle_page_anew(mut p: Page, k: u64) {
+    if p.plane.bundles.wins[k].page.is_empty() { return }
+    p.plane.bundles.wins[k].page[0].laid = Map.new()
+    p.plane.bundles.wins[k].page[0].letters = Map.new()
+    p.plane.bundles.wins[k].page[0].stale = true
 }
 
 fn Page.bundle_page_moved(mut p: Page, k: u64) {

@@ -756,17 +756,17 @@ window. It is a first version.
 - **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
-  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas; `apps/calculator` and `apps/text-editor` larger ones.
+  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/markdown` one with a page; `apps/calculator` and `apps/text-editor` larger ones.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
-  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
+  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`, `link`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
   `../runner/fetch.sh` fetches, pinned by SHA-256, into `~/.cache/omaplane-wasmtime`. `tools/build.sh` builds it; a
   desk without it starts as ever and says of an app that it cannot be run here. It adds about 14 MB.
 - **The box.** An app is a stranger's code. Each window has a runner of its own in `bwrap`: no network, no home, no
-  environment; memory 64 MB, fuel for each call, answers of at most 400 KB and 256 parts, 10 s to answer. Every
+  environment; memory 64 MB, fuel for each call, answers of at most 3 MB and 256 parts, 10 s to answer. Every
   answer is read strictly, nothing in it becomes an action, a path, a command or markup, and `copy` counts only in
   the answer to a press or a key. Safe connections are refused `omaplane.app`, and a look's file may not name it.
 - **Looks.** With no file at all an app is drawn with the look's own keys, colours and type, by day and night. A
@@ -835,6 +835,26 @@ window. It is a first version.
 {"parts":[{"id":"c","kind":"canvas","w":320,"h":200,"zoom":2}],"paint":{"id":"c","w":320,"h":200,"rect":[0,0,320,200]}}
 ```
 
+- **A page** (`"kind":"page"`, one in a window; `apps/markdown`): formatted text that the desk lays out in the look's
+  letters, wraps to the part's width, scrolls (wheel, touchpad, the bar, arrows, `PageUp`, `PageDown`, `space`,
+  `Home`, `End`), chooses (a drag; twice a word, three times the block, or a line of code or of a table; `Ctrl+A`) and
+  copies (`Ctrl+C`, the Edit menu, the right button). Help pages and documents are meant for it.
+  - The part: `id`, `role`, and `blocks`, a flat list. Blocks given replace the page's; the part given without them
+    keeps it.
+  - A block: `{"runs":…}` is a paragraph; `h` 1 to 6 makes it a heading. `list` 1 to 8 sets it in so far, with
+    `mark` before it (`•`, `3.`; `☐` and `☑` are drawn as boxes); `quote` 1 to 4 gives it bars. `id` is a name to
+    be shown by. `{"k":"code","text":…}` keeps its lines, `{"k":"rule"}` is a line across, `{"k":"table",
+    "align":"lcr","rows":[[cell,…],…]}` a table whose first row is its head.
+  - Runs (a cell too) are words, or a list of words and `{"t","b","i","s","c","a"}`: bold, italic, struck, code, and
+    a link's id. A link pressed sends `{"link":{"id":…,"link":…}}`; the desk opens nothing by itself.
+  - `asks`: `{"show":{"id":…,"block":…}}` puts that block at the top.
+  - At most 20000 blocks, 100000 runs, 1.5 MB of letters and 64 KB in one block; a table 24 columns and 2000 cells.
+    More, or anything else that is wrong, stops the app. Control letters and those that turn a line are left out.
+  - Only what is seen is laid out, so a long page opens as a short one does; the bar counts blocks, not pixels.
+    No agent is told its words by `see`.
+  - A look's values: `[page]` `size`, `code_size`, `h1`…`h6`, `line` (a row's height in hundredths), `gap`, `margin`,
+    `indent`, `width` (the widest the text is set); `[day.page]`, `[night.page]` `fill`, `words`, `heading`, `muted`,
+    `link`, `code_fill`, `code_words`, `line`, `select`. Without any, the look's own colours.
 - **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
   opens that menu, the desk's rows in it; a window with such words has no menu sign.
 - **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
@@ -845,7 +865,8 @@ window. It is a first version.
 - **Not yet:** app windows are not pinned, docked or brought back after a restart, and no compiled copy is kept.
 
 The checks: `tools/omaplane-app.sh OUT [glass|sky|plain]`, and `tools/canvas-window.sh` (the canvas in a window) and
-`tools/canvas-runner.sh` (the runner against apps that paint wrongly), the windows in hidden sessions.
+`tools/canvas-runner.sh` (the runner against apps that paint wrongly), and `tools/page-app.sh [OUT [glass|sky|plain]]`
+(a page, on the Markdown viewer), the windows in hidden sessions.
 
 ### A terminal
 
