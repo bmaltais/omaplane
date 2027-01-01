@@ -719,7 +719,8 @@ lists_start() { # log, look, night
   menu "$LISTS"
   : >"$state/calls"
   echo 'Mono B' >"$state/font"
-  XDG_DATA_DIRS=$dir/data start "$1" --do "look $2" --do "night on=$3"
+  # (the ground part leaves the menus' form a sun, which holds no submenu)
+  XDG_DATA_DIRS=$dir/data start "$1" --do "look $2" --do "night on=$3" --do 'setting.set id=menu.form value=0'
   until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
   sleep 1
 }
