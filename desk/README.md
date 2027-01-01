@@ -1938,6 +1938,8 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `text`, `cap_text` | 13, 0 | the size of a row's words and of a shortcut's (0: as the words) |
 | `plate_in` | 0 | how far the chosen row's plate stands in from the row above and below |
 | `sub_ms` | 150 | how long the pointer rests on a row before its submenu comes |
+| `blink_ms` | 0 | over 0: a chosen row of a list goes dark, then lights once more, this long each, before the list goes and the row's work is done (Glass: 60, not measured) |
+| `cast_ink`, `cast_soft`, `cast_down`, `cast_out` | 0 | `cast_ink` over 0: lists have a shade of their own in place of their material's, as a glass's values of these names say it (Skylight's, measured) |
 
 A list asked for by the pointer may be placed and told so (also under `[menu_row]`):
 
