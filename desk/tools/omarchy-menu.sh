@@ -14,7 +14,9 @@
 # found and browsed in three looks, each row's line run, the tick following, a changed Menu.qml. The questions of a
 # made-up action that asks as Omarchy's pickers are asked: answered here, Esc, and with omaplane gone asked of the
 # made-up real ones. (The stand-ins for the pickers by themselves: tools/omarchy-ask.sh.)
-#   tools/omarchy-menu.sh [OUT [search] [glass] [ground] [skylight] [lists] [menus] [asks]]
+# Settings: the menu's pages in Glass and Skylight, their rows pressed, and a row added to the file. Whole: the installed menu with
+# every command of it replaced, page by page.
+#   tools/omarchy-menu.sh [OUT [search] [glass] [ground] [skylight] [lists] [menus] [asks] [settings] [whole]]
 # No part: all of them, which takes longer than one run's usual limit: name two or three.
 # shellcheck disable=SC2329
 set -euo pipefail
@@ -44,6 +46,25 @@ if [ -z "${MENU_INSIDE:-}" ]; then
   ln -s /usr/share/vulkan "$dir/data/vulkan"
   cp "$model" "$dir/bin/omarchy/shell/plugins/menu/MenuModel.js"
   cp "${model%/*}/Menu.qml" "$dir/bin/omarchy/shell/plugins/menu/Menu.qml"
+  # the installed menu's names and tree; every command in it is replaced before anything can read it
+  if [ -f "${model%/shell/*}/default/omarchy/omarchy-menu.jsonc" ]; then
+    python3 - "${model%/shell/*}/default/omarchy/omarchy-menu.jsonc" "$dir/whole.jsonc" <<'PY'
+import re, sys
+id_, n, out = "", 0, []
+for line in open(sys.argv[1], encoding="utf-8"):
+    at = re.match(r'\s*"([^"]+)"\s*:\s*\{', line)
+    if at: id_ = at.group(1)
+    def put(m):
+        global n
+        n += 1
+        return '"%s":"%s"' % (m.group(1), {"action": "standin-run " + id_, "when": "true", "disabled": "false", "checked": "true" if n % 3 == 0 else "false"}[m.group(1)])
+    out.append(re.sub(r'"(action|when|disabled|checked)"\s*:\s*"(?:[^"\\]|\\.)*"', put, line))
+text = "".join(out)
+for m in re.finditer(r'"(action|when|disabled|checked)"\s*:\s*([^,}\n]*)', text):
+    if not re.fullmatch(r'"(standin-run [\w.-]+|true|false)"', m.group(2).strip()): sys.exit("a command is left: " + m.group(0))
+open(sys.argv[2], "w", encoding="utf-8").write(text)
+PY
+  fi
   echo '{"menu.screensaverTerminalEffects": "Terminal Effects"}' >"$dir/bin/omarchy/default/i18n/en/shell.json"
   ln -s "$node" "$dir/bin/node"
   hide=(--tmpfs /run/dbus --tmpfs /dev/snd)
@@ -211,7 +232,7 @@ shot() { sleep 0.5; grim "$out/$1.png"; }
 
 # ---- browsing: the pointer, and the menu's and the pane's lines
 parts=("${@:2}")
-[ "${#parts[@]}" -gt 0 ] || parts=(search glass ground skylight lists menus asks)
+[ "${#parts[@]}" -gt 0 ] || parts=(search glass ground skylight lists menus asks settings whole)
 wants() { [[ " ${parts[*]} " == *" $1 "* ]]; }
 hand() {
   mkfifo "$dir/pointer.fifo"
@@ -470,6 +491,115 @@ part_skylight() {
   unhand
 }
 
+# Omarchy's menu as pages of the Settings window, in both looks: a choice by its list, a switch, a hidden and a
+# dimmed row, a question before a dangerous one, and an entry added to the file
+# shellcheck disable=SC2016 # lines for Omarchy's bash
+settings_menu() { # rows more
+  local s=$dir/state
+  menu ", \"appearance.side\": {\"label\":\"Side\"},
+  \"appearance.side.left\": {\"label\":\"Left\",\"action\":\"echo left >$s/side; standin-run side-left\",\"checked\":\"grep -q left $s/side\"},
+  \"appearance.side.right\": {\"label\":\"Right\",\"action\":\"echo right >$s/side; standin-run side-right\",\"checked\":\"grep -q right $s/side\"},
+  \"appearance.shine\": {\"label\":\"Shine\",\"action\":\"touch $s/shine; standin-run shine\",\"checked\":\"test -f $s/shine\"},
+  \"appearance.gone\": {\"label\":\"Gone\",\"action\":\"standin-run gone\",\"when\":\"test -f $s/shown\"},
+  \"appearance.there\": {\"label\":\"There\",\"action\":\"standin-run there\",\"disabled\":\"true\"},
+  \"appearance.reset\": {\"label\":\"Reset Looks\",\"action\":\"standin-run reset\"}$1"
+}
+sys() { grep "^system:" "$log" | tail -1 || true; }
+in_sys() { sys | grep -cF -- "$1" || true; }
+press_part() { # a part's name
+  local to x y
+  for _ in $(seq 40); do
+    to=$(sys | sed -n "s/.*\[$1 \([0-9]*\),\([0-9]*\)\].*/\1 \2/p")
+    [ -n "$to" ] && break
+    sleep 0.1
+  done
+  [ -n "$to" ] || { fail "$look: no '$1' to press: $(sys)"; return 0; }
+  sleep 0.3
+  read -r x y <<<"$(sys | sed -n "s/.*\[$1 \([0-9]*\),\([0-9]*\)\].*/\1 \2/p")"
+  click "$x" "$y"
+}
+# the column's last but one, which a short window has scrolled out of sight; then its Appearance
+to_omarchy() {
+  if [ "$look" = Glass ]; then at 714 600 0.2; echo 'wheel -30' >&3; sleep 1; fi
+  press_part 'set:page:omarchy'
+  press_part 'set:link:page.omarchy:appearance'
+}
+part_settings() {
+  local look night
+  for look in Glass Skylight; do
+    night=false
+    [ "$look" = Skylight ] && night=true
+    settings_menu ''
+    : >"$state/calls"
+    echo left >"$state/side"
+    rm -f "$state/shine" "$state/shown"
+    start "settings-$look" --do "look $look" --do "night on=$night" --do 'settings sounds'
+    until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
+    hand
+    to_omarchy
+    until_ "$look: the choice, Left in use" 1 in_sys '{menu:appearance.side list value 0 says <Left>'
+    until_ "$look: a switch, off" 1 in_sys '{menu:appearance.shine switch value 0 '
+    [ "$(in_sys '{menu:appearance.there key value 0 says <✓> under <> dim}')" = 1 ] || fail "$look: not dim: $(sys)"
+    [ "$(in_sys 'appearance.gone')" = 0 ] || fail "$look: hidden by its condition, yet shown: $(sys)"
+    shot "settings-$look"
+    [ "$(ran)" = 0 ] || fail "$look: run by looking: $(cat "$state/calls")"
+    press_part 'set:key:menu:appearance.there'
+    press_part 'set:menu:appearance.side'
+    until_ "$look: its list" 1 has '✓Left'
+    shot "settings-$look-list"
+    hx=0 hy=0
+    read -r hx hy <<<"$(spot 'row Right')"
+    click "$hx" "$hy"
+    until_ "$look: Right ran" 1 called side-right
+    until_ "$look: and is read back" 1 in_sys '{menu:appearance.side list value 1 says <Right>'
+    press_part 'set:menu:appearance.shine'
+    until_ "$look: the switch ran" 1 called shine
+    until_ "$look: and is on" 1 in_sys '{menu:appearance.shine switch value 1 '
+    press_part 'set:key:menu:appearance.reset'
+    until_ "$look: asked first" "asks [Appearance › Reset Looks?]" question
+    shot "settings-$look-question"
+    sleep 0.3
+    key -k Escape
+    until_ "$look: no question" "" question
+    sleep 0.5
+    [ "$(called reset)$(called there)" = 00 ] || fail "$look: ran: $(cat "$state/calls")"
+    # an entry added: there when the page is come to again
+    # (the first press after a question is taken as any other)
+    sleep 1
+    settings_menu ', "appearance.extra": {"label":"Extra One","action":"standin-run extra"}'
+    to_omarchy
+    until_ "$look: added without a restart" 1 in_sys '{menu:appearance.extra key '
+    press_part 'set:key:menu:appearance.extra'
+    until_ "$look: and runs" 1 called extra
+    unhand
+  done
+}
+
+# the whole installed menu, its commands replaced: every page opens, and how long the pages take
+part_whole() {
+  [ -f "$dir/whole.jsonc" ] || { echo "omarchy-menu: whole: skipped: no menu file here"; return 0; }
+  local look page
+  for look in Glass Skylight; do
+    cp "$dir/whole.jsonc" "$bin/omarchy/default/omarchy/omarchy-menu.jsonc"
+    : >"$state/calls"
+    start "whole-$look" --do "look $look" --do 'settings sounds'
+    until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
+    hand
+    for page in appearance trigger setup update; do
+      if [ "$page" = appearance ]; then to_omarchy; else
+        press_part 'set:page:omarchy'
+        press_part "set:link:page.omarchy:$page"
+      fi
+      sleep 1
+      until_ "$look: $page has rows" yes page_full
+      shot "whole-$look-$page"
+    done
+    [ "$(ran)" = 0 ] || fail "$look: run by looking: $(cat "$state/calls")"
+    unhand
+  done
+}
+page_full() { if [ "$(in_sys '{menu:')" -gt 0 ]; then echo yes; else echo no; fi; }
+
 part_search() {
 # ---- without a folder of commands there is no row and nothing is run
 log=$out/none.log
@@ -634,7 +764,8 @@ lists_start() { # log, look, night
   menu "$LISTS"
   : >"$state/calls"
   echo 'Mono B' >"$state/font"
-  XDG_DATA_DIRS=$dir/data start "$1" --do "look $2" --do "night on=$3"
+  # (the ground part leaves the menus' form a sun, which holds no submenu)
+  XDG_DATA_DIRS=$dir/data start "$1" --do "look $2" --do "night on=$3" --do 'setting.set id=menu.form value=0'
   until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
   sleep 1
 }
@@ -814,7 +945,7 @@ part_asks() {
   grep -q "^omarchy-menu-select \[Pick a colour\] \[Red\] \[\*.Green\] \[Blue\] on " "$state/calls" || fail "not handed over as asked: $(cat "$state/calls")"
 }
 
-for part in search glass ground skylight lists menus asks; do
+for part in search glass ground skylight lists menus asks settings whole; do
   wants "$part" || continue
   "part_$part"
   say "$part done in $SECONDS s"

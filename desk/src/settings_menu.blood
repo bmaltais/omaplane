@@ -1,0 +1,230 @@
+/// Omarchy's menu as pages of the settings window, made from its rows (omarchy_menu.blood) and nothing else: a page
+/// for each of its groups that holds a state (a row with a tick, somewhere in it), under one page "Omarchy", and a
+/// page below for each submenu. A submenu whose rows all have a tick is a choice, a row with one a switch, any other
+/// a key. What a row does is the menu's own (`omarchy.row`); a look's file may place and title the pages and no
+/// more.
+namespace desk.settings_page
+
+/// What the id of a row begins with, before Omarchy's id, and the name of the first page; the others are
+/// "omarchy:" and the submenu's id.
+pub const MENU_ROW: str = "menu:"
+pub const MENU_PAGE: str = "omarchy"
+const MENU_TITLE: str = "Omarchy"
+/// How deep a menu is followed: a link that leads back must end.
+const MENU_DEEPEST: u32 = 8
+
+pub fn is_menu_page(name: str) -> bool { name == MENU_PAGE || name.starts_with("${MENU_PAGE}:") }
+
+/// What the menu is now: its rows, what its conditions answered, our rows that stand for Omarchy's (id, name,
+/// page), the submenus whose lists have answered, and why it cannot be read ("": it can).
+pub struct MenuNow { all: Vec<desk.omarchy.MenuRow>, answers: desk.omarchy.MenuAnswers, answered: bool, ours: Vec<(str, str, str)> = [], listed: Vec<str> = [], why: str = "" }
+
+/// The pages, the first one "Omarchy". A row that omaplane has itself is a row of our id alone, which `shown` fills.
+pub fn menu_pages(m: MenuNow) -> Vec<ShownPage> {
+    let root = ShownPage { name: MENU_PAGE, title: MENU_TITLE, words: "omarchy menu", boxes: [] }
+    let rows: Vec<ShownRow> = []
+    let below: Vec<ShownPage> = []
+    if !m.why.is_empty() {
+        rows.push(ShownRow { id: MENU_ROW, label: "Open Omarchy's menu", way: .Key, says: "Open", under: m.why.clone() })
+    } else {
+        for r in m.all {
+            if r.parent != "root" || !holds_a_state(m.all.view_of(), r.id, 0) || !desk.omarchy.menu_shown(r, m.answers, m.answered) { continue }
+            if menu_page(m, r, MENU_PAGE, mut below, 1) { rows.push(leads_to(r)) }
+        }
+    }
+    if rows.is_empty() { return [] }
+    root.boxes.push(ShownBox { title: "", rows })
+    let out: Vec<ShownPage> = [move root]
+    for page in below { out.push(page.clone()) }
+    out
+}
+
+fn holds_a_state(all: [desk.omarchy.MenuRow], id: str, deep: u32) -> bool {
+    for r in all {
+        if r.parent == id && (r.checked || (deep < MENU_DEEPEST && holds_a_state(all, r.id, deep + 1))) { return true }
+    }
+    false
+}
+
+fn leads_to(r: desk.omarchy.MenuRow) -> ShownRow {
+    ShownRow { id: "${kit.pages.LINK}${MENU_PAGE}:${r.id}", label: r.label.clone(), way: .Link, under: its_desktop(r.id), words: "${r.own} ${r.above}" }
+}
+
+fn its_desktop(id: str) -> str { if desk.omarchy.menu_omarchys_desktop(id) { desk.omarchy.ITS_DESKTOP } else { "" } }
+
+/// What is listed under `r`: of a link, under the submenu it stands for.
+fn under_of(all: [desk.omarchy.MenuRow], r: desk.omarchy.MenuRow) -> Vec<desk.omarchy.MenuRow> {
+    let id: str = if r.kind == "link" { r.target.clone() } else { r.id.clone() }
+    let out: Vec<desk.omarchy.MenuRow> = []
+    for one in all { if one.parent == id { out.push(one.clone()) } }
+    out
+}
+
+/// Our row that stands for `r`, if this look has one.
+fn stood_by(m: MenuNow, r: desk.omarchy.MenuRow) -> Option<(str, str)> {
+    let mine = desk.omarchy.menu_ours(r.id)
+    for o in m.ours { if o.0 == mine { return .Some((o.0.clone(), o.1.clone())) } }
+    .None
+}
+
+fn put_ours(ours: (str, str), mut rows: Vec<ShownRow>) {
+    if !rows.any({ x => x.id == ours.0 }) { rows.push(ShownRow { id: ours.0.clone(), label: ours.1.clone(), way: .Status }) }
+}
+
+/// Adds the page of submenu `r`, and those below it; false: it has nothing to show, and there is none.
+fn menu_page(m: MenuNow, r: desk.omarchy.MenuRow, above: str, mut out: Vec<ShownPage>, deep: u32) -> bool {
+    let name: str = "${MENU_PAGE}:${r.id}"
+    // a link that leads back
+    if out.any({ p => p.name == name }) { return false }
+    let rows: Vec<ShownRow> = []
+    for one in under_of(m.all.view_of(), r) {
+        if stood_by(m, one) is .Some(ours) {
+            put_ours(ours, mut rows)
+            continue
+        }
+        // the apps are omaplane's own list, not a setting
+        if one.provider == "apps" || !desk.omarchy.menu_shown(one, m.answers, m.answered) { continue }
+        let submenu = (one.kind != "action" && one.provider.is_empty()) || one.known
+        if !submenu {
+            rows.push(menu_row(m, one))
+            continue
+        }
+        let all = under_of(m.all.view_of(), one)
+        // one that only holds what we have ourselves is our rows, here
+        if !all.is_empty() && all.all({ x => stood_by(m, x).is_some() }) {
+            for x in all { if stood_by(m, x) is .Some(ours) { put_ours(ours, mut rows) } }
+        } else if one.known && !m.listed.any({ l => l == one.id }) {
+            rows.push(ShownRow { id: "$MENU_ROW${one.id}", label: one.label.clone(), way: .Status, says: "Reading…", dim: true, words: "${one.own} ${one.above}" })
+        } else if is_choice(one, all.view_of()) {
+            if choice_row(m, one, all.view_of()) is .Some(row) { rows.push(row) }
+        } else if deep < MENU_DEEPEST && menu_page(m, one, name, mut out, deep + 1) {
+            rows.push(leads_to(one))
+        }
+    }
+    if rows.is_empty() { return false }
+    // before the pages below it, so that a search names them in the menu's order
+    let at: u64 = 0
+    while at < out.len() && !out[at].under.starts_with(name) && out[at].under != name { at += 1 }
+    let page = ShownPage { name: name.clone(), title: r.label.clone(), under: above.clone(), words: "${r.own} ${r.above}", boxes: [ShownBox { title: "", rows }] }
+    let next: Vec<ShownPage> = []
+    for i in 0..at { next.push(out[i].clone()) }
+    next.push(move page)
+    for i in at..out.len() { next.push(out[i].clone()) }
+    out = move next
+    true
+}
+
+/// Every row has a tick, or it is a list of Omarchy's that says which is in use.
+fn is_choice(r: desk.omarchy.MenuRow, under: [desk.omarchy.MenuRow]) -> bool {
+    if under.is_empty() || !under.all({ x => x.kind == "action" && x.provider.is_empty() }) { return false }
+    under.all({ x => x.checked }) || (r.known && under.any({ x => x.ticked }))
+}
+
+/// `choices`: the rows' names; `kept`: their ids, which the list's menu is made of.
+fn choice_row(m: MenuNow, r: desk.omarchy.MenuRow, under: [desk.omarchy.MenuRow]) -> Option<ShownRow> {
+    let out = ShownRow { id: "$MENU_ROW${r.id}", label: r.label.clone(), way: .List, value: -1.0, under: its_desktop(r.id), words: "${r.own} ${r.above}" }
+    let on: u64 = 0
+    for x in under {
+        if !desk.omarchy.menu_shown(x, m.answers, m.answered) { continue }
+        if desk.omarchy.menu_ticked(x, m.answers) || desk.omarchy.menu_off(x, m.answers) {
+            on += 1
+            if on == 1 {
+                out.value = out.choices.len().to_f32()
+                out.says = x.label.clone()
+            }
+        }
+        out.words = "${out.words} ${x.own}"
+        out.choices.push(x.label.clone())
+        out.kept.push(x.id.clone())
+    }
+    if on > 1 { out.says = "$on on" }
+    if out.choices.is_empty() { return .None }
+    .Some(move out)
+}
+
+/// A switch for a row with a tick, else a key. One that is there already is dim and takes no press.
+fn menu_row(m: MenuNow, r: desk.omarchy.MenuRow) -> ShownRow {
+    let off = desk.omarchy.menu_off(r, m.answers)
+    let ticked = desk.omarchy.menu_ticked(r, m.answers) || off
+    let out = ShownRow { id: "$MENU_ROW${r.id}", label: r.label.clone(), way: .Key, says: if off { "✓" } else if !r.provider.is_empty() { "Open" } else { "Run" }, dim: off, under: its_desktop(r.id), words: "${r.own} ${r.above}" }
+    if r.checked || r.ticked {
+        out.way = .Switch
+        out.value = if ticked { 1.0 } else { 0.0 }
+        out.says = ""
+    }
+    out
+}
+
+/// The column's page that `name` is, or is a part of, however far down.
+pub fn column_name(pages: [ShownPage], name: str) -> str {
+    let at: str = name.clone()
+    for _ in 0..MENU_DEEPEST + 2 {
+        let up: str = ""
+        for p in pages { if p.name == at { up = p.under.clone() } }
+        if up.is_empty() { break }
+        at = up
+    }
+    at
+}
+
+/// The pages `menu` among the file's: our own rows as `made` shows them, each page's sign as `[finds]` has it for
+/// its group, and title, sign, colour and column group as a `[page.NAME]` of the look's says.
+fn menu_placed(p: kit.pages.Pages, menu: [ShownPage], group: u32, mut made: Vec<ShownPage>) {
+    let file: Vec<ShownPage> = made.clone()
+    for one in menu {
+        let page = one.clone()
+        page.group = group
+        let what: str = if page.name == MENU_PAGE { MENU_PAGE } else { "${MENU_PAGE}.${std.text.split(page.name[MENU_PAGE.len() + 1..page.name.len()].clone(), ".")[0]}" }
+        let found = p.find_for(what)
+        if found.is_empty() { found = p.find_for(MENU_PAGE) }
+        if found.is_empty() { found = p.find_for("action") }
+        if p.page(found) is .Some(at) {
+            page.sign = p.pages[at].sign.clone()
+            page.tint = p.pages[at].tint
+        } else {
+            page.sign = if found.is_empty() { ALL } else { found.clone() }
+            if p.find_tint != 0 { page.tint = .Some(p.find_tint) }
+        }
+        if p.page(page.name) is .Some(at) {
+            let said = p.pages[at].clone()
+            if said.title != said.name { page.title = said.title.clone() }
+            if !said.sign.is_empty() { page.sign = said.sign.clone() }
+            if said.tint is .Some(t) { page.tint = .Some(t) }
+            if said.group != 0 { page.group = said.group }
+        }
+        let boxes: Vec<ShownBox> = []
+        for b in one.boxes {
+            let rows: Vec<ShownRow> = []
+            for r in b.rows {
+                if r.id.starts_with(MENU_ROW) || r.way == .Link {
+                    let row = r.clone()
+                    row.sign = page.sign.clone()
+                    rows.push(move row)
+                } else if first_row(file.view_of(), r.id) is .Some(ours) {
+                    rows.push(ours)
+                }
+            }
+            let kept = b.clone()
+            kept.rows = rows
+            boxes.push(move kept)
+        }
+        page.boxes = boxes
+        by_group(move page, mut made)
+    }
+}
+
+fn first_row(pages: [ShownPage], id: str) -> Option<ShownRow> {
+    for p in pages { for b in p.boxes { for r in b.rows { if r.id == id { return .Some(r.clone()) } } } }
+    .None
+}
+
+/// By group, and within one in the order written.
+fn by_group(move out: ShownPage, mut made: Vec<ShownPage>) {
+    let at: u64 = 0
+    while at < made.len() && made[at].group <= out.group { at += 1 }
+    let next: Vec<ShownPage> = []
+    for i in 0..at { next.push(made[i].clone()) }
+    next.push(move out)
+    for i in at..made.len() { next.push(made[i].clone()) }
+    made = move next
+}
