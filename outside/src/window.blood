@@ -11,8 +11,10 @@ namespace outside
 /// for `WHEEL`, `y` is the notches turned, upwards positive; for `SIZE` the new size, and `key` is 1 when it is
 /// full screen. `ch`: the character a key
 /// types; `code`: the evdev code of a key or a button, for what hands input on to another program. `window`: the
-/// number of the window it is of (0: of none in particular).
-pub struct Event { kind: u32, key: u32, ch: u32, code: u32, mods: u32, x: f32, y: f32, window: u32 = 0 }
+/// number of the window it is of (0: of none in particular). Of `WHEEL` and `HWHEEL` also: `source`, who scrolls
+/// (`FROM_WHEEL` and the like), and `length`, by how much as the compositor said it: 1/256 px, down and right
+/// positive.
+pub struct Event { kind: u32, key: u32, ch: u32, code: u32, mods: u32, x: f32, y: f32, window: u32 = 0, source: u32 = 0, length: i32 = 0 }
 
 pub const MOTION: u32 = 1
 pub const DOWN: u32 = 2
@@ -51,6 +53,8 @@ pub const CLIP: u32 = 22
 pub const SCREENS: u32 = 23
 /// The window is on screens of another scale: `key`.
 pub const SCALE: u32 = 24
+/// The fingers lifted: a scroll by length (`smooth`) has ended.
+pub const SCROLL_END: u32 = 25
 
 /// Keysyms past the characters.
 pub const XK_TAB: u32 = 65289
@@ -325,6 +329,8 @@ struct Wayland {
     /// The pointer's picture (outer_pointer.blood).
     outer: Outer = Outer {}
     clip: OuterClip = OuterClip {}
+    /// The scrolling of the pointer's frame to come (outer_scroll.blood).
+    scroll: Scrolling = Scrolling {}
 }
 
 // What an object is, for the dispatcher.
@@ -481,6 +487,14 @@ priv fn repeat(win: u64) needs { Xkb } {
     let _ = std.hot.try_box_put(win, move w)
 }
 
+/// What the pointer's frame scrolled, over the window the pointer is in; its end is of no window in particular.
+fn Wayland.scrolled(mut w: Wayland) {
+    for e in w.scroll.take(w.x) {
+        let n = if e.kind == SCROLL_END { 0u32 } else { w.windows.pointer }
+        if w.queue.len() < 1024 { w.queue.push_back(Event { mods: w.mods, window: n, ..e }) }
+    }
+}
+
 /// An event of no window in particular.
 fn Wayland.push(mut w: Wayland, kind: u32, key: u32, x: f32, y: f32) { w.push_code(0, kind, key, 0u32, x, y) }
 
@@ -572,7 +586,7 @@ fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, a
         w.capabilities(win, proxy, uint(args, 0))
         w.clip_devices(win, proxy)
     } else if kind == POINTER {
-        // enter, leave, motion, button, axis
+        // enter, leave, motion, button, axis, frame, axis_source, axis_stop; axis_discrete says nothing needed
         if opcode == 0 || opcode == 2 {
             let at: u64 = if opcode == 0 { 2 } else { 1 }
             if opcode == 0 {
@@ -597,11 +611,16 @@ fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, a
                 if down { RIGHT_DOWN } else { RIGHT_UP }
             } else if down { BUTTON_DOWN } else { BUTTON_UP }
             w.push_code(w.windows.pointer, as_kind, 0, button, w.x, w.y)
-        } else if opcode == 4 && uint(args, 1) == 0 {
-            // the wheel: 15 to a notch, downwards positive
-            w.push_on(w.windows.pointer, WHEEL, 0, w.x, -fixed(args, 2) / 15.0)
-        } else if opcode == 4 && uint(args, 1) == 1 {
-            w.push_on(w.windows.pointer, HWHEEL, 0, w.x, fixed(args, 2) / 15.0)
+        } else if opcode == 4 {
+            w.scroll.axis(uint(args, 1), int(args, 2))
+            // an older seat has no frame
+            if Wl.version(proxy) < 5 { w.scrolled() }
+        } else if opcode == 5 {
+            w.scrolled()
+        } else if opcode == 6 {
+            w.scroll.source = uint(args, 0)
+        } else if opcode == 7 {
+            w.scroll.ended = true
         }
     } else if kind == KEYBOARD {
         if opcode == 0 {
@@ -658,8 +677,8 @@ fn Wayland.global(mut w: Wayland, win: u64, registry: u64, name: u32, interface:
         w.wm_base = bind(registry, name, w.xdg.wm_base, c"xdg_wm_base", 1)
         listen(w.wm_base, WM_BASE, win)
     } else if Sys.strcmp(interface, c"wl_seat") == 0 && w.seat == 0 {
-        // 4 has the key repeat settings, and no event beyond the ones handled here
-        w.seat = bind(registry, name, WlTables.seat().raw(), c"wl_seat", std.num.min(version, 4))
+        // 5 to 7 say the source of a scroll and that fingers lifted; 8 says a wheel's notches another way
+        w.seat = bind(registry, name, WlTables.seat().raw(), c"wl_seat", std.num.min(version, 7))
         listen(w.seat, SEAT, win)
     }
 }
