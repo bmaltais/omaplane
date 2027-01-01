@@ -912,9 +912,11 @@ window. It is a first version.
   | Glass, Ebb moving | 12 | 7.1, 10.4 | 7.0, 7.2 % | 1.5, 1.5 % |
   | Skylight, Ebb moving | 12 | 8.4, 9.8 | 4.9, 5.0 % | 1.3, 1.3 % |
   | Glass, two screens | 12 on each | 7.8, 7.3 on each | 7.0, 6.7 % | 1.3, 1.3 % |
+  | Skylight, two screens | 12 on each | 15.8, 6.1 on each | 6.7, 6.4 % | 1.3, 1.5 % |
   | resting, or covered by a maximised window | 0 | 0 | 0.0 to 0.2 % | 0.0 % |
 
-  With two screens and one of them covered, both are still drawn (12 pictures/s each).
+  With two screens and one of them covered, both are still drawn (12 pictures/s each). The card's time a picture
+  went from 0.5 to 2.3 ms between runs, on a card other programs used meanwhile; with `--no-glass` it was the same.
 
 - **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
   opens that menu, the desk's rows in it; a window with such words has no menu sign.
