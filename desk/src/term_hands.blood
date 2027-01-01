@@ -1,0 +1,116 @@
+/// The pointer, the wheel, the keys and the paste of a terminal: each goes to its program and none to the app.
+namespace desk.app
+
+/// Whether window `k` shows a terminal: then its keys are no app's.
+fn Page.term_there(p: Page, k: u64) -> bool { !p.plane.bundles.wins[k].term.is_empty() }
+
+/// Whether what is typed into window `k` goes to its shell: the terminal is given, shown and connected, and no menu
+/// is open.
+fn Page.term_typing(p: Page, k: u64) -> bool {
+    let w = p.plane.bundles.wins[k]
+    !w.term.is_empty() && w.allowed && w.why.is_empty() && w.menu.is_empty() && w.term[0].drawn && w.term[0].fd >= 0
+}
+
+/// A key while a terminal has the keys, before the desk's own keys for windows. True: it is the terminal's.
+fn Page.term_event(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.Proc, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix } {
+    if ev.kind != outside.KEY || ev.mods & outside.SUPER != 0 || p.v.front.shown { return false }
+    let id = p.keys_app()
+    let .Some(k) = p.bundle_index(id) else { return false }
+    if !p.term_typing(k) { return false }
+    let shift = ev.mods & outside.SHIFT != 0
+    let ctrl = ev.mods & outside.CTRL != 0
+    let alt = ev.mods & outside.ALT != 0
+    // the keys are given back, and the desk's own Alt keys
+    if ctrl && ev.key == outside.XK_ESCAPE || !alt_act(ev.key, ev.mods).is_empty() { return false }
+    let letter: u32 = if ev.key >= 65 && ev.key <= 90 { ev.key + 32 } else { ev.key }
+    let insert = ev.key == outside.XK_INSERT
+    if ctrl && shift && letter == code_of("w") {
+        p.do_(desk.act.call("app.close").word("app", space.slab_name(id)))
+    } else if ctrl && (shift && letter == code_of("c") || insert) {
+        p.term_copy(k)
+    } else if ctrl && shift && letter == code_of("v") || shift && !ctrl && insert {
+        p.plane.bundles.paste_asked = true
+    } else if shift && !ctrl && (ev.key == KEY_PAGE_UP || ev.key == KEY_PAGE_DOWN) {
+        let page = std.num.max(p.plane.bundles.wins[k].term[0].rows, 2u64).to_i64() - 1
+        p.plane.bundles.wins[k].term[0].say(termwire.To { k: "wheel", n: if ev.key == KEY_PAGE_UP { page } else { -page } })
+    } else {
+        let name: str = if insert { "Insert" } else { bundle_key_name(ev.key, ev.ch) }
+        if name.is_empty() { return true }
+        // a letter has its shift in it already
+        let held: i64 = (if shift && (ctrl || !bundle_one(name)) { 1i64 } else { 0i64 }) + (if ctrl { 2i64 } else { 0i64 }) + (if alt { 4i64 } else { 0i64 })
+        let ch: u32 = if bundle_one(name) { for c in name.chars() { let u: u32 = c; break u } else { 0u32 } } else { 0u32 }
+        p.plane.bundles.wins[k].term[0].say(termwire.To { k: "key", text: name, n: held, ch })
+    }
+    true
+}
+
+fn Page.term_copy(mut p: Page, k: u64) needs { desk.ffi.Proc } {
+    p.plane.bundles.wins[k].term[0].copying = true
+    p.plane.bundles.wins[k].term[0].say(termwire.To { k: "copy" })
+}
+
+fn Page.term_paste(mut p: Page, k: u64, text: str) needs { desk.ffi.Proc } {
+    if p.plane.bundles.wins[k].term.is_empty() || text.len() > termwire.MOST_TEXT { return }
+    p.plane.bundles.wins[k].term[0].say(termwire.To { k: "paste", text: text.clone() })
+}
+
+/// The row and column of the view under the pointer.
+fn Page.term_spot(p: Page, k: u64, x: f32, y: f32) -> Option<(u32, u32)> {
+    let w = p.plane.bundles.wins[k]
+    if w.term.is_empty() { return .None }
+    let t = w.term[0]
+    let id = p.id_of("ab:${w.id}:p~${t.part}")
+    if id == 0 || t.rows == 0 { return .None }
+    let .Some(at) = p.across(id, x, y) else { return .None }
+    let r = p.v.parts[id.to_u64() - 1].r
+    let cell = (if t.cell > 0.0 { t.cell } else { 0.6 }) * t.size
+    let row = std.f32.clamp(std.f32.floor((at.1 - r.y - TERM_PAD) / std.f32.round(t.size * TERM_HIGH)), 0.0, (t.rows - 1).to_f32())
+    let col = std.f32.clamp(std.f32.floor((at.0 - r.x - TERM_PAD) / cell), 0.0, (t.cols - 1).to_f32())
+    .Some((row.to_u32(), col.to_u32()))
+}
+
+/// A press: letters are chosen by dragging, a word by the second press and a line by the third.
+fn Page.term_press(mut p: Page, k: u64, x: f32, y: f32) needs { desk.ffi.Proc } {
+    let .Some(spot) = p.term_spot(k, x, y) else { return }
+    let now = std.perf.now_ns()
+    let t = p.plane.bundles.wins[k].term[0]
+    let again = now - t.pressed_at < TERM_AGAIN_NS && [spot.0, spot.1] == t.pressed_on
+    let presses: u32 = if again { t.presses % 3 + 1 } else { 1u32 }
+    p.plane.bundles.wins[k].term[0].pressed_at = now
+    p.plane.bundles.wins[k].term[0].pressed_on = [spot.0, spot.1]
+    p.plane.bundles.wins[k].term[0].presses = presses
+    p.plane.bundles.wins[k].term[0].dragging = presses == 1
+    p.plane.bundles.wins[k].term[0].say(termwire.To { k: "choose", yes: presses > 1, n: presses.to_i64() - 1, row: spot.0, col: spot.1, row2: spot.0, col2: spot.1 })
+}
+
+/// The pointer moves with the button held. False: no terminal is dragged over.
+fn Page.term_drag(mut p: Page, x: f32, y: f32) -> bool needs { desk.ffi.Proc } {
+    if !(p.v.hands.hold is .Spent) { return false }
+    for k in 0..p.plane.bundles.wins.len() {
+        if p.plane.bundles.wins[k].term.is_empty() || !p.plane.bundles.wins[k].term[0].dragging { continue }
+        if p.term_spot(k, x, y) is .Some(spot) {
+            let from = p.plane.bundles.wins[k].term[0].pressed_on
+            p.plane.bundles.wins[k].term[0].say(termwire.To { k: "choose", yes: [spot.0, spot.1] != from, row: from[0], col: from[1], row2: spot.0, col2: spot.1 })
+        }
+        return true
+    }
+    false
+}
+
+fn Page.term_let_go(mut p: Page) {
+    for k in 0..p.plane.bundles.wins.len() { if !p.plane.bundles.wins[k].term.is_empty() { p.plane.bundles.wins[k].term[0].dragging = false } }
+}
+
+fn Page.term_wheel(mut p: Page, k: u64, down: f32) needs { desk.ffi.Proc } {
+    let by = std.f32.round(down * 3.0).to_i64()
+    if by != 0 { p.plane.bundles.wins[k].term[0].say(termwire.To { k: "wheel", n: -by }) }
+}
+
+/// The right button's menu.
+fn Page.term_rows(p: Page, id: u32) -> Vec<desk.scene.MenuRow> {
+    let name: str = p.plane.space.card(id).name.clone()
+    [
+        menu_row(0, "Copy", edit_call(name, "copy"), "Ctrl+Shift+C", true)
+        menu_row(0, "Paste", edit_call(name, "paste"), "Ctrl+Shift+V", true)
+    ]
+}
