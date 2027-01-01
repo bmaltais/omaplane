@@ -495,6 +495,10 @@ command line says it for one run only.
 - Closing one window closes that screen's view; the screen gets one again when it is plugged back in or the setting
   is turned to One and then All.
 
+**To spare the processor and graphics card**, Settings › Displays has **Most pictures a second**: As the screen, 60,
+30 or 24, for all screens and for each one alone. A screen joined by USB can have 24 while the main one keeps 60.
+What does not move is not drawn again, whatever is chosen.
+
 With **Start at login** on ([how](#open-it-by-itself-when-you-log-in)), omaplane also comes back with its apps after a crash;
 **Quit** leaves you in Omarchy underneath until the next login ([more](desk/README.md#start-at-login)).
 
