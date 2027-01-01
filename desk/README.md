@@ -65,7 +65,8 @@ tools/reach.sh                                     # a shadow and a lamp that re
 tools/looks.sh                                     # looks and materials edited, broken and mended while the desk runs
 tools/first-look.sh                                # the card that asks a new install how the desktop should look
 tools/wallpaper.sh                                 # the ground's wallpaper: a look's, a broken one, your own over it
-tools/omarchy-menu.sh                              # Omarchy's menu, searched and browsed, with a made-up Omarchy (needs Node.js and an Omarchy to copy one file from)
+tools/omarchy-menu.sh                              # Omarchy's menu, searched, browsed and asked, with a made-up Omarchy (needs Node.js and an Omarchy to copy two files from)
+tools/omarchy-ask.sh                               # the stand-ins for Omarchy's pickers, no window: never themselves, Omarchy's own when in doubt
 ```
 
 `desk --check-views` (the window checks run with it) builds every resting view anew and names what differs from
@@ -984,9 +985,28 @@ when a file of the menu has changed, so what Omarchy adds or changes is here the
 - Rows are hidden, ticked (`✓`) or dimmed by the menu's conditions, which run as the menu opens (and once at the
   start, so the first opening has answers). The last answers show meanwhile; when new ones come, ticks and dimming
   change but no row comes or goes where you see it.
-- A submenu Omarchy fills while it runs (fonts, screensavers, kernels, languages, snapshots, apps) is one row here,
-  which opens Omarchy's own menu at that place. The questions and "Omarchy's desktop" are as in the search; where
-  omaplane has a row of its own, one row of that name opens its page of Settings.
+- The questions and "Omarchy's desktop" are as in the search; where omaplane has a row of its own, one row of that
+  name opens its page of Settings.
+
+**The submenus Omarchy fills while it runs** (fonts, screensavers, kernels, languages, snapshots) are submenus here
+too, in the search and browsed, the one in use ticked. The lines that list them and what a row runs are Omarchy's
+own, read out of its `shell/plugins/menu/Menu.qml`, so a changed or a new one is here without a new omaplane. The
+lines run beside the desk as the search or the menu opens (8 s each at most), and the last answer shows meanwhile
+("Reading…" before the first). A submenu whose line cannot be read from that file is one row, which opens Omarchy's
+menu at that place. *Apps* is omaplane's own list of apps.
+
+**What Omarchy's menu asks, omaplane asks.** Its commands ask through `omarchy-menu-select` (a list) and
+`omarchy-menu-input` (a line of text); `omarchy-menu-file` is a list too. For what is started from the menu, and for
+nothing else, stand-ins of those two (`omarchy-ask/`, beside the program) are first on `PATH`: the question is
+shown where the search is, in the look's own style, and the command gets the same output and exit status as from
+Omarchy's (`Esc`: 1). Nothing of Omarchy's or of yours is changed. Omarchy's own picker is used instead when
+omaplane is gone or does not answer, and for arguments the stand-in does not know (`--on-change`). The stand-in and
+the desk talk through a folder and a pipe in `$XDG_RUNTIME_DIR/omaplane/ask-PID/`, for you alone; what you type goes
+to the command and is not kept or logged. Neither of Omarchy's pickers has a password mode, so there is none here
+(passwords are asked in the terminal the action opens).
+
+Still Omarchy's own, on its desktop: its panels (`omarchy-shell shell summon …`, such as the interactive reminder),
+its picture pickers, and the file chooser of `omarchy-file-select` (sharing files, a picture for the screensaver).
 
 A look's files say where it stands (`../looks/bars/glass-top.toml`, `skylight-start.toml`, `skylight-dock.toml`):
 the action `omarchy.menu` is the whole menu as a submenu under the file's words, `omarchy.row id=system.suspend` one
