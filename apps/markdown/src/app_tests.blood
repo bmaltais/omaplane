@@ -1,0 +1,74 @@
+namespace markdown
+
+fn said(mut s: State, line: str) -> Answer {
+    let .Some(e) = heard(std.bytes.of_str(line)) else { return Answer {} }
+    turn(mut s, e)
+}
+
+fn words(runs: Vec<Run>) -> str {
+    let out: str = ""
+    for r in runs { out.push(r.t) }
+    out
+}
+
+test "headings, lists, tasks, quotes, code, a table and a rule become blocks" {
+    let b = read("# Top *one*\n\n- a\n- b\n  1. c\n\n- [x] done\n\n> q\n\n```\nx\n  y\n```\n\n| a | b |\n|:-:|--:|\n| 1 | `2\\|3` |\n\n---\n")
+    assert (b.blocks[0].h ?? 0u32) == 1 && words(b.blocks[0].runs) == "Top one" && b.blocks[0].id == "h0"
+    assert b.blocks[0].runs[1].i.is_some() && b.heads.len() == 1 && b.heads[0].words == "Top one"
+    assert b.blocks[1].mark == "•" && (b.blocks[1].list ?? 0u32) == 1 && b.blocks[2].mark == "•"
+    assert b.blocks[3].mark == "1." && (b.blocks[3].list ?? 0u32) == 2 && b.blocks[4].mark == "☑" && (b.blocks[4].list ?? 0u32) == 1
+    assert (b.blocks[5].quote ?? 0u32) == 1 && b.blocks[5].list.is_none()
+    assert b.blocks[6].k == "code" && b.blocks[6].text == "x\n  y"
+    let t = b.blocks[7].clone()
+    assert t.k == "table" && t.align == "cr" && t.rows.len() == 2 && words(t.rows[1][1]) == "2|3" && t.rows[1][1][0].c.is_some()
+    assert b.blocks[8].k == "rule" && b.blocks.len() == 9
+}
+
+test "raw HTML is text, a picture its words, a link is kept by its number" {
+    let b = read("<div onclick=x>hi</div>\n\na ![alt](http://x/p.png) [go](#two-words) <b>r</b> www.example.org\n\n## Two Words!\n")
+    assert b.blocks[0].k == "code" && b.blocks[0].text == "<div onclick=x>hi</div>"
+    assert words(b.blocks[1].runs) == "a alt go <b>r</b> www.example.org"
+    assert b.links == ["#two-words", "http://www.example.org"] && slug(b.heads[0].words) == "two-words"
+}
+
+test "the sample starts with its headings and its page, and stays within the desk's limits" {
+    let s = State { heading: 0, link: 0 }
+    let a = whole(s)
+    assert (a.title ?? "") == "Markdown" && a.parts.any({ p => p.id == "page" && p.blocks.len() > 20 })
+    assert a.parts.any({ p => p.id == "t1" && p.within == "contents" })
+    let text: str = std.json.encode(a)
+    assert text.len() < 100000
+}
+
+test "a heading pressed is shown; a web address is only shown at the foot, and copied when asked" {
+    let s = State { heading: 0, link: 0 }
+    let a = said(mut s, r#"{"choose":{"id":"contents","item":"t2"}}"#)
+    assert a.asks.len() == 1 && a.asks[0].show.is_some() && s.heading == 3
+    let book = read(document())
+    let web: u64 = 0
+    let inner: u64 = 0
+    for i in 0..book.links.len() {
+        if book.links[i].starts_with("http") { web = i }
+        if book.links[i] == "#tables" { inner = i }
+    }
+    let b = said(mut s, "{\"link\":{\"id\":\"page\",\"link\":\"l$inner\"}}")
+    assert b.asks.len() == 1 && b.asks[0].show.is_some()
+    let c = said(mut s, "{\"link\":{\"id\":\"page\",\"link\":\"l$web\"}}")
+    assert c.asks.is_empty() && c.parts.any({ p => p.id == "address" && p.words.starts_with("https://") })
+    let d = said(mut s, r#"{"press":{"id":"copy"}}"#)
+    assert d.asks.len() == 1 && d.asks[0].copy.is_some()
+    let e = said(mut s, r#"{"key":{"name":"Escape"}}"#)
+    assert e.gone.len() == 4 && s.link == 0
+}
+
+test "a long code block is cut into pieces, and a text past the limits says so" {
+    let line: str = "0123456789012345678901234567890123456789012345678901234567890123456789\n"
+    let code: str = "```\n"
+    for _ in 0..2000 { code.push(line) }
+    let b = read(code)
+    assert b.blocks.len() == 3 && b.blocks.all({ x => x.text.len() <= BLOCK_MOST })
+    let many: str = ""
+    for _ in 0..20000 { many.push("x\n\n") }
+    let c = read(many)
+    assert c.full && c.blocks.len() == BLOCKS_MOST + 1
+}

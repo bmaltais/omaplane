@@ -1,0 +1,463 @@
+/// The Markdown viewer: a Markdown text shown as a page (desk/README.md, Apps in one file), its headings at the
+/// side. The parser is Blood's `md` (CommonMark and GFM). The app opens no file yet: `document` gives the text it
+/// shows, which is also its help. Raw HTML is shown as text, a picture as its alternate text; nothing is fetched.
+namespace markdown
+
+/// The text shown. This is the one place where a file's bytes are to come in.
+fn document() -> str { SAMPLE.clone() }
+
+/// All zero is the start: the heading chosen (its number and one) and the link shown at the foot (the same).
+@repr(C) @derive(Copy)
+pub struct State { heading: u32, link: u32 }
+
+/// The answer did not fit the host's buffer.
+const TOO_SMALL: u32 = 0xffffffff
+
+// ---- what goes out ----
+
+@derive(std.Json)
+pub struct Run {
+    t: str
+    @std.Json(omit_empty) b: Option<bool> = .None
+    @std.Json(omit_empty) i: Option<bool> = .None
+    @std.Json(omit_empty) s: Option<bool> = .None
+    @std.Json(omit_empty) c: Option<bool> = .None
+    @std.Json(omit_empty) a: str = ""
+}
+
+@derive(std.Json)
+pub struct Block {
+    @std.Json(omit_empty) k: str = ""
+    @std.Json(omit_empty) h: Option<u32> = .None
+    @std.Json(omit_empty) list: Option<u32> = .None
+    @std.Json(omit_empty) quote: Option<u32> = .None
+    @std.Json(omit_empty) mark: str = ""
+    @std.Json(omit_empty) id: str = ""
+    @std.Json(omit_empty) runs: Vec<Run> = []
+    @std.Json(omit_empty) text: str = ""
+    @std.Json(omit_empty) rows: Vec<Vec<Vec<Run>>> = []
+    @std.Json(omit_empty) align: str = ""
+}
+
+@derive(std.Json)
+pub struct Part {
+    id: str
+    kind: str
+    @std.Json(omit_empty) words: str = ""
+    @std.Json(omit_empty) role: str = ""
+    @std.Json(rename: "in", omit_empty) within: str = ""
+    @std.Json(omit_empty) lay: str = ""
+    @std.Json(omit_empty) chosen: Option<bool> = .None
+    @std.Json(omit_empty) blocks: Vec<Block> = []
+}
+
+@derive(std.Json)
+pub struct Show { id: str, block: str }
+
+@derive(std.Json)
+pub struct Copied { text: str }
+
+@derive(std.Json)
+pub struct Ask {
+    @std.Json(omit_empty) show: Option<Show> = .None
+    @std.Json(omit_empty) copy: Option<Copied> = .None
+}
+
+@derive(std.Json)
+pub struct Answer {
+    parts: Vec<Part> = []
+    @std.Json(omit_empty) gone: Vec<str> = []
+    @std.Json(omit_empty) title: Option<str> = .None
+    @std.Json(omit_empty) asks: Vec<Ask> = []
+}
+
+// ---- the text as blocks ----
+
+/// The most of a page the desk takes (desk/README.md), with room to spare.
+const BLOCKS_MOST: u64 = 19000
+const RUNS_MOST: u64 = 95000
+const BYTES_MOST: u64 = 1400000
+const BLOCK_MOST: u64 = 60000
+const COLS_MOST: u64 = 24
+const CELLS_MOST: u64 = 2000
+const HEADS_MOST: u64 = 200
+
+/// A heading for the side: its level, its letters and the block's id.
+struct Head { level: u32, words: str, id: str }
+
+/// A list under way: its items' marks.
+struct Book {
+    blocks: Vec<Block> = []
+    heads: Vec<Head> = []
+    /// Where each link of the text leads, in their order: a run's `a` is `l` and its number.
+    links: Vec<str> = []
+    runs: u64 = 0
+    bytes: u64 = 0
+    quote: u64 = 0
+    list: u64 = 0
+    /// The mark of an item whose first block is still to come.
+    mark: str = ""
+    full: bool = false
+}
+
+/// A yes or a number that is left out when it says nothing.
+fn yes(on: bool) -> Option<bool> { if on { .Some(true) } else { .None } }
+fn deep(n: u64, most: u64) -> Option<u32> { if n == 0 { .None } else { .Some(std.num.min(n, most).to_u32()) } }
+
+fn Book.block(mut b: Book) -> Block {
+    Block { list: deep(b.list, 8), quote: deep(b.quote, 4), mark: std.mem.take(mut b.mark) }
+}
+
+fn Book.put(mut b: Book, move block: Block) {
+    if b.full { return }
+    if b.blocks.len() >= BLOCKS_MOST || b.runs >= RUNS_MOST || b.bytes >= BYTES_MOST {
+        b.full = true
+        b.blocks.push(Block { runs: [Run { t: "The rest of this text is not shown: it is too long.", i: .Some(true) }] })
+        return
+    }
+    b.blocks.push(move block)
+}
+
+/// An item that showed nothing of its own still has its mark.
+fn Book.marked(mut b: Book) {
+    if !b.mark.is_empty() {
+        let block = b.block()
+        b.put(move block)
+    }
+}
+
+fn utf8(bytes: [u8]) -> str {
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// `text` cut to `most` bytes, at a letter's edge.
+fn cut(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let end = most
+    while end > 0 && (text.byte(end) & 0xc0u8) == 0x80u8 { end -= 1 }
+    text[0..end].clone()
+}
+
+/// The ways letters are written in at a place.
+@derive(Copy)
+struct Ways { bold: u32 = 0, italic: u32 = 0, struck: u32 = 0, link: u64 = 0 }
+
+/// The letters put after `runs`, in the ways of `w`; `room` is what the block may still hold.
+fn Book.run(mut b: Book, mut runs: Vec<Run>, mut room: u64, w: Ways, text: str, code: bool) {
+    if text.is_empty() || room == 0 || b.runs >= RUNS_MOST { return }
+    let t = cut(text, room)
+    room = if t.len() < text.len() { 0u64 } else { room - t.len() }
+    b.bytes += t.len()
+    b.runs += 1
+    let a: str = if w.link > 0 { "l${w.link - 1}" } else { "" }
+    runs.push(Run { t, b: yes(w.bold > 0), i: yes(w.italic > 0), s: yes(w.struck > 0), c: yes(code), a })
+}
+
+/// One piece of a block's Markdown, into `runs`.
+fn Book.piece(mut b: Book, mut runs: Vec<Run>, mut room: u64, mut w: Ways, piece: md.Inline) {
+    match piece {
+        .Text { text } => b.run(mut runs, mut room, w, utf8(text), false)
+        .Code { text } => b.run(mut runs, mut room, w, utf8(text), true)
+        .Html { text } => b.run(mut runs, mut room, w, utf8(text), false)
+        .Autolink { kind, text, .. } => {
+            let shown = utf8(text)
+            let to: str = if kind is .Email { "mailto:$shown" } else if kind is .Www { "http://$shown" } else { shown.clone() }
+            b.links.push(to)
+            let linked = w
+            linked.link = b.links.len()
+            b.run(mut runs, mut room, linked, shown, false)
+        }
+        .Open { tag } => if tag is .Strong { w.bold += 1 } else if tag is .Em { w.italic += 1 } else { w.struck += 1 }
+        .Close { tag } => if tag is .Strong { w.bold -= 1 } else if tag is .Em { w.italic -= 1 } else { w.struck -= 1 }
+        .Link { dest, .. } => {
+            b.links.push(utf8(dest))
+            w.link = b.links.len()
+        }
+        .EndLink => { w.link = 0 }
+        // a picture is its alternate text
+        .Image { .. } | .EndImage => {}
+        .Break { kind } => b.run(mut runs, mut room, w, if kind is .Hard { "\n" } else { " " }, false)
+    }
+}
+
+/// The runs of a block's or a cell's Markdown.
+fn Book.inline(mut b: Book, mut sc: md.Inlines, text: [u8], cell: bool) -> Vec<Run> {
+    let runs: Vec<Run> = []
+    let room: u64 = BLOCK_MOST
+    let w = Ways {}
+    if cell { sc.parse_cell(text, { piece => b.piece(mut runs, mut room, mut w, piece) }) }
+    else { sc.parse(text, { piece => b.piece(mut runs, mut room, mut w, piece) }) }
+    runs
+}
+
+/// A heading's words as an id: small letters, digits and hyphens, as links within a page name them.
+fn slug(words: str) -> str {
+    let out: str = ""
+    for c in words.chars() {
+        let u: u32 = c
+        if u >= 'A' && u <= 'Z' { std.text.push_char(mut out, std.text.Char(u + 32)) }
+        else if u >= 'a' && u <= 'z' || u >= '0' && u <= '9' || u == '-' || u == '_' || u >= 128 { std.text.push_char(mut out, c) }
+        else if u == ' ' { out.push("-") }
+    }
+    out
+}
+
+/// A code block in pieces the desk takes.
+fn Book.code(mut b: Book, text: str) {
+    let rest: str = text.trim_end().clone()
+    while !b.full {
+        let piece = cut(rest, BLOCK_MOST)
+        if piece.len() < rest.len() {
+            // at a line's end where there is one
+            let end = piece.len()
+            while end > 0 && piece.byte(end - 1) != '\n' { end -= 1 }
+            if end > 0 { piece = piece[0..end].clone() }
+        }
+        let block = b.block()
+        block.k = "code"
+        block.text = piece.trim_end().clone()
+        b.bytes += piece.len()
+        b.put(move block)
+        if piece.len() >= rest.len() { break }
+        rest = rest[piece.len()..rest.len()].clone()
+    }
+}
+
+fn Book.table(mut b: Book, mut sc: md.Inlines, text: [u8], columns: [md.TableColumn], body: u64) {
+    let block = b.block()
+    block.k = "table"
+    let cols = std.num.min(columns.len, COLS_MOST)
+    let head: Vec<Vec<Run>> = []
+    for i in 0..cols {
+        block.align.push(if columns[i].align is .Center { "c" } else if columns[i].align is .Right { "r" } else { "l" })
+        let runs = b.inline(mut sc, columns[i].cell.slice(text), true)
+        for r in 0..runs.len() { runs[r].b = .Some(true) }
+        head.push(move runs)
+    }
+    block.rows.push(move head)
+    let cells = cols
+    let at = body
+    let spans: Vec<md.Span> = []
+    while at < text.len && cells + cols <= CELLS_MOST && !b.full && b.runs < RUNS_MOST {
+        let end = at
+        while end < text.len && text[end] != 10u8 { end += 1 }
+        let line = text[at..end]
+        md.split_table_row(line, mut spans)
+        let row: Vec<Vec<Run>> = []
+        for i in 0..cols { row.push(if i < spans.len() { b.inline(mut sc, spans[i].slice(line), true) } else { [] }) }
+        block.rows.push(move row)
+        cells += cols
+        at = end + 1
+    }
+    b.put(move block)
+}
+
+/// The blocks of a Markdown text.
+fn read(source: str) -> Book {
+    let book = Book {}
+    // the lists under way, each whether numbered
+    let lists: Vec<bool> = []
+    md.parse_events(source, .Gfm, { batch, mut sc =>
+        for event in batch.events {
+            if book.full { break }
+            match event {
+                .Quote { count } => {
+                    book.marked()
+                    book.quote += count
+                }
+                .EndQuote { count } => { book.quote -= std.num.min(count, book.quote) }
+                .Item { kind, position, task } => {
+                    book.marked()
+                    if position is .First { .. } {
+                        lists.push(kind is .Ordered { .. })
+                        book.list += 1
+                    }
+                    book.mark = match task {
+                        .Checked => "☑"
+                        .Unchecked => "☐"
+                        .None => match kind {
+                            .Bullet => if book.list > 1 { "◦" } else { "•" }
+                            .Ordered { start } => "$start."
+                        }
+                    }
+                }
+                .EndItem => book.marked()
+                .EndList { count, .. } => {
+                    book.marked()
+                    for _ in 0..count { let _ = lists.pop() ?? false }
+                    book.list -= std.num.min(count, book.list)
+                }
+                .Heading { level, text } => {
+                    let block = book.block()
+                    block.h = .Some(level.to_u32())
+                    block.runs = book.inline(mut sc, text.slice(batch.text), false)
+                    let words: str = ""
+                    for r in block.runs { words.push(r.t) }
+                    block.id = "h${book.heads.len()}"
+                    if level <= 3 && book.heads.len() < HEADS_MOST { book.heads.push(Head { level: level.to_u32(), words, id: block.id.clone() }) }
+                    else { block.id = "" }
+                    book.put(move block)
+                }
+                .Para { text, .. } => {
+                    let block = book.block()
+                    block.runs = book.inline(mut sc, text.slice(batch.text), false)
+                    book.put(move block)
+                }
+                .Rule => {
+                    book.marked()
+                    let block = book.block()
+                    block.k = "rule"
+                    book.put(move block)
+                }
+                .Code { text, .. } => book.code(utf8(text.slice(batch.text)))
+                // raw HTML is shown as it is written
+                .Raw { text } => book.code(utf8(text.slice(batch.text)))
+                .Table { text, layout } => book.table(mut sc, text.slice(batch.text), batch.columns[layout.start..layout.end], layout.body)
+            }
+        }
+    })
+    book
+}
+
+// ---- the window ----
+
+/// The rows of the headings, the chosen one marked.
+fn side(heads: [Head], chosen: u32) -> Vec<Part> {
+    let out: Vec<Part> = []
+    for i in 0..heads.len() {
+        let inset: str = ""
+        for _ in 1..heads[i].level { inset.push("\u{a0}\u{a0}\u{a0}") }
+        out.push(Part { id: "t$i", kind: "row", words: "$inset${heads[i].words}", role: "contents", within: "contents", chosen: yes(chosen.to_u64() == i + 1) })
+    }
+    out
+}
+
+/// A heading's words, as a link within the page names them.
+fn named(heads: [Head], name: str) -> Option<u64> {
+    for i in 0..heads.len() { if slug(heads[i].words) == name { return .Some(i) } }
+    .None
+}
+
+fn whole(s: State) -> Answer {
+    let book = read(document())
+    let title: str = if book.heads.is_empty() { "Markdown" } else { book.heads[0].words.clone() }
+    let parts: Vec<Part> = [Part { id: "main", kind: "box", lay: "row" }]
+    if !book.heads.is_empty() {
+        parts.push(Part { id: "side", kind: "box", role: "side", within: "main" })
+        parts.push(Part { id: "contents", kind: "list", role: "contents", within: "side" })
+    }
+    for row in side(book.heads.view_of(), s.heading) { parts.push(row.clone()) }
+    parts.push(Part { id: "page", kind: "page", role: "page", within: "main", blocks: std.mem.take(mut book.blocks) })
+    Answer { parts, title: .Some(title) }
+}
+
+/// A web address at the foot, with what may be done with it.
+fn foot(address: str) -> Vec<Part> {
+    [
+        Part { id: "foot", kind: "box", lay: "row", role: "foot" }
+        Part { id: "address", kind: "words", words: address.clone(), role: "address", within: "foot" }
+        Part { id: "copy", kind: "key", words: "Copy address", role: "action", within: "foot" }
+        Part { id: "shut", kind: "key", words: "×", role: "shut", within: "foot" }
+    ]
+}
+
+const FOOT: [str; 4] = ["foot", "address", "copy", "shut"]
+
+fn shut(mut s: State) -> Answer {
+    s.link = 0
+    let gone: Vec<str> = []
+    for id in FOOT { gone.push(id.clone()) }
+    Answer { gone }
+}
+
+/// A heading gone to: its row marked and its block shown.
+fn go(mut s: State, heads: [Head], i: u64) -> Answer {
+    if i >= heads.len() { return Answer {} }
+    s.heading = (i + 1).to_u32()
+    Answer { parts: side(heads, s.heading), asks: [Ask { show: .Some(Show { id: "page", block: heads[i].id.clone() }) }] }
+}
+
+// ---- what comes in ----
+
+@derive(std.Json)
+pub struct Named { id: str }
+
+@derive(std.Json)
+pub struct Chosen { id: str, item: str }
+
+@derive(std.Json)
+pub struct Linked { id: str, link: str }
+
+@derive(std.Json)
+pub struct Key { name: str }
+
+@derive(std.Json)
+pub struct Event {
+    press: Option<Named> = .None, choose: Option<Chosen> = .None, link: Option<Linked> = .None, key: Option<Key> = .None
+}
+
+/// The number after `head` in `id`.
+fn numbered(id: str, head: str) -> Option<u64> {
+    if !id.starts_with(head) { return .None }
+    let n = std.num.parse_u64(id[head.len()..id.len()].clone()) catch { std.Malformed { .. } | std.Overflow => { return .None } }
+    .Some(n)
+}
+
+fn turn(mut s: State, e: Event) -> Answer {
+    if e.choose is .Some(c) && numbered(c.item, "t") is .Some(i) {
+        return go(mut s, read(document()).heads.view_of(), i)
+    }
+    if e.link is .Some(l) && numbered(l.link, "l") is .Some(n) {
+        let book = read(document())
+        if n >= book.links.len() { return Answer {} }
+        let to: str = book.links[n].clone()
+        if to.starts_with("#") {
+            let name: str = to[1..to.len()].clone()
+            if named(book.heads.view_of(), name) is .Some(i) { return go(mut s, book.heads.view_of(), i) }
+            return Answer {}
+        }
+        s.link = (n + 1).to_u32()
+        return Answer { parts: foot(cut(to, 300)) }
+    }
+    if e.press is .Some(p) {
+        if p.id == "shut" { return shut(mut s) }
+        if p.id == "copy" && s.link > 0 {
+            let book = read(document())
+            let i = (s.link - 1).to_u64()
+            if i < book.links.len() { return Answer { asks: [Ask { copy: .Some(Copied { text: book.links[i].clone() }) }] } }
+        }
+    }
+    if e.key is .Some(k) && k.name == "Escape" && s.link > 0 { return shut(mut s) }
+    Answer {}
+}
+
+// ---- the ABI ----
+
+fn put(answer: Answer, mut out: [u8]) -> u32 {
+    let text: str = std.json.encode(answer)
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() > out.len() { return TOO_SMALL }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+@export("oa_state_size")
+pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
+
+@export("oa_start")
+pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let _ = ev
+    put(whole(s), mut out)
+}
+
+fn heard(ev: [u8]) -> Option<Event> {
+    let text: str = std.text.from_utf8_slice(ev) catch { std.Malformed { .. } => { return .None } }
+    let e: Event = std.json.decode<Event>(text) catch { std.json.Bad { .. } => { return .None } }
+    .Some(e)
+}
+
+@export("oa_event")
+pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let answer = match heard(ev) { .Some(e) => turn(mut s, e), .None => Answer {} }
+    put(answer, mut out)
+}
