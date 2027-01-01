@@ -655,13 +655,34 @@ folder). The dock's file key and the person's default file manager are as they w
   Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D` duplicate, `Ctrl+Shift+N` new folder, `Ctrl+A` all,
   `Ctrl+H` hidden files, `Ctrl+1` icons, `Ctrl+2` list, `Ctrl+I` or `Alt+Enter` Get Info, `Ctrl+N` another window,
   `Ctrl+Z` undo, `Ctrl+W` close. Typing goes to a name. `files.do what=…` does the same in the window last used.
+- **Size.** As any window: its edges, the maximise key (Glass's green one fills the room, not the screen), a double
+  click on its bar, `Super+F`, and snapping to the sides.
+- **Signs.** Desktop, Documents, Downloads, Pictures, Music and Videos carry the side column's sign on their folder.
+- **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
+  Trash too), a crumb of the path, another Files window or the desktop, and the desktop's icons onto a window. A drag
+  moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
+  another of the column's drives. What takes them is marked (`drop`) and the pointer says copy or no; `Esc` ends it.
+  It is one step of Undo. No picture of the files follows the pointer, and nothing is dragged to or from another app.
+- **Apps of one file** (`src/file_icons.blood`). A `Name.omaplane` shows the icon it carries, in Files and among the
+  desktop's icons; without one, or a broken one, the look's general app icon. Glass and Skylight show the name without
+  `.omaplane` (`hide_app_ending` of the look's file), and a rename keeps it. One lying outside `~/Applications` is read
+  by the same boxed child as the listing's, off the loop: the desk never opens the file.
+- **Search.** `Ctrl+F`, or `Search` in the toolbar, opens a field: what is typed is looked for in the names under the
+  window's folder, off the loop, the nearest first. Links and (unless shown) hidden folders are not gone into, and it
+  stops at 500 found, 40 000 looked at, 12 deep or 1.5 s. What is found is opened, dragged and trashed as listed files
+  are, but not renamed there. `Esc` gives the folder back.
+- **Pictures.** Among the icons a picture shows itself, as on the desktop ("Pictures as themselves" above, the same
+  thread and caches), 32 at once in a window.
+- **A long copy** says in every Files window what is copied, where to and how far (`du` beside the loop), with a key
+  that stops it (`files.do what=stop-copy`). What was copied whole stays and Undo takes it back; of the one under way
+  nothing is left under its name. A copy made with no Files window open shows nothing, as before.
 - **Files are safe.** Renaming, moving and copying never write over a file (a taken name gets another one), "Delete"
   goes to the Trash, and each step is undone as the desktop's own are. Inside the Trash nothing is changed.
 - **A slow drive.** Folders are read on three threads of the window's own, and rename, new folder, move and the
   Trash run on one more, so a folder that does not answer says "Still loading…" and can be left. Copies, undo, Get
   Info and Quick Look still ask a little of the drive on the desk's own loop, as the desktop's icons do.
-- **Not yet:** columns view, tabs, search in a folder, dragging files, thumbnails, maximise and snapping of the
-  window, more than one window from the search, Open and Save dialogs.
+- **Not yet:** columns view, tabs, full screen,
+  more than one window from the search, Open and Save dialogs.
 
 The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.
 
@@ -1756,7 +1777,7 @@ is not there. A look that names none shows what it showed before. Glass names al
 
 | Window | Gives |
 |---|---|
-| Files | File, Edit, View (icons or list, sort, hidden files), Go (back, forward, up, the places): `files.do` on that window |
+| Files | File (with Find, and Stop Copying while there is a copy), Edit, View (icons or list, sort, hidden files), Go (back, forward, up, the places): `files.do` on that window |
 | The viewer | File, Edit (turn), View (size), Go (previous, next, first, last): `viewer.do` |
 | Settings | File (close), Edit (Undo, Redo, Find), View (back, forward, the pages): `settings.do what=back\|forward\|find` |
 | An app of one file | File (close), Edit (Copy, Paste, while it runs): its keys `Ctrl+C` and `Ctrl+V` (`app.edit`) |

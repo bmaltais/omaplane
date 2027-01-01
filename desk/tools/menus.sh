@@ -618,7 +618,7 @@ part_windows() {
   extra=()
   sleep 1
   click "$(bar_word File)" 15; sleep 0.8; grim "$dir/windows-files.png"
-  is "Files' File menu" "New Window|New Folder|Open|Close Window|Get Info|Rename|Duplicate|Quick Look|Move to Trash"
+  is "Files' File menu" "New Window|New Folder|Open|Close Window|Get Info|Rename|Duplicate|Quick Look|Move to Trash|Find"
   has "Files: nothing chosen, Open greys" menu "dim:Open"
   esc
   click "$(bar_word View)" 15; sleep 0.8

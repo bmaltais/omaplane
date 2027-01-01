@@ -12,8 +12,10 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   out=$(realpath -m "${1:-$(fresh_out files-window)}")
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh
+  # a made-up app of one file, built once
+  [ -f "$out/apps/Counter.omaplane" ] || tools/pack-app.sh ../apps/counter "$out/apps" >/dev/null || exit 1
   clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer" || exit 1
-  exec nice tools/headless.sh timeout 150 "$PWD/tools/files-window.sh" "$out" "${2:-glass}"
+  exec nice tools/headless.sh timeout 200 "$PWD/tools/files-window.sh" "$out" "${2:-glass}"
 fi
 out=$1
 case ${2:-glass} in
@@ -29,9 +31,11 @@ H=$HOME
 SWAYSOCK=$(find "$S" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
 export SWAYSOCK
 
-mkdir -p "$H/Desktop" "$H/Documents/Projects" "$H/Documents/Invoices" "$H/Downloads" "$H/Pictures" "$H/Music" "$H/Videos" "$H/hung-drive"
+mkdir -p "$S/desktop" "$H/Desktop" "$H/Documents/Projects" "$H/Documents/Invoices" "$H/Downloads" "$H/Pictures" "$H/Music" "$H/Videos" "$H/hung-drive"
 for n in "Report 2" "Report 10" "Meeting notes" "A very long name of a file that goes over two lines and more"; do echo "$n" >"$H/Documents/$n.txt"; done
 magick -size 320x200 gradient:navy-orange "$H/Documents/sunset.png"
+magick -size 200x320 radial-gradient:yellow-darkgreen "$H/Documents/meadow.jpg"
+printf 'not a picture' >"$H/Documents/broken.png"
 printf 'x' >"$H/Documents/budget.xlsx"
 printf 'x' >"$H/Documents/.secret"
 head -c 2000000 /dev/zero >"$H/Documents/archive.zip"
@@ -95,7 +99,7 @@ shot() { sleep 0.6; grim "$out/$name-$1.png"; }
 
 folder=$H/Documents
 start desk.log
-says "the folder is listed, the hidden file left out" "items 9 picked 0 .*folder <$H/Documents>"
+says "the folder is listed, the hidden file left out" "items 11 picked 0 .*folder <$H/Documents>"
 press "file:Meeting notes.txt"
 says "a press chooses" 'picked 1 '
 shot day-files
@@ -164,6 +168,7 @@ says "typing goes to a name" 'picked 1 '
 
 press side:home
 says "home" "folder <$H>"
+ctrl 1; shot day-home; ctrl 2
 twice file:hung-drive
 says "a folder that does not answer says so" "slow .*folder <$H/hung-drive>"
 shot day-slow
@@ -171,17 +176,133 @@ press back
 says "and can be left, the desk going on" "ready .*folder <$H>"
 press side:trash
 says "the trash" 'folder <.*Trash/files>'
+press side:home
+size() { files | grep -oE 'size [0-9]+x[0-9]+ at -?[0-9]+,-?[0-9]+( filled)?'; }
+was=$(size)
+echo "  window: $was"
+wm() { wtype -M logo -k "$1" -m logo; sleep 0.6; }
+wm f
+says "Super+F fills the room" ' filled'
+echo "  window: $(size)"
+shot day-filled
+wm f
+says "and back" "$was}"
+bar() { files | python3 -I -c 'import re,sys; m=re.search(r"size (\d+)x(\d+) at (-?\d+),(-?\d+)", sys.stdin.read()); print(int(m.group(3)) + 330, int(m.group(4)) - 14)'; }
+read -r bx by <<<"$(bar)"
+sleep 0.6
+point "to $bx $by"; point down; point up; point down; point up; sleep 0.6
+says "a double press on its bar fills" ' filled'
+read -r bx by <<<"$(bar)"
+sleep 0.6
+point "to $bx $by"; point down; point up; point down; point up; sleep 0.6
+says "and another puts it back" "$was}"
+sleep 0.6
+# snapping to a side, and dragging between two windows it puts side by side: the plain look has no such snapping
+if [ "$name" != plain ]; then
+read -r bx by <<<"$(bar)"
+point "to $bx $by"; point down; point "to 600 500"; point "to 1 500"; sleep 0.5; point up; sleep 0.8
+says "dragged to the side it takes that half" 'size 9[0-9][0-9]x[0-9]+ at [0-9],'
+echo "  window: $(size)"
+shot day-snapped
+# files dragged: onto a folder, a place of the column, with Alt or Ctrl a copy, Esc, another window, the desktop
+atw() { grep '^files:' "$now" | tail -1 | W="$1" NAME="$2" python3 -I -c 'import os,re,sys; w=sys.stdin.read().split("};") if False else sys.stdin.read().split(";"); m=re.search(r"\["+re.escape(os.environ["NAME"])+r" (-?\d+),(-?\d+)\]", w[int(os.environ["W"])]); print(m.group(1), m.group(2)) if m else print("")'; }
+grab() { point "to $1 $2"; point down; point "to $(($1 + 8)) $(($2 + 8))"; point "to $3 $4"; sleep 0.4; }
+drag() { # from window part, to window part
+  local x y u v
+  sleep 0.6
+  read -r x y <<<"$(atw "$1" "$2")"; read -r u v <<<"$(atw "$3" "$4")"
+  [ -n "${x:-}" ] && [ -n "${u:-}" ] || { fail "no parts $2 $4 in $(files | cut -c1-600)"; return; }
+  grab "$x" "$y" "$u" "$v"
+}
+copying=alt; [ "$look" = Glass ] || copying=ctrl
+press side:documents
+says "documents, snapped" "folder <$H/Documents>"
+drag 0 "file:Report 2.txt" 0 "file:Projects"; shot day-drag; point up
+there "dragged onto a folder" "$H/Documents/Projects/Report 2.txt"
+gone "and moved" "$H/Documents/Report 2.txt"
+ctrl z; there "and undone" "$H/Documents/Report 2.txt"
+drag 0 "file:Report 2.txt" 0 "side:downloads"; point up
+there "onto a place of the column" "$H/Downloads/Report 2.txt"
+ctrl z; there "undone too" "$H/Documents/Report 2.txt"
+drag 0 "file:Report 2.txt" 0 "file:Projects"; key Escape; point up; sleep 0.6
+if [ -e "$H/Documents/Report 2.txt" ] && [ ! -e "$H/Documents/Projects/Report 2.txt" ]; then echo "  ok: Esc ends a drag"; else fail "Esc did not end the drag"; fi
+wtype -M "$copying" -s 5000 -m "$copying" & held=$!
+sleep 0.2
+drag 0 "file:Report 2.txt" 0 "side:downloads"; shot day-drag-copy; point up
+wait "$held"
+there "with the key held it is copied" "$H/Downloads/Report 2.txt"
+there "and stays" "$H/Documents/Report 2.txt"
+ctrl n
+says "a second window" '\{[0-9]+ ready .*;\{[0-9]+ ready'
+read -r bx by <<<"$(grep '^files:' "$now" | tail -1 | python3 -I -c 'import re,sys; m=re.findall(r"size (\d+)x(\d+) at (-?\d+),(-?\d+)", sys.stdin.read())[-1]; print(int(m[2]) + 330, int(m[3]) - 14)')"
+point "to $bx $by"; point down; point "to 1500 500"; point "to 1919 500"; sleep 0.5; point up; sleep 0.8
+press side:downloads
+sleep 1
+drag 1 "file:Meeting notes.txt" 0 "ground-hit"; shot day-drag-windows; point up
+there "dragged to another window" "$H/Downloads/Meeting notes.txt"
+read -r x y <<<"$(atw 1 side:documents)"; click "$x" "$y"; ctrl w; sleep 0.6
+press side:documents
+drag 0 "file:archive.zip" 0 "ground-hit"; point "to 1500 500"; sleep 0.4; shot day-drag-desktop; point up
+there "dragged to the desktop" "$S/desktop/archive.zip"
+gone "and gone from the folder" "$H/Documents/archive.zip"
+# and back: the desktop's icon onto the window (where it lies is said by the desk)
+sleep 1.5
+icon=$(grep '^desktop:' "$now" | tail -1 | grep -oE '\[archive.zip\*? [0-9]+,[0-9]+\]' | grep -oE '[0-9]+,[0-9]+')
+[ -n "$icon" ] || fail "no icon on the desktop: $(grep '^desktop:' "$now" | tail -1 | cut -c1-300)"
+# where the window covers the desktop's icons, it goes to the other half first
+if [ "${icon%,*}" -lt 960 ]; then
+  read -r bx by <<<"$(bar)"
+  point "to $bx $by"; point down; point "to 1500 500"; point "to 1919 500"; sleep 0.5; point up; sleep 0.8
+fi
+read -r u v <<<"$(atw 0 ground-hit)"
+grab "${icon%,*}" "${icon#*,}" "$u" "$v"; shot day-drag-from-desktop; point up
+there "the desktop's icon into the window" "$H/Documents/archive.zip"
+fi
 kill "$desk"; wait "$desk" 2>/dev/null; desk=
 
 folder=$H/Documents
 start night.log --night
-press "file:Meeting notes.txt"
+press "file:Report 10.txt"
 says "by night" 'picked 1 '
 shot night-files
 ctrl 2; says "list by night" ' view list '
 shot night-list
 ctrl 1
 
-grep -E 'panic|refused|error:' "$out/desk.log" "$out/night.log" | head -5
+# search: names under the folder, typed into the field Ctrl+F opens; Esc gives the folder back
+echo found >"$H/Documents/Projects/sought-thing.txt"
+kill "$desk"; wait "$desk" 2>/dev/null; desk=
+folder=$H/Documents
+start search.log
+ctrl f; says "Ctrl+F opens the search field" 'search <>'
+wtype "sought"; says "a name in a folder under it is found" 'items 1 .*search <sought>'
+sleep 0.4; shot search
+key Return; key Escape
+says "Esc gives the folder back" 'renaming <> folder <[^>]*/Documents> size'
+kill "$desk"; wait "$desk" 2>/dev/null; desk=
+
+# apps of one file, lying outside ~/Applications: their own icons and names, and one that is no app
+mkdir -p "$H/Apps"
+cp "$out/apps/Counter.omaplane" "$H/Apps/"
+cp "$out/apps/Counter.omaplane" "$S/desktop/"
+printf 'not an app' >"$H/Apps/broken.omaplane"
+folder=$H/Apps
+start apps.log
+# (the plain look has no icons on its desktop: only the one in the window)
+apps=2
+[ "$name" != plain ] || apps=1
+says "the icons of apps lying elsewhere are read" "app-icons ${apps}[^0-9]"
+sleep 0.5; shot apps
+ctrl 2; says "and in the list" ' view list '
+shot apps-list
+press "file:Counter.omaplane"
+key F2
+says "F2 renames an app" 'renaming <Counter.omaplane>'
+wtype "Tally"; key Return
+there "its ending is kept" "$H/Apps/Tally.omaplane"
+[ "$name" = plain ] || grep -q "^desktop:.*\\[Counter " "$now" || fail "the desktop says no Counter: $(grep '^desktop:' "$now" | tail -1 | cut -c1-300)"
+ctrl 1
+
+grep -E 'panic|refused|error:' "$out/desk.log" "$out/night.log" "$out/search.log" "$out/apps.log" | head -5
 [ "$failed" = 0 ] && echo "files-window: ok ($name), pictures in $out"
 exit "$failed"

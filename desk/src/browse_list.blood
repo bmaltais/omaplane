@@ -15,8 +15,9 @@ struct FileEntry { file: str, name: str, dir: bool = false, size: u64 = 0, modif
 /// A place of the side column: which it is (`home`, `desktop`, …, `drive`, `trash`), where, and what it is called.
 struct SidePlace { what: str, path: str, name: str }
 
-/// What a reader is asked: a folder, and the watch to hear of its changes by. With `places`, the column's too.
-struct BrowseJob { serial: u64, folder: str, watch: i32, places: bool = false }
+/// What a reader is asked: a folder, and the watch to hear of its changes by. With `places`, the column's too. With a
+/// `query`, what under the folder has it in its name, the hidden ones with `hidden`.
+struct BrowseJob { serial: u64, folder: str, watch: i32, places: bool = false, query: str = "", hidden: bool = false }
 
 /// What a reading found. `failed`: why it could not be read ("": it was).
 struct BrowseRead { serial: u64, folder: str, entries: Vec<FileEntry>, failed: str = "", more: u64 = 0, wd: i32 = -1, places: Vec<SidePlace> }
@@ -79,21 +80,63 @@ fn folder_read(folder: str, most: u64) -> (Vec<FileEntry>, u64, str) needs { std
             more += 1
             continue
         }
-        let file: str = e.name.clone()
-        let item = FileEntry { file: file.clone(), name: shown_name(file), dir: e.kind == .Dir }
-        try {
-            let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$folder/$file"))?
-            item.dir = st.kind == .Dir
-            item.size = if st.kind == .File { st.len } else { 0u64 }
-            item.modified = std.i64.div_floor(st.modified.ns, 1000000000)
-        } catch { std.sys.IoError { .. } => {
-            // a link that leads nowhere: listed as it is, with no size or date
-            item.size = 0
-        } }
-        out.push(move item)
+        out.push(entry_at("$folder/${e.name}", e.name, shown_name(e.name), e.kind == .Dir))
     }
     // (a name that is no text could not be shown, nor handed to a program: counted with what is not listed)
     (out, more + found.invalid.len(), "")
+}
+
+/// The entry `file`, which lies at `path`: a link is what it leads to.
+fn entry_at(path: str, file: str, name: str, dir: bool) -> FileEntry needs { std.sys.Fs } {
+    let item = FileEntry { file: file.clone(), name: name.clone(), dir }
+    try {
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        item.dir = st.kind == .Dir
+        item.size = if st.kind == .File { st.len } else { 0u64 }
+        item.modified = std.i64.div_floor(st.modified.ns, 1000000000)
+    } catch { std.sys.IoError { .. } => {
+        // a link that leads nowhere: listed as it is, with no size or date
+        item.size = 0
+    } }
+    item
+}
+
+/// A search's bounds: what it gives, what it looks at, how deep and how long.
+const SEARCH_MOST: u64 = 500
+const SEARCH_SEEN: u64 = 40000
+const SEARCH_DEEP: u64 = 12
+const SEARCH_NS: u64 = 1500000000
+
+/// What under `folder` has `query` in its name, letters' case aside, the nearest first: each `file` is its path from
+/// the folder. Links are not gone into, hidden ones only with `hidden`. The last: a bound cut it short.
+fn folder_searched(folder: str, query: str, hidden: bool) -> (Vec<FileEntry>, bool) needs { std.sys.Fs } {
+    let want = std.text.ascii_lower_str(query)
+    let base: str = if folder == "/" { "" } else { folder.clone() }
+    let out: Vec<FileEntry> = []
+    // each folder to look in: where it lies, its path from `folder`, and how deep
+    let dirs: Vec<(str, str, u64)> = [(folder.clone(), "", 0u64)]
+    let at: u64 = 0
+    let seen: u64 = 0
+    let cut = false
+    let until = std.perf.now_ns() + SEARCH_NS
+    while at < dirs.len() {
+        let here: str = std.mem.take(mut dirs[at].0)
+        let rel: str = std.mem.take(mut dirs[at].1)
+        let deep = dirs[at].2
+        at += 1
+        let found = std.sys.Fs.list_lossless(here) catch { std.sys.IoError { .. } => { continue } }
+        for e in found.entries {
+            if !hidden && e.name.starts_with(".") { continue }
+            seen += 1
+            if out.len() >= SEARCH_MOST || seen > SEARCH_SEEN || std.perf.now_ns() > until { return (out, true) }
+            let name: str = e.name.clone()
+            let file: str = if rel.is_empty() { name.clone() } else { "$rel/$name" }
+            if std.text.ascii_lower_str(name).contains(want) { out.push(entry_at("$base/$file", file, shown_name(name), e.kind == .Dir)) }
+            if e.kind != .Dir { continue }
+            if deep < SEARCH_DEEP { dirs.push(("$base/$file", file.clone(), deep + 1)) } else { cut = true }
+        }
+    }
+    (out, cut)
 }
 
 /// A reader's thread, until the jobs' channel is closed. `homes.mounts` says what is mounted. `slow`: a folder whose path holds it answers only after a
@@ -115,6 +158,14 @@ fn read_folders(jobs: std.sync.Channel<BrowseJob>, done: std.sync.Channel<Browse
         }
         // watched before it is read, so that a change made meanwhile is not lost
         out.wd = watched_path(job.watch, job.folder, DESK_CHANGES)
+        if !job.query.is_empty() {
+            let (entries, cut) = folder_searched(job.folder, job.query, job.hidden)
+            out.failed = if entries.is_empty() { "Nothing found" } else { "" }
+            out.entries = move entries
+            out.more = if cut { 1u64 } else { 0u64 }
+            let _ = done.try_send(move out)
+            continue
+        }
         let (entries, more, failed) = folder_read(job.folder, BROWSE_MOST)
         out.entries = move entries
         out.more = more

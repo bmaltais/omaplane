@@ -570,7 +570,10 @@ fn Page.desktop_rename(mut p: Page, file: str) -> str needs { std.sys.Fs } {
     let .Some(i) = p.desktop_item(file) else { return "it is no longer there" }
     // a launcher shows the name it gives itself, not its file's
     if p.desktop.listing.items[i].entry { return "a launcher's name is not its file's" }
-    let edit = desk.scene.Editor { text: file.clone(), caret: ending_at(file, is_folder(p.desktop_path(file))), anchor: 0, most: NAME_MOST }
+    let folder = is_folder(p.desktop_path(file))
+    let text: str = if folder { file.clone() } else { p.file_shown(file) }
+    let caret: u64 = if text == file { ending_at(file, folder) } else { text.len() }
+    let edit = desk.scene.Editor { text, caret, anchor: 0, most: NAME_MOST }
     p.desktop.files.renaming = .Some(Renaming { file: file.clone(), edit: move edit })
     p.desktop.files.slow_due = 0
     p.desktop.selected = [file.clone()]
@@ -588,7 +591,7 @@ fn Page.desktop_rename_cancel(mut p: Page) {
 fn Page.desktop_rename_keep(mut p: Page, stay: bool) needs { desk.ffi.Proc, std.sys.Fs, std.os.Libc } {
     let .Some(r) = p.desktop.files.renaming.clone() else { return }
     let was: str = r.file.clone()
-    let name: str = r.edit.text.clone()
+    let name: str = p.file_meant(was, r.edit.text)
     // none typed: the old one stays, and nothing is said
     if name == was || name.is_empty() {
         p.desktop_rename_cancel()
@@ -1039,7 +1042,7 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
                         p.desktop.files.copied.push(DeskDone { to: to.clone(), ino: which_file(to) })
                         p.desktop_reread()
                     }
-                    .Err(why) => { p.looks_show(["${shown_name(c.name)} was not ${if c.numbered { "compressed" } else { "copied" }}: $why"]) }
+                    .Err(why) => { if !c.stopped { p.looks_show(["${shown_name(c.name)} was not ${if c.numbered { "compressed" } else { "copied" }}: $why"]) } }
                 }
             }
         }
@@ -1074,4 +1077,26 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
         p.desktop_redraw()
     }
     if p.desktop.files.renaming is .Some(r) && (!p.desktop.on || p.desktop_item(r.file).is_none()) { p.desktop_rename_cancel() }
+}
+
+/// The copy under way is ended and those waiting are dropped; what was copied before stays, and Undo takes it back.
+fn Page.copies_stop(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    p.desktop.files.queue.clear()
+    if std.mem.take(mut p.desktop.files.copying) is .Some(c) {
+        let copy = c
+        if copy.stop(mut p.plane.uncollected) { p.desktop.files.copying = .Some(move copy) }
+    }
+}
+
+/// What is copied now, in words, and how far the one under way is (under 0: not known). "": nothing worth saying.
+fn Page.copy_said(p: Page) -> (str, f32) {
+    let .Some(c) = p.desktop.files.copying else { return ("", -1.0) }
+    if c.stopped || std.perf.now_ns() < c.since + COPY_QUIET_NS { return ("", -1.0) }
+    let share: f32 = if c.total == 0 { -1.0 } else { std.f32.min(c.done.to_f32() / c.total.to_f32(), 1.0) }
+    let before = p.desktop.files.copied.len()
+    let all = before + 1 + p.desktop.files.queue.len()
+    let words: str = "${if c.numbered { "Compressing" } else { "Copying" }} “${shown_name(c.name)}” to ${p.browse_called(c.folder)}"
+    if all > 1 { words = "$words  ·  ${before + 1} of $all" }
+    if share >= 0.0 { words = "$words  ·  ${(share * 100.0).to_i32()}%" }
+    (words, share)
 }

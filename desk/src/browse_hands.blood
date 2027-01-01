@@ -34,10 +34,15 @@ fn Page.browse_press(mut p: Page, id: u32, x: f32, y: f32, right: bool) needs { 
     let which: str = if words.len() > 3 { words[3].clone() } else { "" }
     let n: u64 = std.num.parse_u64(which) catch { std.Malformed { .. } | std.Overflow => 0u64 }
     if what == "entry" { return }
+    if what == "stop-copy" {
+        if !right { p.copies_stop() }
+        p.settings_redraw()
+        return
+    }
     p.browse_rename_keep(k)
     p.settings_redraw()
-    if what == "item" && n < p.plane.browse.wins[k].shown.len() {
-        p.browse_item_press(k, n, right)
+    if what == "item" && n < p.plane.browse.wins[k].shown.len() && p.browse_current(k) {
+        p.browse_item_press(k, n, right, x, y)
         if right { p.plane.browse.menu = .Some(BrowseMenu { kind: MENU_FILE, x, y }) }
     } else if what == "ground-hit" {
         p.plane.browse.wins[k].picked.clear()
@@ -53,6 +58,10 @@ fn Page.browse_press(mut p: Page, id: u32, x: f32, y: f32, right: bool) needs { 
         if n < crumbs.len() { p.browse_go(k, crumbs[n].1.clone()) }
     } else if what == "head" {
         let _ = p.browse_do(if which == "modified" { "sort-date" } else if which == "size" { "sort-size" } else if which == "kind" { "sort-kind" } else { "sort-name" }, "")
+    } else if what == "search" {
+        p.browse_seek(k)
+    } else if what == "search-end" {
+        p.browse_seek_end(k)
     } else if what == "sort" {
         p.plane.browse.menu = .Some(BrowseMenu { kind: MENU_SORT, x, y })
     } else if what == "forward" {
@@ -63,7 +72,7 @@ fn Page.browse_press(mut p: Page, id: u32, x: f32, y: f32, right: bool) needs { 
 }
 
 /// A file is chosen by a press, with `Ctrl` added or taken, with `Shift` all from the last; a second press opens it.
-fn Page.browse_item_press(mut p: Page, k: u64, i: u64, right: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+fn Page.browse_item_press(mut p: Page, k: u64, i: u64, right: bool, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let file: str = p.plane.browse.wins[k].shown[i].file.clone()
     let ctrl = p.v.hands.mods & outside.CTRL != 0
     let shift = p.v.hands.mods & outside.SHIFT != 0
@@ -71,14 +80,17 @@ fn Page.browse_item_press(mut p: Page, k: u64, i: u64, right: bool) needs { host
     if shift && p.browse_entry(k, p.plane.browse.wins[k].anchor) is .Some(a) {
         p.browse_range(k, a, i)
     } else if ctrl {
-        if has { p.plane.browse.wins[k].picked.retain { f => f != file } } else { p.plane.browse.wins[k].picked.push(file.clone()) }
+        // one chosen already is taken from the choice when the press is let go, not when it is dragged
+        if !has { p.plane.browse.wins[k].picked.push(file.clone()) } else if right { p.plane.browse.wins[k].picked.retain { f => f != file } }
         p.plane.browse.wins[k].anchor = file.clone()
     } else {
-        if !(right && has) { p.plane.browse.wins[k].picked = [file.clone()] }
+        // one of several chosen keeps them for a drag
+        if !has { p.plane.browse.wins[k].picked = [file.clone()] }
         p.plane.browse.wins[k].anchor = file.clone()
     }
     p.plane.browse.wins[k].cursor = file.clone()
     p.plane.browse.wins[k].typed = ""
+    if !right { p.browse_drag_start(k, file, x, y, if has && ctrl { CLICK_LETS_GO } else if has && !shift { CLICK_ONLY } else { CLICK_KEEPS }) }
     if right || ctrl || shift {
         p.plane.browse.wins[k].pressed = ""
         return
@@ -87,6 +99,7 @@ fn Page.browse_item_press(mut p: Page, k: u64, i: u64, right: bool) needs { host
     let again = p.plane.browse.wins[k].pressed == file && now - p.plane.browse.wins[k].pressed_at < BROWSE_DOUBLE_NS
     if again || p.plane.browse.look.presses == 1 {
         p.plane.browse.wins[k].pressed = ""
+        p.plane.browse.drag = .None
         p.browse_enter(k, [file.clone()])
     } else {
         p.plane.browse.wins[k].pressed = file.clone()
@@ -215,6 +228,11 @@ fn Page.browse_key(mut p: Page, key: u32, mods: u32, ch: u32) -> bool needs { ho
         return true
     }
     let letter: u32 = if key >= 65 && key <= 90 { key + 32 } else { key }
+    if ctrl && !alt && letter == code_of("f") {
+        p.browse_seek(k)
+        return true
+    }
+    if p.plane.browse.wins[k].seeking && p.browse_seek_key(k, key, mods, ch) { return true }
     let cols = p.plane.browse.wins[k].cols.to_i64()
     let list = p.plane.browse.wins[k].view == VIEW_LIST
     let page = (p.plane.browse.wins[k].sight.to_i64()) * cols
@@ -271,13 +289,69 @@ fn Page.browse_key(mut p: Page, key: u32, mods: u32, ch: u32) -> bool needs { ho
     true
 }
 
+/// The search field of window `k` opens (names under its folder).
+fn Page.browse_seek(mut p: Page, k: u64) {
+    p.plane.browse.wins[k].seeking = true
+    p.plane.browse.wins[k].typed = ""
+    p.settings_redraw()
+}
+
+/// What is typed in the field has changed: it is searched for, after the reading under way where there is one.
+fn Page.browse_sought(mut p: Page, k: u64) {
+    p.plane.browse.wins[k].picked.clear()
+    p.plane.browse.wins[k].scroll = 0.0
+    if p.plane.browse.wins[k].got != p.plane.browse.wins[k].serial { p.plane.browse.wins[k].again = true } else { p.browse_read(k) }
+    p.settings_redraw()
+}
+
+/// The field is closed and the folder shown again.
+fn Page.browse_seek_end(mut p: Page, k: u64) {
+    let sought = !p.plane.browse.wins[k].find.text.is_empty()
+    p.plane.browse.wins[k].seeking = false
+    p.plane.browse.wins[k].find = desk.scene.Editor { text: "", caret: 0, anchor: 0 }
+    if sought { p.browse_sought(k) }
+    p.settings_redraw()
+}
+
+/// A key while the search field is open. False: it is the list's (the arrows, and what is held with `Ctrl` or `Alt`).
+fn Page.browse_seek_key(mut p: Page, k: u64, key: u32, mods: u32, ch: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if key == KEY_ESCAPE {
+        p.browse_seek_end(k)
+    } else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER {
+        // what is chosen is opened, and with nothing chosen the first is chosen
+        let picked = p.browse_chosen(k)
+        if !picked.is_empty() { p.browse_enter(k, picked.view_of()) }
+        else if !p.plane.browse.wins[k].shown.is_empty() {
+            let first: str = p.plane.browse.wins[k].shown[0].file.clone()
+            p.browse_pick(k, first)
+        }
+    } else if key == KEY_BACKSPACE || (ch >= 32 && ch != 127 && mods & (outside.CTRL | outside.ALT) == 0) {
+        let edit: desk.scene.Editor = p.plane.browse.wins[k].find.clone()
+        let was: str = edit.text.clone()
+        if edit.key(key, mods, ch) {
+            let now: str = edit.text.clone()
+            p.plane.browse.wins[k].find = move edit
+            if now != was { p.browse_sought(k) }
+        }
+    } else {
+        return false
+    }
+    true
+}
+
+fn Page.browse_size_said(p: Page, id: u32) -> str {
+    let .Some(i) = p.plane.slab_index(id) else { return "" }
+    let c = p.plane.space.corner(id)
+    " size ${p.plane.slabs[i].w}x${p.plane.slabs[i].h} at ${c.0 - p.v.camera.at.pan_x.to_i64()},${c.1 - p.v.camera.at.pan_y.to_i64()}${if p.own_filled(id) { " filled" } else { "" }}"
+}
+
 /// The windows on lines, for the checks (--stats): each one's folder and state, and where its parts are.
 fn Page.browse_line(p: Page) -> str {
     let out: str = ""
     let (w, h): (f32, f32) = (p.v.w.to_f32(), p.v.h.to_f32())
     for win in p.plane.browse.wins {
         let state: str = if win.got != win.serial { if win.late { "slow" } else { "loading" } } else if !win.failed.is_empty() { "failed" } else { "ready" }
-        out.push("{${win.id} $state view ${if win.view == VIEW_LIST { "list" } else { "icons" }} items ${win.shown.len()} picked ${win.picked.len()} renaming <${win.renaming}> folder <${win.folder}>}")
+        out.push("{${win.id} $state view ${if win.view == VIEW_LIST { "list" } else { "icons" }} items ${win.shown.len()} picked ${win.picked.len()} renaming <${win.renaming}> folder <${win.folder}>${if win.seeking { " search <${win.find.text}>" } else { "" }}${p.browse_size_said(win.id)}${p.file_apps_line()}}")
         let head = "fw:${win.id}:"
         for i in 0..p.v.parts.len() {
             let name: str = p.v.parts[i].name.clone()

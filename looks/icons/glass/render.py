@@ -26,6 +26,7 @@ SAMPLES = int(given[2]) if len(given) > 2 else 256
 ONLY = given[3:]
 SIDE = 256
 PAGES = ["page"] + sorted(p.stem for p in SIGNS.glob("page-*.png"))
+FOLDERS = sorted(p.stem for p in SIGNS.glob("*.png") if p.stem.startswith(("folder-", "user-")))
 # the folders are written as meshes too (mesh.py), made again with few triangles
 LOW = False
 
@@ -233,14 +234,14 @@ scene.render.resolution_x = scene.render.resolution_y = SIDE
 scene.view_settings.view_transform = "Standard"
 scene.render.image_settings.file_format = "PNG"
 scene.render.image_settings.color_mode = "RGBA"
-for name in ["folder", "folder-download"] + PAGES:
+for name in ["folder"] + FOLDERS + PAGES:
     if ONLY and name not in ONLY:
         continue
     stage(64.0)
     (page if name.startswith("page") else folder)(name)
     scene.render.filepath = str(OUT / f"{name}.png")
     bpy.ops.render.render(write_still=True)
-    # the two folders are of one shape, so of one mesh
+    # the folders are of one shape, so of one mesh
     if name == "folder":
         LOW = True
         stage(64.0)
