@@ -1,0 +1,208 @@
+/// The column view: the folders from the home (or the top) down to the window's, a column each, and beside the last
+/// what is chosen in it. The window's folder and choice are as in the other views; the columns before it are listings
+/// of their own, kept in `trail`.
+namespace desk.app
+
+const VIEW_COLUMNS: u32 = 2
+/// The most listings kept for the columns.
+const TRAIL_MOST: u64 = 24
+
+/// A folder listed for a column. `serial`: what it was last asked.
+struct FilesTrail { folder: str, serial: u64 = 0, entries: Vec<FileEntry> = [] }
+
+/// The folders of the columns for `folder`, the first the home, the Trash or `/`, the last `folder` itself.
+fn browse_chain(folder: str, home: str, trash: str) -> Vec<str> {
+    let root: str = "/"
+    let bin = "$trash/files"
+    if folder == home || folder.starts_with("$home/") { root = home.clone() }
+    if !trash.is_empty() && (folder == bin || folder.starts_with("$bin/")) { root = bin.clone() }
+    let back: Vec<str> = [folder.clone()]
+    let at: str = folder.clone()
+    while at != root && at != "/" {
+        at = folder_of(at)
+        back.push(at.clone())
+    }
+    let out: Vec<str> = []
+    for i in 0..back.len() { out.push(back[back.len() - 1 - i].clone()) }
+    out
+}
+
+fn Page.browse_trail_at(p: Page, folder: str) -> Option<u64> {
+    for i in 0..p.plane.browse.trail.len() { if p.plane.browse.trail[i].folder == folder { return .Some(i) } }
+    .None
+}
+
+/// The listing of `folder` is kept as it is known now.
+fn Page.browse_trail_keep(mut p: Page, folder: str, entries: Vec<FileEntry>) {
+    if p.browse_trail_at(folder) is .Some(i) {
+        p.plane.browse.trail[i].entries = entries.clone()
+        return
+    }
+    if p.plane.browse.trail.len() >= TRAIL_MOST { let _ = p.plane.browse.trail.remove(0) catch { std.NotFound { .. } => { return } } }
+    p.plane.browse.trail.push(FilesTrail { folder: folder.clone(), entries: entries.clone() })
+}
+
+/// The folders before the window's are asked for; `again`: those already kept too.
+fn Page.browse_trail_ask(mut p: Page, k: u64, again: bool) {
+    let chain = browse_chain(p.plane.browse.wins[k].folder, p.plane.browse.home, p.plane.browse.trash)
+    for i in 0..chain.len() - 1 {
+        if chain.len() - i > 8 { continue }
+        let folder: str = chain[i].clone()
+        if p.browse_trail_at(folder).is_none() { p.browse_trail_keep(folder, []) } else if !again { continue }
+        let .Some(at) = p.browse_trail_at(folder) else { continue }
+        p.plane.browse.serial += 1
+        let serial = p.plane.browse.serial
+        p.plane.browse.trail[at].serial = serial
+        p.plane.browse.jobs.push(BrowseJob { serial, folder, watch: -1 })
+    }
+}
+
+/// A reading that a column waits for.
+fn Page.browse_trail_got(mut p: Page, got: BrowseRead) {
+    for i in 0..p.plane.browse.trail.len() {
+        if p.plane.browse.trail[i].serial == got.serial && p.plane.browse.trail[i].folder == got.folder {
+            p.plane.browse.trail[i].entries = got.entries.clone()
+            p.settings_redraw()
+        }
+    }
+}
+
+/// A column's files as the window orders them.
+fn Page.browse_trail_shown(p: Page, k: u64, folder: str) -> Vec<FileEntry> {
+    let .Some(i) = p.browse_trail_at(folder) else { return [] }
+    let w: FilesWin = p.plane.browse.wins[k].brief()
+    arranged(p.plane.browse.trail[i].entries.view_of(), w.hidden, w.by, w.turned, p.plane.browse.look.folders_first)
+}
+
+/// A press in a column before the window's: entry `n` of the column `depth` of the chain.
+fn Page.browse_col_press(mut p: Page, k: u64, depth: u64, n: u64) {
+    let chain = browse_chain(p.plane.browse.wins[k].folder, p.plane.browse.home, p.plane.browse.trash)
+    if depth >= chain.len() { return }
+    let folder: str = chain[depth].clone()
+    let shown = p.browse_trail_shown(k, folder)
+    if n >= shown.len() {
+        p.browse_go(k, folder)
+        return
+    }
+    let path = if folder == "/" { "/${shown[n].file}" } else { "$folder/${shown[n].file}" }
+    if shown[n].dir {
+        p.browse_go(k, path)
+    } else {
+        p.browse_go(k, folder)
+        p.browse_pick(k, shown[n].file.clone())
+    }
+}
+
+/// The arrows in the column view. A folder chosen is gone into, so that its column stands beside it; with nothing
+/// chosen the window's folder is what is chosen, in the column before.
+fn Page.browse_col_key(mut p: Page, k: u64, key: u32, shift: bool) {
+    let folder: str = p.plane.browse.wins[k].folder.clone()
+    let chain = browse_chain(folder, p.plane.browse.home, p.plane.browse.trash)
+    let none = p.plane.browse.wins[k].picked.is_empty()
+    if key == KEY_LEFT {
+        if !none {
+            p.plane.browse.wins[k].picked.clear()
+        } else if chain.len() > 1 {
+            p.browse_go(k, chain[chain.len() - 2].clone())
+        }
+    } else if key == KEY_RIGHT {
+        if none && !p.plane.browse.wins[k].shown.is_empty() {
+            p.browse_step(k, 1, false)
+            p.browse_col_into(k)
+        }
+    } else if none && chain.len() > 1 {
+        // along the column before
+        let up: str = chain[chain.len() - 2].clone()
+        let shown = p.browse_trail_shown(k, up)
+        let name = last_name(folder)
+        for i in 0..shown.len() {
+            if shown[i].file != name { continue }
+            let to = if key == KEY_UP { if i == 0 { 0u64 } else { i - 1 } } else { std.num.min(i + 1, shown.len() - 1) }
+            p.browse_col_press(k, chain.len() - 2, to)
+            return
+        }
+    } else {
+        p.browse_step(k, if key == KEY_UP { -1 } else { 1 }, shift)
+        if !shift { p.browse_col_into(k) }
+    }
+}
+
+/// The one folder chosen is gone into.
+fn Page.browse_col_into(mut p: Page, k: u64) {
+    if p.plane.browse.wins[k].picked.len() != 1 { return }
+    let file: str = p.plane.browse.wins[k].picked[0].clone()
+    if p.browse_entry(k, file) is .Some(i) && p.plane.browse.wins[k].shown[i].dir { p.browse_go(k, p.browse_path(k, file)) }
+}
+
+/// The columns before the window's and what stands after it. Answers where the window's own column is: from where,
+/// and how wide. `x`, `y`: the files' corner, `across` by `high` their room.
+fn Page.browse_cols_parts(mut p: Page, k: u64, mut l: Laid, x: f32, y: f32, across: f32, high: f32) -> (f32, f32) {
+    let look = p.plane.browse.look.clone()
+    let w: FilesWin = p.plane.browse.wins[k].brief()
+    let chain = browse_chain(w.folder, p.plane.browse.home, p.plane.browse.trash)
+    let seen: Option<u64> = if w.picked.len() == 1 { p.browse_entry(k, w.picked[0]) } else { .None }
+    if seen is .Some(i) && p.plane.browse.wins[k].shown[i].dir { seen = .None }
+    let all = chain.len() + if seen.is_some() { 1u64 } else { 0u64 }
+    let fit = std.num.max((across / look.col_wide).to_u64(), 1u64)
+    // the last ones that fit; the window's own is always one of them
+    let first = std.num.min(if all > fit { all - fit } else { 0u64 }, chain.len() - 1)
+    let wide = std.f32.min(look.col_wide, across)
+    let pick = if p.night { look.pick_night } else { look.pick }
+    for depth in first..chain.len() - 1 {
+        let at = x + (depth - first).to_f32() * wide
+        let shown = p.browse_trail_shown(k, chain[depth])
+        let next = last_name(chain[depth + 1])
+        let here: u64 = 0
+        for i in 0..shown.len() { if shown[i].file == next { here = i } }
+        let from = l.parts.len()
+        let rows = std.num.max((high / look.row).to_u64(), 1u64)
+        let top = if here >= rows { here + 1 - rows } else { 0u64 }
+        let _ = l.hit("col:$depth:999999999", at, y, wide, high, 1u32)
+        for i in top..std.num.min(shown.len(), top + rows + 1) {
+            let ry = y + (i - top).to_f32() * look.row
+            let cy = ry + look.row * 0.5
+            let e: FileEntry = shown[i].clone()
+            let chosen = e.file == next
+            // the window's own folder is what the keys are on while nothing in it is chosen
+            let active = chosen && w.picked.is_empty() && depth + 2 == chain.len()
+            if active {
+                if pick == 0 {
+                    let n = l.put(desk.scene.SET_FILL, "col-pick:$depth", at + 6.0, ry, wide - 12.0, look.row, "")
+                    l.parts[n].colour = engine.palette.FILL
+                    l.parts[n].extra = look.radius
+                } else {
+                    l.ground("col-pick:$depth", at + 6.0, ry, wide - 12.0, look.row, pick, look.radius)
+                }
+            } else if chosen {
+                let _ = l.shade("col-was:$depth", at + 6.0, ry, wide - 12.0, look.row, 0.1, look.radius)
+            }
+            let ink: u32 = if active && pick == 0 { engine.palette.ON_FILL } else { engine.palette.INK }
+            let path = if chain[depth] == "/" { "/${e.file}" } else { "${chain[depth]}/${e.file}" }
+            let icon: str = if e.dir { p.browse_folder_icon(path) } else { p.file_icon(path, e.modified, kind_icon(e.file)) }
+            let side = std.f32.min(look.row - 6.0, 18.0)
+            l.picture("col-icon:$depth:$i", at + 12.0, cy - side * 0.5, side, icon)
+            let _ = l.said("col-name:$depth:$i", at + side + 20.0, cy, wide - side - 40.0, p.file_shown(e.name), look.text, ink, 400u32, 0.0)
+            if e.dir { let _ = l.said("col-into:$depth:$i", at + wide - 20.0, cy, 12.0, "›", look.text, if active && pick == 0 { ink } else { engine.palette.MUTE }, 400u32, 1.0) }
+            let _ = l.hit("col:$depth:$i", at + 6.0, ry, wide - 12.0, look.row, 0u32)
+        }
+        l.clipped(from, y, y + high)
+        l.line("col-line:$depth", at + wide - 1.0, y, 1.0, high)
+    }
+    let own = x + (chain.len() - 1 - first).to_f32() * wide
+    l.line("col-own", own + wide - 1.0, y, 1.0, high)
+    let after = own + wide
+    let room = x + across - after
+    if seen is .Some(i) && room >= 140.0 {
+        let e: FileEntry = p.plane.browse.wins[k].shown[i].clone()
+        let path = p.browse_path(k, e.file)
+        let side = std.f32.min(std.f32.min(room - 40.0, 128.0), high * 0.5)
+        let icon: str = p.file_icon(path, e.modified, kind_icon(e.file))
+        let thumb: str = p.browse_thumb(k, e, side)
+        l.picture("preview", after + (room - side) * 0.5, y + 24.0, side, if thumb.is_empty() { icon } else { thumb }, icon)
+        let under = y + 24.0 + side + 24.0
+        let _ = l.said("preview-name", after + 8.0, under, room - 16.0, p.file_shown(e.name), look.text + 1.0, engine.palette.INK, 600u32, 1.0)
+        let _ = l.said("preview-kind", after + 8.0, under + 20.0, room - 16.0, "${entry_kind(e)} – ${size_said(e.size)}", look.text - 1.0, engine.palette.MUTE, 400u32, 1.0)
+        let _ = l.said("preview-date", after + 8.0, under + 40.0, room - 16.0, "Modified ${p.browse_said("modified", e)}", look.text - 1.0, engine.palette.MUTE, 400u32, 1.0)
+    }
+    (own, wide)
+}
