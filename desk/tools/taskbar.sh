@@ -480,6 +480,8 @@ part_near() {
   run --do 'app.close console' --do 'look Glass' --do 'app.start test-alpha' --do 'app.start test-alpha'
   await "two windows of Alpha on the dock" dock "[Alpha:2"
   settle
+  click 960 540
+  settle
   read -r x y <<<"$(app Alpha)"
   point "to $x $y"
   point rdown
@@ -487,6 +489,7 @@ part_near() {
   await "Glass's menu of a key" menu "open true"
   settle
   grim "$dir/glass-key-menu.png"
+  grep -q 'marks\[ ✓Alpha\]' <<<"$(last menu)" || fail "the window in use is not ticked: $(last menu)"
   alive
 }
 
