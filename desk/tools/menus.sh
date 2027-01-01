@@ -194,6 +194,18 @@ part_icons() {
   press -k Down; sleep 0.6
   has "Down moves the choice" desktop "[broken.png* "
   press -k F2; sleep 0.8; grim "$dir/skylight-rename.png"; press -k Escape; sleep 0.5
+  click 900 700; sleep 0.4
+  # shellcheck disable=SC2046
+  click $(icon beta.txt); sleep 0.8
+  press -M ctrl -k a -m ctrl; sleep 0.8
+  has "Ctrl+A chooses all" desktop "[tower.jpg* "
+  click 900 700; sleep 0.4
+  # a long name: cut at its end, whole while chosen
+  echo x >"$dir/$folder/zz a rather long name for a file that goes on and on.txt"; sleep 1.5
+  grim "$dir/skylight-long.png"
+  # shellcheck disable=SC2046
+  click $(icon 'zz a rather long name for a file that goes on and on.txt'); sleep 0.9; grim "$dir/skylight-long-chosen.png"
+  click 900 700; sleep 0.4
   # the bin: first, and a drag onto it trashes, to be taken back
   has "the bin is there" desktop "[Recycle Bin "
   # shellcheck disable=SC2046
