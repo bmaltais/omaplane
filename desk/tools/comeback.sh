@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The desk started again after a fault (src/comeback.blood), in a hidden sway: killed by SEGV it is back with its
 # app's window; a second time it leaves the apps at their host; a third time it stays down. A trap leaves its words
-# in the log. Quit, SIGTERM and the compositor's end are the end. About 30 s.
+# in the log. Quit, SIGTERM and the compositor's end are the end, and a program that is gone is said. About 45 s.
 #   tools/comeback.sh [OUT]
 # shellcheck disable=SC2016,SC2015
 set -euo pipefail
@@ -43,7 +43,8 @@ holds() {
   fail "$what"
 }
 gone() { ! kill -0 "$1" 2>/dev/null; }
-desk_of() { pgrep -P "$watcher" -x desk | head -1; }
+# the program is `desk`, its copy below `omaplane`
+desk_of() { pgrep -P "$watcher" -x 'desk|omaplane' | head -1; }
 new_desk() {
   local now
   now=$(desk_of) && [ "$now" != "$1" ]
@@ -119,11 +120,29 @@ build/desk 'do' restart >/dev/null
 holds "no restart" grep -qa -- --restarted "/proc/$desk/cmdline"
 sleep 1
 [ "$(desk_of)" = "$desk" ] || fail "Restart made another process"
+# a trap on the way out is no reason to come back
+: >"$COMEBACK_OUT/trap"
+traps=$(grep -c ' blood trap: ' "$log" || true)
 swaymsg -q '[pid='"$desk"'] kill'
 holds "back after Quit" gone "$watcher"
 sleep 1
-! pgrep -x -s 0 desk >/dev/null || fail "a desk after Quit"
-echo "comeback: Restart omaplane stays the same process; Quit is the end"
+! kill -0 "$desk" 2>/dev/null || fail "a desk after Quit"
+[ "$(grep -c ' blood trap: ' "$log" || true)" -gt "$traps" ] || fail "no trap on the way out"
+! grep -q 'ended by a fault' "$log" || fail "a Quit taken for a fault"
+echo "comeback: Restart omaplane stays the same process; Quit is the end, whatever its way out meets"
+
+# the program is gone when it is wanted again
+mkdir -p "$COMEBACK_OUT/copy"
+cp build/desk "$COMEBACK_OUT/copy/omaplane"
+"$COMEBACK_OUT/copy/omaplane" --demo-sound >>"$COMEBACK_OUT/out" 2>&1 &
+watcher=$!
+holds "no desk of the copy" new_desk none
+sleep 1
+rm "$COMEBACK_OUT/copy/omaplane"
+kill -SEGV "$(desk_of)"
+holds "a program that is gone" gone "$watcher"
+grep -q 'cannot be started again' "$log" || fail "no word of the program that is gone"
+echo "comeback: a program that is gone is said, and nothing more is tried"
 
 start
 desk=$(desk_of)

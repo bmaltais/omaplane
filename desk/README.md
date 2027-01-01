@@ -2875,7 +2875,8 @@ does.
 - The process that stands by is the program as it was when you started it; only the desk under it is new after an
   update, until you quit.
 
-`tools/comeback.sh` holds it: killed by SEGV, a trap, Quit, SIGTERM and the compositor's end, in a hidden session.
+`tools/comeback.sh` holds it: killed by SEGV, a trap, Quit (also one that meets a trap on its way out), SIGTERM,
+the compositor's end and a program that is gone, in a hidden session.
 `OMAPLANE_WATCH=0` starts a desk that nothing stands by (the other checks do).
 
 ## Start at login

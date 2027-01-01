@@ -20,6 +20,19 @@ const WANTED: [i32; 4] = [1, 2, 3, 15]
 const WATCH: str = "OMAPLANE_WATCH"
 const WATCHER: str = "OMAPLANE_WATCHED"
 
+/// Where the desk `desk` says that it is on its way out: a fault on that way does not bring it back.
+fn bye_file(desk: i32) -> str needs { std.sys.Env } { "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"}/omaplane-bye-$desk" }
+
+/// A desk that quits says so to the one that stands by it.
+fn say_bye() needs { std.sys.Env, std.os.Libc, desk.ffi.Proc, launch.Posix } {
+    if stood_by() { let _ = write_whole(bye_file(launch.Posix.getpid()), "\n") }
+}
+
+/// For the check (tools/comeback.sh): one trap, where the file of `OMAPLANE_CHECK_TRAP` is there.
+fn check_trap() needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("OMAPLANE_CHECK_TRAP") is .Some(file) { assert !cleared(file) }
+}
+
 /// Whether our parent stands by us. Apps inherit the word, but have other parents.
 fn stood_by() -> bool needs { std.sys.Env, desk.ffi.Proc } {
     std.sys.Env.var(WATCHER) is .Some(pid) && pid == "${desk.ffi.Proc.getppid()}"
@@ -69,10 +82,16 @@ fn stand_by(args: [str], restarted: bool) -> Option<u8> needs { std.sys.Env, std
     for a in args { argv.push(a.clone()) }
     let faults: Vec<u64> = []
     let since = std.perf.now_ns()
+    // the file at our path, as a restart takes it; but where that is another than we are (a wrapper's name), the
+    // first would stand by the next without end
+    let program: str = if stamp(r.from) == stamp("/proc/self/exe") { r.from.clone() } else { std.sys.Fs.resolve("/proc/self/exe") catch { std.sys.IoError { .. } => { "/proc/self/exe" } } }
     loop {
-        let pid = launch.spawn(launch.Run { program: r.from.clone(), argv: argv.clone(), env: env.clone(), dir: "", output: "", out: 1 }) catch { launch.NotStarted { why } => {
-            std.sys.Stdio.eprintln("desk: omaplane cannot be started: $why")
-            if faults.is_empty() { return .None }
+        let pid = launch.spawn(launch.Run { program: program.clone(), argv: argv.clone(), env: env.clone(), dir: "", output: "", out: 1 }) catch { launch.NotStarted { why } => {
+            if faults.is_empty() {
+                std.sys.Stdio.eprintln("desk: nothing stands by: $why")
+                return .None
+            }
+            std.sys.Stdio.eprintln("desk: omaplane cannot be started again, and the apps that were open run on: $why")
             break
         } }
         let status: i32 = 0
@@ -82,7 +101,9 @@ fn stand_by(args: [str], restarted: bool) -> Option<u8> needs { std.sys.Env, std
             if got == pid { break }
             if got < 0 { return .Some(1u8) }
         }
-        let .Some(how) = fault_of(status) else { return .Some(if unit { 0u8 } else if status % 128 != 0 { (128 + status % 128).to_u8() } else { 0u8 }) }
+        let bye = cleared(bye_file(pid))
+        let how: Option<str> = if bye { .None } else { fault_of(status) }
+        let .Some(how) = how else { return .Some(if unit || status % 128 == 0 { 0u8 } else { (128 + status % 128).to_u8() }) }
         // said by the desk; under the unit systemd tries again, as the session may not be ready
         if faults.is_empty() && status == 256 && std.perf.now_ns() < since + REFUSED_NS { return .Some(1u8) }
         let _ = desk.ffi.Proc.usleep(AGAIN_US)
