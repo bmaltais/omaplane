@@ -22,5 +22,5 @@ rm -f build/omaplane-runner
 # the reader of PDFs, a program of its own beside the desk, run in a box (src/pdf_run.blood): always optimised, or a
 # page takes many times as long
 rm -f build/omaplane-pdf
-(cd ../apps/pdf && nice "$blood" build omaplane_pdf.main -o ../../desk/build/omaplane-pdf --release) >&2
+(cd ../pdf/reader && nice "$blood" build omaplane_pdf.main -o ../../desk/build/omaplane-pdf --release) >&2
 exec nice "$blood" build desk.app.main -o build/desk "$@"
