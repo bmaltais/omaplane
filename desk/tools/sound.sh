@@ -330,6 +330,7 @@ sleep 2
 ticks=$(($(spent) - a)) b=$(($(of_window 2) - b)) c=$(($(of_window 3) - c))
 [ "$b" = 0 ] && [ "$c" -ge 20 ] || fail "not the first window hidden and the other drawn: $b and $c pictures"
 [ "$ticks" -lt $(($(getconf CLK_TCK) * 2 * 8 / 100)) ] || fail "with a hidden window the desk spends $((ticks * 50 / $(getconf CLK_TCK))) % of a core"
+say "with a hidden window: $((ticks * 50 / $(getconf CLK_TCK))) % of a core"
 kill "$outside"
 magick montage -label '%t' -tile 2x -geometry 960x540+4+4 "$out"/{2,4,6}-{day,night}.png "$out/montage.png"
 [ "$failed" = 0 ] && say ok
