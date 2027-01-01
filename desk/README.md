@@ -139,6 +139,11 @@ with none, the keys for it do nothing.
 | `Super+arrows` | use the nearest app that way; the view goes there if it is out of sight |
 | `Super+C`, `Super+V` | copy and paste, by `Ctrl+Insert` and `Shift+Insert` (no `Ctrl+C` to a terminal) |
 
+A look with Windows' keys (`[title_keys] win_keys`, Skylight) gives the arrows to the window in use instead: left and
+right snap it to that half (the other way puts it back), up fills (from a half: its quarter first), down puts a filled
+one back, and one that stands free is minimised. `Alt+F4` asks the window to close and `Alt+Space` opens its menu; a
+key Omarchy binds stays Omarchy's (`Alt+Space` with dictation installed, `Super+Tab`, `Alt+Tab`).
+
 Hyprland takes a bound key before any window sees it, so `hypr/omaplane.lua` binds these again. Load it with
 one line at the end of `~/.config/hypr/bindings.lua`, in place of the block `omaplane: start/end` if you have
 one (it binds `Super+Space` too):
