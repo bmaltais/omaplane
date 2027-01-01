@@ -654,16 +654,38 @@ pressed_cell() { # column, row
 bare() { click 150 900; settle; }
 flat_picture() { point "to 1800 900"; settle; grim "$out/$1.png"; }
 
+# On a flat desktop the search offers nothing of the 3D view (which actions those are is a unit test:
+# src/act_tests.blood).
+part_flat() {
+  run --do 'app.close console' --do 'look Skylight'
+  await "the look is there" state "look Skylight "
+  settle
+  local w
+  for w in "lean:Lean the view" "straight:Look straight down" "map:Show or hide the map"; do
+    super_space
+    settle
+    wtype -s 100 "${w%%:*}"
+    settle
+    has "the search for '${w%%:*}' is not up" search " rows, "
+    [[ "$(last search)" != *"${w#*:}"* ]] || fail "'${w#*:}' on a flat desktop: $(last search | cut -c1-200)"
+    shut
+  done
+  alive
+}
+
+# leans a flat desktop over by the action's name: a held one's search does not offer what is the 3D view's
+peek() { build/desk do view.peek >"$dir/do.log" 2>&1 || fail "view.peek: $(cat "$dir/do.log")"; }
+
 # A flat desktop leaned over (view.peek) and used so: its terminal pressed, typed in and dragged, and back to the
 # pixel; filled as well. The rules of the camera's way are a unit test (../engine/src/geom_tests.blood).
 part_peek() {
   : >"$HOME/alpha.log"
-  run --app-wait 5 --do 'app.close console' --do 'look Glass' --do 'app.start test-alpha' --do 'app.move slab.1 560 300'
+  run --app-wait 5 --agents all --do 'app.close console' --do 'look Glass' --do 'app.start test-alpha' --do 'app.move slab.1 560 300'
   until_ "it runs" "slab.1 running"
   sleep 1
   settle
   local x y was at
-  choose "look at the desk" "Look at the desk from the side"
+  peek
   await "leaned" plane "tilt=32.0 "
   settle
   grim "$out/leaned.png"
@@ -688,7 +710,7 @@ part_peek() {
   [ "$(place slab.1)" = "$at" ] || fail "it did not stay where it was put: $(plane)"
   # and by the action again: the picture is the one before (but for the clock in the bar)
   flat_picture before
-  choose "look at the desk" "Look at the desk from the side"
+  peek
   await "leaned again" plane "tilt=32.0 "
   settle
   choose "look at the desk" "Look at the desk from the side"
@@ -702,7 +724,7 @@ part_peek() {
   press -M logo -k f -m logo
   await "filled" plane "large=slab.1 "
   sleep 1
-  choose "look at the desk" "Look at the desk from the side"
+  peek
   await "leaned, filled" plane "tilt=32.0 "
   settle
   # asked for a sharper picture while leaned, the terminal has another grid: its first cell, and one of the middle
@@ -786,4 +808,4 @@ part_turn() {
   alive
 }
 
-checks front "$@" -- search menu list dock own kept clock peek turn
+checks front "$@" -- search menu list dock own kept clock peek turn flat
