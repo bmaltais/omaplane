@@ -1,0 +1,139 @@
+/// The keys, presses and actions that are a PDF's own.
+namespace desk.app
+
+
+/// `viewer.do` for a PDF; false: it is as for any file.
+fn Page.pdf_do(mut p: Page, what: str, with: str) -> bool needs { desk.ffi.Proc, launch.Posix } {
+    if what == "actual" { p.pdf_zoom(PDF_ACTUAL, p.pdf_middle()) }
+    else if what == "fit" || what == "width" { p.pdf_fitted(1u32) }
+    else if what == "whole" { p.pdf_fitted(2u32) }
+    else if what == "page" {
+        let n = std.num.parse_u64(with) catch { std.Malformed { .. } | std.Overflow { .. } => 0u64 }
+        if n > 0 { p.pdf_goto(n - 1) }
+    } else if what == "find" {
+        if with.is_empty() {
+            p.pdf_entry(.Find)
+        } else {
+            p.plane.viewer.pdf.find = desk.scene.Editor.new()
+            p.plane.viewer.pdf.find.insert(with)
+            p.pdf_find(false)
+        }
+    } else if what == "find-next" { p.pdf_find(false) }
+    else if what == "find-previous" { p.pdf_find(true) }
+    else if what == "copy" { p.pdf_copy() }
+    else if what == "turn-left" || what == "turn-right" {}
+    else { return false }
+    true
+}
+
+/// The keys of a box that is typed in.
+fn Page.pdf_entry(mut p: Page, which: PdfEntry) {
+    if p.plane.viewer.pdf.entry == .Password && which != .Password { return }
+    p.plane.viewer.pdf.entry = which
+    if which == .Page { p.plane.viewer.pdf.goto = desk.scene.Editor.new() }
+    p.settings_redraw()
+}
+
+/// The password typed is tried.
+fn Page.pdf_unlock(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    if p.plane.viewer.pdf.state != .Locked { return }
+    p.plane.viewer.pdf.tried = true
+    p.plane.viewer.pdf.entry = .None
+    p.plane.viewer.asked = std.perf.now_ns()
+    p.plane.viewer.late = false
+    p.pdf_start()
+    p.settings_redraw()
+}
+
+/// Whether the keys are in a PDF's password field.
+fn Page.pdf_locked_keys(p: Page) -> bool { p.plane.viewer.pdf.on && p.plane.viewer.pdf.state == .Locked && p.plane.is_viewer(p.keys_app()) }
+
+/// A press on a part of the window named `what`; false: it is as for any file.
+fn Page.pdf_pressed(mut p: Page, what: str) -> bool needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    if what == "find-box" { p.pdf_entry(.Find) }
+    else if what == "page-box" { p.pdf_entry(.Page) }
+    else if what == "password-box" {}
+    else if what == "unlock" { p.pdf_unlock() }
+    else { return false }
+    true
+}
+
+/// A key while a PDF is in the viewer; false: it is the viewer's or nobody's.
+fn Page.pdf_key(mut p: Page, key: u32, mods: u32, ch: u32) -> bool needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    let ctrl = mods & outside.CTRL != 0
+    let shift = mods & outside.SHIFT != 0
+    let letter: u32 = if key >= 65 && key <= 90 { key + 32 } else { key }
+    let entry = p.plane.viewer.pdf.entry
+    if p.plane.viewer.pdf.state == .Locked {
+        if key == outside.XK_ENTER { p.pdf_unlock() }
+        else if key == outside.XK_BACKSPACE { p.plane.viewer.pdf.secret.erase() }
+        else if key == KEY_ESCAPE || ctrl { return false }
+        else if !p.plane.viewer.pdf.secret.push(ch) { return false }
+        p.settings_redraw()
+        return true
+    }
+    if ctrl && letter == code_of("f") {
+        p.pdf_entry(.Find)
+        return true
+    }
+    if ctrl && letter == code_of("c") {
+        p.pdf_copy()
+        return true
+    }
+    if key == KEY_F3 || ctrl && letter == code_of("g") {
+        if p.plane.viewer.pdf.query.is_empty() { p.pdf_entry(.Page) } else { p.pdf_find(shift) }
+        return true
+    }
+    if key == KEY_ESCAPE {
+        if entry != .None {
+            p.plane.viewer.pdf.entry = .None
+        } else if !p.plane.viewer.pdf.query.is_empty() {
+            p.plane.viewer.pdf.serial = p.plane.viewer.pdf.serial.wrapping_add(1u32)
+            p.plane.viewer.pdf.query = ""
+            p.plane.viewer.pdf.found = []
+            p.plane.viewer.pdf.left_to = 0
+            p.pdf_marks_moved()
+        } else if !p.plane.viewer.pdf.lines.is_empty() {
+            p.plane.viewer.pdf.serial = p.plane.viewer.pdf.serial.wrapping_add(1u32)
+            p.plane.viewer.pdf.lines = []
+            p.plane.viewer.pdf.from = .None
+            p.pdf_marks_moved()
+        } else {
+            return false
+        }
+        p.pdf_moved()
+        return true
+    }
+    if entry == .Find {
+        if key == outside.XK_ENTER { p.pdf_find(shift) }
+        else if !p.plane.viewer.pdf.find.key(key, mods, ch) { return false }
+        p.settings_redraw()
+        return true
+    }
+    if entry == .Page {
+        if key == outside.XK_ENTER {
+            let n = std.num.parse_u64(p.plane.viewer.pdf.goto.text) catch { std.Malformed { .. } | std.Overflow { .. } => 0u64 }
+            p.plane.viewer.pdf.entry = .None
+            if n > 0 { p.pdf_goto(n - 1) }
+        } else if !p.plane.viewer.pdf.goto.key(key, mods, ch) { return false }
+        p.settings_redraw()
+        return true
+    }
+    if ctrl { return false }
+    let screen = std.f32.max(p.plane.viewer.room[3] * 0.9, 40.0)
+    let wide = p.pdf_reading() && p.pdf_places().wide > p.plane.viewer.room[2]
+    if key == outside.XK_UP { p.pdf_scroll(-PDF_LINE) }
+    else if key == outside.XK_DOWN { p.pdf_scroll(PDF_LINE) }
+    else if key == KEY_PAGE_UP || key == KEY_SPACE && shift { p.pdf_scroll(-screen) }
+    else if key == KEY_PAGE_DOWN || key == KEY_SPACE { p.pdf_scroll(screen) }
+    else if wide && (key == KEY_LEFT || key == KEY_RIGHT) {
+        p.plane.viewer.pdf.left += if key == KEY_LEFT { -PDF_LINE } else { PDF_LINE }
+        p.pdf_settle()
+        p.pdf_moved()
+    } else if key == KEY_LEFT { p.viewer_step(-1) }
+    else if key == KEY_RIGHT { p.viewer_step(1) }
+    else if key == KEY_HOME { p.viewer_step(-1000000) }
+    else if key == KEY_END { p.viewer_step(1000000) }
+    else { return false }
+    true
+}

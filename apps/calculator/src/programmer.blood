@@ -28,7 +28,12 @@ fn spaced_by(digits: str, size: u64) -> str {
 
 fn App.in_radix(app: App, v: u64, radix: u64) -> str {
     let text = app.word_of().written(v, radix)
-    if radix == 10 { text } else { spaced_by(text, if radix == 8 { 3u64 } else { 4u64 }) }
+    if radix != 10 { return spaced_by(text, if radix == 8 { 3u64 } else { 4u64 }) }
+    if text.starts_with("-") {
+        let out = "-"
+        out.push(grouped(text[1..text.len()], app.group))
+        out
+    } else { grouped(text, app.group) }
 }
 
 fn radix_mark(radix: u64) -> str { if radix == 16 { "₁₆" } else if radix == 8 { "₈" } else if radix == 2 { "₂" } else { "₁₀" } }
@@ -44,6 +49,8 @@ fn is_bit_op(id: str) -> bool {
     for op in ["add", "sub", "mul", "div", "mod", "and", "or", "xor", "nor", "nand", "xshl", "xshr", "lsh", "rsh"] { if op == id { return true } }
     false
 }
+
+fn bit_binding(code: str) -> u32 { bit_op_of(code).binding() }
 
 fn bit_op_words(code: str) -> str {
     if code == "add" { "+" } else if code == "sub" { "−" } else if code == "mul" { "×" } else if code == "div" { "÷" }
@@ -74,10 +81,15 @@ fn App.bit_value(app: App, typed: [Tok]) -> u64 fails { reckon.Wrong } {
     app.word_of().evaluate(tokens.view_of())?
 }
 
-/// The number the display shows: the result, else the last number typed.
+/// The number the display shows: the result, what the last operator has worked out, else the last number typed.
 fn App.bit_shown(app: App) -> u64 {
     if app.done { return bits_of(app.result) }
-    let i = app.typed.len()
+    let end = app.typed.len()
+    if end > 1 && app.typed[end - 1].k == "o" {
+        let from = app.bound_from(bit_binding(app.typed[end - 1].s), bit_binding)
+        match try app.bit_value(app.typed[from..end - 1]) { .Ok(v) => return v, .Err(_) => {} }
+    }
+    let i = end
     while i > 0 {
         i -= 1
         if app.typed[i].k == "v" { return bits_of(app.typed[i].v) }
@@ -167,9 +179,21 @@ fn App.bit_pad(app: App, mut out: Vec<Part>) {
 
 fn App.bit_equals(mut app: App) {
     if !app.wrong.is_empty() { app.wipe(); return }
+    // = again does the same again
+    if app.done && !app.again.is_empty() {
+        let typed: Vec<Tok> = [whole_tok(bits_of(app.result))]
+        for t in app.again { typed.push(t.clone()) }
+        app.typed = typed
+        app.done = false
+    } else if !app.done && app.typed.len() == 1 && !app.toggles() {
+        for t in app.again { app.typed.push(t.clone()) }
+    }
     if app.done || app.typed.is_empty() { return }
     // an operator left waiting takes the number before it again
     if last(app) == "o" { app.add_tok(whole_tok(app.bit_shown())) }
+    let end = app.typed.len()
+    let again: Vec<Tok> = []
+    if end > 2 && app.typed[end - 1].k == "v" && app.typed[end - 2].k == "o" { again = copy_of(app.typed.view_of(), end - 2, end) }
     match try app.bit_value(app.typed.view_of()) {
         .Ok(v) => {
             let line = app.bit_written(app.typed.view_of())
@@ -178,6 +202,7 @@ fn App.bit_equals(mut app: App) {
             app.line = line
             app.result = "$v"
             app.done = true
+            app.again = again
         },
         .Err(e) => {
             let words = app.words_for(e)
@@ -197,7 +222,7 @@ fn App.bit_press(mut app: App, pressed: str) -> bool {
     else if id.len() == 2 && id.starts_with("h") && id.byte(1) >= 97u8 && id.byte(1) <= 102u8 { app.bit_digit((id.byte(1) - 87u8).to_u64()) }
     else if id == "d00" { app.bit_digit(0); app.bit_digit(0) }
     else if id == "dff" { app.bit_digit(15); app.bit_digit(15) }
-    else if is_bit_op(id) { app.bit_operator(id) }
+    else if is_bit_op(id) { app.again.clear(); app.bit_operator(id) }
     else if id == "keys-full" { app.bit_keys = false }
     else if id == "keys-bits" { app.bit_keys = true }
     else if bit_number(id) is .Some(n) { app.bit_flip(n) }
@@ -227,8 +252,11 @@ fn App.bit_press(mut app: App, pressed: str) -> bool {
     else if id == "radix-10" { app.radix = 10 }
     else if id == "radix-8" { app.radix = 8 }
     else if id == "radix-2" { app.radix = 2 }
-    else if id == "word" {
-        app.bits = if app.bits == 64 { 32 } else if app.bits == 32 { 16 } else if app.bits == 16 { 8 } else { 64 }
+    else if id == "word" || id.starts_with("word-") {
+        // the key goes round; F12 F2 F3 F4 name the size
+        let next: i64 = if app.bits == 64 { 32 } else if app.bits == 32 { 16 } else if app.bits == 16 { 8 } else { 64 }
+        if id != "word" && app.toggles() { return true }
+        app.bits = if id == "word-64" { 64 } else if id == "word-32" { 32 } else if id == "word-16" { 16 } else if id == "word-8" { 8 } else { next }
         let mask = app.word_of().mask()
         for t in mut app.typed { if t.k == "v" { t.v = "${bits_of(t.v) & mask}" } }
         if app.done { app.result = "${bits_of(app.result) & mask}" }
@@ -247,6 +275,8 @@ fn App.bit_key(app: App, name: str) -> str {
     else if name == "~" { "not" } else if name == "<" { if app.toggles() { "shl1" } else { "lsh" } }
     else if name == ">" { if app.toggles() { "shr1" } else { "rsh" } }
     else if name == "." || name == "," { "" }
+    else if name == "F5" { "radix-16" } else if name == "F6" { "radix-10" } else if name == "F7" { "radix-8" } else if name == "F8" { "radix-2" }
+    else if name == "F12" { "word-64" } else if name == "F2" { "word-32" } else if name == "F3" { "word-16" } else if name == "F4" { "word-8" }
     else { app.key_id(name) }
 }
 

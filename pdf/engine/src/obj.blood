@@ -1,0 +1,718 @@
+/// PDF objects: a compact handle, the pools that hold the data, the lexer and the object parser.
+namespace sg
+
+pub const NULL: u8 = 0
+pub const BOOL: u8 = 1
+pub const INT: u8 = 2
+pub const REAL: u8 = 3
+pub const NAME: u8 = 4
+pub const STR: u8 = 5
+pub const ARR: u8 = 6
+pub const DICT: u8 = 7
+pub const REF: u8 = 8
+pub const STREAM: u8 = 9
+pub const OP: u8 = 10
+pub const UNSET: u8 = 255
+
+/// How deep arrays and dictionaries may nest; deeper ones read as null.
+const MAX_NEST: u32 = 200
+/// What one array or dictionary may have, and all of a document: 64 MB and 2 GB. More read as `LOST`.
+const MOST_ITEMS: u64 = 4194304
+const ALL_ITEMS: u64 = 134217728
+/// A dictionary that is read with more keys than these has their order after it (`Store.sort_keys`). More than an inline picture may have.
+const MANY_KEYS: u64 = 128
+/// The bytes that may be gone over in all to find where those that are too long end.
+const MOST_SKIP: u64 = 268435456
+/// The null that stands for what had no room: who asks for it has lost something.
+const LOST: Obj = Obj { a: 1 }
+pub fn Obj.lost(o: Obj) -> bool { o.k == NULL && o.a == 1 }
+
+/// One object. NAME/STR: `a` bytes at `b` of the pool. ARR: `a` items at `b`. DICT: `a` key/value pairs at `b`.
+/// With more than `MANY_KEYS`, after them come `a` more things: `b` is the `name_key` of a key and `a` which one it is, in that order.
+/// REF: object `a`. STREAM: entry `b` of the stream table.
+@derive(Copy)
+pub struct Obj {
+    pub k: u8 = 0
+    pub a: u32 = 0
+    pub b: u64 = 0
+}
+
+/// Where the raw bytes of a stream live. `num`/`gen` select the decryption key.
+@derive(Copy)
+pub struct Stream {
+    pub dict: Obj
+    pub off: u64
+    pub len: u64
+    pub num: u32
+    pub gen: u32
+}
+
+/// Append-only storage for every parsed object.
+pub struct Store {
+    pub items: Vec<Obj> = []
+    pub pool: Vec<u8> = []
+    pub streams: Vec<Stream> = []
+    pub crypt: Crypt = Crypt {}
+    /// Some list was too long, and reads as `LOST`. For the stores that are read at once: in a document, `Doc.resolve` finds it.
+    full: bool = false
+    /// What is left of `MOST_SKIP`, and whether the end of one was not found: what is around it is lost with it.
+    skips: u64 = MOST_SKIP
+    gone: bool = false
+}
+
+@inline(always)
+pub fn is_space(c: u8) -> bool { c == 32 || (c >= 9 && c <= 13 && c != 11) || c == 0 }
+pub fn is_delim(c: u8) -> bool {
+    c == '(' || c == ')' || c == '<' || c == '>' || c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '%'
+}
+pub fn is_regular(c: u8) -> bool { KINDS[c.to_u64()] & 3 == 0 }
+/// What each byte is: 1 white space, 2 delimiter, 4 digit.
+const KINDS: [u8; 256] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 0, 0, 0, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+/// What a number is written with, or a damaged one.
+pub fn is_numeric(c: u8) -> bool { is_digit(c) || c == '-' || c == '+' || c == '.' }
+
+pub fn hexval(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+    255
+}
+
+pub fn skip_ws(s: [u8], mut p: u64) {
+    while p < s.len() {
+        let c = s[p]
+        if c == '%' {
+            while p < s.len() && s[p] != 10 && s[p] != 13 { p += 1 }
+        } else if is_space(c) {
+            p += 1
+            if p < s.len() && s[p] == c { p = run_end(s, p, c) }
+        } else {
+            return
+        }
+    }
+}
+
+/// Where a run of `c` ends. A small file can unpack into more than a thousand million of the same space.
+fn run_end(s: [u8], at: u64, c: u8) -> u64 {
+    let p = at
+    let eight = c.to_u64() * 0x0101010101010101
+    while p + 8 <= s.len() && std.bytes.load_u64_le(s, p) == eight { p += 8 }
+    while p < s.len() && s[p] == c { p += 1 }
+    p
+}
+
+test "white space is skipped, however it is" {
+    for c in [0u8, 9, 10, 12, 13, 32] { for n in 0u64..40 { for end in ["", "a", " \nb", "%c\r\n(", "\0\0\0"] {
+        let s: Vec<u8> = Vec.filled(n, c)
+        s.push_bytes(end)
+        let p: u64 = 0
+        skip_ws(s, mut p)
+        assert p == n + end.len() - if end == "" || end == "\0\0\0" { 0 } else { 1 }
+    } } }
+}
+
+pub fn has_at(s: [u8], p: u64, word: [u8]) -> bool {
+    p <= s.len() && s.len() - p >= word.len() && s[p..p + word.len()].eq(word)
+}
+
+pub fn int_obj(v: i64) -> Obj { Obj { k: INT, b: v.to_u64() } }
+pub fn real_obj(v: f64) -> Obj { Obj { k: REAL, b: v.to_bits() } }
+
+pub fn Obj.is_num(o: Obj) -> bool { o.k == INT || o.k == REAL }
+pub fn Obj.is_null(o: Obj) -> bool { o.k == NULL }
+
+/// The value of a number, or 0. Never NaN nor infinite.
+@inline(always)
+pub fn Obj.num(o: Obj) -> f64 {
+    if o.k == INT { return o.b.to_i64().to_f64() }
+    if o.k == REAL { return std.f64.from_bits(o.b) }
+    0.0
+}
+pub fn Obj.int(o: Obj) -> i64 {
+    if o.k == INT { return o.b.to_i64() }
+    if o.k == REAL { return std.f64.from_bits(o.b).to_i64() }
+    0
+}
+pub fn Obj.truth(o: Obj) -> bool { o.k == BOOL && o.a == 1 }
+
+const POW10: [f64; 23] = [1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22]
+
+/// A number as nearly all are: a sign, up to 17 digits with a dot at most, and then a space or a delimiter. Others are
+/// left for `read_number`, which gives the same for these.
+@inline
+@overflow(wrap)
+priv fn plain_number(s: [u8], mut p: u64) -> Option<Obj> {
+    let i = p
+    let end = s.len()
+    let neg = i < end && s[i] == '-'
+    if neg || i < end && s[i] == '+' { i += 1 }
+    let from = i
+    let m: u64 = 0
+    while i < end && s[i] - '0' < 10 {
+        m = m * 10 + (s[i] - '0').to_u64()
+        i += 1
+    }
+    let digits = i - from
+    let dot = i < end && s[i] == '.'
+    let after: u64 = 0
+    if dot {
+        i += 1
+        from = i
+        while i < end && s[i] - '0' < 10 {
+            m = m * 10 + (s[i] - '0').to_u64()
+            i += 1
+        }
+        after = i - from
+    }
+    if digits + after == 0 || digits + after > 17 || (i < end && is_regular(s[i])) { return .None }
+    p = i
+    if !dot { return .Some(int_obj(if neg { -m.to_i64() } else { m.to_i64() })) }
+    let f = m.to_f64()
+    if after > 0 { f = f / POW10[after] }
+    .Some(real_obj(if neg { -f } else { f }))
+}
+
+/// The value that `plain_number` gives, for numbers with a space after them. The data must not end just there.
+@inline(always)
+@overflow(wrap)
+fn plain_real(s: [u8], mut p: u64) -> Option<f64> {
+    let i = p
+    let neg = s[i] == '-'
+    if neg || s[i] == '+' { i += 1 }
+    let from = i
+    let m: u64 = 0
+    while i < s.len() && s[i] - '0' < 10 {
+        m = m * 10 + (s[i] - '0').to_u64()
+        i += 1
+    }
+    let digits = i - from
+    let after: u64 = 0
+    let dot = i < s.len() && s[i] == '.'
+    if dot {
+        i += 1
+        from = i
+        while i < s.len() && s[i] - '0' < 10 {
+            m = m * 10 + (s[i] - '0').to_u64()
+            i += 1
+        }
+        after = i - from
+    }
+    if digits + after == 0 || digits + after > 17 || i >= s.len() || !is_space(s[i]) { return .None }
+    p = i
+    let f = m.to_f64() / POW10[after]
+    // without a dot it is a whole number, and its zero has no sign: some functions tell -0.0 from 0
+    .Some(if neg && (dot || m != 0) { -f } else { f })
+}
+
+/// Reads a number at `p`; tolerant like the big readers (`--5`, `1.2.3`, `5-3`). Junk reads as 0.
+pub fn read_number(s: [u8], mut p: u64) -> Obj {
+    if plain_number(s, mut p) is .Some(o) { return o }
+    let neg = false
+    let i = p
+    while i < s.len() && (s[i] == '+' || s[i] == '-') {
+        if s[i] == '-' { neg = true }
+        i += 1
+    }
+    let m: u64 = 0
+    let digits: u64 = 0
+    let scale: i64 = 0
+    let dot = false
+    while i < s.len() {
+        let c = s[i]
+        if is_digit(c) {
+            if m < 100000000000000000 {
+                m = m * 10 + (c - '0').to_u64()
+                if dot { scale -= 1 }
+            } else if !dot { scale += 1 }
+            digits += 1
+        } else if c == '.' && !dot {
+            dot = true
+        } else if c == '-' && digits > 0 {
+            // "12-34": the rest is ignored
+        } else {
+            break
+        }
+        if c == '-' {
+            while i < s.len() && is_regular(s[i]) { i += 1 }
+            break
+        }
+        i += 1
+    }
+    if i < s.len() && (s[i] == 'e' || s[i] == 'E') && digits > 0 {
+        let j = i + 1
+        let eneg = false
+        if j < s.len() && (s[j] == '-' || s[j] == '+') { eneg = s[j] == '-'
+            j += 1 }
+        let e: i64 = 0
+        let any = false
+        while j < s.len() && is_digit(s[j]) {
+            if e < 10000 { e = e * 10 + (s[j] - '0').to_i64() }
+            any = true
+            j += 1
+        }
+        if any {
+            scale += if eneg { -e } else { e }
+            dot = true
+            i = j
+        }
+    }
+    while i < s.len() && is_regular(s[i]) { i += 1 }
+    p = i
+    if !dot && scale == 0 {
+        let v = m.to_i64()
+        return int_obj(if neg { -v } else { v })
+    }
+    let f = m.to_f64()
+    if scale < 0 && scale >= -22 {
+        f = f / POW10[(-scale).to_u64()]
+    } else if scale > 0 && scale <= 22 {
+        f = f * POW10[scale.to_u64()]
+    } else if scale != 0 {
+        f = if scale < -40 || m == 0 { 0.0 } else { std.f64.min(f * std.f64.pow(10.0, scale.to_f64()), 1e37) }
+    }
+    real_obj(if neg { -f } else { f })
+}
+
+pub fn Store.bytes(st: Store, o: Obj) -> [u8] {
+    if o.k == NAME || o.k == STR { st.pool[o.b..o.b + o.a.to_u64()] } else { st.pool[0..0] }
+}
+
+pub fn Store.is(st: Store, o: Obj, word: str) -> bool { o.k == NAME && st.bytes(o).eq(word) }
+
+pub fn Store.put(mut st: Store, k: u8, s: [u8]) -> Obj {
+    let at = st.pool.len()
+    st.pool.push_bytes(s)
+    Obj { k, a: s.len().to_u32(), b: at }
+}
+
+/// The raw value for a key: references are not followed.
+pub fn Store.raw(st: Store, d: Obj, key: str) -> Obj { st.under(d, key) }
+
+/// The same for a name in bytes. Of a key written twice the last one counts, as other readers have it.
+pub fn Store.under(st: Store, d: Obj, key: [u8]) -> Obj {
+    let o = if d.k == STREAM { st.streams[d.b].dict } else { d }
+    if o.k != DICT { return Obj {} }
+    let looked: u64 = 0
+    st.last_of(o, key, mut looked)
+}
+
+/// `looked`: how many keys were looked at.
+@inline(always)
+priv fn Store.last_of(st: Store, o: Obj, key: [u8], mut looked: u64) -> Obj {
+    let end = o.b + o.a.to_u64() * 2
+    if o.a.to_u64() > MANY_KEYS {
+        // up to the first that is greater, and back from there
+        let h = name_key(key)
+        let lo: u64 = 0
+        let hi = o.a.to_u64()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            looked += 1
+            if st.items[end + mid].b > h { hi = mid } else { lo = mid + 1 }
+        }
+        while lo > 0 && st.items[end + lo - 1].b == h {
+            lo -= 1
+            looked += 1
+            let at = o.b + st.items[end + lo].a.to_u64() * 2
+            if st.bytes(st.items[at]).eq(key) { return st.items[at + 1] }
+        }
+        return Obj {}
+    }
+    let i = end
+    while i > o.b {
+        i -= 2
+        looked += 1
+        let n = st.items[i]
+        if n.a.to_u64() == key.len() && st.pool[n.b..n.b + n.a.to_u64()].eq(key) { return st.items[i + 1] }
+    }
+    Obj {}
+}
+
+/// Puts after a dictionary with many keys their order, those of one name as they were written: each search in a list of thousands of
+/// fonts went through all of it. By a number and not by the bytes, for two million names took 2 s.
+priv fn Store.sort_keys(mut st: Store, at: u64, n: u64) {
+    let order: Vec<Obj> = []
+    for i in 0..n { order.push(Obj { a: i.to_u32(), b: name_key(st.bytes(st.items[at + i * 2])) }) }
+    order.sort_by() { p, q => if p.b != q.b { p.b.cmp(q.b) } else { p.a.cmp(q.a) } }
+    st.items.append_copy(order)
+}
+
+/// What is at a place of an array, not followed either.
+pub fn Store.raw_at(st: Store, a: Obj, i: u64) -> Obj { if a.k == ARR && i < a.a.to_u64() { st.items[a.b + i] } else { Obj {} } }
+
+/// Same with a key taken from the pool (a resource name).
+pub fn Store.raw_name(st: Store, d: Obj, name: Obj) -> Obj { st.under(d, st.bytes(name)) }
+
+priv fn read_name(mut st: Store, s: [u8], mut p: u64) -> Obj {
+    p += 1
+    let at = st.pool.len()
+    while p < s.len() && is_regular(s[p]) {
+        let c = s[p]
+        if c == '#' && p + 2 < s.len() && hexval(s[p + 1]) != 255 && hexval(s[p + 2]) != 255 {
+            c = hexval(s[p + 1]) * 16 + hexval(s[p + 2])
+            p += 2
+        }
+        st.pool.push_byte(c)
+        p += 1
+    }
+    Obj { k: NAME, a: (st.pool.len() - at).to_u32(), b: at }
+}
+
+priv fn read_string(mut st: Store, s: [u8], mut p: u64) -> Obj {
+    p += 1
+    let at = st.pool.len()
+    let depth: u64 = 1
+    while p < s.len() {
+        let c = s[p]
+        p += 1
+        if c == '(' {
+            depth += 1
+        } else if c == ')' {
+            depth -= 1
+            if depth == 0 { break }
+        } else if c == 13 {
+            if p < s.len() && s[p] == 10 { p += 1 }
+            c = 10
+        } else if c == '\\' {
+            if p >= s.len() { break }
+            c = s[p]
+            p += 1
+            if c == 'n' { c = 10 } else if c == 'r' { c = 13 } else if c == 't' { c = 9 } else if c == 'b' { c = 8 } else if c == 'f' { c = 12 } else if c == 13 {
+                if p < s.len() && s[p] == 10 { p += 1 }
+                continue
+            } else if c == 10 {
+                continue
+            } else if c >= '0' && c <= '7' {
+                let v = (c - '0').to_u32()
+                let n: u64 = 1
+                while n < 3 && p < s.len() && s[p] >= '0' && s[p] <= '7' {
+                    v = v * 8 + (s[p] - '0').to_u32()
+                    p += 1
+                    n += 1
+                }
+                c = v.to_u8()
+            }
+        }
+        st.pool.push_byte(c)
+    }
+    Obj { k: STR, a: (st.pool.len() - at).to_u32(), b: at }
+}
+
+priv fn read_hex(mut st: Store, s: [u8], mut p: u64) -> Obj {
+    p += 1
+    let at = st.pool.len()
+    let hi: u8 = 255
+    while p < s.len() {
+        let c = s[p]
+        p += 1
+        if c == '>' { break }
+        let v = hexval(c)
+        if v == 255 { continue }
+        if hi == 255 { hi = v } else {
+            st.pool.push_byte(hi * 16 + v)
+            hi = 255
+        }
+    }
+    if hi != 255 { st.pool.push_byte(hi * 16) }
+    Obj { k: STR, a: (st.pool.len() - at).to_u32(), b: at }
+}
+
+/// Parses the next object. With `ops`, a bare word is an operator token (content streams);
+/// without it, `n g R` is a reference and unknown words read as null.
+/// `key` is the object number whose strings are being read (0: not encrypted).
+pub fn Store.parse(mut st: Store, s: [u8], mut p: u64, ops: bool, num: u32, gen: u32) -> Obj {
+    st.gone = false
+    st.parse_at(s, mut p, ops, num, gen, 0)
+}
+
+priv fn Store.parse_at(mut st: Store, s: [u8], mut p: u64, ops: bool, num: u32, gen: u32, depth: u32) -> Obj {
+    skip_ws(s, mut p)
+    if p >= s.len() { return Obj { k: UNSET } }
+    let c = s[p]
+    if is_digit(c) || c == '-' || c == '+' || c == '.' {
+        let n = read_number(s, mut p)
+        if ops || n.k != INT || !is_digit(c) { return n }
+        // a reference? Its generation is not looked at, so any number will do
+        let q = p
+        skip_ws(s, mut q)
+        if q == p || q >= s.len() || !is_numeric(s[q]) { return n }
+        while q < s.len() && is_numeric(s[q]) { q += 1 }
+        let r = q
+        skip_ws(s, mut r)
+        if r == q || r >= s.len() || s[r] != 'R' || (r + 1 < s.len() && is_regular(s[r + 1])) { return n }
+        p = r + 1
+        let v = n.int()
+        if v < 0 || v > 0xffffffff { return Obj {} }
+        return Obj { k: REF, a: v.to_u32() }
+    }
+    if c == '/' { return read_name(mut st, s, mut p) }
+    if c == '(' {
+        let o = read_string(mut st, s, mut p)
+        return st.decrypt_string(o, num, gen)
+    }
+    if c == '<' && !(p + 1 < s.len() && s[p + 1] == '<') {
+        let o = read_hex(mut st, s, mut p)
+        return st.decrypt_string(o, num, gen)
+    }
+    if c == '[' || c == '<' {
+        let dict = c == '<'
+        p += if dict { 2 } else { 1 }
+        let tmp: Vec<Obj> = []
+        let base = st.items.len()
+        while true {
+            skip_ws(s, mut p)
+            if p >= s.len() { break }
+            // it is left out, but not what comes after it
+            if tmp.len() > MOST_ITEMS {
+                let from = p
+                let far = std.num.min<u64>(s.len(), p + st.skips)
+                skip_rest(s[0..far], mut p, if dict { 2 } else { 1 })
+                st.skips -= p - from
+                if p == far && far < s.len() {
+                    st.gone = true
+                    p = s.len()
+                }
+                st.full = true
+                st.items.truncate(base)
+                return LOST
+            }
+            if s[p] == ']' && !dict { p += 1
+                break }
+            if s[p] == '>' {
+                p += if p + 1 < s.len() && s[p + 1] == '>' { 2 } else { 1 }
+                if dict { break }
+                continue
+            }
+            if dict && s[p] != '/' {
+                // junk where a key should be
+                if has_at(s, p, b"endobj") || has_at(s, p, b"stream") { break }
+                let at = p
+                if depth >= MAX_NEST { skip_nested(s, mut p) } else { let _j = st.parse_at(s, mut p, false, num, gen, depth + 1) }
+                if p == at { p += 1 }
+                continue
+            }
+            if !dict && (has_at(s, p, b"endobj") || has_at(s, p, b"endstream")) { break }
+            if dict {
+                let k = read_name(mut st, s, mut p)
+                skip_ws(s, mut p)
+                if p < s.len() && s[p] == '>' {
+                    tmp.push(k)
+                    tmp.push(Obj {})
+                    continue
+                }
+                tmp.push(k)
+            }
+            let at = p
+            let v = if depth >= MAX_NEST {
+                skip_nested(s, mut p)
+                Obj {}
+            } else { st.parse_at(s, mut p, false, num, gen, depth + 1) }
+            if st.gone { return LOST }
+            if p == at { p += 1 }
+            tmp.push(if v.k == UNSET { Obj {} } else { v })
+        }
+        if tmp.len() & 1 == 1 && dict { tmp.push(Obj {}) }
+        let at = st.items.len()
+        let n = tmp.len()
+        let many = dict && n / 2 > MANY_KEYS
+        if n > MOST_ITEMS || at + n + (if many { n / 2 } else { 0 }) > ALL_ITEMS {
+            st.full = true
+            st.items.truncate(base)
+            return LOST
+        }
+        st.items.append_copy(tmp)
+        if many { st.sort_keys(at, n / 2) }
+        return if dict { Obj { k: DICT, a: (n / 2).to_u32(), b: at } } else { Obj { k: ARR, a: n.to_u32(), b: at } }
+    }
+    if is_delim(c) {
+        p += 1
+        if ops { return Obj { k: OP, a: 1, b: op_code(s[p - 1..p]) } }
+        return Obj {}
+    }
+    let from = p
+    while p < s.len() && is_regular(s[p]) { p += 1 }
+    let w = s[from..p]
+    if ops && w.len() < 4 { return Obj { k: OP, a: w.len().to_u32(), b: op_code(w) } }
+    if w.eq(b"true") { return Obj { k: BOOL, a: 1 } }
+    if w.eq(b"false") { return Obj { k: BOOL } }
+    if w.eq(b"null") { return Obj {} }
+    if ops {
+        if w.len() > 4 { return Obj { k: OP } }
+        return Obj { k: OP, a: w.len().to_u32(), b: op_code(w) }
+    }
+    if w.len() >= 6 && (has_at(s, from, b"endobj") || has_at(s, from, b"endstream")) { p = from
+        return Obj { k: UNSET } }
+    Obj {}
+}
+
+/// Skips one token, or a whole bracketed run without recursion.
+priv fn skip_nested(s: [u8], mut p: u64) {
+    let depth: u64 = 0
+    while p < s.len() {
+        let c = s[p]
+        if c == '[' || c == '<' { depth += 1 } else if c == ']' || c == '>' {
+            if depth <= 1 { p += if depth == 1 { 1u64 } else { 0u64 }
+                return }
+            depth -= 1
+        } else if depth == 0 && !is_space(c) {
+            p += 1
+            while p < s.len() && is_regular(s[p]) { p += 1 }
+            return
+        }
+        p += 1
+    }
+}
+
+/// Goes to the end of a list `deep` brackets inside, without looking at what it has: twelve of 60 million things each took a
+/// minute, read one by one.
+priv fn skip_rest(s: [u8], mut p: u64, deep: u64) {
+    let depth = deep
+    while p < s.len() {
+        while p + 32 <= s.len() {
+            let v = std.simd.u8x32.load_slice(s, p)
+            let odd = (v == std.simd.u8x32.splat('[')) | (v == std.simd.u8x32.splat(']')) | (v == std.simd.u8x32.splat('<')) | (v == std.simd.u8x32.splat('>')) | (v == std.simd.u8x32.splat('(')) | (v == std.simd.u8x32.splat('%')) | (v == std.simd.u8x32.splat('e'))
+            if std.simd.boolx32.bitmask(odd) != 0 { break }
+            p += 32
+        }
+        // one by one up to the next that says something, and past it
+        for _i in 0..32 {
+            if p >= s.len() { return }
+            let c = s[p]
+            if c == 'e' && (has_at(s, p, b"endobj") || has_at(s, p, b"endstream")) { return }
+            if c == '%' { while p < s.len() && s[p] != 10 && s[p] != 13 { p += 1 } } else if c == '(' { skip_string(s, mut p) } else {
+                p += 1
+                if c == '[' || c == '<' { depth += 1 } else if c == ']' || c == '>' {
+                    depth -= 1
+                    if depth == 0 { return }
+                }
+            }
+        }
+    }
+}
+
+/// Goes over a string, from its bracket.
+fn skip_string(s: [u8], mut p: u64) {
+    let depth: u64 = 1
+    p += 1
+    while p < s.len() && depth > 0 {
+        let q = s[p]
+        p += 1
+        if q == '\\' { p += 1 } else if q == '(' { depth += 1 } else if q == ')' { depth -= 1 }
+    }
+    p = std.num.min<u64>(p, s.len())
+}
+
+/// An operator as a number: its bytes, big-endian.
+pub fn op_code(w: [u8]) -> u64 {
+    let v: u64 = 0
+    let i = w.len()
+    while i > 0 {
+        i -= 1
+        v = v * 256 + w[i].to_u64()
+    }
+    v
+}
+
+test "a list too long is lost, and what comes after it is not" {
+    let s: Vec<u8> = Vec.filled(MOST_ITEMS * 2 + 10, ' ')
+    s[0] = '['
+    for i in 0..MOST_ITEMS + 2 { s[i * 2 + 1] = '7' }
+    s[s.len() - 1] = ']'
+    for few in [true, false] {
+        let st = Store {}
+        // the last ones are blanked, and it fits
+        if few { for i in 0u64..8 { s[(MOST_ITEMS + 1 - i) * 2 + 1] = ' ' } } else { for i in 0u64..8 { s[(MOST_ITEMS + 1 - i) * 2 + 1] = '7' } }
+        let p: u64 = 0
+        let o = st.parse(s, mut p, false, 0, 0)
+        assert o.k == (if few { ARR } else { NULL }) && o.lost() == !few && st.full == !few && p == s.len()
+        // the same as a value, with another after it
+        s[s.len() - 1] = ' '
+        let more: Vec<u8> = []
+        more.push_bytes("<</A")
+        more.append_copy(s)
+        // among what is not read there are brackets that close nothing
+        more.push_bytes("(]\\)])<5d>[<</C[7]>>]%]\n]/B 5>> 8")
+        s[s.len() - 1] = ']'
+        p = 0
+        let both = st.parse(more, mut p, false, 0, 0)
+        assert both.k == DICT && st.raw(both, "A").lost() == !few && st.raw(both, "B").int() == 5 && st.parse(more, mut p, false, 0, 0).int() == 8
+        // and with no more to spend, all of it is
+        p = 0
+        st.skips = 5
+        assert st.parse(more, mut p, false, 0, 0).lost() == !few && (few || p == more.len())
+    }
+}
+
+test "of a key that a dictionary has twice the last one counts" {
+    let st = Store {}
+    let p: u64 = 0
+    let d = st.parse(b"<</A 1/B 2/A 3/C 4>>", mut p, false, 0, 0)
+    assert st.raw(d, "A").int() == 3 && st.raw(d, "B").int() == 2 && st.raw(d, "D").k == NULL
+    assert st.raw_name(d, st.items[d.b]).int() == 3
+}
+
+test "a key is found among many without looking at all of them, and the last one counts" {
+    for n in [MANY_KEYS, MANY_KEYS + 1, 64000] {
+        // each key is there twice, but for the last one, and K0 three times
+        let half = n / 2
+        let s = "<<"
+        for i in 0..n { s.push("/K${i % half} $i") }
+        s.push("/K0 -1/Z 7>>")
+        let st = Store {}
+        let p: u64 = 0
+        let d = st.parse(std.bytes.of_str(s), mut p, false, 0, 0)
+        assert d.a.to_u64() == n + 2 && st.bytes(st.items[d.b]).eq(b"K0") && st.items[d.b + 1].int() == 0
+        let looked: u64 = 0
+        for i in 1..half {
+            let last = if i + half * 2 < n { i + half * 2 } else { i + half }
+            assert st.last_of(d, std.bytes.of_str("K$i"), mut looked).int() == last.to_i64()
+        }
+        assert st.raw(d, "K0").int() == -1 && st.raw(d, "Z").int() == 7
+        assert st.raw(d, "A").k == NULL && st.raw(d, "K").k == NULL && st.raw(d, "ZZ").k == NULL
+        assert looked <= half * 18
+    }
+}
+
+test "dictionaries inside dictionaries without end" {
+    let s: Vec<u8> = []
+    for _i in 0..3000000 { s.push('<') }
+    let st = Store {}
+    let p: u64 = 0
+    assert(st.parse(s, mut p, false, 0, 0).k == DICT)
+    assert(p == s.len())
+}
+
+test "plain numbers are read as the others" {
+    let cases: [(str, f64); 15] = [("12", 12.0), ("-7 ", -7.0), ("0.5000]", 0.5), ("-.25/", -0.25), ("12345678901234567.", 12345678901234567.0), ("3.", 3.0), ("--4", -4.0), ("1e2", 100.0), ("12-34", 12.0), ("+6", 6.0), (".", 0.0), ("+0.5 ", 0.5), ("+-7 ", -7.0), ("-+7 ", -7.0), ("+", 0.0)]
+    for (t, v) in cases {
+        let p: u64 = 0
+        let o = read_number(std.bytes.of_str(t), mut p)
+        assert(o.num() == v)
+    }
+}
+
+test "the quick way to read a number gives the very same as the lexer, the sign of a zero too" {
+    let read: u64 = 0
+    for sign in ["", "-", "+"] {
+        for digits in ["0", "00", "7", "0.", "0.0", ".0", ".00", ".5", "12.", "12.375", "0.1", "12345678901234567", "1234567890.1234567"] {
+            let t = "$sign$digits "
+            let p: u64 = 0
+            let q: u64 = 0
+            let a = plain_real(std.bytes.of_str(t), mut p) ?? 0.25
+            let b = read_number(std.bytes.of_str(t), mut q).num()
+            assert p == q && a.to_bits() == b.to_bits()
+            read += 1
+        }
+    }
+    assert read == 39
+}
+
+test "a reference may have comments inside" {
+    let st = Store {}
+    let s: [u8] = b"[7 %1\n0 % 2\nR 7 0%\n]"
+    let p: u64 = 0
+    let o = st.parse(s, mut p, false, 0, 0)
+    assert o.k == ARR && o.a == 3
+    assert st.items[o.b].k == REF && st.items[o.b].a == 7
+}
