@@ -38,8 +38,10 @@ struct Renaming { file: str, edit: desk.scene.Editor, box_: engine.geom.Rect = e
 struct CopyAsked { from: str, into: str, name: str, packed: Vec<str> = [] }
 
 struct DeskFiles {
-    /// The Trash being emptied, beside the loop.
+    /// The Trash being emptied, beside the loop; asked for at the dock, and agreed to on the card.
     emptying: Option<Job> = .None
+    asks: bool = false
+    agreed: bool = false
     /// Presses and keys so far, and how many there had been when files were last asked to be made: what is made is
     /// chosen only when nothing was done meanwhile, so that no choice of the person's is changed under their hand.
     acted: u64 = 0
@@ -461,6 +463,26 @@ fn Page.desktop_trash(mut p: Page, files: [str]) -> str needs { desk.ffi.Proc, s
     why
 }
 
+/// Asks before what is in the Trash is deleted for good. Cancel is the chosen key, and nothing but the person's
+/// answer to this card deletes.
+fn Page.ask_empty_bin(mut p: Page) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
+    if p.v.board { return desk.act.no("the board is shown: apps are on the desk's page") }
+    if p.plane_holds() { return desk.act.no("a button is held: let go of it first") }
+    let n = bin_holds(p.desktop.trash)
+    if n == 0 { return desk.act.no("the Trash is empty") }
+    if p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 { p.search_hide() }
+    p.leave()
+    p.point_nowhere()
+    p.v.seat.hover = 0
+    p.v.front.menu = Menu {}
+    let said: str = p.settings.store.shelf.pages_of(p.settings.kept).row_word("desktop.bin")
+    let word: str = if said.is_empty() { "Trash" } else { said }
+    let near = engine.geom.rect(p.v.w.to_f32() * 0.5 - 1.0, p.v.h.to_f32() * 0.4, 2.0, 2.0)
+    let means: str = "${if n == 1 { "The one item in it is" } else { "The $n items in it are" }} deleted for good. This cannot be undone."
+    p.put_question(Closing { of: BIN_QUESTION, near, question: "Empty the $word?", means, keep: true, no: "Cancel", yes: "Empty", bin: true })
+    desk.act.done()
+}
+
 /// Deletes what is in the Trash. Only the answer to `ask_empty_bin`'s card comes here.
 fn Page.bin_empty(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
     if p.desktop.files.emptying is .Some(_) { return }
@@ -787,7 +809,18 @@ fn Page.desktop_rows(p: Page, i: u64) -> Vec<desk.scene.MenuRow> needs { std.sys
         last.group = 3
         rows.push(move last)
     }
+    // the Mac's Quick Actions: what can be done to one picture there and then
+    if n == 1 && takes_wallpaper(item.file) {
+        let set = desk.act.call("wallpaper.set").word("path", p.desktop_path(item.file))
+        rows.push(desk.scene.under(4, "Quick Actions", [desk.scene.row(0, "Set Desktop Picture", move set)]))
+    }
     rows
+}
+
+/// A picture the wallpaper can be.
+fn takes_wallpaper(file: str) -> bool {
+    let name: str = std.text.ascii_lower_str(file)
+    name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".jpeg")
 }
 
 /// A name with its middle left out where it has more than `most` letters.
@@ -942,6 +975,11 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
             .Err(why) => { p.looks_show(["${shown_name(next.name)} was not ${if next.packed.is_empty() { "copied" } else { "compressed" }}: $why"]) }
         }
     }
+    if std.mem.take(mut p.desktop.files.asks) {
+        let answer = p.ask_empty_bin()
+        if !answer.done { p.looks_show([answer.why.clone()]) }
+    }
+    if std.mem.take(mut p.desktop.files.agreed) { p.bin_empty() }
     if std.mem.take(mut p.desktop.files.emptying) is .Some(j) {
         let job = j
         if job.mind(std.perf.now_ns(), mut p.plane.uncollected) is .Some(ended) {

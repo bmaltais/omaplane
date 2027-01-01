@@ -159,7 +159,8 @@ part_edit() {
   click $(spot Undo); sleep 0.8
   # what arrived: a, z, Ctrl+A, Ctrl+Z
   [ "$(od -An -tx1 "$dir/pad" | tr -d ' \n')" = "617a011a" ] || fail "the app was sent: $(od -An -tx1 "$dir/pad")"
-  click "$(($(of slab.1 1) + $(of slab.1 3) - 12))" "$(($(of slab.1 2) + 100))"; sleep 0.8
+  # by its left edge: the later window lies a step to the right, over the rest of it
+  click "$(($(of slab.1 1) + 12))" "$(($(of slab.1 2) + 100))"; sleep 0.8
   click "$(bar_word Edit)" 15; sleep 0.8; grim "$dir/edit-term.png"
   is "Edit for a terminal" "Copy|Paste"
 }
@@ -305,6 +306,16 @@ part_icons-glass() {
   icons_desk Glass
   grim "$dir/glass-thumbs.png"
   before=$(icon shore.png)
+  # shellcheck disable=SC2046
+  rpress $(icon shore.png); grim "$dir/glass-picture-menu.png"; say "Glass picture: $(rows)"
+  # (Open With is there where an app of this computer takes a picture)
+  [[ "$(rows)" == *"|Quick Look|Copy|Share|Quick Actions" ]] || fail "Glass's menu of a picture: $(rows)"
+  # shellcheck disable=SC2046
+  point "to $(spot 'Quick Actions')"; sleep 0.8; grim "$dir/glass-quick-actions.png"
+  # shellcheck disable=SC2046
+  click $(spot 'Set Desktop Picture'); sleep 1
+  grep -qF "wallpaper.file = $dir/$folder/shore.png" "$XDG_CONFIG_HOME/omaplane/settings.conf" || fail "the desktop picture: $(grep wallpaper "$XDG_CONFIG_HOME/omaplane/settings.conf")"
+  click 900 700; sleep 0.4
   ground 'Use Stacks'
   grim "$dir/glass-stacks.png"
   has "the pictures are piled" desktop "[Images "
