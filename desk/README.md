@@ -705,7 +705,7 @@ window. It is a first version.
   `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample; `apps/calculator` a larger one.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
-  `choose`, `paste`, `resize`, `values`), and the whole window as JSON goes out (`parts`, `title`, `copy`, `state`;
+  `choose`, `paste`, `resize`, `values`, `tick`, `context`), and the whole window as JSON goes out (`parts`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
@@ -716,18 +716,28 @@ window. It is a first version.
   answer is read strictly, nothing in it becomes an action, a path, a command or markup, and `copy` counts only in
   the answer to a press or a key. Safe connections are refused `omaplane.app`, and a look's file may not name it.
 - **Looks.** With no file at all an app is drawn with the look's own keys, colours and type, by day and night. A
-  look file holds values only: `[app]` (the app's own `[values.*]`), `[window]`, `[window.BOX]` (`width`, `height`,
-  `add_width`), `[box.BOX]` (`gap`, `margin`, `width`, `from`), `[place.BOX]` (`ID = [col, row, wide, high]`,
-  `hide`; `root` is the window), `[role.NAME]` (`shape`, `radius`, `size`, `weight`, `align`, `inset`), `[day]` and
-  `[night]` (`ground`), `[day.role.NAME]` (`fill`, `words`, `on`, `chosen`, `pressed`). Files, the first winning:
-  `~/.config/omaplane/looks/apps/ID/LOOK.toml`, `looks/apps/ID/LOOK.toml` beside the shipped looks, the app's own
-  `looks/LOOK.toml`; LOOK is `glass`, `skylight`, …, else `plain`. A wrong value is said on the terminal and left out.
+  look file holds values only:
+  - `[app]`: the app's own `[values.*]`.
+  - `[window]`: `width`, `height` (the whole window, its title bar counted), `min_width`, `min_height`, `resizable`,
+    `radius`, `title` (`merged`: no bar), `keys = [x, y]` (where the first window key lies with no bar).
+  - `[window.BOX]`: `width`, `height`, `add_width`, while box BOX shows.
+  - `[box.BOX]` (`root` is the window): `gap`, `margin`, `row_height` (also of one part: `[box.ID]`), `width`,
+    `width_share` (of the window, as `0.43`), `max_width`, `from`, `radius`, `in_title = true` (in the row of the
+    window's keys, with a merged title).
+  - `[place.BOX]`: `ID = [col, row, wide, high]`, `hide`.
+  - `[role.NAME]`: `shape`, `radius`, `size`, `weight`, `align`, `inset` (of words; a box's ground stands in by it).
+  - `[day]`, `[night]`: `ground`; `[day.role.NAME]`: `fill`, `hover`, `pressed`, `on`, `chosen`, `words`, `border`,
+    `border_top`, `border_bottom`.
+
+  Files, the first winning: `~/.config/omaplane/looks/apps/ID/LOOK.toml`, `looks/apps/ID/LOOK.toml` beside the
+  shipped looks, the app's own `looks/LOOK.toml`; LOOK is `glass`, `skylight`, …, else `plain`. A wrong value is
+  said on the terminal and left out. What a file places outside the window is cut at its edge.
+- **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
+  a menu part of role `context` has it opened there. A words part's `hint` is drawn pale after its words. `start`
+  says `locale.offset`, the minutes the clock is ahead of UTC.
 - **What an app keeps** is `~/.local/state/omaplane/apps/ID.state`. An app that stops shows a calm message and
   "Start again".
-- **Not drawn yet:** `hover` and `border` colours, `row_height`, `stretch`, `max_width`, `width_share`, a box's
-  `radius`, the window's `radius`, `resizable`, `min_width` and `min_height` from a look, `[type]`; words of a
-  colour of the file's own are drawn in the look's nearest ink. App windows are not pinned, docked or brought back
-  after a restart, and no compiled copy is kept.
+- **Not yet:** app windows are not pinned, docked or brought back after a restart, and no compiled copy is kept.
 
 The check: `tools/omaplane-app.sh OUT [glass|sky|plain]`, in a hidden session.
 
@@ -1742,7 +1752,7 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
 
 A `words` piece with `say` and a `menu` or `else_menu` is a title of the bar's row of menus, as `file` to `help` in
 `glass-top.toml`. `menu` is used while an app's window is in use, `else_menu` on the desktop and the desk's own
-windows. A row that can do nothing now is left out, and a title without rows is not shown. Short of room, titles go
+windows (where `window_menu` does not apply, below). A row that can do nothing now is left out, and a title without rows is not shown. Short of room, titles go
 from the right; the first stays. With a menu open, the pointer on another title opens that one, and so do `Left` and
 `Right` (in a submenu `Left` goes back first).
 
@@ -1764,6 +1774,29 @@ app's Edit menu (Glass's bar has them): the action `app.edit` sends the app in u
 are Ctrl+Insert and Shift+Insert, which terminals take too; Cut is Shift+Delete; Undo, Redo and Select All are Ctrl
 with the layout's own Z and A. A terminal, and an app whose installed entry is not known, has Copy and Paste alone;
 on a layout with no Z or A those rows are left out. A theme's file places the rows and cannot name `app.edit`.
+
+#### A window's own menus
+
+A window may give menus of its own: a list of rows under a menu's name (`file`, `edit`, `view`, `go`), each with
+its words, action, key, whether it can be used and whether it is ticked (`src/window_menus.blood`). The list knows no
+look. A look's files say where it shows: in a top bar, a title with `window_menu = NAME` shows the rows of that name
+of the window in use, in place of its `menu`. Rows that cannot be used stay, pale; a title the window has no menu for
+is not there. A look that names none shows what it showed before. Glass names all four; no other look shows them yet.
+
+| Window | Gives |
+|---|---|
+| Files | File, Edit, View (icons or list, sort, hidden files), Go (back, forward, up, the places): `files.do` on that window |
+| The viewer | File, Edit (turn), View (size), Go (previous, next, first, last): `viewer.do` |
+| Settings | File (close), Edit (Undo, Redo, Find), View (back, forward, the pages): `settings.do what=back\|forward\|find` |
+| An app of one file | File (close), Edit (Copy, Paste, while it runs): its keys `Ctrl+C` and `Ctrl+V` (`app.edit`) |
+
+An app of one file cannot give rows of its own yet.
+
+Other programs' menus over D-Bus are not read. Tried with Qt 6.12 and LibreOffice (gtk3): both hide their own menu
+bar as soon as anyone on the session bus owns `com.canonical.AppMenu.Registrar`, even under a compositor that takes
+no rows (tried under sway). LibreOffice brings it back when the name goes; Qt does not (it asks once and keeps the answer,
+`QGenericUnixTheme::isDBusGlobalMenuAvailable`). So omaplane does not take the name: on a desktop it shares the bus
+with, it would strip programs outside it, and a look with no top bar would leave a Qt program with no menu at all.
 
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
 `clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie

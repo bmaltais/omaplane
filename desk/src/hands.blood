@@ -192,8 +192,8 @@ fn Page.grip_under(p: Page, x: f32, y: f32, met: u32) -> Option<Under> {
         let (ax, ay) = p.in_window(e.1, at)
         let w = s.w.to_f32()
         let h = s.h.to_f32()
-        // a slab still without its window has no size to change; the settings window has its own
-        if (s.win != 0 || p.plane.is_own_win(s.id)) && desk.scene.grip_spot(ax, ay, w, h, chrome.frame, chrome.bar, chrome.grip[0], chrome.grip[1], chrome.grip_corner) is .Some(spot) { return .Some(.Slab { win: s.id, spot }) }
+        // a slab still without its window has no size to change, nor one of a fixed size; the settings window has its own
+        if (s.win != 0 || p.plane.is_own_win(s.id)) && p.sizeable(s.id) && desk.scene.grip_spot(ax, ay, w, h, chrome.frame, chrome.bar, chrome.grip[0], chrome.grip[1], chrome.grip_corner) is .Some(spot) { return .Some(.Slab { win: s.id, spot }) }
         if ax >= -chrome.frame && ax < w + chrome.frame && ay >= -chrome.bar && ay < h + chrome.frame {
             return if s.id == met { .None } else { .Some(p.spot_of(e.1, at)) }
         }
@@ -260,6 +260,7 @@ fn Page.grab_at(p: Page, id: u32, spot: desk.scene.Spot) -> Grab {
         let ways = p.settings_edges(edges)
         return if ways.0 == 0 && ways.1 == 0 { .Move } else { .Size { dx: ways.0, dy: ways.1 } }
     }
+    if !p.sizeable(id) { return .Move }
     if p.plane.is_browse(id) || p.plane.is_viewer(id) || p.plane.is_bundle(id) { return .Size { dx: edges.0, dy: edges.1 } }
     // a maximised one moves by its rim, unless the look has it resized by it (maxed.blood)
     if p.plane.slabs[i].win == 0 || (p.plane.maxed(id) && !p.loosens(id)) { .Move } else { .Size { dx: edges.0, dy: edges.1 } }
@@ -617,6 +618,7 @@ fn Page.hold_by_keys(mut p: Page, id: u32, size: bool) -> desk.act.Answer {
     if p.plane.space.object(id).parked() || p.plane.maxed(id) || p.v.of_plane.is_large(id) { return desk.act.no("it is minimised or fills the screen") }
     if !(p.v.hands.hold is .Nothing) { return desk.act.no("the hand holds something already") }
     if size && p.plane.slabs[i].win == 0 && !p.plane.is_own_win(id) { return desk.act.no("its window has not come") }
+    if size && !p.sizeable(id) { return desk.act.no(FIXED_SIZE) }
     let was: [i64; 2] = [p.plane.slabs[i].w, p.plane.slabs[i].h]
     // taken by its middle: where the pointer is, a menu that was open does not say (keyed_anchor)
     let o = p.plane.space.object(id)
@@ -805,10 +807,8 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
         p.pick(on)
         p.point(on, x, y)
         p.past.last = .Bar(on)
-        if left_button {
-            p.bundle_press(on, x, y, false)
-            p.v.hands.hold = .Spent
-        }
+        if turns { p.bundle_press(on, x, y, code == outside.RIGHT_BUTTON) }
+        if left_button { p.v.hands.hold = .Spent }
         return true
     }
     match under {
@@ -833,10 +833,8 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
                 }
             } else if p.plane.is_bundle(win) {
                 p.past.last = .Bar(win)
-                if left_button {
-                    p.bundle_press(win, x, y, false)
-                    p.v.hands.hold = .Spent
-                }
+                if turns { p.bundle_press(win, x, y, code == outside.RIGHT_BUTTON) }
+                if left_button { p.v.hands.hold = .Spent }
             } else if p.plane.is_settings(win) {
                 p.past.last = .Bar(win)
                 // no menu of a control's: a desk control's rows are not these
@@ -1098,6 +1096,8 @@ fn Page.app_key(mut p: Page, key: u32, code: u32, mods: u32) -> bool needs { hos
 /// own z and a.
 fn Page.can_edit(p: Page, id: u32, what: str) -> bool {
     let .Some(i) = p.plane.slab_index(id) else { return false }
+    // an app of one file hears both while it runs
+    if p.bundle_index(id) is .Some(k) { return (what == "copy" || what == "paste") && p.plane.bundles.wins[k].why.is_empty() }
     if p.plane.slabs[i].phase == .Own || p.plane.slabs[i].win == 0 { return false }
     if what == "copy" || what == "paste" { return true }
     let app_id: str = ""
@@ -1112,6 +1112,11 @@ fn Page.app_edit(mut p: Page, id: u32, what: str) -> desk.act.Answer needs { hos
     if !p.can_edit(id, what) { return desk.act.no("that window takes no $what") }
     if p.v.hands.keys != id { p.do_(desk.act.call("keys.give").word("app", space.slab_name(id))) }
     p.tell_keys()
+    // an app of one file is told what its keys would tell it
+    if p.bundle_index(id) is .Some(k) {
+        if what == "copy" { p.bundle_send(k, "{\"key\":{\"name\":\"c\",\"mods\":[\"ctrl\"]}}", true) } else { p.plane.bundles.paste_asked = true }
+        return desk.act.done()
+    }
     // Shift 42, Ctrl 29, Insert 110, Delete 111; the modifiers' bits are Shift 1 and Control 4
     let held: Vec<u32> = []
     if what == "paste" { held.push(42u32) } else if what != "cut" { held.push(29u32) }
@@ -1406,7 +1411,7 @@ fn Page.slab_bar(mut p: Page, k: u64, level: engine.lists.On, window: engine.geo
     let bar = desk.scene.Bar {
         name: slab.name.clone(), title: if slab.full { "graphics card full, waiting for room" } else { slab.title.clone() }, pictured: p.icons.get(slab.icon, engine.ffi.ICON_PX.to_f32() * 0.5) != 0, asks: slab.wants
         keys: slab.id != 0 && (p.v.hands.keys == slab.id || p.pane_over() == slab.id || p.is_quick(slab.id)), large: p.v.of_plane.is_large(slab.id) || p.plane.lies_full(slab.id) || (p.plane.is_settings(slab.id) && p.settings_filled()), fills: p.chrome_of(k).0, view: p.v.w.to_f32() / p.v.h.to_f32(), pointed: keys.pointed, held: keys.held, rim: if p.night && !p.in_whole(slab.id) { p.chrome_of(k).1.rim_night } else { 0.0 }, night: p.night, at: keys.at, inset: p.bar_inset(k), until: p.title_until(slab.id) - p.bar_from(k), chrome: p.chrome_of(k).1, bare: slab.phase == .Own && p.bare_keys(slab.id).is_some(), plain: p.is_quick(slab.id) && p.quick_plate() > 0.0
-        ground: p.bar_ground(), off: p.key_off(slab.id), unfilled: p.is_info(slab.id) && p.look.chrome.info_maximize == 1, plus: keys.pointed.is_some() && (p.settings_maxes(slab.id) || (p.v.hands.mods & outside.ALT != 0 && slab.phase != .Own && !p.in_whole(slab.id))) && p.settings.full_key(p.look.chrome.full_key)
+        ground: p.bar_ground(), off: p.key_off(slab.id), unfilled: (p.is_info(slab.id) && p.look.chrome.info_maximize == 1) || !p.sizeable(slab.id), plus: keys.pointed.is_some() && (p.settings_maxes(slab.id) || (p.v.hands.mods & outside.ALT != 0 && slab.phase != .Own && !p.in_whole(slab.id))) && p.settings.full_key(p.look.chrome.full_key)
     }
     p.v.scene.slab_bar(mut p.text, level, window, bar)
     if slab.win == 0 && slab.phase != .Own && keys.at.away < 1.0 {
@@ -1429,6 +1434,6 @@ fn Page.bar_ground(p: Page) -> u32 {
 /// The smallest a window of the desk's own may be made.
 fn Page.least_of(p: Page, win: u32) -> (f32, f32) {
     if p.plane.is_browse(win) { return (p.plane.browse.look.wide_least, p.plane.browse.look.tall_least) }
-    if p.bundle_index(win) is .Some(k) { return (p.plane.bundles.wins[k].info.least_wide.to_f32(), p.plane.bundles.wins[k].info.least_tall.to_f32()) }
+    if p.bundle_index(win) is .Some(k) { return p.bundle_least(k) }
     (p.plane.viewer.look.wide_least, p.plane.viewer.look.tall_least)
 }

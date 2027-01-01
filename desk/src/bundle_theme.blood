@@ -44,8 +44,14 @@ fn theme_number(value: str, lo: u64, hi: u64) -> bool {
 
 fn theme_colour(value: str) -> bool { theme_token(value).is_some() || browse_colour(value) != 0 }
 
-/// A value the contract has and nothing draws yet: said to the journal only.
-const NOT_DRAWN: str = "not drawn yet"
+fn theme_flag(value: str) -> bool { value == "true" || value == "false" }
+
+/// A share of the whole as `0.43` says it; 0: none.
+fn theme_part(value: str) -> f32 {
+    if !value.starts_with("0.") || value.len() > 6 { return 0.0 }
+    let n = std.num.parse_f64(value) catch { std.Malformed { .. } => { return 0.0 } }
+    n.to_f32()
+}
 
 /// What is wrong with a line of a look's, "" for nothing.
 fn theme_wrong(section: str, key: str, value: str) -> str {
@@ -57,14 +63,20 @@ fn theme_wrong(section: str, key: str, value: str) -> str {
             .None => false
         }
     } else if section == "window" || section.starts_with("window.") {
-        if key == "width" || key == "height" || key == "add_width" { theme_number(value, 0, 2000) }
+        if key == "width" || key == "height" || key == "add_width" || key == "min_width" || key == "min_height" { theme_number(value, 0, 2000) }
         else if key == "title" { value == "merged" || value == "bar" }
-        else if key == "resizable" || key == "radius" || key == "min_width" || key == "min_height" { return NOT_DRAWN }
+        else if key == "resizable" { theme_flag(value) }
+        else if key == "radius" { theme_number(value, 0, 60) }
+        // where the middle of the first of the window's keys lies, with no title bar
+        else if key == "keys" { theme_list(value) is .Some(list) && list.len() == 2 && list.all({ n => theme_number(n, 4, 200) }) }
         else { return "no such value: [$section] $key" }
     } else if section.starts_with("box.") {
-        if key == "gap" || key == "from" || key == "width" { theme_number(value, 0, 4000) }
+        if key == "gap" || key == "from" || key == "width" || key == "max_width" { theme_number(value, 0, 4000) }
+        else if key == "row_height" { theme_number(value, 8, 400) }
+        else if key == "width_share" { theme_part(value) > 0.0 }
+        else if key == "radius" { theme_number(value, 0, 200) }
+        else if key == "in_title" { theme_flag(value) }
         else if key == "margin" { theme_list(value) is .Some(list) && list.len() == 4 && list.all({ n => theme_number(n, 0, 200) }) }
-        else if key == "row_height" || key == "stretch" || key == "max_width" || key == "width_share" || key == "radius" { return NOT_DRAWN }
         else { return "no such value: [$section] $key" }
     } else if section.starts_with("role.") {
         if key == "shape" { value == "capsule" || value == "round" || value == "rect" || value == "plain" }
@@ -76,19 +88,16 @@ fn theme_wrong(section: str, key: str, value: str) -> str {
     } else if section == "day" || section == "night" {
         key == "ground" && theme_colour(value)
     } else if section.starts_with("day.role.") || section.starts_with("night.role.") {
-        if key == "fill" || key == "words" || key == "on" || key == "chosen" || key == "pressed" { theme_colour(value) }
-        else if key == "hover" || key == "border" || key == "border_bottom" || key == "border_top" { return NOT_DRAWN }
+        if ["fill", "words", "on", "chosen", "pressed", "hover", "border", "border_bottom", "border_top"].any({ k => k == key }) { theme_colour(value) }
         else { return "no such value: [$section] $key" }
-    } else if section == "type" {
-        return NOT_DRAWN
     } else {
         return "no such section: [$section]"
     }
     if ok { "" } else { "a wrong value: [$section] $key" }
 }
 
-/// Adds a file of level `level`; what is wrong in it is added to `said`, what is not drawn yet to `later`.
-fn BundleTheme.read(mut t: BundleTheme, level: u32, text: str, mut said: Vec<str>, mut later: Vec<str>) {
+/// Adds a file of level `level`; what is wrong in it is added to `said`.
+fn BundleTheme.read(mut t: BundleTheme, level: u32, text: str, mut said: Vec<str>) {
     if text.len() > THEME_MOST {
         said.push("a look's file is too long")
         return
@@ -97,9 +106,7 @@ fn BundleTheme.read(mut t: BundleTheme, level: u32, text: str, mut said: Vec<str
     for i in 0..std.num.min(lines.len(), THEME_LINES) {
         let (section, key, value) = (lines[i].0.clone(), lines[i].1.clone(), lines[i].2.clone())
         let why = theme_wrong(section, key, value)
-        if why == NOT_DRAWN {
-            if later.len() < 24 { later.push(bundle_words("[$section] $key", 60)) }
-        } else if !why.is_empty() {
+        if !why.is_empty() {
             if said.len() < 4 { said.push(bundle_words(why, 100)) }
         } else {
             t.values.push(ThemeValue { level, section, key, value })
@@ -147,15 +154,23 @@ fn BundleTheme.place(t: BundleTheme, part: BPart) -> Option<[u32; 4]> {
     .Some(at)
 }
 
+/// A yes or no of a section's.
+fn BundleTheme.flag(t: BundleTheme, section: str, key: str, other: bool) -> bool {
+    match t.get(section, key) {
+        .Some(v) => v == "true"
+        .None => other
+    }
+}
+
 /// Whether a part is not shown: a `hide` of its box's, or it is a box that shows only from a wider window.
 fn BundleTheme.hidden(t: BundleTheme, part: BPart, wide: f32) -> bool {
     if t.get("place.${box_name(part.of)}", "hide") is .Some(value) && theme_list(value) is .Some(list) && list.contains(part.id) { return true }
     wide < t.number("box.${part.id}", "from", 0.0)
 }
 
-/// `left top right bottom` kept free round the parts of box `of`.
-fn BundleTheme.margin(t: BundleTheme, of: str) -> [f32; 4] {
-    let out: [f32; 4] = [0.0; 4]
+/// `left top right bottom` kept free round the parts of box `of`; none said: `other` on every side.
+fn BundleTheme.margin(t: BundleTheme, of: str, other: f32) -> [f32; 4] {
+    let out: [f32; 4] = [other; 4]
     let .Some(value) = t.get("box.${box_name(of)}", "margin") else { return out }
     let .Some(list) = theme_list(value) else { return out }
     if list.len() == 4 { for i in 0..4u64 { out[i] = browse_number(list[i], 0.0) } }
