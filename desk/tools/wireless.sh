@@ -289,6 +289,8 @@ shot() { sleep 0.6; grim "$out/$1.png"; }
 question() { grep "^front:" "$log" | tail -1 | grep -o 'asks \[[^]]*\]' || true; }
 asks() { until_ "asked: $1" "asks [$1]" question; }
 unasked() { until_ "the question is gone" "" question; }
+# the middle of the top bar's search key: it moves with the width of the date beside it
+search_key() { grep '^top:' "$log" | tail -1 | grep -o '\[search [0-9]*+[0-9]*' | awk -F'[ +]' '{ print $2 + int($3 / 2) }'; }
 # the question fades out before the next press
 cancel() { sleep 0.3; key -k Return; unasked; sleep 0.5; }
 agree() { sleep 0.3; key -k Right -k Return; unasked; sleep 0.5; }
@@ -454,7 +456,7 @@ until_ "Cancel closes it" 0 shows "$(net other 5)/secret" secret
 # the search opened over it: the field goes, so that the letters are the search's
 press "set:net:$(net other 5)"
 until_ "a field" 1 shows "$(net other 5)/secret" secret
-click 1723 14
+click "$(search_key)" 14
 until_ "gone under the search" 0 shows "$(net other 5)/secret" secret
 key -k Escape
 sleep 0.6
@@ -817,7 +819,7 @@ until_ "closed: no pairing" 0 alive sessions
 # quit as a person does: nothing is left
 anew bt-quit --do 'settings bluetooth'
 until_ "open again" 1 alive searches
-click 1723 14
+click "$(search_key)" 14
 sleep 0.5
 key 'Quit the desk'
 sleep 0.3
