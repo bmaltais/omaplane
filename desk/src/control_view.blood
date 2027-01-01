@@ -13,6 +13,10 @@ namespace desk.app
 const CONTROL_HEAD: f32 = 40.0
 const CONTROL_ROW: f32 = 30.0
 const CONTROL_FOOT: f32 = 8.0
+/// A row of networks or devices in the pane, the password's, the keys in them.
+const NET_ROW: f32 = 44.0
+const NET_SECRET: f32 = 76.0
+const NET_KEY: f32 = 88.0
 /// A key in the pane's foot, and from one to the next.
 const FOOT_KEY: f32 = 32.0
 const FOOT_STEP: f32 = 40.0
@@ -51,6 +55,8 @@ struct Tile {
     more: bool = false
     /// Its right half, with a chevron, opens its settings page in place of switching.
     split: bool = false
+    /// The chevron's half opens a list in the pane, not the settings.
+    lists: bool = false
     /// Its sign off and on (a slider's: low and high), and that of its disc to more.
     sign: Vec<thing.kind.Stroke> = []
     sign_on: Vec<thing.kind.Stroke> = []
@@ -94,7 +100,7 @@ struct PaneStyle {
 
 /// What can be pressed; `Choice`: a row of the list opened in the pane.
 @derive(Copy, std.Eq)
-enum ControlSpot { Disc(u64), Tile(u64), Slide(u64), More(u64), Key(u64, u32), Back, Choice(u64) }
+enum ControlSpot { Disc(u64), Tile(u64), Slide(u64), More(u64), Key(u64, u32), Back, Choice(u64), Net(u64, i32) }
 
 /// The open pane: the tiles, the list opened in it ("": the tiles), where the keys are, and whether a slider is
 /// held.
@@ -106,6 +112,10 @@ struct Control {
     focus: u64 = 0
     keys: bool = false
     drag: bool = false
+    /// The tile whose slider that is.
+    held: u64 = 0
+    /// Of a list of networks or devices, the first row shown.
+    first: u64 = 0
     /// It is on the screen: its media keys want the players (live.blood).
     up: bool = false
     /// What was last gathered, to tell when there is something new.
@@ -178,6 +188,11 @@ fn Page.control_value(p: Page, mut t: Tile) -> bool {
         t.on = c.muted
         t.value = std.f32.clamp(c.volume / 100.0, 0.0, 1.0)
         if shows == "volume" { t.state = p.loud_side(0).name }
+        return true
+    }
+    if shows == "brightness" {
+        let .Some(percent) = p.displays_glowing() else { return false }
+        t.value = percent.to_f32() / 100.0
         return true
     }
     if shows == "output" {
@@ -274,7 +289,7 @@ fn Page.control_gather(mut p: Page) {
         let t = Tile {
             kind, shows: piece.text("shows") ?? "", name: piece.text("name") ?? "", page: piece.text("page") ?? ""
             disc_only: (piece.text("press") ?? "") == "disc", more: (piece.text("more") ?? "") == "output"
-            split: piece_number(b, piece, "chevron", around, 0.0) > 0.5
+            split: piece_number(b, piece, "chevron", around, 0.0) > 0.5, lists: piece_number(b, piece, "lists", around, 0.0) > 0.5
             sign: p.control_strokes(piece, "strokes"), sign_on: p.control_strokes(piece, if kind == .Slider { "strokes_high" } else { "strokes_on" })
             sign_more: p.control_strokes(piece, "strokes_more"), colour: C_SIGN_ON
         }
@@ -344,10 +359,74 @@ fn Page.control_grid(p: Page) -> (Vec<engine.geom.Rect>, [f32; 2]) {
     }
     let tall = if p.v.hud.control.list.is_empty() {
         y + if s.foot > 0.0 { s.foot } else { s.padding }
+    } else if p.control_netting() {
+        let sum = CONTROL_HEAD + CONTROL_FOOT
+        for row in p.control_nets() { sum += control_net_tall(row) }
+        sum
     } else {
         CONTROL_HEAD + CONTROL_ROW * p.control_choices().len().to_f32() + CONTROL_FOOT
     }
     (out, [wide, tall])
+}
+
+/// Whether the list open in the pane is of networks or of devices.
+fn Page.control_netting(p: Page) -> bool { p.v.hud.control.list == "wifi" || p.v.hud.control.list == "bluetooth" }
+
+/// The rows of that list: the settings page's own, the one in use first, then the known, and as many as the pane
+/// holds from where the wheel has it. The row that looks anew stays at the foot.
+fn Page.control_nets(p: Page) -> Vec<desk.settings_page.ShownRow> {
+    if !p.control_netting() { return [] }
+    let all = if p.v.hud.control.list == "wifi" { p.settings_networks() } else { p.settings_devices() }
+    let ranked: Vec<desk.settings_page.ShownRow> = []
+    for first in ["wifi.current", "wifi.known", "wifi.other", "bluetooth.devices", "bluetooth.nearby"] {
+        for row in all { if row.id.starts_with(first) { ranked.push(row.clone()) } }
+    }
+    let out: Vec<desk.settings_page.ShownRow> = []
+    let room = std.f32.max(p.v.h.to_f32() * 0.7, 240.0)
+    let tall: f32 = 0.0
+    for k in std.num.min(p.v.hud.control.first, std.num.max(ranked.len(), 1u64) - 1)..ranked.len() {
+        tall += control_net_tall(ranked[k])
+        if tall > room { break }
+        out.push(ranked[k].clone())
+    }
+    for row in all { if row.id == "wifi.refresh" { out.push(row.clone()) } }
+    out
+}
+
+fn control_net_tall(row: desk.settings_page.ShownRow) -> f32 { if row.way == .Secret { NET_SECRET } else { NET_ROW } }
+
+/// Where row `n` of `rows` lies in the pane at `pane`.
+fn control_net_rect(pane: engine.geom.Rect, rows: [desk.settings_page.ShownRow], n: u64) -> engine.geom.Rect {
+    let y = pane.y + CONTROL_HEAD
+    for k in 0..n { y += control_net_tall(rows[k]) }
+    engine.geom.rect(pane.x + 8.0, y, pane.w - 16.0, control_net_tall(rows[n]))
+}
+
+/// The keys of a row and where they stand: the password's two at its foot, else one at its right.
+fn control_net_keys(row: desk.settings_page.ShownRow, r: engine.geom.Rect) -> Vec<(i32, str, engine.geom.Rect)> {
+    let out: Vec<(i32, str, engine.geom.Rect)> = []
+    if row.way == .Secret {
+        for k in 0..row.choices.len() { out.push((if k == 0 { 0i32 } else { 1i32 }, row.choices[k].clone(), engine.geom.rect(r.x + r.w - (NET_KEY + 8.0) * (row.choices.len() - k).to_f32(), r.y + 38.0, NET_KEY, 30.0))) }
+    } else if row.way == .Key {
+        out.push((0i32, row.says.clone(), engine.geom.rect(r.x + r.w - NET_KEY - 8.0, r.cy() - 15.0, NET_KEY, 30.0)))
+    } else if !row.choices.is_empty() && !(row.id.starts_with("wifi.known") && row.choices.len() == 1) {
+        out.push((0i32, row.choices[0].clone(), engine.geom.rect(r.x + r.w - NET_KEY - 8.0, r.cy() - 15.0, NET_KEY, 30.0)))
+    }
+    out
+}
+
+/// A press on row `n`, on its key `key` or (-1) beside one.
+fn Page.control_net(mut p: Page, n: u64, key: i32) needs { desk.ffi.Proc, launch.Posix } {
+    let rows = p.control_nets()
+    if n >= rows.len() { return }
+    let row = rows[n].clone()
+    if row.way == .Key {
+        p.wireless_refresh()
+    } else if row.way == .Net && (key >= 0 || row.id.starts_with("wifi.")) {
+        p.settings_net(row.id, key)
+    } else if row.way == .Secret && key >= 0 {
+        p.settings_net(row.id, key)
+    }
 }
 
 /// Whether the pane hangs over the bar over the whole width: its key is there and not on the bar of the top edge.
@@ -383,6 +462,13 @@ fn Page.control_spots(p: Page) -> Vec<(ControlSpot, engine.geom.Rect)> {
     let out: Vec<(ControlSpot, engine.geom.Rect)> = []
     if !p.v.hud.control.list.is_empty() {
         out.push((.Back, engine.geom.rect(pane.x, pane.y, pane.w, CONTROL_HEAD)))
+        let nets = p.control_nets()
+        for n in 0..nets.len() {
+            let r = control_net_rect(pane, nets.view_of(), n)
+            // its keys lie over it
+            for key in control_net_keys(nets[n], r) { out.push((.Net(n, key.0), key.2)) }
+            if nets[n].way == .Net { out.push((.Net(n, -1), r)) }
+        }
         for i in 0..p.control_choices().len() {
             out.push((.Choice(i), engine.geom.rect(pane.x + 8.0, pane.y + CONTROL_HEAD + CONTROL_ROW * i.to_f32(), pane.w - 16.0, CONTROL_ROW)))
         }
@@ -421,9 +507,19 @@ fn Page.control_focused(p: Page) -> Vec<u64> {
 
 // ---- what it keeps up ----
 
+/// Whether the pane's file has a tile of the screen's light.
+fn Page.control_glows(p: Page) -> bool {
+    let .Some(b) = p.settings.control else { return false }
+    b.pieces.any({ piece => (piece.text("shows") ?? "") == "brightness" })
+}
+
 /// Open, its rows are read and its picture follows what they say and where its opening has it.
 fn Page.control_mind(mut p: Page, i: u64) {
     let open = p.v.hud.open == .Some(i)
+    // the networks and the devices are asked for, and looked for, while their list is open
+    p.wireless_pane(PagesShown { wifi: open && p.v.hud.control.list == "wifi", bluetooth: open && p.v.hud.control.list == "bluetooth" })
+    // a tile of the screen's light has the screens read while the pane is open
+    p.displays_glance(open && p.control_glows())
     if open {
         p.system_shows("control", "control", p.control_rows())
     } else {
@@ -439,7 +535,8 @@ fn Page.control_mind(mut p: Page, i: u64) {
     }
     if open { p.control_gather() }
     let pane = p.control_rect()
-    let said: str = "${p.control_said()} ${pane.x} ${pane.y} ${pane.w} ${pane.h} ${p.night}"
+    // (how much of a password is typed makes a new picture, and is said nowhere)
+    let said: str = "${p.wireless.secret.chars()} ${p.control_said()} ${pane.x} ${pane.y} ${pane.w} ${pane.h} ${p.night}"
     if said != p.v.hud.control.said {
         p.v.hud.control.said = said
         p.v.hud.trays[i].old = true
@@ -481,6 +578,8 @@ fn Page.control_said(p: Page) -> str {
     let out: str = "list <${c.list}> keys ${c.keys} ${c.focus}"
     for t in c.tiles { out.push(" {${t.shows} ${if t.on { "on" } else { "off" }}${if t.dim { " dim" } else { "" }} ${std.f32.round(t.value * 100.0).to_i32()} <${t.state}>}") }
     for r in p.control_choices() { out.push(" (${r.0}${if r.1 { " used" } else { "" }})") }
+    // of a network or a device no name is said: its row's address, what stands under it, its keys
+    for r in p.control_nets() { out.push(" (${r.id} <${r.under}> ${r.choices.len()})") }
     out
 }
 
@@ -506,6 +605,7 @@ fn Page.control_line(p: Page, i: u64) -> str {
             .Key(_, n) => "media.$n"
             .Back => "back"
             .Choice(n) => "choice.$n"
+            .Net(n, key) => "net.$n.$key"
         }
         out.push(" [$name ${spot.1.cx().to_i32()},${spot.1.cy().to_i32()}]")
     }
@@ -642,7 +742,35 @@ fn Page.control_parts(p: Page, i: u64) -> (Vec<desk.scene.Part>, Vec<kit.glass.C
     if !p.v.hud.control.list.is_empty() {
         if !one { cuts.push(.Plate(pane, s.media_radius)) }
         let list: str = p.v.hud.control.list.clone()
-        out.push(control_words(pane.x + 16.0, pane.y + 0.5 * CONTROL_HEAD + 2.0, pane.w - 32.0, if list == "power" { "Power Mode" } else { "Output" }, s.word, 700, C_INK, false))
+        let titled: str = if list == "power" { "Power Mode" } else if list == "output" { "Output" } else if list == "wifi" { "Wi-Fi" } else { "Bluetooth" }
+        let from: f32 = if p.control_netting() { 44.0 } else { 16.0 }
+        if p.control_netting() {
+            let back: Vec<thing.kind.Stroke> = [thing.kind.Stroke { line: true, at: [20, 7, 11, 16] }, thing.kind.Stroke { line: true, at: [11, 16, 20, 25] }]
+            out.push(control_sign((pane.x + 24.0, pane.y + 0.5 * CONTROL_HEAD + 2.0), 14.0, s.line, move back, C_INK))
+        }
+        out.push(control_words(pane.x + from, pane.y + 0.5 * CONTROL_HEAD + 2.0, pane.w - from - 16.0, titled, s.word, 700, C_INK, false))
+        let nets = p.control_nets()
+        let hovered: ControlSpot = if over is .Some(h) && h < spots.len() { spots[h].0 } else { .Back }
+        for n in 0..nets.len() {
+            let row = nets[n].clone()
+            let r = control_net_rect(pane, nets.view_of(), n)
+            if hovered == .Net(n, -1) { out.push(control_box(r, s.corner, C_DISC)) }
+            if row.way == .Secret {
+                out.push(control_box(engine.geom.rect(r.x + 12.0, r.y + 2.0, r.w - 24.0, 30.0), s.corner, C_DISC))
+                out.push(control_words(r.x + 22.0, r.y + 17.0, r.w - 44.0, if row.says.is_empty() { row.label.clone() } else { row.says.clone() }, s.word, 400, if row.says.is_empty() { C_SECOND } else { C_INK }, false))
+            } else {
+                let under: str = if row.way == .Net { row.under.clone() } else { "" }
+                let words: str = if row.way == .Status { if row.says.is_empty() { row.label.clone() } else { row.says.clone() } } else if row.way == .Key { if row.under.is_empty() { row.label.clone() } else { row.under.clone() } } else { row.label.clone() }
+                let keys = control_net_keys(row, r)
+                let wide = r.w - 24.0 - if keys.is_empty() { 0.0 } else { NET_KEY + 8.0 }
+                out.push(control_words(r.x + 16.0, r.cy() - if under.is_empty() { 0.0 } else { 8.0 }, wide, words, s.word, 400, C_INK, false))
+                if !under.is_empty() { out.push(control_words(r.x + 16.0, r.cy() + 9.0, wide, under, s.word - 1.0, 400, C_SECOND, false)) }
+            }
+            for key in control_net_keys(row, r) {
+                out.push(control_box(key.2, s.corner, if hovered == .Net(n, key.0) { C_EDGE } else { C_DISC }))
+                out.push(desk.scene.words_part(key.2.cx(), key.2.cy(), key.1, s.word, 400, C_INK, true))
+            }
+        }
         let choices = p.control_choices()
         for n in 0..choices.len() {
             let row = engine.geom.rect(pane.x + 8.0, pane.y + CONTROL_HEAD + CONTROL_ROW * n.to_f32(), pane.w - 16.0, CONTROL_ROW)
@@ -726,6 +854,7 @@ fn Page.control_opened(mut p: Page) {
 
 /// The list `which` is opened in the pane ("": back to the tiles).
 fn Page.control_open_list(mut p: Page, i: u64, which: str) {
+    p.v.hud.control.first = 0
     p.v.hud.control.list = which.clone()
     p.v.hud.control.focus = 0
     p.v.hud.trays[i].hover = .None
@@ -761,8 +890,20 @@ fn Page.control_act(mut p: Page, i: u64, k: u64) needs { host.wire.Wire, host.wi
 fn Page.control_slide(mut p: Page, k: u64, x: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     for spot in p.control_spots() {
         if spot.0 != .Slide(k) { continue }
-        p.loud_volume(0, 100.0 * (x - spot.1.x - 8.0) / std.f32.max(spot.1.w - 16.0, 1.0))
+        p.control_slid(k, 100.0 * (x - spot.1.x - 8.0) / std.f32.max(spot.1.w - 16.0, 1.0))
     }
+}
+
+/// The slider of the tile `k` is set: the screen's light, or the volume.
+fn Page.control_slid(mut p: Page, k: u64, percent: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.v.hud.control.tiles[k].shows == "brightness" { p.displays_glow(percent) } else { p.loud_volume(0, percent) }
+}
+
+/// A notch or an arrow on the slider of the tile `k`: a twentieth of the light, or the volume's own step.
+fn Page.control_step(mut p: Page, k: u64, by: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let light = p.v.hud.control.tiles[k].shows == "brightness"
+    let now = if light { 100.0 * p.v.hud.control.tiles[k].value } else { p.loud_column(0).volume }
+    p.control_slid(k, if light { now + 5.0 * by } else { desk.loud.stepped(now, by) })
 }
 
 /// A button went down on spot `n`: a slider follows the pointer until it is let go.
@@ -771,6 +912,7 @@ fn Page.control_down(mut p: Page, n: u64, x: f32) needs { host.wire.Wire, host.w
     if n >= spots.len() { return }
     if spots[n].0 is .Slide(k) {
         p.v.hud.control.drag = true
+        p.v.hud.control.held = k
         p.hold(LEFT_HELD)
         p.control_slide(k, x)
     }
@@ -778,12 +920,7 @@ fn Page.control_down(mut p: Page, n: u64, x: f32) needs { host.wire.Wire, host.w
 
 /// The pointer moved with a slider held.
 fn Page.control_drag(mut p: Page, x: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    for spot in p.control_spots() {
-        if spot.0 is .Slide(k) {
-            p.control_slide(k, x)
-            return
-        }
-    }
+    p.control_slide(p.v.hud.control.held, x)
 }
 
 /// What a press on spot `n` does.
@@ -799,7 +936,10 @@ fn Page.control_take(mut p: Page, i: u64, n: u64) needs { host.wire.Wire, host.w
             p.control_act(i, k)
         }
         .Disc(k) => p.control_act(i, k)
-        .More(k) => if p.v.hud.control.tiles[k].split {
+        .More(k) => if p.v.hud.control.tiles[k].split && p.v.hud.control.tiles[k].lists {
+            let shows: str = p.v.hud.control.tiles[k].shows.clone()
+            p.control_open_list(i, shows)
+        } else if p.v.hud.control.tiles[k].split {
             let page: str = p.v.hud.control.tiles[k].page.clone()
             p.fold_now()
             p.do_(desk.act.call("settings").word("page", page))
@@ -812,6 +952,10 @@ fn Page.control_take(mut p: Page, i: u64, n: u64) needs { host.wire.Wire, host.w
             let _ = p.mixer.take(.Press { key: keys[std.num.min(key, 2u32).to_u64()] })
         }
         .Back => p.control_open_list(i, "")
+        .Net(at, key) => {
+            p.control_net(at, key)
+            p.v.hud.trays[i].old = true
+        }
         .Choice(at) => {
             if p.v.hud.control.list == "power" {
                 p.do_(desk.act.call("setting.set").word("id", desk.omarchy.POWER).num("value", at.to_f32()))
@@ -840,13 +984,20 @@ fn Page.control_page(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.w
 
 /// The wheel over a slider's tile is the volume.
 fn Page.control_wheel(mut p: Page, i: u64, notches: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.control_netting() {
+        // a row a notch
+        let by = p.loud_notches(notches)
+        if by < 0.0 { p.v.hud.control.first += 1 } else if by > 0.0 && p.v.hud.control.first > 0 { p.v.hud.control.first -= 1 }
+        p.v.hud.trays[i].old = true
+        return
+    }
     if !p.v.hud.control.list.is_empty() { return }
     let pane = p.control_rect()
     let (rects, _) = p.control_grid()
     for k in 0..rects.len() {
         if p.v.hud.control.tiles[k].kind != .Slider || !rects[k].has(p.v.at[0] - pane.x, p.v.at[1] - pane.y) { continue }
         let by = p.loud_notches(notches)
-        if by != 0.0 { p.loud_volume(0, desk.loud.stepped(p.loud_column(0).volume, by)) }
+        if by != 0.0 { p.control_step(k, by) }
     }
 }
 
@@ -863,7 +1014,7 @@ fn Page.control_key(mut p: Page, i: u64, key: u32) -> bool needs { host.wire.Wir
     if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER || key == 32 {
         p.control_take(i, focused[at])
     } else if sideways && p.v.hud.control.keys && spots[focused[at]].0 is .Slide(_) {
-        p.loud_volume(0, desk.loud.stepped(p.loud_column(0).volume, if key == outside.XK_LEFT { -1.0 } else { 1.0 }))
+        if spots[focused[at]].0 is .Slide(k) { p.control_step(k, if key == outside.XK_LEFT { -1.0 } else { 1.0 }) }
     } else if sideways || key == outside.XK_UP || key == outside.XK_DOWN {
         // the first only shows where the keys are
         if p.v.hud.control.keys { p.v.hud.control.focus = if forward { std.num.min(at + 1, last) } else { std.num.max(at, 1u64) - 1 } }

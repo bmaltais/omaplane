@@ -42,6 +42,8 @@ fn Page.words_at(mut p: Page, t: f32) needs { engine.ffi.Hb, engine.ffi.Ft, engi
     let em = std.f32.max(p.text.run(style, words.text).width, 0.001)
     let pad = if words.plate() { WORDS_PAD } else { 0.0f32 }
     // smaller only when the line would not fit
+    // one of our own messages, where the look has it so, is a notice at the bottom right and not a line
+    let card = p.rec.said != 0 && p.message_carded()
     let size = std.f32.min(words.size, (w - 160.0) / em)
     let wide = std.f32.ceil(em * size) + 2.0 * pad
     let tall = std.f32.round(size * if words.plate() { 2.0f32 } else { 1.4 })
@@ -56,6 +58,7 @@ fn Page.words_at(mut p: Page, t: f32) needs { engine.ffi.Hb, engine.ffi.Ft, engi
         }
     }
     let panel = engine.geom.rect(x, y, wide, tall)
+    if card { panel = p.message_rect(words.text) }
     if panel.corners() != words.tray.panel.corners() {
         words.tray.panel = panel
         words.tray.old = true
@@ -71,11 +74,13 @@ fn Page.words_stale(p: Page) -> bool {
 fn Page.words_build(mut p: Page, mut words: Words) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let r = words.tray.panel
     let parts: Vec<desk.scene.Part> = []
-    if words.plate() { parts.push(desk.scene.part(desk.scene.SLAB, "", r, 0)) }
+    if p.rec.said != 0 && p.message_carded() {
+        p.message_parts(words.text, r, mut parts)
+    } else if words.plate() { parts.push(desk.scene.part(desk.scene.SLAB, "", r, 0)) }
     // on the plate's face (the first after the layer's own), or on that
     let line = desk.scene.part(desk.scene.TEXT, "", engine.geom.rect(0.0, 0.0, 0.0, 0.0), if words.plate() { 1 } else { 0 })
     let size = std.f32.min(words.size, (r.h / if words.plate() { 2.0f32 } else { 1.4 }))
-    parts.push(desk.scene.Part { text: words.text.clone(), size, weight: words.weight(), at: [r.cx(), r.cy()], ..line })
+    if parts.len() <= 1 && !(p.rec.said != 0 && p.message_carded()) { parts.push(desk.scene.Part { text: words.text.clone(), size, weight: words.weight(), at: [r.cx(), r.cy()], ..line }) }
     words.tray.of = p.look.panes[kit.glass.NOTICES]
     let how = p.tray_look()
     if words.tray.build(p.look, p.plane.model, mut p.text, how, move parts, 1, 1, .None, .None, .None) { p.atlas_old() }
@@ -107,4 +112,63 @@ fn Page.film_hide(mut p: Page, what: u32, hide: bool) {
 fn Page.film_hides(p: Page, i: u64) -> bool {
     let bit = if i == desk.hud.MAP { HIDE_MAP } else if i == desk.hud.DOCK { HIDE_DOCK } else { HIDE_REST }
     p.v.hud.hidden & bit != 0
+}
+
+// ---- our own message as a notice ----
+
+/// The app line of such a notice.
+const MESSAGE_FROM: str = "omaplane"
+/// A notice's sizes where the look says none (`[desk] message_wide`, `message_inset`).
+const MESSAGE_WIDE: f32 = 364.0
+const MESSAGE_INSET: f32 = 16.0
+const MESSAGE_PAD: f32 = 16.0
+const MESSAGE_LINE: f32 = 20.0
+
+fn Page.message_carded(p: Page) -> bool { p.settings.desk_value(kit.hold.MESSAGE_CARD, 0.0) > 0.5 }
+
+/// A message's title and text: cut at its first colon; without one it is all title.
+fn message_halves(said: str) -> (str, str) {
+    let halves = std.text.split(said, ": ")
+    if halves.len() < 2 { return (said.clone(), "") }
+    let head: str = halves[0].clone()
+    let from = head.len() + 2
+    (head, said[from..said.len()].clone())
+}
+
+/// The title's and the text's lines in a notice `wide`.
+fn Page.message_lines(mut p: Page, said: str, wide: f32) -> (Vec<str>, Vec<str>) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let halves = message_halves(said)
+    let room = wide - 2.0 * MESSAGE_PAD
+    let title = desk.scene.wrapped(mut p.text, halves.0, 14.0, 600, room)
+    let text: Vec<str> = if halves.1.is_empty() { [] } else { desk.scene.wrapped(mut p.text, halves.1, 14.0, 400, room) }
+    (title, text)
+}
+
+/// Where the notice lies: in from the right edge and over the taskbar.
+fn Page.message_rect(mut p: Page, said: str) -> engine.geom.Rect needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let wide = p.settings.desk_value(kit.hold.MESSAGE_WIDE, MESSAGE_WIDE)
+    let inset = p.settings.desk_value(kit.hold.MESSAGE_INSET, MESSAGE_INSET)
+    let lines = p.message_lines(said, wide)
+    let tall = 2.0 * MESSAGE_PAD + MESSAGE_LINE * (1 + std.num.min(lines.0.len(), 3u64) + std.num.min(lines.1.len(), 5u64)).to_f32() + 8.0
+    // over the dock that takes the foot for good
+    let foot = if p.settings.dock is .Some(_) { p.v.dock.style.tall } else { 0.0 }
+    engine.geom.rect(p.v.w.to_f32() - inset - wide, p.v.h.to_f32() - foot - inset - tall, wide, tall)
+}
+
+/// The app line, the title and the text, on the plate at `r`.
+fn Page.message_parts(mut p: Page, said: str, r: engine.geom.Rect, mut out: Vec<desk.scene.Part>) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    out.push(desk.scene.part(desk.scene.SLAB, "", r, 0))
+    let lines = p.message_lines(said, r.w)
+    let x = r.x + MESSAGE_PAD
+    let y = r.y + MESSAGE_PAD + 0.5 * MESSAGE_LINE
+    out.push(desk.scene.words_part(x, y, MESSAGE_FROM, 12.0, 400, engine.palette.INK, false))
+    y += MESSAGE_LINE + 8.0
+    for k in 0..std.num.min(lines.0.len(), 3u64) {
+        out.push(desk.scene.words_part(x, y, lines.0[k].clone(), 14.0, 600, engine.palette.INK, false))
+        y += MESSAGE_LINE
+    }
+    for k in 0..std.num.min(lines.1.len(), 5u64) {
+        out.push(desk.scene.words_part(x, y, lines.1[k].clone(), 14.0, 400, engine.palette.INK, false))
+        y += MESSAGE_LINE
+    }
 }

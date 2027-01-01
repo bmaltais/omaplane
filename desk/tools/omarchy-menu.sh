@@ -93,9 +93,9 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   cat >"$bin/stand-in" <<STAND
 #!/usr/bin/env bash
 # every command of a made-up Omarchy: writes down how it was called
-printf '%s' "\$(basename "\$0")" >>"$dir/state/calls"
-printf ' [%s]' "\$@" >>"$dir/state/calls"
-printf ' on %s\n' "\${WAYLAND_DISPLAY:-none}" >>"$dir/state/calls"
+# in one write: two of them may run at the same time, and their lines would mix
+args=\$(printf ' [%s]' "\$@")
+printf '%s%s on %s\n' "\$(basename "\$0")" "\$args" "\${WAYLAND_DISPLAY:-none}" >>"$dir/state/calls"
 case "\$(basename "\$0") \$*" in
   "omarchy-toggle-nightlight --status") echo '{"enabled":false}' ;;
 esac
