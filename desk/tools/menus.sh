@@ -197,6 +197,8 @@ part_icons() {
   click 900 700; sleep 0.4
   # shellcheck disable=SC2046
   click $(icon beta.txt); sleep 0.8
+  press -k Return; sleep 0.8
+  grep -qF "xdg-open|$dir/$folder/beta.txt|" "$dir/opened" || fail "Enter: $(cat "$dir/opened" 2>&1)"
   press -M ctrl -k a -m ctrl; sleep 0.8
   has "Ctrl+A chooses all" desktop "[tower.jpg* "
   click 900 700; sleep 0.4
@@ -244,6 +246,10 @@ part_icons-glass() {
   [ "$(icon shore.png)" != "$before" ] || fail "a drag left it"
   ground 'Clean Up'
   [[ "$(icon shore.png)" == "${before% *} "* ]] || fail "clean up: $(icon shore.png)"
+  # shellcheck disable=SC2046
+  drag $(icon beta.txt) 900 500; sleep 0.8
+  ground 'Sort By' 'Name'; grim "$dir/glass-sorted.png"
+  [[ "$(icon beta.txt)" == "${before% *} "* ]] || fail "sort by name: $(icon beta.txt)"
   # shellcheck disable=SC2046
   click $(icon beta.txt); sleep 0.6
   wtype -M ctrl -s 900 -m ctrl & sleep 0.3
