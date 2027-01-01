@@ -12,7 +12,7 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh
   clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer" || exit 1
-  exec nice tools/headless.sh timeout 150 "$PWD/tools/viewer-pdf.sh" "$out" "${2:-glass}"
+  exec nice tools/headless.sh timeout 180 "$PWD/tools/viewer-pdf.sh" "$out" "${2:-glass}"
 fi
 out=$1
 case ${2:-glass} in
@@ -199,9 +199,51 @@ if [ -e "$P/locked.pdf" ]; then
   ended
 fi
 
-start mixed.log --do "viewer.open $P/report.pdf"
-says "a PDF once more" ' ready pdf '
+# from the Files window: the menu's own row, and the person's default program for PDFs is left as it was
+start files.log --do "files.open $P"
+says "the folder is listed" ' ready view ' files
+sleep 0.5
+where "file:report.pdf" files && { point "to $x $y"; point rdown; point rup; }
+shot menu
+says "the menu has it" 'row Open in viewer ' menu
+read -r x y <<<"$(last menu | sed -nE 's/.*\[row Open in viewer (-?[0-9]+),(-?[0-9]+)\].*/\1 \2/p')"
+click "${x:-0}" "${y:-0}"
+says "Open in viewer shows it" ' ready pdf <report.pdf> page 1/12 '
+[ ! -e "$XDG_CONFIG_HOME/mimeapps.list" ] || fail "the default programs were written"
 ended
+
+# a reader that has been taken over: one that talks nonsense, one that never answers; the desk says so and goes on
+T=$S/tree
+mkdir -p "$T/desk/build"
+cp build/desk "$T/desk/build/"
+ln -s "$PWD/../looks" "$T/looks"
+fake() { # what it does, what the window says
+  printf '#!/usr/bin/sh\n%s\n' "$1" >"$T/desk/build/omaplane-pdf"
+  chmod +x "$T/desk/build/omaplane-pdf"
+  OMAPLANE_FILES_MOUNTS=$S/mounts "$T/desk/build/desk" --demo-sound --stats --app-wait 2 --preset "$look" --do 'app.close console' --do "viewer.open $P/report.pdf" >"$out/fake.log" 2>&1 &
+  desk=$! now=$out/fake.log
+}
+fake 'echo "D 99999999"; exec sleep 60'
+says "a reader that says too much is ended" ' failed pdf .*why <This document is damaged'
+ended
+fake 'printf "D 1\n\350\003\000\000\350\003\000\000"; read -r a; read -r b; echo "P 0 5000 5000"; exec sleep 60'
+says "one that answers with a page too large" ' failed pdf .*why <This document is damaged: its reader gave up>'
+ended
+fake 'exec sleep 60'
+sleep 12
+says "one that never answers is waited for, the window saying so" ' loading pdf '
+shot loading
+sleep 10
+says "and it is ended in time" ' failed pdf .*why <This document takes too long to read>'
+shot hung
+ended
+fake 'exec sleep 60'
+says "a window waiting on its reader" ' loading pdf '
+sleep 1
+key Escape
+says "is closed at once: the desk is not held" '^viewer: *$'
+ended
+
 start picture.log --do "viewer.open $P/picture.png"
 says "a picture as before" ' ready file <picture.png> .*page 900x600 '
 shot picture

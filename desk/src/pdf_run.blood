@@ -40,6 +40,9 @@ struct PdfDoc {
     wait: PdfAsk = .None
     of: u64 = 0
     of_wide: u64 = 0
+    /// Raised by a new search and a new selection: an answer asked for before it is not taken.
+    serial: u32 = 0
+    of_serial: u32 = 0
     /// The pages' sizes in points.
     sizes: Vec<(f32, f32)> = []
     /// Screen px to a point; `fit`: 0 as set, 1 the widest page across, 2 one page whole.
@@ -109,6 +112,9 @@ fn Page.pdf_fail(mut p: Page, why: str) needs { desk.ffi.Proc, launch.Posix } {
     p.plane.viewer.pdf.state = .Failed
     p.plane.viewer.pdf.why = why.clone()
     p.plane.viewer.pdf.wait = .None
+    p.plane.viewer.pdf.stale = false
+    p.plane.viewer.pdf.left_to = 0
+    p.plane.viewer.pdf.to = p.plane.viewer.pdf.top
     p.plane.viewer.pdf.held = []
     p.plane.viewer.pdf.entry = .None
     p.plane.view_keys.clear()
@@ -156,6 +162,7 @@ fn Page.pdf_send(mut p: Page, asked: PdfAsk, n: u64, wide: u64, move line: str) 
     p.plane.viewer.pdf.wait = asked
     p.plane.viewer.pdf.of = n
     p.plane.viewer.pdf.of_wide = wide
+    p.plane.viewer.pdf.of_serial = p.plane.viewer.pdf.serial
     p.plane.viewer.pdf.run.out = std.bytes.of_str(line)
     p.plane.viewer.pdf.run.since = std.perf.now_ns()
     p.plane.viewer.pdf.run.flush()
@@ -233,6 +240,7 @@ fn Page.pdf_keep(mut p: Page, n: u64, w: u32, h: u32, move pixels: Vec<u8>) {
 /// An answer that has passed the checks.
 fn Page.pdf_got(mut p: Page, move said: PdfSaid) needs { desk.ffi.Proc, launch.Posix } {
     p.plane.viewer.pdf.wait = .None
+    let old = p.plane.viewer.pdf.of_serial != p.plane.viewer.pdf.serial
     match move said {
         .Opened(sizes) => {
             p.plane.viewer.pdf.sizes = move sizes
@@ -256,12 +264,14 @@ fn Page.pdf_got(mut p: Page, move said: PdfSaid) needs { desk.ffi.Proc, launch.P
             p.pdf_keep(n, w, h, move pixels)
         }
         .Undrawn(n) => { p.plane.viewer.pdf.bad.push(n) }
-        .Found { n, boxes } => { p.pdf_found(n, move boxes) }
+        .Found { n, boxes } => { if !old { p.pdf_found(n, move boxes) } }
         .Lines(boxes) => {
-            p.plane.viewer.pdf.lines = move boxes
-            p.pdf_marks_moved()
+            if !old {
+                p.plane.viewer.pdf.lines = move boxes
+                p.pdf_marks_moved()
+            }
         }
-        .Text(text) => { if p.plane.viewer.pdf.copy { p.plane.viewer.pdf.copied = .Some(text) } }
+        .Text(text) => { if p.plane.viewer.pdf.copy && !old { p.plane.viewer.pdf.copied = .Some(text) } }
         .More | .Wrong => {}
     }
     p.viewer_lay()
@@ -291,7 +301,8 @@ fn Page.pdf_turn(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, hos
         // says something that was not asked, ends, or says nothing for too long
         let odd = p.plane.viewer.pdf.wait == .None && !p.plane.viewer.pdf.run.heard.is_empty()
         if p.plane.viewer.pdf.run.pid != 0 && (closed || late || odd) {
-            p.pdf_fail(if late { "This document takes too long to read" } else { "This document is damaged, or of a kind that cannot be read" })
+            let open = p.plane.viewer.pdf.state == .Open
+            p.pdf_fail(if late { "This document takes too long to read" } else if open { "The reader of this document stopped; open it again to go on" } else { "This document is damaged, or of a kind that cannot be read" })
             return
         }
     }
