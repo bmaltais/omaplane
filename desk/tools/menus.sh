@@ -295,7 +295,8 @@ emptied() {
   rpress $(icon 'Recycle Bin')
   # shellcheck disable=SC2046
   click $(spot 'Empty Recycle Bin'); sleep 1
-  press -k Right; press -k Return; sleep 1.5
+  # Skylight has Empty at the left
+  press -k Left; press -k Return; sleep 1.5
   [ -z "$(ls -A "$bin/files")" ] && [ -z "$(ls -A "$bin/info")" ] || fail "not emptied: $(ls -AR "$bin")"
   [ "$(cat "$dir/canary/file")" = kept ] || fail "emptying followed a link"
   grim "$dir/skylight-bin-emptied.png"
