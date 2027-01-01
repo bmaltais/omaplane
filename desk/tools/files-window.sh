@@ -32,6 +32,8 @@ export SWAYSOCK
 mkdir -p "$H/Desktop" "$H/Documents/Projects" "$H/Documents/Invoices" "$H/Downloads" "$H/Pictures" "$H/Music" "$H/Videos" "$H/hung-drive"
 for n in "Report 2" "Report 10" "Meeting notes" "A very long name of a file that goes over two lines and more"; do echo "$n" >"$H/Documents/$n.txt"; done
 magick -size 320x200 gradient:navy-orange "$H/Documents/sunset.png"
+magick -size 200x320 radial-gradient:yellow-darkgreen "$H/Documents/meadow.jpg"
+printf 'not a picture' >"$H/Documents/broken.png"
 printf 'x' >"$H/Documents/budget.xlsx"
 printf 'x' >"$H/Documents/.secret"
 head -c 2000000 /dev/zero >"$H/Documents/archive.zip"
@@ -95,7 +97,7 @@ shot() { sleep 0.6; grim "$out/$name-$1.png"; }
 
 folder=$H/Documents
 start desk.log
-says "the folder is listed, the hidden file left out" "items 9 picked 0 .*folder <$H/Documents>"
+says "the folder is listed, the hidden file left out" "items 11 picked 0 .*folder <$H/Documents>"
 press "file:Meeting notes.txt"
 says "a press chooses" 'picked 1 '
 shot day-files
