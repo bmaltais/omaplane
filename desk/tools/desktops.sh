@@ -276,6 +276,48 @@ part_peek() {
   done
 }
 
+# two screens: each slides its own width, with its own windows only, and both are as they were after
+part_screens() {
+  entry test-red Red 'foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=cc2222 -a test-red -T Red sleep 600'
+  entry test-green Green 'foot -o csd.preferred=none -o cursor.blink=no -o colors-dark.background=22aa22 -a test-green -T Green sleep 600'
+  SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock)
+  export SWAYSOCK
+  swaymsg -q create_output
+  sleep 1
+  run --preset Skylight --change app.shells=0 --change overall.speed=7 --do 'app.close console' --do 'app.start test-red' --do 'app.start test-green' --do 'app.move slab.1 300 200' --do 'app.move slab.2 2300 200'
+  await "the windows" plane "slab.2 running"
+  sleep 5
+  settle
+  shot_here screens-rest
+  across d
+  sleep 0.6
+  grim "$dir/screens-slide.png"
+  sleep 4
+  settle
+  across Left
+  sleep 0.6
+  grim "$dir/screens-back.png"
+  sleep 4
+  settle
+  shot_here screens-after
+  local p r g
+  for p in slide back; do
+    # a screen's picture shows its own window only
+    r=$(painted "$dir/screens-$p.png[1920x1080+1920+0]" '#cc2222') g=$(painted "$dir/screens-$p.png[1920x1080+0+0]" '#22aa22')
+    say "mid $p: $r px of Red on the second screen, $g of Green on the first"
+    [ "$r" -lt 5000 ] && [ "$g" -lt 5000 ] || fail "a screen's slide shows the other's window"
+  done
+  r=$(painted "$dir/screens-slide.png[1920x1080+0+0]" '#cc2222') g=$(painted "$dir/screens-slide.png[1920x1080+1920+0]" '#22aa22')
+  say "mid slide, each screen's own: $r px of Red on the first, $g of Green on the second"
+  [ "$r" -gt 20000 ] && [ "$g" -gt 20000 ] || fail "a screen does not show the desktop it leaves"
+  # (the keys may have gone to the other window: the windows' bodies are compared)
+  for p in cc2222 22aa22; do
+    r=$(painted "$dir/screens-rest.png" "#$p") g=$(painted "$dir/screens-after.png" "#$p")
+    say "#$p: $r px before, $g after going and coming back"
+    [ "$((r - g))" -lt 500 ] && [ "$((g - r))" -lt 500 ] || fail "two screens are not as they were"
+  done
+}
+
 # All windows' strip by hand, in each look: one more, a card dragged onto it, a press there, one closed, undone
 super_e() { press -M logo -k e -m logo; }
 # the x and y of `{NAME x,y ...}` of the strip, and of the shut after it
@@ -383,4 +425,4 @@ strip_part() { # look, a y on the strip
 part_glass() { strip_part Glass 12; }
 part_skylight() { strip_part Skylight 940; }
 
-checks desktops "$@" -- one two three late slide peek glass skylight
+checks desktops "$@" -- one two three late slide screens peek glass skylight
