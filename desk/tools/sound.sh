@@ -128,7 +128,8 @@ speakers() { echo "$(pactl get-sink-volume test_out | grep -o '[0-9]*%' | head -
 until_() { # what, wanted, command...
   local got=
   for _ in $(seq 50); do
-    got=$("${@:3}")
+    # one that fails (nothing there yet) is not yet what is wanted: under set -e it would end the script unsaid
+    got=$("${@:3}") || true
     [ "$got" = "$2" ] && return 0
     sleep 0.1
   done
