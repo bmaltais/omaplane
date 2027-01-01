@@ -14,8 +14,9 @@
 # found and browsed in three looks, each row's line run, the tick following, a changed Menu.qml. The questions of a
 # made-up action that asks as Omarchy's pickers are asked: answered here, Esc, and with omaplane gone asked of the
 # made-up real ones. (The stand-ins for the pickers by themselves: tools/omarchy-ask.sh.)
-# Settings: the menu's pages in Glass and Skylight, their rows pressed, and a row added to the file.
-#   tools/omarchy-menu.sh [OUT [search] [glass] [ground] [skylight] [lists] [menus] [asks] [settings]]
+# Settings: the menu's pages in Glass and Skylight, their rows pressed, and a row added to the file. Whole: the installed menu with
+# every command of it replaced, page by page.
+#   tools/omarchy-menu.sh [OUT [search] [glass] [ground] [skylight] [lists] [menus] [asks] [settings] [whole]]
 # No part: all of them, which takes longer than one run's usual limit: name two or three.
 # shellcheck disable=SC2329
 set -euo pipefail
@@ -45,6 +46,25 @@ if [ -z "${MENU_INSIDE:-}" ]; then
   ln -s /usr/share/vulkan "$dir/data/vulkan"
   cp "$model" "$dir/bin/omarchy/shell/plugins/menu/MenuModel.js"
   cp "${model%/*}/Menu.qml" "$dir/bin/omarchy/shell/plugins/menu/Menu.qml"
+  # the installed menu's names and tree; every command in it is replaced before anything can read it
+  if [ -f "${model%/shell/*}/default/omarchy/omarchy-menu.jsonc" ]; then
+    python3 - "${model%/shell/*}/default/omarchy/omarchy-menu.jsonc" "$dir/whole.jsonc" <<'PY'
+import re, sys
+id_, n, out = "", 0, []
+for line in open(sys.argv[1], encoding="utf-8"):
+    at = re.match(r'\s*"([^"]+)"\s*:\s*\{', line)
+    if at: id_ = at.group(1)
+    def put(m):
+        global n
+        n += 1
+        return '"%s":"%s"' % (m.group(1), {"action": "standin-run " + id_, "when": "true", "disabled": "false", "checked": "true" if n % 3 == 0 else "false"}[m.group(1)])
+    out.append(re.sub(r'"(action|when|disabled|checked)"\s*:\s*"(?:[^"\\]|\\.)*"', put, line))
+text = "".join(out)
+for m in re.finditer(r'"(action|when|disabled|checked)"\s*:\s*([^,}\n]*)', text):
+    if not re.fullmatch(r'"(standin-run [\w.-]+|true|false)"', m.group(2).strip()): sys.exit("a command is left: " + m.group(0))
+open(sys.argv[2], "w", encoding="utf-8").write(text)
+PY
+  fi
   echo '{"menu.screensaverTerminalEffects": "Terminal Effects"}' >"$dir/bin/omarchy/default/i18n/en/shell.json"
   ln -s "$node" "$dir/bin/node"
   hide=(--tmpfs /run/dbus --tmpfs /dev/snd)
@@ -212,7 +232,7 @@ shot() { sleep 0.5; grim "$out/$1.png"; }
 
 # ---- browsing: the pointer, and the menu's and the pane's lines
 parts=("${@:2}")
-[ "${#parts[@]}" -gt 0 ] || parts=(search glass ground skylight lists menus asks settings)
+[ "${#parts[@]}" -gt 0 ] || parts=(search glass ground skylight lists menus asks settings whole)
 wants() { [[ " ${parts[*]} " == *" $1 "* ]]; }
 hand() {
   mkfifo "$dir/pointer.fifo"
@@ -554,6 +574,31 @@ part_settings() {
     unhand
   done
 }
+
+# the whole installed menu, its commands replaced: every page opens, and how long the pages take
+part_whole() {
+  [ -f "$dir/whole.jsonc" ] || { echo "omarchy-menu: whole: skipped: no menu file here"; return 0; }
+  local look page
+  for look in Glass Skylight; do
+    cp "$dir/whole.jsonc" "$bin/omarchy/default/omarchy/omarchy-menu.jsonc"
+    : >"$state/calls"
+    start "whole-$look" --do "look $look" --do 'settings sounds'
+    until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
+    hand
+    for page in appearance trigger setup update; do
+      if [ "$page" = appearance ]; then to_omarchy; else
+        press_part 'set:page:omarchy'
+        press_part "set:link:page.omarchy:$page"
+      fi
+      sleep 1
+      until_ "$look: $page has rows" yes page_full
+      shot "whole-$look-$page"
+    done
+    [ "$(ran)" = 0 ] || fail "$look: run by looking: $(cat "$state/calls")"
+    unhand
+  done
+}
+page_full() { if [ "$(in_sys '{menu:')" -gt 0 ]; then echo yes; else echo no; fi; }
 
 part_search() {
 # ---- without a folder of commands there is no row and nothing is run
@@ -900,7 +945,7 @@ part_asks() {
   grep -q "^omarchy-menu-select \[Pick a colour\] \[Red\] \[\*.Green\] \[Blue\] on " "$state/calls" || fail "not handed over as asked: $(cat "$state/calls")"
 }
 
-for part in search glass ground skylight lists menus asks settings; do
+for part in search glass ground skylight lists menus asks settings whole; do
   wants "$part" || continue
   "part_$part"
   say "$part done in $SECONDS s"
