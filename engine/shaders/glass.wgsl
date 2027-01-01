@@ -31,6 +31,9 @@ struct Pane {
     line_wide: f32,
     // above 0: the blur's sigma near the edge, px; it grows to `blur` this far in (`edge_reach`, px)
     blur_edge: f32, edge_reach: f32,
+    // 1: a colour made stronger goes past black and white until the tint lies over it (else it is cut there first);
+    // 1: at night the bright line and glow add their light, not mix toward white
+    colour_past: f32, night_add: f32,
 }
 /// The nearest part of `edge_reach` in which the blur stays that of the edge.
 const EDGE_FLAT = 0.35;
@@ -73,8 +76,8 @@ fn blurred(p: vec2f, step: vec2f) -> vec4f {
 
 // a: clip x y, how far in from the edge (px) and the rim's width; b: the way out of the pane, and 1 at night.
 struct VIn { @location(0) a: vec4f, @location(1) b: vec4f }
-struct V { @builtin(position) clip: vec4f, @location(0) depth: f32, @location(1) out_way: vec2f, @location(2) @interpolate(flat) rim_night: vec2f }
-@vertex fn vs_pane(v: VIn) -> V { return V(vec4f(v.a.xy, 0.0, 1.0), v.a.z, v.b.xy, vec2f(v.a.w, v.b.z)); }
+struct V { @builtin(position) clip: vec4f, @location(0) depth: f32, @location(1) out_way: vec2f, @location(2) @interpolate(flat) rim_night: vec2f, @location(3) @interpolate(flat) milk: f32 }
+@vertex fn vs_pane(v: VIn) -> V { return V(vec4f(v.a.xy, 0.0, 1.0), v.a.z, v.b.xy, vec2f(v.a.w, v.b.z), v.b.w); }
 
 // with no room on the card for the soft pictures: the tint alone
 @fragment fn fs_plain(f: V) -> @location(0) vec4f {
@@ -113,11 +116,14 @@ fn nearer(deep: vec3f, at: vec2f, depth: f32) -> vec3f {
     let near = textureSampleLevel(soft, lin, at / (2.0 * vec2f(textureDimensions(soft))), 0.0).rgb;
     var c = mix(deep, near, m.clear_rim * smoothstep(0.0, 0.7, t));
     let grey = dot(c, vec3f(0.2126, 0.7152, 0.0722));
-    c = saturate(vec3f(grey) + (c - vec3f(grey)) * m.saturation);
+    c = vec3f(grey) + (c - vec3f(grey)) * m.saturation;
+    if m.colour_past < 0.5 { c = saturate(c); }
     let bright = smoothstep(0.12, 0.92, grey);
     let share = select(mix(m.day_share_against, m.day_share, bright), mix(m.night_share, m.night_share_against, bright), night);
     // the rim lets more through, so that what bends is seen
-    c = mix(c, select(tint_day(), tint_night(), night), share * (1.0 - m.rim_through * t));
+    c = saturate(mix(c, select(tint_day(), tint_night(), night), share * (1.0 - m.rim_through * t)));
+    // a plate that words are read on (a name over the dock): mostly white, at night near black
+    c = mix(c, select(vec3f(0.98), vec3f(0.11), night), f.milk);
     let side = dot(n, LIGHT);
     let lit = pow(max(side, 0.0), 1.5);
     let far = pow(max(-side, 0.0), 1.5);
@@ -125,7 +131,7 @@ fn nearer(deep: vec3f, at: vec2f, depth: f32) -> vec3f {
     let line = 1.0 - smoothstep(0.6 * wide, 2.0 * wide, abs(f.depth - 0.8 * wide));
     let glow = m.glow * t * t * (0.35 + lit + 0.6 * far);
     let shine = saturate(line * (m.line_all + m.line_lit * lit + m.line_far * far) + glow) * select(1.0, m.night_shine, night);
-    c = mix(c, vec3f(1.0), shine);
+    c = select(mix(c, vec3f(1.0), shine), saturate(c + shine), night && m.night_add > 0.5);
     // thickness: a faint shade just inside the bright line on the side away from the light
     c *= 1.0 - m.shade * far * smoothstep(1.5, 3.0, f.depth) * (1.0 - smoothstep(3.0, rim, f.depth));
     let d = (fract(52.9829189 * fract(dot(f.clip.xy, vec2f(0.06711056, 0.00583715)))) - 0.5) / 255.0;
