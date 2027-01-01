@@ -1685,6 +1685,25 @@ A timer on the machine's own clock wakes the desk at the hour, also after sleep 
 asked over and over. Light or Dark, there or by `night on` and `night off`, ends Auto. An omaplane without it passes
 over the line `app.night = Auto`.
 
+### Signs of other programs
+
+Programs that put an icon in the "system tray" (chat, sync, VPN, music; StatusNotifierItem on the session bus) show in
+a look whose bar file has a `piece = signs`; a look without one never talks to the bus for them. Skylight
+(`skylight-dock.toml`) has `fold = yes`: one chevron, there only while there is a sign, opens a pane of them over the
+bar (`cell`, `columns`, `pad`, `over`, `round`, `icon`; the action `open signs`). Glass (`glass-top.toml`) has a key
+each, left of the desk's own, and leaves out those that say they are passive.
+
+A left press is the program's `Activate` (one that is only a menu, or cannot be activated, opens its menu), the right
+one opens its menu as rows of the desk's own, with submenus, separators, dim rows and ticks (`ContextMenu` where it
+has none), the middle one is `SecondaryActivate`. A row sends its program its own `clicked` and does nothing else.
+
+The desk is a host only: the watcher is the shell's (Omarchy's runs one), and with none there are no signs until it
+appears. What the bus says is any program's words: at most 64 items, pictures of 512 px, 300 menu rows 4 deep, words
+cut, no control characters; a program that does not answer has no sign and holds nothing up. An icon is a theme's
+name, a file in the program's own folder, or the pixels it gives. Not done: a name over a pointed sign, pictures in
+menu rows, the recolouring of dark symbolic icons, and submenus a program fills only when each is about to show.
+`tools/tray.sh` tries it, on a bus of its own with made-up programs (`tools/tray_standin.py`).
+
 ## Settings pages
 
 **The window.** Open it from the search ("Settings"), from the right button's menu on empty ground, or with the

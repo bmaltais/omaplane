@@ -9,6 +9,8 @@
   with a place (one of eight), when it shows and a size.
 - **Bar**: a pane held to an edge of the screen with **pieces** in a row (the apps, words, a key): a dock, a tab, a
   taskbar. It is a file of a theme (`looks/bars/`), which a look names; its id (`dock`) keys a person's settings.
+- **Sign** (of another program): what a program puts in the "system tray" (a chat, a sync, a VPN), shown by a bar's
+  `signs` piece. The desk is its host, never its watcher. (In a bar file a key's `sign` is the drawing on it.)
 - **Map**: the small model of the plane in the HUD; its frame is the view, and dragging it moves the view.
 - **Stepping into** a thing: the camera goes to it until it fills the window and the desk gives way; what is
   held to the window then is its app's **panes**, components of the HUD.

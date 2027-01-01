@@ -1,0 +1,304 @@
+namespace bus.tray
+
+fn answer(to: u32, kind: u8, sender: str, signature: str, body: bus.Out) -> Vec<u8> {
+    let fields = bus.Out {}
+    fields.pad(8)
+    fields.bytes.push(bus.REPLY_SERIAL)
+    fields.signature("u")
+    fields.u32(to)
+    fields.field(bus.SENDER, "s", sender)
+    fields.field(bus.SIGNATURE, "g", signature)
+    bus.whole(kind, 0u8, 1u32, fields, body)
+}
+
+fn signal(sender: str, path: str, interface: str, member: str, signature: str, body: bus.Out) -> Vec<u8> {
+    let fields = bus.Out {}
+    fields.field(bus.PATH, "o", path)
+    fields.field(bus.INTERFACE, "s", interface)
+    fields.field(bus.MEMBER, "s", member)
+    fields.field(bus.SENDER, "s", sender)
+    fields.field(bus.SIGNATURE, "g", signature)
+    bus.whole(bus.SIGNAL, 0u8, 1u32, fields, body)
+}
+
+fn words(all: [str]) -> bus.Out {
+    let o = bus.Out {}
+    for w in all { o.str(w) }
+    o
+}
+
+fn add(mut to: bus.Out, from: bus.Out) { for b in from.bytes { to.bytes.push(b) } }
+
+/// An array of elements aligned to `to`, out of `inside` (built from an aligned start).
+fn array(mut out: bus.Out, to: u64, inside: bus.Out) {
+    out.u32(inside.bytes.len().to_u32())
+    out.pad(to)
+    add(mut out, inside)
+}
+
+fn hear(mut t: Talk, bytes: [u8]) {
+    for b in bytes { t.link.got.push_byte(b) }
+    t.take()
+}
+
+/// What waits to be sent, as messages.
+fn said(mut t: Talk) -> Vec<bus.Message> {
+    let bytes = std.mem.take(mut t.link.out)
+    let out: Vec<bus.Message> = []
+    let at: u64 = 0
+    // the way in comes first: a zero and lines, up to BEGIN
+    if !bytes.is_empty() && bytes[0] == 0u8 {
+        while at < bytes.len() && !(bytes[at] == 'B' && bytes[at + 1] == 'E') { at += 1 }
+        at += 7
+    }
+    while at + 16 <= bytes.len() {
+        let head: Vec<u8> = []
+        for i in 0..16u64 { head.push(bytes[at + i]) }
+        let .Some(size) = bus.length(head) else { break }
+        let one: Vec<u8> = []
+        for i in 0..size { one.push(bytes[at + i]) }
+        if bus.message(move one) is .Some(m) { out.push(m.clone()) }
+        at += size
+    }
+    out
+}
+
+fn members(all: [bus.Message]) -> str {
+    let out = ""
+    for m in all {
+        out.push(m.member)
+        out.push(";")
+    }
+    out
+}
+
+fn question(t: Talk, what: u32, key: u32) -> u32 {
+    for a in t.asked { if a.what == what && a.key == key { return a.serial } }
+    0
+}
+
+/// The properties of an item: words, and a picture `w` square of `n` bytes.
+fn props(pairs: [(str, str, str)], w: u32, n: u64) -> bus.Out {
+    let inside = bus.Out {}
+    for p in pairs {
+        inside.pad(8)
+        inside.str(p.0)
+        inside.signature(p.1)
+        if p.1 == "b" { inside.u32(if p.2 == "true" { 1u32 } else { 0u32 }) } else { inside.str(p.2) }
+    }
+    if w > 0 {
+        inside.pad(8)
+        inside.str("IconPixmap")
+        inside.signature("a(iiay)")
+        let one = bus.Out {}
+        one.u32(w)
+        one.u32(w)
+        one.u32(n.to_u32())
+        for i in 0..n { one.bytes.push((i % 251).to_u8()) }
+        array(mut inside, 8, one)
+    }
+    let out = bus.Out {}
+    array(mut out, 8, inside)
+    out
+}
+
+/// A talk that has found the watcher `:1.1`.
+fn watching() -> Talk {
+    let t = Talk {}
+    t.link.hello()
+    t.start()
+    let _ = said(mut t)
+    let ok = "DATA\r\nOK 1234\r\n"
+    for i in 0..ok.len() { t.link.got.push_byte(ok.byte(i)) }
+    t.take()
+    hear(mut t, answer(question(t, HELLO, 0), bus.RETURN, DAEMON, "s", words([":1.9"])))
+    assert members(said(mut t)) == "RequestName;GetNameOwner;"
+    hear(mut t, answer(question(t, OWNER, 0), bus.RETURN, DAEMON, "s", words([":1.1"])))
+    assert members(said(mut t)) == "RegisterStatusNotifierHost;Get;"
+    t
+}
+
+fn with_items(ids: [str]) -> Talk {
+    let t = watching()
+    let list = bus.Out {}
+    list.signature("as")
+    array(mut list, 4, words(ids))
+    hear(mut t, answer(question(t, ITEMS, 0), bus.RETURN, ":1.1", "v", list))
+    t
+}
+
+fn meets(mut t: Talk, key: u32, owner: str, p: bus.Out) { hear(mut t, answer(question(t, ALL, key), bus.RETURN, owner, "a{sv}", p)) }
+
+test "a sign comes, changes its state, and goes" {
+    let t = with_items([":1.5/org/ayatana/NotificationItem/chat", "org.example.Sync"])
+    assert t.name == "org.kde.StatusNotifierHost-1-9"
+    let sent = said(mut t)
+    assert members(sent) == "GetAll;GetAll;"
+    // an item has no sign until it has answered, and one that never does holds nothing up
+    assert t.signs().is_empty()
+    meets(mut t, 2, ":1.6", props([("Status", "s", "Active"), ("IconName", "s", "folder-sync"), ("Title", "s", "Sync"), ("Menu", "o", "/Menu"), ("ItemIsMenu", "b", "true")], 0, 0))
+    let s = t.signs()
+    assert s.len() == 1 && s[0].key == 2u32 && s[0].name == "folder-sync" && s[0].title == "Sync" && s[0].menu && s[0].is_menu
+    hear(mut t, signal(":1.6", ITEM_PATH, ITEM, "NewStatus", "s", words(["NeedsAttention"])))
+    assert t.signs()[0].status == .Attention
+    // another's word about it is not heard
+    hear(mut t, signal(":1.7", ITEM_PATH, ITEM, "NewStatus", "s", words(["Passive"])))
+    assert t.signs()[0].status == .Attention
+    hear(mut t, signal(":1.1", WATCHER_PATH, WATCHER, "StatusNotifierItemUnregistered", "s", words(["org.example.Sync"])))
+    assert t.signs().is_empty() && t.items.len() == 1
+    // the watcher gone: nothing; back: asked again
+    hear(mut t, signal(DAEMON, "/org/freedesktop/DBus", DAEMON, "NameOwnerChanged", "sss", words([WATCHER, ":1.1", ""])))
+    assert t.items.is_empty() && t.watcher.is_empty()
+    let _ = said(mut t)
+    hear(mut t, signal(DAEMON, "/org/freedesktop/DBus", DAEMON, "NameOwnerChanged", "sss", words([WATCHER, "", ":1.20"])))
+    assert members(said(mut t)) == "RegisterStatusNotifierHost;Get;"
+}
+
+test "a press goes to its own item; one that cannot be activated opens its menu" {
+    let t = with_items(["org.example.Sync"])
+    meets(mut t, 1, ":1.6", props([("IconName", "s", "a"), ("Menu", "o", "/Menu")], 0, 0))
+    let _ = said(mut t)
+    t.press(1, "Activate", 30, -2)
+    let sent = said(mut t)
+    assert sent.len() == 1 && sent[0].member == "Activate" && sent[0].path == ITEM_PATH && sent[0].signature == "ii"
+    let body = sent[0].body.clone()
+    assert body.u32() == 30u32 && body.u32() == 4294967294u32
+    hear(mut t, answer(question(t, ACTIVATE, 1), bus.FAILURE, ":1.6", "s", words(["no such method"])))
+    assert members(said(mut t)) == "AboutToShow;GetLayout;"
+    t.clicked(1, 7)
+    let sent = said(mut t)
+    assert sent.len() == 1 && sent[0].member == "Event" && sent[0].path == "/Menu" && sent[0].signature == "isvu"
+    let body = sent[0].body.clone()
+    assert body.u32() == 7u32 && body.str() == "clicked"
+    // an item that is gone is told nothing
+    t.clicked(9, 7)
+    t.press(9, "Activate", 0, 0)
+    assert said(mut t).is_empty()
+}
+
+test "names and paths the bus would not take are never sent" {
+    assert bus_name(":1.42") && bus_name("org.kde.StatusNotifierItem-12-1")
+    for bad in ["", "plain", ".a.b", "a..b", "a.b.", "a.1b", "a b.c", "a.b/c", "a.\u{e9}"] { assert !bus_name(bad) }
+    assert object_path("/") && object_path("/a/b_1")
+    for bad in ["", "a", "//", "/a/", "/a//b", "/a-b", "/a b"] { assert !object_path(bad) }
+    let t = with_items(["bad", "org.a.b/no//path", "org.a.b"])
+    assert t.items.len() == 1
+    assert icon_name("../x") == "" && icon_name("thumb:/x") == "" && icon_name("a.mesh") == "" && icon_name("/tmp/a.png") == "/tmp/a.png"
+    assert plain("a\nb\u{7}c", 80) == "a b c" && plain("\u{e9}\u{e9}\u{e9}", 5) == "\u{e9}\u{e9}"
+}
+
+test "there are no more items than the bound, and the oldest questions are forgotten" {
+    let ids: Vec<str> = []
+    for i in 0..200u64 { ids.push("org.example.n$i.x") }
+    let many: Vec<str> = []
+    for i in 0..200u64 { many.push("org.example.I-$i") }
+    let t = with_items(many.view_of())
+    assert t.items.len() == MOST_ITEMS
+    assert t.asked.len() <= MOST_ASKED
+}
+
+test "a picture of wrong or huge sizes is not taken" {
+    for (w, n) in [(16u32, 1024u64), (16, 1023), (0, 0), (513, 4), (4294967295, 8)] {
+        let t = with_items(["org.a.b"])
+        meets(mut t, 1, ":1.6", props([("Status", "s", "Active")], w, n))
+        let s = t.signs()
+        assert s.len() == 1 && s[0].pictured == (w == 16u32 && n == 1024u64)
+    }
+}
+
+test "spoilt answers are refused, not trapped on" {
+    let good = answer(1u32, bus.RETURN, ":1.6", "a{sv}", props([("Title", "s", "x"), ("IconName", "s", "y")], 2, 16))
+    for i in 16..good.len() {
+        for with in [0u8, 1u8, 127u8, 255u8] {
+            let spoilt = good.clone()
+            spoilt[i] = with
+            let t = with_items(["org.a.b"])
+            if bus.message(spoilt) is .Some(m) {
+                let body = m.body.clone()
+                t.items[0].owner = ":1.6"
+                t.properties(0, mut body)
+                let _ = t.signs()
+                let other = m.body.clone()
+                let _ = layout(mut other)
+            }
+        }
+    }
+}
+
+// ---- menus ----
+
+/// One row `(ia{sv}av)`: its id, its words (`label`, `type`, `toggle-state` or `enabled`/`visible` by name) and rows.
+fn row(id: u32, pairs: [(str, str, str)], sub: [bus.Out]) -> bus.Out {
+    let o = bus.Out {}
+    o.u32(id)
+    let inside = bus.Out {}
+    for p in pairs {
+        inside.pad(8)
+        inside.str(p.0)
+        inside.signature(p.1)
+        if p.1 == "s" { inside.str(p.2) } else { inside.u32(if p.2 == "0" { 0u32 } else { 1u32 }) }
+    }
+    array(mut o, 8, inside)
+    // each child is a variant of the same kind, laid on 8 where it stands
+    let at = o.bytes.len() + (4 - o.bytes.len() % 4) % 4
+    let kids = bus.Out {}
+    for s in sub {
+        kids.signature("(ia{sv}av)")
+        while (at + 4 + kids.bytes.len()) % 8 != 0 { kids.bytes.push(0u8) }
+        add(mut kids, s)
+    }
+    o.u32(kids.bytes.len().to_u32())
+    add(mut o, kids)
+    o
+}
+
+fn read_layout(root: bus.Out) -> Vec<Node> {
+    let r = bus.In { bytes: root.bytes.clone() }
+    layout(mut r)
+}
+
+test "a menu's rows, with separators, what cannot be chosen, ticks and a submenu" {
+    let deeper = row(6, [("label", "s", "Deeper")], [])
+    let root = row(0, [], [
+        row(1, [("label", "s", "_Open the__app")], [])
+        row(2, [("type", "s", "separator")], [])
+        row(3, [("label", "s", "Paused"), ("enabled", "b", "0")], [])
+        row(4, [("label", "s", "Tick"), ("toggle-state", "i", "1")], [])
+        row(5, [("label", "s", "More"), ("children-display", "s", "submenu")], [deeper])
+        row(7, [("label", "s", "Hidden"), ("visible", "b", "0")], [])
+    ])
+    let rows = read_layout(root)
+    assert rows.len() == 5
+    assert rows[0].label == "Open the_app" && rows[0].id == 1
+    assert rows[1].separator && !rows[2].on && rows[3].checked
+    assert rows[4].sub.len() == 1 && rows[4].sub[0].id == 6 && rows[4].sub[0].label == "Deeper"
+}
+
+fn nested(depth: u32) -> bus.Out {
+    if depth == 0 { return row(99, [("label", "s", "end")], []) }
+    row(depth, [("label", "s", "in")], [nested(depth - 1)])
+}
+
+fn depth_of(rows: [Node]) -> u32 {
+    if rows.is_empty() { 0 } else { 1 + depth_of(rows[0].sub.view_of()) }
+}
+
+test "a menu is no deeper and no longer than its bounds" {
+    assert depth_of(read_layout(nested(20)).view_of()) == MOST_DEPTH
+    let many: Vec<bus.Out> = []
+    for i in 0..500u32 { many.push(row(i, [("label", "s", "x")], [])) }
+    assert read_layout(row(0, [], many.view_of())).len() == MOST_ROWS
+}
+
+test "a picture is fitted into its square, colour by alpha" {
+    // two px: a red one half seen, a green one whole
+    let p = Pixels { w: 2, h: 1, argb: [128, 255, 0, 0, 255, 0, 255, 0] }
+    let out = fitted(p, 2)
+    assert out.len() == 16
+    // wider than high: it stands in the upper of the two rows
+    assert out[0] == 128u8 && out[1] == 0u8 && out[3] == 128u8 && out[5] == 255u8 && out[7] == 255u8
+    assert out[8] == 0u8 && out[11] == 0u8
+    // made smaller, the mean
+    assert fitted(p, 1) == [64u8, 127u8, 0u8, 191u8]
+    assert fitted(Pixels { w: 3, h: 3, argb: [1, 2] }, 4).is_empty()
+}

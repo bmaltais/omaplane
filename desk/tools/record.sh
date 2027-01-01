@@ -9,7 +9,7 @@
 # window size stands still but for the app while the view flies, without the HUD or the dock; one of 4K; one goes
 # on after its screen is gone, showing what a screen with its camera shows. One asked for at the start has the
 # window's size, one stopped before its first picture leaves no file. Films and pictures go to OUT. `minute` instead records a minute at 1080p and says the time of a picture with and without.
-#   tools/record.sh [OUT] [minute]
+#   tools/record.sh [OUT] [minute|stall]
 # the parts and what they use are run by name
 # shellcheck disable=SC2329
 set -euo pipefail
@@ -125,7 +125,9 @@ settle() {
 }
 wrap=()
 start_desk() { # the program's arguments
-  ${wrap[@]+"${wrap[@]}"} build/desk --stats "$@" >"$log" 2>&1 &
+  # (each line's time beside it, for `stall`)
+  ${wrap[@]+"${wrap[@]}"} build/desk --stats "$@" > >(tee "$log" | python3 -uc 'import sys, time
+for l in sys.stdin: print("%.4f" % time.time(), l[:40].rstrip(), flush=True)' >"$dir/times") 2>&1 &
   desk=$!
   wait_for '^frame' 1
   sleep 1.5
@@ -203,6 +205,29 @@ if [ "${2:-}" = minute ]; then
   f=$(film)
   cp "$f" "$out/minute.mp4"
   say "$(ffprobe -v error -count_packets -show_entries stream=codec_name,width,height,nb_read_packets:format=duration,size -of csv=p=0 "$f" | tr '\n' ' ')"
+  end_desk
+  exit "$failed"
+fi
+
+# the longest the screen stood still around the start of a film, three films: `stall` alone
+if [ "${2:-}" = stall ]; then
+  SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1) swaymsg -q output HEADLESS-1 resolution "${RECORD_SIZE:-1920x1080}"
+  start_desk "${term[@]}"
+  touch "$dir/move"
+  sleep 4
+  for k in 1 2 3; do
+    a=$(now)
+    record_key
+    wait_for '^recording: ' "$k"
+    b=$(now)
+    sleep 3
+    awk -v a="$a" -v b="$b" '$2 == "frame" && $1 > a - 1.5 { if (p && $1 - p > m[$1 < a ? 1 : p < b + 1 ? 2 : 3]) { m[$1 < a ? 1 : p < b + 1 ? 2 : 3] = $1 - p; at = $1 < b + 1 && $1 > a ? p - a : at } p = $1 }
+      END { printf "record: longest still before %d ms, while it starts (%.1f s) %d ms, %.2f s after the key; in the film %d ms\n", m[1] * 1000, b - a, m[2] * 1000, at, m[3] * 1000 }' "$dir/times"
+    record_key
+    wait_for '^record: Recorded' "$k"
+    sleep 2
+  done
+  cp "$dir/times" "$out/times"
   end_desk
   exit "$failed"
 fi
