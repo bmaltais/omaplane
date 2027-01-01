@@ -1723,7 +1723,7 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
 
 A `words` piece with `say` and a `menu` or `else_menu` is a title of the bar's row of menus, as `file` to `help` in
 `glass-top.toml`. `menu` is used while an app's window is in use, `else_menu` on the desktop and the desk's own
-windows. A row that can do nothing now is left out, and a title without rows is not shown. Short of room, titles go
+windows (where `window_menu` does not apply, below). A row that can do nothing now is left out, and a title without rows is not shown. Short of room, titles go
 from the right; the first stays. With a menu open, the pointer on another title opens that one, and so do `Left` and
 `Right` (in a submenu `Left` goes back first).
 
@@ -1745,6 +1745,29 @@ app's Edit menu (Glass's bar has them): the action `app.edit` sends the app in u
 are Ctrl+Insert and Shift+Insert, which terminals take too; Cut is Shift+Delete; Undo, Redo and Select All are Ctrl
 with the layout's own Z and A. A terminal, and an app whose installed entry is not known, has Copy and Paste alone;
 on a layout with no Z or A those rows are left out. A theme's file places the rows and cannot name `app.edit`.
+
+#### A window's own menus
+
+A window may give menus of its own: a list of rows under a menu's name (`file`, `edit`, `view`, `go`), each with
+its words, action, key, whether it can be used and whether it is ticked (`src/window_menus.blood`). The list knows no
+look. A look's files say where it shows: in a top bar, a title with `window_menu = NAME` shows the rows of that name
+of the window in use, in place of its `menu`. Rows that cannot be used stay, pale; a title the window has no menu for
+is not there. A look that names none shows what it showed before. Glass names all four; no other look shows them yet.
+
+| Window | Gives |
+|---|---|
+| Files | File, Edit, View (icons or list, sort, hidden files), Go (back, forward, up, the places): `files.do` on that window |
+| The viewer | File, Edit (turn), View (size), Go (previous, next, first, last): `viewer.do` |
+| Settings | File (close), Edit (Undo, Redo, Find), View (back, forward, the pages): `settings.do what=back\|forward\|find` |
+| An app of one file | File (close), Edit (Copy, Paste, while it runs): its keys `Ctrl+C` and `Ctrl+V` (`app.edit`) |
+
+An app of one file cannot give rows of its own yet.
+
+Other programs' menus over D-Bus are not read. Tried with Qt 6.12 and LibreOffice (gtk3): both hide their own menu
+bar as soon as anyone on the session bus owns `com.canonical.AppMenu.Registrar`, even under a compositor that takes
+no rows (tried under sway). LibreOffice brings it back when the name goes; Qt does not (it asks once and keeps the answer,
+`QGenericUnixTheme::isDBusGlobalMenuAvailable`). So omaplane does not take the name: on a desktop it shares the bus
+with, it would strip programs outside it, and a look with no top bar would leave a Qt program with no menu at all.
 
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
 `clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
