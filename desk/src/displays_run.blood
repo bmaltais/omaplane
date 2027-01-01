@@ -1,0 +1,436 @@
+/// The screens at work (displays_list.blood): which of Omarchy's commands are here, what the state command said,
+/// the commands under way one after another, the question "Keep these changes?" with the old values held, and
+/// Identify. Nothing is asked but while a page that shows them is seen, and never by a timer. The guard is
+/// omarchy_run.blood's: a hidden session without a folder of made-up commands has none.
+namespace desk.app
+
+const IDENTIFY_CARD: u32 = 4294967292
+/// How long a change stays without an answer, and how long the numbers stand, ns.
+const KEEP_NS: u64 = 15000000000
+const IDENTIFY_NS: u64 = 3000000000
+const SECOND_NS: u64 = 1000000000
+const DISPLAY_NS: u64 = 20000000000
+
+/// A change not yet kept: the commands that put it back, and until when it waits.
+struct Unkept { undo: Vec<Vec<str>>, until: u64, left: u64 = 0 }
+
+struct Displays {
+    looked: bool = false
+    /// Where each command was found.
+    programs: Vec<(str, str)> = []
+    there: bool = false
+    state: Option<desk.displays.State> = .None
+    job: Option<Job> = .None
+    reading: bool = false
+    queue: Vec<Vec<str>> = []
+    /// The state is to be read anew; a page that shows it is seen.
+    wanted: bool = false
+    shown: bool = false
+    trouble: str = ""
+    /// The chosen screen's connector.
+    chosen: str = ""
+    /// The arrangement is open, and what was dragged and not yet applied.
+    arranging: bool = false
+    draft: Vec<desk.displays.Place> = []
+    /// While one is dragged: the pointer at the press, the screen's place then, and the drawing's frame.
+    grab: [f32; 4] = [0.0; 4]
+    /// The drawing's frame as last laid: the layout's corner and the px a unit is.
+    frame: [f32; 3] = [0.0; 3]
+    held_frame: Option<[f32; 3]> = .None
+    /// Every resolution is listed (a look with that switch).
+    all: bool = false
+    unkept: Option<Unkept> = .None
+    answer: Option<bool> = .None
+    identify: u64 = 0
+    /// Identify was pressed: the numbers go up once the press is over (`displays_mind`).
+    numbers: bool = false
+}
+
+fn Page.displays_look(mut p: Page) needs { desk.ffi.Proc, std.sys.Env } {
+    if p.displays.looked { return }
+    p.displays.looked = true
+    let .Some(dir) = desk.omarchy.looked_in(std.sys.Env.var("OMAPLANE_SYSTEM"), std.sys.Env.var("OMAPLANE_HEADLESS").is_some()) else { return }
+    let all = true
+    for name in desk.displays.NEEDED {
+        let at = program_in(dir, name)
+        if at.is_empty() { all = false } else { p.displays.programs.push((name.clone(), at)) }
+    }
+    for name in desk.displays.OTHERS {
+        let at = program_in(dir, name)
+        if !at.is_empty() { p.displays.programs.push((name.clone(), at)) }
+    }
+    p.displays.there = all
+}
+
+fn Page.displays_has(p: Page, name: str) -> bool { p.displays.programs.any({ o => o.0 == name }) }
+
+/// The settings window shows a page with the screens, or does not: they are read when it comes to.
+fn Page.displays_shows(mut p: Page, on: bool) {
+    if on == p.displays.shown { return }
+    p.displays.shown = on
+    if on {
+        p.displays.wanted = true
+        p.displays.draft = []
+        p.displays.arranging = false
+        p.displays.trouble = ""
+    }
+}
+
+/// The screens have changed (the compositor said so).
+fn Page.displays_changed(mut p: Page) {
+    if p.displays.shown { p.displays.wanted = true }
+}
+
+/// The place in the state of the chosen screen: else the one with the focus, else the first.
+fn Page.displays_chosen(p: Page) -> u64 {
+    let .Some(st) = p.displays.state.clone() else { return 0 }
+    for i in 0..st.screens.len() { if st.screens[i].name == p.displays.chosen { return i } }
+    for i in 0..st.screens.len() { if st.screens[i].focused { return i } }
+    0
+}
+
+fn Page.displays_start(mut p: Page, argv: Vec<str>, reading: bool) needs { desk.ffi.Proc, launch.Posix } {
+    let line = argv.clone()
+    let program: str = ""
+    for one in p.displays.programs { if one.0 == line[0] { program = one.1.clone() } }
+    if program.is_empty() { return }
+    let env: Vec<str> = []
+    for v in p.restarting.env { env.push(v.clone()) }
+    match job_start(program, move line, move env, DISPLAY_NS, true) {
+        .Ok(job) => {
+            p.displays.job = .Some(move job)
+            p.displays.reading = reading
+        }
+        .Err(why) => { p.displays.trouble = why }
+    }
+}
+
+/// A change to be kept or not: its command is run, then the question stands.
+fn Page.displays_change(mut p: Page, move command: Vec<str>, move undo: Vec<Vec<str>>) {
+    p.displays.queue.push(move command)
+    p.displays.unkept = .Some(Unkept { undo: move undo, until: std.perf.now_ns() + KEEP_NS })
+    p.displays.answer = .None
+    p.displays.trouble = ""
+}
+
+/// A person sets the row `id` to `v`: of a list the place of the choice.
+fn Page.displays_set(mut p: Page, id: str, v: f32) -> desk.act.Answer {
+    let .Some(st) = p.displays.state.clone() else { return desk.act.no("the screens are not known") }
+    let i = p.displays_chosen()
+    let s = st.screens[i].clone()
+    let n = std.f32.max(std.f32.round(v), 0.0).to_u64()
+    if id == "display.all" {
+        p.displays.all = n != 0
+        p.system_redraw()
+        return desk.act.done()
+    }
+    if id == "display.screen" {
+        if n < st.screens.len() { p.displays.chosen = st.screens[n].name.clone() }
+        p.system_redraw()
+        return desk.act.done()
+    }
+    // one change at a time, as the question asks of one
+    if p.displays.unkept.is_some() { return desk.act.no("the last change is not kept yet") }
+    p.displays.chosen = s.name.clone()
+    let undo: Vec<Vec<str>> = []
+    if id == "display.brightness" {
+        if s.brightness.is_none() || !p.displays_has(desk.displays.BRIGHTNESS) { return desk.act.no("this screen's brightness cannot be set") }
+        p.displays.queue.push(desk.displays.set_brightness(s.name, std.f32.round(v).to_u32()))
+    } else if id == "display.scale" {
+        let all = desk.displays.scales(s)
+        if n >= all.len() || n == desk.displays.scale_at(s) { return desk.act.done() }
+        undo.push(desk.displays.set_scale(s.name, s.scale))
+        desk.displays.again(st, mut undo)
+        p.displays_change(desk.displays.set_scale(s.name, all[n].0), move undo)
+    } else if id == "display.resolution" {
+        let all = desk.displays.sizes(s)
+        if n >= all.len() || (all[n].0 == s.w && all[n].1 == s.h) { return desk.act.done() }
+        let undo = desk.displays.back_to(s)
+        desk.displays.again(st, mut undo)
+        p.displays_change(desk.displays.set_mode(s.name, all[n].0, all[n].1, .None), move undo)
+    } else if id == "display.rate" {
+        let all = desk.displays.rates(s)
+        if n >= all.len() || std.f32.round(all[n]) == std.f32.round(s.rate) { return desk.act.done() }
+        undo.push(desk.displays.set_mode(s.name, s.w, s.h, .Some(s.rate)))
+        desk.displays.again(st, mut undo)
+        p.displays_change(desk.displays.set_mode(s.name, s.w, s.h, .Some(all[n])), move undo)
+    } else if id == "display.orientation" {
+        if n > 3 || s.turn > 3 || n.to_u32() == s.turn { return desk.act.done() }
+        undo.push(desk.displays.set_turn(s.name, s.turn))
+        desk.displays.again(st, mut undo)
+        p.displays_change(desk.displays.set_turn(s.name, n.to_u32()), move undo)
+    } else if id == "display.multiple" {
+        if !p.displays_has(desk.displays.MIRROR) || (n == 1) == st.mirror_on { return desk.act.done() }
+        undo.push(desk.displays.set_mirror(st.mirror_on))
+        p.displays_change(desk.displays.set_mirror(n == 1), move undo)
+    } else {
+        return desk.act.no("there is no setting called '$id'")
+    }
+    p.system_redraw()
+    desk.act.done()
+}
+
+/// A key of the drawing was pressed.
+fn Page.displays_key(mut p: Page, id: str) {
+    if id == "display.identify" {
+        p.displays.numbers = true
+    } else if id == "display.arrange" {
+        p.displays.arranging = true
+    } else if id == "display.done" {
+        p.displays.arranging = false
+        p.displays.draft = []
+    } else if id == "display.apply" {
+        let .Some(st) = p.displays.state.clone() else { return }
+        if p.displays.draft.is_empty() || p.displays.unkept.is_some() || st.odd { return }
+        let undo: Vec<Vec<str>> = [desk.displays.arrange(desk.displays.places(st).view_of())]
+        let command = desk.displays.arrange(p.displays.draft.view_of())
+        p.displays_change(command, move undo)
+        p.displays.draft = []
+        p.displays.arranging = false
+    }
+    p.system_redraw()
+}
+
+/// The screen at `k` of the state is pressed: chosen, and where it can be moved taken by the pointer.
+fn Page.displays_take(mut p: Page, k: u64, at: Option<(f32, f32)>) -> bool {
+    let .Some(st) = p.displays.state.clone() else { return false }
+    if k >= st.screens.len() { return false }
+    p.displays.chosen = st.screens[k].name.clone()
+    p.system_redraw()
+    let .Some(from) = at else { return false }
+    if st.odd || p.displays.unkept.is_some() || st.mirror_on || !p.displays_has(desk.displays.LAYOUT) { return false }
+    let all = if p.displays.draft.is_empty() { desk.displays.places(st) } else { p.displays.draft.clone() }
+    for one in all {
+        if one.name != p.displays.chosen { continue }
+        p.displays.grab = [from.0, from.1, one.x, one.y]
+        p.displays.held_frame = .Some(p.displays.frame)
+        p.displays.draft = all.clone()
+        return true
+    }
+    false
+}
+
+/// The held screen follows the pointer, now at `at` of the drawing.
+fn Page.displays_drag(mut p: Page, at: (f32, f32)) {
+    let frame = p.displays.held_frame ?? p.displays.frame
+    let k = frame[2]
+    if k <= 0.0 { return }
+    let g = p.displays.grab
+    for one in mut p.displays.draft {
+        if one.name != p.displays.chosen { continue }
+        one.x = g[2] + (at.0 - g[0]) / k
+        one.y = g[3] + (at.1 - g[1]) / k
+    }
+    p.system_redraw()
+}
+
+/// It is let go: it lands beside another.
+fn Page.displays_drop(mut p: Page) {
+    if p.displays.held_frame.is_none() { return }
+    p.displays.held_frame = .None
+    let .Some(st) = p.displays.state.clone() else { return }
+    let all = std.mem.take(mut p.displays.draft)
+    for i in 0..all.len() {
+        if all[i].name != p.displays.chosen { continue }
+        if desk.displays.dropped(all.view_of(), i, all[i].x, all[i].y) is .Some(to) {
+            // back where it was: nothing to apply
+            let was = desk.displays.places(st)
+            let same = to.len() == was.len()
+            for k in 0..if same { to.len() } else { 0u64 } { if to[k].x != was[k].x || to[k].y != was[k].y { same = false } }
+            if !same { p.displays.draft = to.clone() }
+        }
+    }
+    p.system_redraw()
+}
+
+/// Puts a large number on each screen that has a view, for a while.
+fn Page.displays_identify(mut p: Page) {
+    let .Some(st) = p.displays.state.clone() else { return }
+    p.displays.identify = std.perf.now_ns() + IDENTIFY_NS
+    let back = p.at
+    for i in 0..p.views.len() {
+        let screen: str = p.views[i].screen.clone()
+        let k = st.screens.len()
+        for n in 0..st.screens.len() { if st.screens[n].name == screen || (screen.is_empty() && st.screens[n].focused) { k = n } }
+        if k == st.screens.len() { continue }
+        p.turn_to(i)
+        if p.closing_up() || p.v.board { continue }
+        // the card takes the release of the press that asked: held on, it would swallow the next one
+        p.v.hands.hold = .Nothing
+        let near = engine.geom.rect(p.v.w.to_f32() * 0.5 - 1.0, p.v.h.to_f32() * 0.5 - 1.0, 2.0, 2.0)
+        p.put_question(Closing { of: IDENTIFY_CARD, near, question: desk.displays.title(st.screens[k]), keep: true, no: "", yes: "", code: "${k + 1}", display: true })
+        p.views[i].dirty = true
+    }
+    p.turn_to(back)
+}
+
+fn Page.displays_unidentify(mut p: Page) {
+    p.displays.identify = 0
+    let back = p.at
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        if p.closing_up() && p.v.front.closing.of == IDENTIFY_CARD {
+            p.closing_close()
+            p.views[i].dirty = true
+        }
+    }
+    p.turn_to(back)
+}
+
+fn Page.displays_revert(mut p: Page) {
+    let .Some(u) = std.mem.replace(mut p.displays.unkept, Option<Unkept>.None) else { return }
+    p.displays.queue.clear()
+    for c in u.undo { p.displays.queue.push(c.clone()) }
+    p.displays.answer = .None
+}
+
+/// The question stands on some view while a change waits, with the seconds left: one that was pressed away comes
+/// again, and another question is left to be answered first.
+fn Page.displays_asks(mut p: Page, left: u64) needs { host.wire.Wire, host.wire.Server } {
+    let means: str = "The screens go back as they were in $left second${if left == 1 { "" } else { "s" }}."
+    let back = p.at
+    let stands = false
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        if !p.closing_up() || p.v.front.closing.of != DISPLAY_QUESTION { continue }
+        stands = true
+        if p.v.front.closing.means != means {
+            p.v.front.closing.means = means.clone()
+            p.v.front.old = true
+            p.views[i].dirty = true
+        }
+    }
+    p.turn_to(back)
+    if stands || p.v.board { return }
+    if p.closing_up() && p.v.front.closing.of != IDENTIFY_CARD { return }
+    p.leave()
+    p.point_nowhere()
+    p.v.seat.hover = 0
+    // the release of a press that asked is the question's
+    p.v.hands.hold = .Nothing
+    p.v.front.menu = Menu {}
+    let near = engine.geom.rect(p.v.w.to_f32() * 0.5 - 1.0, p.v.h.to_f32() * 0.5 - 1.0, 2.0, 2.0)
+    p.put_question(Closing { of: DISPLAY_QUESTION, near, question: "Keep these changes?", means, keep: true, no: "Revert", yes: "Keep changes", display: true })
+    p.views[back].dirty = true
+}
+
+/// The question is gone from every view.
+fn Page.displays_unasks(mut p: Page) {
+    let back = p.at
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        if p.closing_up() && p.v.front.closing.of == DISPLAY_QUESTION {
+            p.closing_close()
+            p.views[i].dirty = true
+        }
+    }
+    p.turn_to(back)
+}
+
+/// Takes in what the commands have said, starts what is due and counts the seconds. Never waits.
+fn Page.displays_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, host.wire.Wire, host.wire.Server } {
+    p.displays_look()
+    if !p.displays.there { return }
+    let now = std.perf.now_ns()
+    let changed = false
+    if std.mem.replace(mut p.displays.job, Option<Job>.None) is .Some(j) {
+        let one = j
+        if one.mind(now, mut p.plane.uncollected) is .Some(ended) {
+            changed = true
+            let why: str = if ended.end == .Late { "It does not answer" } else { desk.omarchy.why(ended.said, ended.code) }
+            if p.displays.reading {
+                p.displays.state = if ended.end == .Fine { desk.displays.parse(ended.said) } else { .None }
+                if p.displays.state.is_none() { p.displays.trouble = if ended.end == .Fine { "The screens could not be read" } else { why } }
+            } else {
+                if ended.end != .Fine {
+                    p.displays.trouble = why
+                    // it may have done a part: back as it was
+                    if p.displays.unkept.is_some() { p.displays_revert() }
+                    p.displays_unasks()
+                }
+                if p.displays.queue.is_empty() { p.displays.wanted = true }
+            }
+        } else {
+            p.displays.job = .Some(move one)
+        }
+    }
+    if p.displays.unkept is .Some(u) {
+        let left = (std.num.max(u.until, now) - now + SECOND_NS - 1) / SECOND_NS
+        if p.displays.answer == .Some(true) {
+            p.displays.unkept = .None
+            p.displays.answer = .None
+            changed = true
+        } else if p.displays.answer == .Some(false) || now >= u.until {
+            p.displays_revert()
+            p.displays_unasks()
+            changed = true
+        } else {
+            p.displays_asks(left)
+        }
+    }
+    if p.displays.numbers {
+        p.displays.numbers = false
+        p.displays_identify()
+        changed = true
+    }
+    if p.displays.identify != 0 && now >= p.displays.identify {
+        p.displays_unidentify()
+        changed = true
+    }
+    if p.displays.job.is_none() {
+        if !p.displays.queue.is_empty() {
+            let next = p.displays.queue[0].clone()
+            let rest: Vec<Vec<str>> = []
+            for i in 1..p.displays.queue.len() { rest.push(p.displays.queue[i].clone()) }
+            p.displays.queue = move rest
+            p.displays_start(next, false)
+            changed = true
+        } else if p.displays.wanted && p.displays.shown {
+            p.displays.wanted = false
+            p.displays_start([desk.displays.STATE], true)
+            changed = true
+        }
+    }
+    if changed { p.system_redraw() }
+}
+
+fn Page.displays_files(p: Page, mut files: Vec<i32>) {
+    if p.displays.job is .Some(j) { j.files(mut files) }
+}
+
+/// When the loop has to come round (0: never).
+fn Page.displays_due(p: Page) -> u64 {
+    if !p.displays.looked { return 1 }
+    if !p.displays.there { return 0 }
+    let next: u64 = 0
+    if p.displays.job is .Some(j) { next = j.due() } else if !p.displays.queue.is_empty() || (p.displays.wanted && p.displays.shown) { return 1 }
+    if p.displays.numbers || (p.displays.answer.is_some() && p.displays.unkept.is_some()) { return 1 }
+    if p.displays.unkept is .Some(u) {
+        let now = std.perf.now_ns()
+        next = sooner(next, if now >= u.until { 1u64 } else { u.until - (u.until - now - 1) / SECOND_NS * SECOND_NS })
+    }
+    if p.displays.identify != 0 { next = sooner(next, p.displays.identify) }
+    next
+}
+
+/// As the desk ends: a change not kept is put back, command by command, waited for a while at most.
+fn Page.displays_end(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    if p.displays.unkept.is_some() { p.displays_revert() }
+    let until = std.perf.now_ns() + 10 * SECOND_NS
+    while std.perf.now_ns() < until {
+        if std.mem.replace(mut p.displays.job, Option<Job>.None) is .Some(j) {
+            let one = j
+            if one.mind(std.perf.now_ns(), mut p.plane.uncollected).is_none() {
+                p.displays.job = .Some(move one)
+                let _ = desk.ffi.Proc.usleep(10000u32)
+            }
+            continue
+        }
+        if p.displays.queue.is_empty() { return }
+        let next = p.displays.queue[0].clone()
+        let rest: Vec<Vec<str>> = []
+        for i in 1..p.displays.queue.len() { rest.push(p.displays.queue[i].clone()) }
+        p.displays.queue = move rest
+        p.displays_start(next, false)
+    }
+}

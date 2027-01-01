@@ -1,0 +1,229 @@
+/// The settings window's rows of the screens (displays_run.blood), and the pieces of the two that draw: the screens
+/// as they lie, and the scales as small screens. Which of them a page has, in what order and with what words is the
+/// look's file; `DISPLAY_ROWS` are their ids.
+namespace desk.app
+
+/// The least height of a screen's picture of units for a scale to stand among the sizes.
+const SIZE_LEAST: f32 = 540.0
+
+fn display_row(id: str, label: str, way: kit.pages.Way, value: f32, says: str) -> desk.settings_page.ShownRow {
+    desk.settings_page.ShownRow { id: id.clone(), label: label.clone(), way, value, says: says.clone() }
+}
+
+fn display_list(id: str, label: str, move choices: Vec<str>, at: u64) -> desk.settings_page.ShownRow {
+    let row = display_row(id, label, .List, at.to_f32(), "")
+    if at < choices.len() { row.says = choices[at].clone() }
+    row.choices = choices
+    row
+}
+
+fn display_percent(scale: f32) -> str { "${std.f32.round(scale * 100.0).to_u32()}%" }
+
+/// None while there is nothing to say: no commands for it here.
+fn Page.settings_displays(p: Page) -> Vec<desk.settings_page.ShownRow> {
+    let out: Vec<desk.settings_page.ShownRow> = []
+    if !p.displays.there { return out }
+    let .Some(st) = p.displays.state.clone() else {
+        let says: str = if p.displays.trouble.is_empty() { "Reading…" } else { p.displays.trouble.clone() }
+        out.push(display_row("display.name", "Screens", .Status, 0.0, says))
+        return out
+    }
+    let i = p.displays_chosen()
+    let s = st.screens[i].clone()
+    let map = display_row("display.map", "", .Screens, i.to_f32(), desk.displays.title(s))
+    let all = if p.displays.draft.is_empty() { desk.displays.places(st) } else { p.displays.draft.clone() }
+    for k in 0..st.screens.len() {
+        map.choices.push(desk.displays.title(st.screens[k]))
+        let at = desk.displays.place(st.screens[k])
+        for one in all { if one.name == st.screens[k].name { at = one.clone() } }
+        map.files.push("${at.x.to_i32()} ${at.y.to_i32()} ${at.w.to_i32()} ${at.h.to_i32()}")
+    }
+    // the arrangement is open; there is a drag to apply
+    map.dim = p.displays.arranging
+    map.lock = !p.displays.draft.is_empty() && p.displays.held_frame.is_none()
+    // not `under`, which the page would say at the row's top
+    map.back = p.displays.trouble.clone()
+    // the screen as a list, for a look that draws none
+    out.push(display_list("display.screen", "Screen", map.choices.clone(), i))
+    out.push(map)
+    if s.brightness is .Some(b) && p.displays_has(desk.displays.BRIGHTNESS) {
+        let row = display_row("display.brightness", "Brightness", .Slider, b.to_f32(), "$b")
+        row.from = 1.0
+        row.to = 100.0
+        row.step = 1.0
+        if p.plane.settings_win.slide == row.id && p.plane.settings_win.held is .Some(h) { row.value = h }
+        row.says = "${row.value.to_u32()}"
+        out.push(row)
+    }
+    let scales: Vec<str> = []
+    let looks: Vec<str> = []
+    for one in desk.displays.scales(s) {
+        scales.push(display_percent(one.1))
+        let w = std.f32.round(s.w.to_f32() / one.1).to_u32()
+        let h = std.f32.round(s.h.to_f32() / one.1).to_u32()
+        looks.push("$w × $h")
+    }
+    let scale = display_list("display.scale", "Scale", move scales, desk.displays.scale_at(s))
+    // the sizes: how large each makes things, and what it looks like
+    for one in desk.displays.scales(s) { scale.files.push(kit.range.number(one.1)) }
+    scale.kept = looks
+    out.push(scale)
+    out.push(desk.settings_page.ShownRow { id: "display.all", label: "Show all resolutions", way: .Switch, value: if p.displays.all { 1.0 } else { 0.0 } })
+    let names: Vec<str> = []
+    let at: u64 = 0
+    let sizes = desk.displays.sizes(s)
+    for k in 0..sizes.len() {
+        names.push("${sizes[k].0} × ${sizes[k].1}")
+        if sizes[k].0 == s.w && sizes[k].1 == s.h { at = k }
+    }
+    if !names.is_empty() { out.push(display_list("display.resolution", "Resolution", move names, at)) }
+    if s.turn <= 3 {
+        out.push(display_list("display.orientation", "Rotation", ["0°", "90°", "180°", "270°"], s.turn.to_u64()))
+    } else {
+        out.push(display_row("display.orientation", "Rotation", .Status, 0.0, "Mirrored by hand"))
+    }
+    let hz: Vec<str> = []
+    let now: u64 = 0
+    let rates = desk.displays.rates(s)
+    for k in 0..rates.len() {
+        hz.push("${desk.displays.decimal(rates[k], 2)} Hz")
+        if std.f32.round(rates[k]) == std.f32.round(s.rate) { now = k }
+    }
+    if !hz.is_empty() { out.push(display_list("display.rate", "Refresh rate", move hz, now)) }
+    if p.displays_has(desk.displays.MIRROR) && st.screens.any({ o => desk.displays.internal(o.name) }) && (st.screens.len() > 1 || st.mirror_on) {
+        out.push(display_list("display.multiple", "Multiple displays", ["Extend", "Duplicate"], if st.mirror_on { 1 } else { 0 }))
+    }
+    out.push(display_row("display.name", "Screen", .Status, 0.0, "${desk.displays.title(s)} (${s.name})"))
+    out.push(display_row("display.mode", "Mode", .Status, 0.0, "${s.w} × ${s.h}, ${desk.displays.decimal(s.rate, 2)} Hz"))
+    out
+}
+
+/// What the checks read of the drawing: each screen's place, the chosen one starred.
+fn screens_said(row: desk.settings_page.ShownRow) -> str {
+    let out: str = ""
+    for k in 0..row.files.len() { out = "$out ${k + 1}${if k.to_f32() == row.value { "*" } else { "" }}:${std.text.join(std.text.split(row.files[k], " "), ",")}" }
+    "{display.map screens$out${if row.lock { " apply" } else { "" }} under <${row.back}>}"
+}
+
+/// A key of the drawing: its word of the look's file.
+fn display_key(name: str, r: engine.geom.Rect, face: u32, says: str, z: kit.pages.Sizes, mut made: Vec<desk.scene.Part>) {
+    let key = piece(desk.scene.SET_KEY, name, r, face, says)
+    key.size = z.size
+    key.extra = z.side_pill
+    key.fixed = 1.0
+    key.at = [0.0, z.key_shade]
+    key.rank = 0
+    made.push(move key)
+}
+
+/// The screens in their row `r`. With words for an arrangement (the third, and what ends it, the fourth) they stand
+/// side by side as pictures until it is pressed; else, and then, they lie as they do, to scale, and can be
+/// dragged. `held`: the frame kept while one is. The frame used comes back: the layout's corner and px a unit.
+fn screen_pieces(row: desk.settings_page.ShownRow, r: engine.geom.Rect, face: u32, z: kit.pages.Sizes, held: Option<[f32; 3]>, mut made: Vec<desk.scene.Part>) -> [f32; 3] {
+    let words = row.kept.clone()
+    let word: [str; 4] = ["Identify", "Apply", "", ""]
+    for i in 0..std.num.min(words.len(), 4u64) { word[i] = words[i].clone() }
+    let pictured = !word[2].is_empty() && !row.dim
+    let area = engine.geom.rect(r.x + z.line_inset, r.y + 10.0, std.f32.max(r.w - 2.0 * z.line_inset, 40.0), r.h - 58.0)
+    let ground = piece(desk.scene.SET_SCREEN, "set:screens-ground", area, face, "")
+    ground.fixed = -1.0
+    made.push(move ground)
+    // what the drag reads the pointer by, under the screens
+    let under = piece(desk.scene.SET_HIT, "set:screens", area, face, "")
+    under.rank = 2
+    made.push(move under)
+    let all: Vec<desk.displays.Place> = []
+    for line in row.files {
+        let n = std.text.split(line, " ")
+        let v: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        for i in 0..std.num.min(n.len(), 4u64) { v[i] = std.num.parse_f32(n[i]) catch { std.Malformed { .. } => 0.0 } }
+        all.push(desk.displays.Place { name: "", x: v[0], y: v[1], w: v[2], h: v[3] })
+    }
+    let count = std.num.max(all.len(), 1u64).to_f32()
+    let (x0, y0, wide, high) = desk.displays.bounds(all.view_of())
+    let frame: [f32; 3] = [0.0; 3]
+    if !pictured {
+        // room round them to drag into
+        let k = std.f32.min(area.w * 0.8 / std.f32.max(wide, 1.0), area.h * 0.72 / std.f32.max(high, 1.0))
+        frame = [area.x + (area.w - wide * k) * 0.5 - x0 * k, area.y + (area.h - high * k) * 0.5 - y0 * k, k]
+        frame = held ?? frame
+    }
+    let each = std.f32.min((area.w - 16.0 * (count - 1.0)) / count, 150.0)
+    let from = area.x + (area.w - each * count - 16.0 * (count - 1.0)) * 0.5
+    for i in 0..all.len() {
+        let s = all[i].clone()
+        let chosen = i.to_f32() == row.value
+        let shape = if pictured {
+            let h = std.f32.min(each * s.h / std.f32.max(s.w, 1.0), area.h - 46.0)
+            let w = h * s.w / std.f32.max(s.h, 1.0)
+            engine.geom.rect(from + i.to_f32() * (each + 16.0) + (each - w) * 0.5, area.y + (area.h - 38.0 - h) * 0.5 + 4.0, w, h)
+        } else {
+            engine.geom.rect(frame[0] + s.x * frame[2] + 1.0, frame[1] + s.y * frame[2] + 1.0, std.f32.max(s.w * frame[2] - 2.0, 8.0), std.f32.max(s.h * frame[2] - 2.0, 8.0))
+        }
+        let name: str = if i < row.choices.len() { row.choices[i].clone() } else { "" }
+        // numbers where the look says Identify, else names
+        let one = piece(desk.scene.SET_SCREEN, "set:screen:$i", shape, face, if !word[0].is_empty() { "${i + 1}" } else if pictured { "" } else { name.clone() })
+        one.fixed = if chosen { 1.0 } else { 0.0 }
+        one.at = [if pictured { 1.0 } else { 0.0 }, 0.0]
+        one.size = if !word[0].is_empty() { std.f32.round(std.f32.min(shape.h * 0.4, 40.0)) } else { z.size_small }
+        one.rank = 0
+        made.push(move one)
+        if pictured {
+            let under = engine.geom.rect(from + i.to_f32() * (each + 16.0), area.y + area.h - 22.0, each, 18.0)
+            let label = words_in("set:screen-name:$i", under, face, name, z.size_small, if chosen { engine.palette.INK } else { engine.palette.MUTE })
+            label.at = [0.0, 1.0]
+            if chosen { label.weight = 700 }
+            made.push(move label)
+        }
+    }
+    // the keys, against the right end under the drawing
+    let keys: Vec<(str, str)> = []
+    if !word[0].is_empty() { keys.push(("set:key:display.identify", word[0].clone())) }
+    if row.lock && !word[1].is_empty() { keys.push(("set:key:display.apply", word[1].clone())) }
+    if !word[2].is_empty() { keys.push(if row.dim { ("set:key:display.done", word[3].clone()) } else { ("set:key:display.arrange", word[2].clone()) }) }
+    let x = r.x + r.w - z.line_inset
+    for i in 0..keys.len() {
+        let key = keys[keys.len() - 1 - i]
+        x -= 108.0
+        display_key(key.0, engine.geom.rect(x, r.y + r.h - 40.0, 100.0, 30.0), face, key.1, z, mut made)
+        x -= 8.0
+    }
+    if !row.back.is_empty() { made.push(words_in("set:screens-said", engine.geom.rect(area.x, r.y + r.h - 36.0, std.f32.max(x - area.x, 0.0), 22.0), face, row.back, z.size_small, engine.palette.MUTE)) }
+    frame
+}
+
+fn words_in(name: str, r: engine.geom.Rect, face: u32, text: str, size: f32, colour: u32) -> desk.scene.Part { words(name, r, face, text, size, colour) }
+
+/// The scales as small screens, from larger text (the greatest scale) to more space, the one in use marked; under
+/// the two ends the look's words, and under the one in use what it looks like.
+fn size_pieces(row: desk.settings_page.ShownRow, r: engine.geom.Rect, face: u32, z: kit.pages.Sizes, mut made: Vec<desk.scene.Part>) {
+    let at = row.value.to_u64()
+    let shown: Vec<u64> = []
+    for k in 0..row.files.len() {
+        let looks = std.text.split(if k < row.kept.len() { row.kept[k] } else { "" }, " ")
+        let high = if looks.len() == 3 { std.num.parse_f32(looks[2]) catch { std.Malformed { .. } => 0.0 } } else { 0.0 }
+        if high >= SIZE_LEAST || k == at { shown.push(k) }
+    }
+    let n = std.num.max(shown.len(), 1u64).to_f32()
+    let w = std.f32.min((r.w - 2.0 * z.line_inset - 12.0 * (n - 1.0)) / n, 96.0)
+    let h = std.f32.round(w * 0.62)
+    let x = r.x + (r.w - w * n - 12.0 * (n - 1.0)) * 0.5
+    let low: str = if row.ends.len() == 2 { row.ends[0].clone() } else { "" }
+    let high: str = if row.ends.len() == 2 { row.ends[1].clone() } else { "" }
+    for i in 0..shown.len() {
+        let k = shown[shown.len() - 1 - i]
+        let cell = engine.geom.rect(x + i.to_f32() * (w + 12.0), r.y + 30.0, w, h)
+        let one = piece(desk.scene.SET_SIZE, "set:${row.id}=$k", cell, face, "")
+        one.fixed = if k == at { 1.0 } else { 0.0 }
+        // how large its lines are drawn
+        one.at = [std.num.parse_f32(row.files[k]) catch { std.Malformed { .. } => 1.0 }, 0.0]
+        one.rank = 0
+        made.push(move one)
+        let end: str = if i == 0 { low } else if i + 1 == shown.len() { high } else { "" }
+        // the ends keep their words; one between says what it looks like while it is the one in use
+        let says: str = if end.is_empty() && k == at && k < row.kept.len() { row.kept[k].clone() } else { end }
+        let under = words_in("set:size-word:$k", engine.geom.rect(cell.x - 6.0, cell.y + h + 4.0, w + 12.0, 18.0), face, says, z.size_small, if k == at { engine.palette.INK } else { engine.palette.MUTE })
+        under.at = [0.0, 1.0]
+        made.push(move under)
+    }
+}

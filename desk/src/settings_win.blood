@@ -157,6 +157,7 @@ fn Page.settings_watch(mut p: Page) needs { std.sys.Fs } {
     if !p.plane.is_settings(p.plane.settings_win.id) {
         p.system_hides("settings")
         p.wireless_shows(PagesShown {})
+        p.displays_shows(false)
         return
     }
     p.settings_refit()
@@ -189,7 +190,12 @@ fn Page.settings_line(p: Page) -> str {
     let rows = p.settings_omarchy()
     for r in p.settings_networks() { rows.push(r.clone()) }
     for r in p.settings_devices() { rows.push(r.clone()) }
+    for r in p.settings_displays() { rows.push(r.clone()) }
     for r in rows {
+        if r.way == .Screens {
+            out.push(" ${screens_said(r)}")
+            continue
+        }
         // a password's row says nothing, not even how long it is
         if r.way == .Secret {
             out.push(" {${r.id} secret}")
@@ -213,6 +219,7 @@ fn Page.settings_shown(p: Page) -> (kit.pages.Pages, Vec<desk.settings_page.Show
     for row in p.settings_looks() { system.push(row.clone()) }
     for row in p.settings_networks() { system.push(row.clone()) }
     for row in p.settings_devices() { system.push(row.clone()) }
+    for row in p.settings_displays() { system.push(row.clone()) }
     let shown = desk.settings_page.shown(pages, p.settings, system.view_of(), mut said)
     (pages, shown)
 }
@@ -345,6 +352,9 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
     p.system_shows("settings", at_page, move ours)
     // the networks and the devices are asked for when their page is shown; a search is none
     if !searching {
+        // by the look's file: the screens' rows are not there before the screens are read
+        let here: str = page.name.clone()
+        p.displays_shows(pages.pages.any({ o => o.name == here && o.boxes.any({ b => b.rows.any({ r => r.id.starts_with("display.") }) }) }))
         let wifi = page.boxes.any({ b => b.rows.any({ r => r.id.starts_with("wifi.") }) })
         p.wireless_shows(PagesShown { wifi, bluetooth: page.boxes.any({ b => b.rows.any({ r => r.id.starts_with("bluetooth.") }) }) })
     }
@@ -609,6 +619,8 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
                     let one = b.rows[i].choices[c]
                     stops.push(Stop { name: "set:quick:${row.kept[c]}", column: false, top: one.y, bottom: one.y + one.h })
                 }
+            } else if row.way == .Sizes {
+                stops.push(Stop { name: "set:${row.id}", column: false, top: r.y, bottom: r.y + r.h })
             } else if row.way != .Secret {
                 stops.push(Stop { name: stop_name(row), column: false, top: r.y, bottom: r.y + r.h })
             }
@@ -803,6 +815,10 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
                     }
                 } else if row.way == .Toggles {
                     if solid { quick_pieces(row, r, at, up, face, light, z, (if z.switch_w > 0.0 { z.switch_w } else { p.look.parts.switch_w }, if z.switch_h > 0.0 { z.switch_h } else { p.look.parts.switch_h }), mut made) }
+                } else if row.way == .Screens {
+                    p.displays.frame = screen_pieces(row, moved(r.rect, at, up), face, z, p.displays.held_frame, mut made)
+                } else if row.way == .Sizes {
+                    size_pieces(row, moved(r.rect, at, up), face, z, mut made)
                 } else if row.way == .Themes {
                     for c in 0..r.choices.len() {
                         let cell = r.choices[c]
@@ -1004,6 +1020,11 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
         p.settings_back(what == "nav:forward")
         return
     }
+    if what.starts_with("screen:") {
+        let k = std.num.parse_u64(what[7..what.len()].clone()) catch { std.Malformed { .. } | std.Overflow => { return } }
+        if p.displays_take(k, p.across(p.id_of("set:screens"), x, y)) { p.plane.settings_win.slide = "display.drag" }
+        return
+    }
     if what.starts_with("quick:") {
         p.do_(desk.act.call("look.switch").word("name", what[6..what.len()].clone()))
         return
@@ -1079,7 +1100,7 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
         // a sound's drag is one step, as the sound tab's
         if what.starts_with("mixer.") { p.hold(LEFT_HELD) }
         p.settings_slide(x, y)
-    } else if kind == desk.scene.SETTING && (p.v.parts[hit.to_u64() - 1].item == desk.scene.SET_DOT || p.v.parts[hit.to_u64() - 1].item == desk.scene.SET_MINI) {
+    } else if kind == desk.scene.SETTING && (p.v.parts[hit.to_u64() - 1].item == desk.scene.SET_DOT || p.v.parts[hit.to_u64() - 1].item == desk.scene.SET_MINI || p.v.parts[hit.to_u64() - 1].item == desk.scene.SET_SIZE) {
         let parts = std.text.split(what, "=")
         if parts.len() != 2 { return }
         let to = std.num.parse_f32(parts[1]) catch { std.Malformed { .. } => { return } }
@@ -1091,7 +1112,9 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
 
 /// The key of a row of its own was pressed.
 fn Page.settings_key_row(mut p: Page, id: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    if id == desk.settings_page.RESTORE {
+    if id.starts_with("display.") {
+        p.displays_key(id)
+    } else if id == desk.settings_page.RESTORE {
         p.do_(desk.act.call("look.own_values").flag("back", p.settings.just_restored() && p.settings.own_count() == 0))
     } else if id == desk.settings_page.CHOOSE {
         p.do_(desk.act.call("look.choose"))
@@ -1116,6 +1139,10 @@ fn Page.settings_pick(mut p: Page, id: str) needs { host.wire.Wire, host.wire.Se
 /// The held slider follows the pointer.
 fn Page.settings_slide(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let id: str = p.plane.settings_win.slide.clone()
+    if id == "display.drag" {
+        if p.across(p.id_of("set:screens"), x, y) is .Some(to) { p.displays_drag(to) }
+        return
+    }
     let at = p.id_of("set:$id")
     if at == 0 { return }
     let .Some(share) = p.along(at, x, y, 0.0) else { return }
@@ -1127,7 +1154,7 @@ fn Page.settings_slide(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
         return
     }
     // one of Omarchy's follows the hand on screen, and is sent when let go (`settings_let_go`)
-    if desk.omarchy.find(id) is .Some(_) {
+    if desk.omarchy.find(id) is .Some(_) || id == "display.brightness" {
         let at_step = std.f32.round(to)
         if p.plane.settings_win.held != .Some(at_step) {
             p.plane.settings_win.held = .Some(at_step)
@@ -1143,6 +1170,7 @@ fn Page.settings_slide(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
 fn Page.settings_let_go(mut p: Page) {
     let id: str = std.mem.take(mut p.plane.settings_win.slide)
     let held = std.mem.replace(mut p.plane.settings_win.held, Option<f32>.None)
+    if id == "display.drag" { p.displays_drop() }
     if held is .Some(v) {
         let _ = p.system_set(id, v)
         p.settings_redraw()
@@ -1541,6 +1569,10 @@ fn Page.settings_use(mut p: Page, name: str, way: i32) needs { host.wire.Wire, h
     }
     if what == "menu" {
         if way == 0 { p.settings_unfold() }
+        return
+    }
+    if what.starts_with("screen:") {
+        if way == 0 { let _ = p.displays_take(std.num.parse_u64(what[7..what.len()].clone()) catch { std.Malformed { .. } | std.Overflow => { return } }, .None) }
         return
     }
     for prefix in ["link:page.", "key:", "pick:", "wall:", "theme:"] {

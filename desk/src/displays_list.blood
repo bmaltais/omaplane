@@ -1,0 +1,355 @@
+/// The screens as `omarchy-monitor-state` says them, what can be set on one, the commands that set it and those
+/// that put it back, and where the screens lie, on plain data. Only plain connector names reach a command, each
+/// argument by itself. No serial number is read.
+namespace desk.displays
+
+pub const STATE: str = "omarchy-monitor-state"
+pub const RESOLUTION: str = "omarchy-hyprland-monitor-resolution"
+pub const SCALING: str = "omarchy-hyprland-monitor-scaling"
+pub const ROTATE: str = "omarchy-hyprland-monitor-rotate"
+pub const LAYOUT: str = "omarchy-hyprland-monitor-layout"
+pub const MIRROR: str = "omarchy-hyprland-monitor-internal-mirror"
+pub const BRIGHTNESS: str = "omarchy-brightness-display"
+/// What has to be there for the screens to be shown at all, and what a row each needs besides.
+pub const NEEDED: [str; 4] = [STATE, RESOLUTION, SCALING, ROTATE]
+pub const OTHERS: [str; 3] = [LAYOUT, MIRROR, BRIGHTNESS]
+const SCALES: [f32; 6] = [1.0, 1.25, 1.5, 2.0, 3.0, 4.0]
+/// How far from another screen's edge or middle a dropped one takes it, in the layout's units.
+const SNAP: f32 = 80.0
+const MOST: u64 = 16
+
+pub struct Screen { name: str, make: str = "", model: str = "", focused: bool = false, w: u32 = 0, h: u32 = 0, rate: f32 = 0.0, scale: f32 = 1.0, x: i32 = 0, y: i32 = 0, turn: u32 = 0, mirrors: bool = false, modes: Vec<str> = [], brightness: Option<u32> = .None }
+
+/// `odd`: a screen was left out for its name; then nothing is arranged, as it would not be counted.
+pub struct State { screens: Vec<Screen> = [], mirror_on: bool = false, odd: bool = false }
+
+/// A screen's place in the layout, after its scale and turn.
+pub struct Place { name: str, x: f32, y: f32, w: f32, h: f32 }
+
+pub fn safe_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 32 || name.byte(0) == '-' { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+pub fn internal(name: str) -> bool { name.starts_with("eDP-") || name.starts_with("LVDS-") || name.starts_with("DSI-") }
+
+fn field(at: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    try { at.get_field(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn text_of(at: std.json.Cursor, key: str) -> str {
+    let .Some(v) = field(at, key) else { return "" }
+    (try { Option.Some(v.as_str()?) } catch { std.json.Bad { .. } => .None }) ?? ""
+}
+
+fn number_of(at: std.json.Cursor, key: str) -> Option<f64> {
+    let .Some(v) = field(at, key) else { return .None }
+    let n: f64 = try { v.as_f64()? } catch { std.json.Bad { .. } => { return .None } }
+    if std.f64.is_finite(n) { .Some(n) } else { .None }
+}
+
+fn number(at: std.json.Cursor, key: str) -> f32 { (number_of(at, key) ?? 0.0).to_f32() }
+
+fn flag(at: std.json.Cursor, key: str) -> bool {
+    let .Some(v) = field(at, key) else { return false }
+    try { v.as_bool()? } catch { std.json.Bad { .. } => false }
+}
+
+fn words_of(at: std.json.Cursor, key: str) -> str { std.text.trim(desk.omarchy.plain(text_of(at, key))).clone() }
+
+/// The answer of the state command: the line that is the list of screens, and after it "on" where Omarchy's own
+/// mirror is on.
+pub fn parse(said: str) -> Option<State> {
+    let json: str = ""
+    let mirror = false
+    for line in std.text.split(said, "\n") {
+        if line.starts_with("[{") { json = line.clone() } else if !json.is_empty() && std.text.trim(line) == "on" { mirror = true }
+    }
+    if json.is_empty() { return .None }
+    let bytes = std.bytes.of_str(json)
+    let list = std.json.Cursor.new(bytes.view_of())
+    let out = State { mirror_on: mirror }
+    while out.screens.len() < MOST {
+        let next: Option<std.json.Cursor> = try { list.next_elem()? } catch { std.json.Bad { .. } => { return .None } }
+        let .Some(m) = next else { break }
+        // one that is off has no picture to set
+        if !flag(m, "enabled") { continue }
+        let name: str = text_of(m, "name")
+        if !safe_name(name) {
+            out.odd = true
+            continue
+        }
+        let s = Screen {
+            name, make: words_of(m, "make"), model: words_of(m, "model"), focused: flag(m, "focused")
+            w: number(m, "width").to_u32(), h: number(m, "height").to_u32(), rate: number(m, "refreshRate"), scale: number(m, "scale")
+            x: number(m, "x").to_i32(), y: number(m, "y").to_i32(), turn: number(m, "transform").to_u32()
+        }
+        let mirrored: str = text_of(m, "mirrorOf")
+        s.mirrors = !mirrored.is_empty() && mirrored != "none"
+        if number_of(m, "brightness") is .Some(b) { s.brightness = .Some(std.f32.clamp(b.to_f32(), 0.0, 100.0).to_u32()) }
+        if field(m, "availableModes") is .Some(modes) {
+            let all = modes
+            while s.modes.len() < 512 {
+                let one: Option<std.json.Cursor> = try { all.next_elem()? } catch { std.json.Bad { .. } => .None }
+                let .Some(v) = one else { break }
+                let mode: str = (try { Option.Some(v.as_str()?) } catch { std.json.Bad { .. } => .None }) ?? ""
+                if !mode.is_empty() { s.modes.push(mode) }
+            }
+        }
+        if s.w == 0 || s.h == 0 || s.scale <= 0.0 { continue }
+        out.screens.push(move s)
+    }
+    if out.screens.is_empty() { return .None }
+    .Some(move out)
+}
+
+fn hex(text: str) -> bool {
+    let from: u64 = if text.starts_with("0x") { 2 } else { 0 }
+    for i in from..text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+    }
+    true
+}
+
+/// What a screen is called: a laptop's own by what it is, another by its model, else its make, else its connector.
+pub fn title(s: Screen) -> str {
+    if internal(s.name) { return "Built-in display" }
+    if !s.model.is_empty() && !hex(s.model) { return s.model.clone() }
+    if s.make.is_empty() { s.name.clone() } else { s.make.clone() }
+}
+
+/// `WxH@R.RRHz` as its size and rate.
+fn mode_of(mode: str) -> Option<(u32, u32, f32)> {
+    let parts = std.text.split(mode, "@")
+    if parts.len() != 2 { return .None }
+    let size = std.text.split(parts[0], "x")
+    if size.len() != 2 { return .None }
+    let w = std.num.parse_u32(size[0]) catch { std.Malformed { .. } | std.Overflow => { return .None } }
+    let h = std.num.parse_u32(size[1]) catch { std.Malformed { .. } | std.Overflow => { return .None } }
+    let hz: str = std.text.split(parts[1], "Hz")[0].clone()
+    let rate = std.num.parse_f32(hz) catch { std.Malformed { .. } => { return .None } }
+    .Some((w, h, rate))
+}
+
+/// The sizes the screen takes, the largest first.
+pub fn sizes(s: Screen) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    for m in s.modes {
+        let .Some((w, h, _)) = mode_of(m) else { continue }
+        if out.any({ o => o.0 == w && o.1 == h }) { continue }
+        let next: Vec<(u32, u32)> = []
+        let placed = false
+        for o in out {
+            if !placed && (w.to_u64() * h.to_u64() > o.0.to_u64() * o.1.to_u64() || (w.to_u64() * h.to_u64() == o.0.to_u64() * o.1.to_u64() && w > o.0)) {
+                next.push((w, h))
+                placed = true
+            }
+            next.push((o.0, o.1))
+        }
+        if !placed { next.push((w, h)) }
+        out = move next
+    }
+    out
+}
+
+/// The rates of the size it is at, the fastest first, one a whole number.
+pub fn rates(s: Screen) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for m in s.modes {
+        let .Some((w, h, rate)) = mode_of(m) else { continue }
+        if w != s.w || h != s.h { continue }
+        let next: Vec<f32> = []
+        let placed = false
+        for o in out {
+            if std.f32.round(o) == std.f32.round(rate) {
+                next.push(std.f32.max(o, rate))
+                placed = true
+                continue
+            }
+            if !placed && rate > o {
+                next.push(rate)
+                placed = true
+            }
+            next.push(o)
+        }
+        if !placed { next.push(rate) }
+        out = move next
+    }
+    out
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    let (x, y): (u64, u64) = (a, b)
+    while y != 0 {
+        let rest = x % y
+        x = y
+        y = rest
+    }
+    x
+}
+
+/// Hyprland takes only scales by which the size divides into whole units, in 120ths: the next such from `scale`.
+pub fn clean_scale(scale: f32, w: u32, h: u32) -> f32 {
+    let g = gcd(w.to_u64() * 120, h.to_u64() * 120)
+    if g == 0 { return scale }
+    let k = std.num.max(std.f32.round(scale * 120.0).to_u64(), 1u64)
+    if k > g { k = g }
+    while g % k != 0 { k += 1 }
+    k.to_f32() / 120.0
+}
+
+/// The scales to offer, smallest first: each as Omarchy is asked for it and as it comes out.
+pub fn scales(s: Screen) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for asked in SCALES {
+        let made = clean_scale(asked, s.w, s.h)
+        if !out.any({ o => std.f32.abs(o.1 - made) < 0.005 }) { out.push((asked, made)) }
+    }
+    out
+}
+
+/// The place in `scales` of the scale it has.
+pub fn scale_at(s: Screen) -> u64 {
+    let all = scales(s)
+    let best: u64 = 0
+    for i in 0..all.len() { if std.f32.abs(all[i].1 - s.scale) < std.f32.abs(all[best].1 - s.scale) { best = i } }
+    best
+}
+
+/// A number as a command takes it, with at most `places` digits after the point.
+pub fn decimal(v: f32, places: u32) -> str {
+    let unit: u64 = 1
+    for _ in 0..places { unit *= 10 }
+    let n = std.f32.round(std.f32.max(v, 0.0) * unit.to_f32()).to_u64()
+    let out: str = "${n / unit}"
+    let rest = n % unit
+    if rest == 0 { return out }
+    out.push(".")
+    while rest != 0 {
+        unit /= 10
+        out.push("${rest / unit}")
+        rest %= unit
+    }
+    out
+}
+
+// ---- where they lie ----
+
+pub fn place(s: Screen) -> Place {
+    let w = std.f32.round(s.w.to_f32() / s.scale)
+    let h = std.f32.round(s.h.to_f32() / s.scale)
+    let turned = s.turn % 2 == 1
+    Place { name: s.name.clone(), x: s.x.to_f32(), y: s.y.to_f32(), w: if turned { h } else { w }, h: if turned { w } else { h } }
+}
+
+/// The places of those that show a picture of their own.
+pub fn places(st: State) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for s in st.screens { if !s.mirrors { out.push(place(s)) } }
+    out
+}
+
+/// `x y` of the corner of all, and how wide and high they are together.
+pub fn bounds(all: [Place]) -> (f32, f32, f32, f32) {
+    if all.is_empty() { return (0.0, 0.0, 0.0, 0.0) }
+    let (x, y, r, b): (f32, f32, f32, f32) = (all[0].x, all[0].y, all[0].x + all[0].w, all[0].y + all[0].h)
+    for p in all {
+        x = std.f32.min(x, p.x)
+        y = std.f32.min(y, p.y)
+        r = std.f32.max(r, p.x + p.w)
+        b = std.f32.max(b, p.y + p.h)
+    }
+    (x, y, r - x, b - y)
+}
+
+fn over(a: Place, b: Place) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+
+/// Along an edge shared with another: at least a unit stays shared, and near its start, middle or end it takes it.
+fn along(at: f32, size: f32, start: f32, long: f32) -> f32 {
+    let aligned = std.f32.round(std.f32.clamp(at, start - size + 1.0, start + long - 1.0))
+    let best = aligned
+    let near = SNAP
+    for to in [start, start + (long - size) * 0.5, start + long - size] {
+        if std.f32.abs(aligned - to) <= near {
+            best = std.f32.round(to)
+            near = std.f32.abs(aligned - to)
+        }
+    }
+    best
+}
+
+/// All of them with the one at `i` dropped at `x y`: against a side of another, where it lies over none and nearest
+/// the drop, the whole shifted to start at 0 0. As Omarchy's own panel does. None: nowhere.
+pub fn dropped(all: [Place], i: u64, x: f32, y: f32) -> Option<Vec<Place>> {
+    if i >= all.len() || all.len() < 2 { return .None }
+    let w = all[i].w
+    let h = all[i].h
+    let best: Option<(f32, f32, f32)> = .None
+    for j in 0..all.len() {
+        if j == i { continue }
+        let o = Place { name: "", x: all[j].x, y: all[j].y, w: all[j].w, h: all[j].h }
+        let ay = along(y, h, o.y, o.h)
+        let ax = along(x, w, o.x, o.w)
+        for c in [(o.x - w, ay), (o.x + o.w, ay), (ax, o.y - h), (ax, o.y + o.h)] {
+            let here = Place { name: "", x: c.0, y: c.1, w, h }
+            let clear = true
+            for k in 0..all.len() { if k != i && over(here, Place { name: "", x: all[k].x, y: all[k].y, w: all[k].w, h: all[k].h }) { clear = false } }
+            if !clear { continue }
+            let far = (c.0 - x) * (c.0 - x) + (c.1 - y) * (c.1 - y)
+            let nearer = if best is .Some(b) { far < b.2 } else { true }
+            if nearer { best = .Some((c.0, c.1, far)) }
+        }
+    }
+    let .Some(b) = best else { return .None }
+    let out: Vec<Place> = []
+    for k in 0..all.len() { out.push(Place { name: all[k].name.clone(), x: if k == i { b.0 } else { all[k].x }, y: if k == i { b.1 } else { all[k].y }, w: all[k].w, h: all[k].h }) }
+    let at = bounds(out.view_of())
+    for p in mut out {
+        p.x -= at.0
+        p.y -= at.1
+    }
+    .Some(move out)
+}
+
+// ---- the commands ----
+
+fn signed(v: i32) -> str { "$v" }
+
+/// One call that places every screen.
+pub fn arrange(all: [Place]) -> Vec<str> {
+    let out: Vec<str> = [LAYOUT]
+    for p in all { if safe_name(p.name) { out.push("${p.name}=${signed(std.f32.round(p.x).to_i32())}x${signed(std.f32.round(p.y).to_i32())}") } }
+    out
+}
+
+pub fn set_mode(name: str, w: u32, h: u32, rate: Option<f32>) -> Vec<str> {
+    let mode: str = "${w}x$h"
+    if rate is .Some(r) { mode = "$mode@${decimal(r, 2)}" }
+    [RESOLUTION, "--monitor", name.clone(), mode]
+}
+
+/// What puts a screen's size back, and its scale: the command rounds the scale up to one the new size divides by.
+pub fn back_to(s: Screen) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = [set_mode(s.name, s.w, s.h, .Some(s.rate))]
+    if s.scale != 1.0 { out.push(set_scale(s.name, s.scale)) }
+    out
+}
+
+pub fn set_scale(name: str, scale: f32) -> Vec<str> { [SCALING, "--monitor", name.clone(), decimal(scale, 4)] }
+
+pub fn set_turn(name: str, turn: u32) -> Vec<str> { [ROTATE, "--monitor", name.clone(), "${turn * 90}"] }
+
+pub fn set_mirror(on: bool) -> Vec<str> { [MIRROR, if on { "on" } else { "off" }] }
+
+pub fn set_brightness(name: str, percent: u32) -> Vec<str> { [BRIGHTNESS, "--no-osd", "--monitor", name.clone(), "${std.num.clamp(percent, 1u32, 100u32)}%"] }
+
+/// The places put back after a screen's size changed, where there is more than one to keep in place.
+pub fn again(st: State, mut undo: Vec<Vec<str>>) {
+    let all = places(st)
+    if !st.odd && all.len() > 1 { undo.push(arrange(all.view_of())) }
+}

@@ -7,7 +7,25 @@ me=$(basename "$0")
 echo "$me $*" >>"$state/../calls"
 case $me in
   omarchy-default-agent)
-    if [ "${1:-}" = --select ]; then echo "$2" >"$state/default"; else cat "$state/default" 2>/dev/null; fi
+    if [ "${1:-}" = --select ]; then
+      echo "$2" >"$state/default"
+      # the local model a default of `local` opens, where Omarchy keeps it (the home is the check's own)
+      if [ -n "${3:-}" ]; then
+        mkdir -p "$HOME/.config/omarchy/defaults"
+        echo "$3" >"$HOME/.config/omarchy/defaults/local-model"
+      fi
+    else
+      cat "$state/default" 2>/dev/null
+    fi
+    exit 0 ;;
+  xdg-terminal-exec)
+    # a local model's agent and its log run, after what the desk's shell keeper puts before them, so that their
+    # words reach their programs as a terminal gives them
+    args=("$@")
+    for i in "${!args[@]}"; do
+      if [ "${args[$i]}" = TERM_PROGRAM_VERSION ]; then args=("${args[@]:i+1}") && break; fi
+    done
+    case "${args[*]}" in "omarchy-agent --inline --local-model "* | "sh -c omarchy-models logs "*) "${args[@]}" </dev/null >/dev/null || true ;; esac
     exit 0 ;;
   omarchy-agent-account-add) ;;
   # the others only say that they were called

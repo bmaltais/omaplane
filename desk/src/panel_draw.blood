@@ -14,6 +14,9 @@ const PANEL_IN: f32 = 18.0
 const PANEL_CARD: f32 = 46.0
 const PANEL_KEY: f32 = 62.0
 const PANEL_SMALL_KEY: f32 = 52.0
+/// A card's key with more words than one, and the one that unfolds it.
+const PANEL_WIDE_KEY: f32 = 84.0
+const PANEL_MORE: f32 = 30.0
 /// Where on a heading its meter stands, from the lines' left edge, and how long it is.
 const PANEL_METER_AT: f32 = 140.0
 const PANEL_METER: f32 = 32.0
@@ -80,11 +83,22 @@ fn panel_line_at(b: engine.geom.Rect, s: PanelShown, i: u64) -> (engine.geom.Rec
 
 fn panel_within(r: engine.geom.Rect, top: f32, bottom: f32) -> bool { r.y >= top - 0.5 && r.y + r.h <= bottom + 0.5 }
 
-/// The key of line `i`, a card or a flat line, on a body `b`.
-fn panel_key(b: engine.geom.Rect, s: PanelShown, i: u64) -> engine.geom.Rect {
+/// How wide a card's key is, and how much of the card's right end its keys take (0: it has none).
+priv fn panel_card_keys(word: str, more: str) -> (f32, f32) {
+    let wide: f32 = if word.is_empty() { 0.0 } else if word.len() > 6 { PANEL_WIDE_KEY } else { PANEL_KEY }
+    let second: f32 = if more.is_empty() { 0.0 } else if wide > 0.0 { PANEL_MORE + 6.0 } else { PANEL_MORE }
+    (wide, wide + second)
+}
+
+/// Key `n` of line `i`, a card or a flat line, on a body `b`: a card's own key stands at its right end, the one that
+/// unfolds it before that.
+fn panel_key(b: engine.geom.Rect, s: PanelShown, i: u64, n: u64) -> engine.geom.Rect {
     let (r, _, _) = panel_line_at(b, s, i)
-    if s.lines[i] is .Card { .. } {
-        engine.geom.rect(r.x + r.w + PANEL_SIDE - PANEL_EDGE - 9.0 - PANEL_KEY, r.y + 0.5 * (PANEL_CARD - 28.0), PANEL_KEY, 28.0)
+    if s.lines[i] is .Card { key, more, .. } {
+        let (wide, taken) = panel_card_keys(key, more)
+        let end = r.x + r.w + PANEL_SIDE - PANEL_EDGE - 9.0
+        let y = r.y + 0.5 * (PANEL_CARD - 28.0)
+        if wide > 0.0 && n == 0 { engine.geom.rect(end - wide, y, wide, 28.0) } else { engine.geom.rect(end - taken, y, PANEL_MORE, 28.0) }
     } else {
         engine.geom.rect(r.x + r.w - PANEL_SMALL_KEY, r.y + 2.0, PANEL_SMALL_KEY, desk.panel.ROW - 4.0)
     }
@@ -141,7 +155,7 @@ pub fn panel_spots(r: engine.geom.Rect, shoulder: f32, s: PanelShown) -> Vec<eng
             let key = panel_side_key(b, s, press.0, n)
             out.push(if panel_within(key, top, bottom) { key } else { none })
         } else if press.1 {
-            let key = if s.style.switches { panel_switch(b, s, press.0) } else { panel_key(b, s, press.0) }
+            let key = if s.style.switches && s.lines[press.0] is .Row { .. } { panel_switch(b, s, press.0) } else { panel_key(b, s, press.0, n) }
             out.push(if panel_within(key, top, bottom) { key } else { none })
         } else {
             let y = std.f32.max(line.y, top)
@@ -192,7 +206,8 @@ fn panel_groups(lines: [desk.panel.Line]) -> Vec<(u64, u64)> {
             } else if choice {
                 lines[end] is .Choice { .. }
             } else {
-                lines[end] is .Row { .. }
+                // and a row's unfolded keys
+                lines[end] is .Row { .. } || lines[end] is .Keys { .. }
             }
             if !on { break }
             end += 1
@@ -263,11 +278,14 @@ pub fn panel_open_parts(now: engine.geom.Rect, full: engine.geom.Rect, shoulder:
         let hot = false
         if s.hot is .Some(h) && h < presses.len() && presses[h].0 == i { hot = true }
         match s.lines[i].clone() {
-            .Card { id, key: word, rest, .. } => {
+            .Card { id, key: word, rest, more, .. } => {
                 let r = spots[k]
+                // its own key, or the one that unfolds it, which the keys are seen on by itself
+                let second = !more.is_empty() && (word.is_empty() || (k > 0 && presses[k - 1].0 == i))
                 if faces[i] != 0 && r.w > 0.0 && passed(seen, r) {
-                    let held = if rest { HELD_DISABLED } else { LIVE }
-                    out.push(Part { text: word, held, ..part(KEY, "models.key", r, faces[i]) })
+                    let held = if second { if s.on == "$id more" { HELD_POINTED } else { LIVE } } else if rest { HELD_DISABLED } else { LIVE }
+                    let said: str = if second { "…" } else { word }
+                    out.push(Part { text: said, held, ..part(KEY, "models.key", r, faces[i]) })
                 } else {
                     out.push(part(SPOT, "", r, 1))
                 }
@@ -307,13 +325,14 @@ pub fn panel_open_parts(now: engine.geom.Rect, full: engine.geom.Rect, shoulder:
                     out.push(part(SPOT, "", row, 1))
                 }
             }
-            .Keys { id, words, .. } => {
+            .Keys { id, words, acts } => {
                 let n: u64 = 0
                 for j in 0..k { if presses[j].0 == i { n += 1 } }
                 let r = spots[k]
                 if r.w > 0.0 && passed(seen, r) && n < words.len() {
                     let ring = s.on == "$id $n"
-                    out.push(Part { text: words[n].clone(), held: if ring { HELD_POINTED } else { LIVE }, ..part(KEY, "models.key", r, 1) })
+                    let held = if n < acts.len() && acts[n].is_empty() { HELD_DISABLED } else if ring { HELD_POINTED } else { LIVE }
+                    out.push(Part { text: words[n].clone(), held, ..part(KEY, "models.key", r, 1) })
                 } else {
                     out.push(part(SPOT, "", r, 1))
                 }
@@ -390,12 +409,15 @@ pub fn panel_open_parts(now: engine.geom.Rect, full: engine.geom.Rect, shoulder:
                 if far > 0.02 && panel_within(seam, top, bottom) && passed(seen, seam) { out.push(part(SEAM, "", seam, 1)) }
             }
             .Head { title: said } => panel_add(mut out, words(engine.geom.rect(x, y + 1.0, wide, 18.0), said, 12.0, 700, engine.palette.MUTE), seen, top, bottom)
-            .Card { id, name, under: state, lit, .. } => {
+            .Card { id, name, under: state, lit, key: word, more, .. } => {
                 let face = faces[i]
                 if face == 0 { continue }
                 let in_x = b.x + PANEL_EDGE + 12.0
-                let room = wide - PANEL_KEY - 20.0
-                panel_add(mut out, Part { face, ..words(engine.geom.rect(in_x, y + 4.0, room, 20.0), name, 13.0, 700, engine.palette.INK) }, seen, top, bottom)
+                let (_, taken) = panel_card_keys(word, more)
+                let room = wide - std.f32.max(taken, PANEL_KEY) - 20.0
+                // beside two keys the name has less of the card
+                let named: str = if taken > PANEL_KEY + 1.0 { desk.panel.cut(name, 22) } else { name }
+                panel_add(mut out, Part { face, ..words(engine.geom.rect(in_x, y + 4.0, room, 20.0), named, 13.0, 700, engine.palette.INK) }, seen, top, bottom)
                 let dot: f32 = if lit { 14.0 } else { 0.0 }
                 panel_add(mut out, Part { face, ..words(engine.geom.rect(in_x + dot, y + 23.0, room - dot, 18.0), state, 12.0, 500, engine.palette.MUTE) }, seen, top, bottom)
                 if lit { panel_add(mut out, Part { item: 3, ..part(PANEL, "", engine.geom.rect(in_x, y + 28.0, 8.0, 8.0), face) }, seen, top, bottom) }
