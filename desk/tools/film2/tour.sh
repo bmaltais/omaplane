@@ -17,6 +17,7 @@ length=${SIZE:-33.5}
 rm -rf "$work"
 mkdir -p "$work/home" "$work/cache"
 # shellcheck source=apps.sh
+# shellcheck source-path=SCRIPTDIR source=apps.sh
 source "$here/apps.sh"
 made_up "$work" "$here/window.sh"
 {
