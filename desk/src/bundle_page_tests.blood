@@ -1,0 +1,110 @@
+namespace desk.app
+
+priv fn page_of(blocks: str) -> BundleSaid { bundle_said("{\"parts\":[{\"id\":\"p\",\"kind\":\"page\",\"blocks\":$blocks}]}") }
+
+priv fn doc_of(blocks: str) -> Vec<PBlock> {
+    let said = page_of(blocks)
+    assert said.why.is_empty()
+    let .Some(doc) = said.page else { assert false }
+    doc.clone()
+}
+
+priv fn page_refused(blocks: str) -> str { page_of(blocks).why.clone() }
+
+priv fn page_times(what: str, n: u64) -> str {
+    let out: str = ""
+    for i in 0..n {
+        if i > 0 { out.push(",") }
+        out.push(what)
+    }
+    out
+}
+
+test "a page's blocks and runs are read, its letters cleaned" {
+    let doc = doc_of(r#"[{"h":1,"id":"top","runs":"Title"},{"list":2,"quote":1,"mark":"•","runs":["a ",{"t":"b","b":true,"i":true},{"t":" c","s":true,"c":true,"a":"l1"}]},{"k":"code","text":"x\ty\n\u202ez\u0007"},{"k":"rule"}]"#)
+    assert doc.len() == 4 && doc[0].head == 1 && doc[0].id == "top" && doc[0].text == "Title"
+    assert doc[1].list == 2 && doc[1].quote == 1 && doc[1].mark == "•" && doc[1].text == "a b c"
+    assert doc[1].runs.len() == 3 && doc[1].runs[1].flags == R_BOLD + R_ITALIC && doc[1].runs[2].flags == R_STRUCK + R_CODE && doc[1].runs[2].link == "l1"
+    assert doc[2].kind == P_CODE && doc[2].text == "x    y\nz"
+}
+
+test "a table's cells are kept with their places in the block's letters" {
+    let doc = doc_of(r#"[{"k":"table","align":"lcr","rows":[["a","bb",["c",{"t":"d","b":true}]],["e"]]}]"#)
+    assert doc[0].text == "a\tbb\tcd\ne" && doc[0].cols == 3 && doc[0].align == [0u32, 1, 2]
+    assert doc[0].cells.len() == 4 && doc[0].cells[2].from == 5 && doc[0].cells[2].to == 7 && doc[0].cells[3].row == 1
+    assert page_words_of(doc[0], 0, doc[0].text.len()).all({ w => w.hard || w.from < w.to })
+}
+
+test "a hostile page stops the app, never the desk" {
+    for bad in ["5", "[1]", r#"[{"k":"html"}]"#, r#"[{"h":7}]"#, r#"[{"list":9}]"#, r#"[{"quote":-1}]"#, r#"[{"id":"a b"}]"#, r#"[{"runs":5}]"#, r#"[{"runs":[[1]]}]"#, r#"[{"runs":[{"t":"x","a":"/etc/passwd x"}]}]"#, r#"[{"k":"table","rows":[5]}]"#] {
+        assert !page_refused(bad).is_empty()
+    }
+    assert page_refused("[${page_times("{}", PAGE_BLOCKS + 1)}]") == "its page has too many blocks"
+    assert page_refused("[{\"k\":\"table\",\"rows\":[[${page_times("1", PAGE_COLS + 1)}]]}]") == "its table has too many columns"
+    assert page_refused("[{\"k\":\"table\",\"rows\":[${page_times("[\"\",\"\"]", 1001)}]}]") == "its table has too many cells"
+    let long: str = ""
+    for _ in 0..PAGE_BLOCK_BYTES / 16 + 1 { long.push("0123456789abcdef") }
+    assert page_refused("[{\"runs\":\"$long\"}]") == "a block of its page is too long"
+    // a thing that is nested deep is no block, and reading it does not run out
+    let deep: str = ""
+    for _ in 0..50000 { deep.push("[") }
+    assert !page_refused(deep).is_empty()
+    // words with no blocks leave the page as it was
+    assert page_of("null").page.is_none() && page_of("null").why.is_empty()
+}
+
+/// Letters half as wide as they are high.
+priv fn laid_of(b: PBlock, column: f32) -> PLaid {
+    let words = page_words_of(b, 0, b.text.len())
+    let wide: Vec<PWide> = []
+    for w in words {
+        let size = page_size(PageSizes {}, b, w.flags)
+        wide.push(PWide { word: (w.end - w.from).to_f32() * size * 0.5, space: (w.to - w.end).to_f32() * size * 0.5 })
+    }
+    page_laid(PageSizes {}, b, words.view_of(), wide.view_of(), column, false)
+}
+
+priv fn rows(b: PBlock, l: PLaid) -> Vec<str> { l.lines.iter().map({ line => b.text[line.from..line.to].clone() }).collect() }
+
+test "words are wrapped at spaces, a word split across runs stays whole, a long one is cut" {
+    let doc = doc_of(r#"[{"runs":["aaaa bbbb cc",{"t":"cc","b":true}," dd"]}]"#)
+    // ten letters a row
+    let l = laid_of(doc[0], 75.0)
+    assert rows(doc[0], l) == ["aaaa ", "bbbb ", "cccc dd"]
+    assert l.lines[1].y > l.lines[0].y && l.h > l.lines[2].y
+    let long = doc_of("[{\"runs\":\"${page_times("x", 30).replace(",", "")}\"}]")
+    let cut = laid_of(long[0], 150.0)
+    assert cut.lines.len() == 2 && cut.lines[0].to == 24
+}
+
+test "a code block keeps its lines and a table its columns" {
+    let doc = doc_of(r#"[{"k":"code","text":"a  b\n\nc"},{"k":"table","align":"lr","rows":[["n","12345"],["a much longer cell than fits the room it has","1"]]}]"#)
+    assert laid_of(doc[0], 400.0).lines.len() == 3
+    let t = laid_of(doc[1], 200.0)
+    assert t.rules.len() == 3 && t.lines.len() > 4 && t.wide <= 200.5
+    assert page_columns([10.0f32, 20.0], 100.0) == [10.0f32, 20.0]
+    assert page_columns([20.0f32, 300.0], 100.0) == [20.0f32, 80.0]
+}
+
+test "choosing: a word, the order of two places, what a copy takes" {
+    assert page_word("one two_3, four", 5) == (4u64, 9u64)
+    assert page_word("one two", 3) == (3u64, 4u64)
+    assert page_word("été là", 1) == (0u64, 5u64)
+    assert page_word("", 0) == (0u64, 0u64)
+    assert page_line_about("ab\ncd\ne", 4) == (3u64, 5u64)
+    let doc = doc_of(r#"[{"h":2,"runs":"Head"},{"list":1,"mark":"•","runs":"one"},{"list":1,"mark":"•","runs":"two"},{"k":"rule"},{"runs":"tail"}]"#)
+    let (a, z) = (PPos { block: 0, at: 2 }, PPos { block: 4, at: 2 })
+    assert page_ordered(z, a) == (a, z)
+    assert page_copied(doc.view_of(), z, a) == "ad\n\n• one\n• two\n\nta"
+    assert page_copied(doc.view_of(), a, a) == ""
+    assert page_copied(doc.view_of(), PPos { block: 1 }, PPos { block: 1, at: 3 }) == "one"
+    assert page_char_at("abc", [10.0f32, 10.0, 10.0], 14.0) == 1 && page_char_at("abc", [10.0f32, 10.0, 10.0], 16.0) == 2
+    assert page_char_at("é", [10.0f32], 99.0) == 2 && page_x_of("abc", [10.0f32, 10.0, 10.0], 2) == 20.0
+}
+
+test "a look's page values are checked" {
+    let t = BundleTheme {}
+    let said: Vec<str> = []
+    t.read(2, "[page]\nsize = 16\nwidth = 700\nsize = 900\nwhat = 1\n[day.page]\nlink = \"#0066cc\"\nlink = \"no\"\n", mut said)
+    assert said.len() == 3 && page_sizes(t).size == 16.0 && page_sizes(t).width == 700.0 && t.get("day.page", "link").is_some()
+}

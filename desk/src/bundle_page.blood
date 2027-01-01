@@ -1,0 +1,258 @@
+/// An app's page of formatted text (kind `page`, README "Apps in one file"): what an app may say of it, read
+/// strictly, and what is chosen and copied of it. The blocks are a flat list: how deep a block lies in lists and
+/// quotes is a number, so nothing of a stranger's is nested. Laying out is bundle_page_lay.blood.
+namespace desk.app
+
+/// The most blocks, runs and bytes of letters of a page, and of one block; the most columns and cells of a table.
+const PAGE_BLOCKS: u64 = 20000
+const PAGE_RUNS: u64 = 100000
+const PAGE_BYTES: u64 = 1572864
+const PAGE_BLOCK_BYTES: u64 = 65536
+const PAGE_COLS: u64 = 24
+const PAGE_CELLS: u64 = 2000
+const PAGE_LIST_DEEP: i64 = 8
+const PAGE_QUOTE_DEEP: i64 = 4
+
+const P_TEXT: u32 = 0
+const P_CODE: u32 = 1
+const P_RULE: u32 = 2
+const P_TABLE: u32 = 3
+
+/// A run's ways.
+const R_BOLD: u32 = 1
+const R_ITALIC: u32 = 2
+const R_STRUCK: u32 = 4
+const R_CODE: u32 = 8
+
+/// The letters of a block up to byte `to`, from the run before, are `flags` and lead to `link` ("": nowhere).
+struct PRun { to: u64, flags: u32 = 0, link: str = "" }
+
+/// A table's cell: its bytes of the block's text.
+@derive(Copy)
+struct PCell { from: u64, to: u64, row: u32, col: u32 }
+
+struct PBlock {
+    kind: u32 = 0
+    /// 1 to 6 for a heading, 0 for none.
+    head: u32 = 0
+    list: u32 = 0
+    quote: u32 = 0
+    /// What stands before a list's item: "•", "3.", "☐", "☑".
+    mark: str = ""
+    /// A name the app can ask to have shown.
+    id: str = ""
+    text: str = ""
+    runs: Vec<PRun> = []
+    cells: Vec<PCell> = []
+    cols: u32 = 0
+    /// A column each: 0 left, 1 middle, 2 right.
+    align: Vec<u32> = []
+}
+
+/// What is left of the limits while a page is read.
+struct PageRoom { runs: u64 = 0, bytes: u64 = 0 }
+
+/// A stranger's letters: no control ones nor ones that turn the line. A line's end stays; a tab is four spaces.
+fn page_letters(text: str, mut out: str) {
+    for c in text.chars() {
+        let code: u32 = c
+        if code == 9 { out.push("    ") }
+        else if code != 10 && (code < 32 || (code >= 127 && code < 160) || (code >= 0x200e && code <= 0x200f) || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) { continue }
+        else { std.text.push_char(mut out, c) }
+    }
+}
+
+/// The runs of `v` (a text, or a list of texts and `{t,b,i,s,c,a}`) put after the block's own. "" : all is well.
+fn page_runs(v: std.json.Value, mut b: PBlock, mut room: PageRoom) -> str {
+    let list: Vec<std.json.Value> = match v {
+        .Str { .. } => [v.clone()]
+        .List { items } => {
+            if items.len() > PAGE_RUNS { return "its page has too many runs" }
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(items[i].clone()) }
+            out
+        }
+        .Null => []
+        _ => return "a block's runs are no list"
+    }
+    for run in list {
+        let flags: u32 = 0
+        let link: str = ""
+        let said: str = match run {
+            .Str { .. } => (run.as_str() ?? "").clone()
+            .Object { .. } => {
+                if json_flag(run, "b", false) { flags |= R_BOLD }
+                if json_flag(run, "i", false) { flags |= R_ITALIC }
+                if json_flag(run, "s", false) { flags |= R_STRUCK }
+                if json_flag(run, "c", false) { flags |= R_CODE }
+                link = json_text(run, "a")
+                if !link.is_empty() && !bundle_id(link) { return "a link of its page has no plain id" }
+                json_text(run, "t")
+            }
+            _ => return "a run is neither words nor a run"
+        }
+        room.runs += 1
+        let before = b.text.len()
+        page_letters(said, mut b.text)
+        room.bytes += b.text.len() - before
+        if room.runs > PAGE_RUNS { return "its page has too many runs" }
+        if b.text.len() > PAGE_BLOCK_BYTES { return "a block of its page is too long" }
+        if room.bytes > PAGE_BYTES { return "its page is too long" }
+        if b.text.len() > before { b.runs.push(PRun { to: b.text.len(), flags, link }) }
+    }
+    ""
+}
+
+/// A number of a block's from 0 to `most`; left out: 0. -1: not one.
+fn page_number(v: std.json.Value, key: str, most: i64) -> i64 {
+    let said = json_member(v, key)
+    if said is .Null { return 0i64 }
+    let n = said.as_i64() ?? -1i64
+    if n < 0 || n > most { -1i64 } else { n }
+}
+
+fn page_block(v: std.json.Value, mut room: PageRoom) -> Result<PBlock, str> {
+    if !(v is .Object { .. }) { return .Err("a block of its page is no object") }
+    let kind: str = json_text(v, "k")
+    let b = PBlock {}
+    b.kind = if kind.is_empty() { P_TEXT } else if kind == "code" { P_CODE } else if kind == "rule" { P_RULE } else if kind == "table" { P_TABLE } else { return .Err("a block of its page is of no known kind") }
+    let head = page_number(v, "h", 6i64)
+    let list = page_number(v, "list", PAGE_LIST_DEEP)
+    let quote = page_number(v, "quote", PAGE_QUOTE_DEEP)
+    if head < 0 || list < 0 || quote < 0 { return .Err("a block of its page lies too deep or is no heading") }
+    b.head = head.to_u32()
+    b.list = list.to_u32()
+    b.quote = quote.to_u32()
+    b.mark = bundle_words(json_text(v, "mark"), 8)
+    let id: str = json_text(v, "id")
+    if !id.is_empty() && !bundle_id(id) { return .Err("a block of its page has no plain id") }
+    b.id = id
+    if b.kind == P_TABLE {
+        let rows = json_list(v, "rows")
+        let said: str = json_text(v, "align")
+        let cells: u64 = 0
+        for r in 0..rows.len() {
+            let .List { items } = rows[r].clone() else { return .Err("a row of its table is no list") }
+            if items.len() > PAGE_COLS { return .Err("its table has too many columns") }
+            cells += items.len()
+            if cells > PAGE_CELLS { return .Err("its table has too many cells") }
+            b.cols = std.num.max(b.cols, items.len().to_u32())
+            for c in 0..items.len() {
+                if c > 0 { b.text.push("\t") } else if r > 0 { b.text.push("\n") }
+                let from = b.text.len()
+                // what parts the cells is no run's
+                if !b.runs.is_empty() || from > 0 { b.runs.push(PRun { to: from }) }
+                let why = page_runs(items[c].clone(), mut b, mut room)
+                if !why.is_empty() { return .Err(why) }
+                b.cells.push(PCell { from, to: b.text.len(), row: r.to_u32(), col: c.to_u32() })
+            }
+        }
+        for c in 0..b.cols.to_u64() {
+            let way: u32 = if c >= said.len() { 0u32 } else if said.byte(c) == 'c' { 1u32 } else if said.byte(c) == 'r' { 2u32 } else { 0u32 }
+            b.align.push(way)
+        }
+    } else if b.kind == P_CODE {
+        let why = page_runs(json_member(v, "text"), mut b, mut room)
+        if !why.is_empty() { return .Err(why) }
+    } else if b.kind == P_TEXT {
+        let why = page_runs(json_member(v, "runs"), mut b, mut room)
+        if !why.is_empty() { return .Err(why) }
+    }
+    .Ok(b)
+}
+
+/// The blocks of a page as an answer gives them; `.Err` says why the app cannot go on.
+fn page_blocks(v: std.json.Value) -> Result<Vec<PBlock>, str> {
+    let .List { items } = v else { return .Err("its page's blocks are no list") }
+    if items.len() > PAGE_BLOCKS { return .Err("its page has too many blocks") }
+    let room = PageRoom {}
+    let out: Vec<PBlock> = []
+    for i in 0..items.len() {
+        match page_block(items[i].clone(), mut room) {
+            .Ok(b) => out.push(move b)
+            .Err(why) => return .Err(why.clone())
+        }
+    }
+    .Ok(out)
+}
+
+// ---- what is chosen ----
+
+/// A place in a page: a block and a byte of its text.
+@derive(Copy, Eq)
+struct PPos { block: u64 = 0, at: u64 = 0 }
+
+fn page_before(a: PPos, b: PPos) -> bool { a.block < b.block || a.block == b.block && a.at < b.at }
+
+/// The two ends in the order they stand in.
+fn page_ordered(a: PPos, b: PPos) -> (PPos, PPos) { if page_before(b, a) { (b, a) } else { (a, b) } }
+
+fn page_wordy(c: u32) -> bool { c >= 128 || c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+/// The word about byte `at`: letters and digits together, else the one sign or space there.
+fn page_word(text: str, at: u64) -> (u64, u64) {
+    let (from, on, last) = (0u64, 0u64, (0u64, 0u64))
+    let wordy = false
+    for c in text.chars() {
+        let code: u32 = c
+        let n: u64 = if code < 128 { 1u64 } else if code < 2048 { 2u64 } else if code < 65536 { 3u64 } else { 4u64 }
+        if page_wordy(code) {
+            if !wordy { from = on }
+            wordy = true
+        } else {
+            if wordy && at >= from && at < on { return (from, on) }
+            wordy = false
+            if at >= on && at < on + n { return (on, on + n) }
+        }
+        last = (if wordy { from } else { on }, on + n)
+        on += n
+    }
+    if wordy && at >= from { (from, on) } else { last }
+}
+
+/// The line about byte `at` (a block's own lines: a code block's, a table's rows).
+fn page_line_about(text: str, at: u64) -> (u64, u64) {
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) != '\n' { continue }
+        if i >= at { return (from, i) }
+        from = i + 1
+    }
+    (from, text.len())
+}
+
+/// What a copy of `a` to `b` takes: the blocks' letters, a list's item with its mark, an empty line between blocks
+/// (none between the items of a list).
+fn page_copied(doc: [PBlock], a: PPos, b: PPos) -> str {
+    let (a, b) = page_ordered(a, b)
+    let out: str = ""
+    let listed = false
+    for i in a.block..std.num.min(b.block + 1, doc.len()) {
+        let from = if i == a.block { std.num.min(a.at, doc[i].text.len()) } else { 0u64 }
+        let to = if i == b.block { std.num.min(b.at, doc[i].text.len()) } else { doc[i].text.len() }
+        if doc[i].kind == P_RULE || to <= from { continue }
+        if !out.is_empty() { out.push(if listed && doc[i].list > 0 { "\n" } else { "\n\n" }) }
+        listed = doc[i].list > 0
+        // the mark comes with an item taken from its start, when more than this one block is taken
+        if from == 0 && a.block != b.block && !doc[i].mark.is_empty() { out.push("${doc[i].mark} ") }
+        out.push(doc[i].text[from..to])
+    }
+    out
+}
+
+// ---- what a look may say of it ----
+
+const PAGE_COLOURS: [str; 9] = ["fill", "words", "heading", "muted", "link", "code_fill", "code_words", "line", "select"]
+
+/// `theme_wrong` for `[page]`, `[day.page]` and `[night.page]`.
+fn page_theme_wrong(section: str, key: str, value: str) -> str {
+    let ok = if section != "page" {
+        if !PAGE_COLOURS.any({ k => k == key }) { return "no such value: [$section] $key" }
+        theme_colour(value)
+    } else if key == "size" || key == "code_size" || key == "h1" || key == "h2" || key == "h3" || key == "h4" || key == "h5" || key == "h6" { theme_number(value, 8, 72) }
+    else if key == "line" { theme_number(value, 100, 250) }
+    else if key == "gap" || key == "margin" || key == "indent" { theme_number(value, 0, 200) }
+    else if key == "width" { theme_number(value, 200, 4000) }
+    else { return "no such value: [$section] $key" }
+    if ok { "" } else { "a wrong value: [$section] $key" }
+}
