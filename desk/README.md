@@ -664,6 +664,18 @@ folder). The dock's file key and the person's default file manager are as they w
 - **Columns** (`src/browse_cols.blood`, Glass: `Ctrl+3`). A column for each folder from the home (or the top) down,
   and beside the last what the chosen file is. A press on a folder shows it in the next column; the arrows walk
   them. A folder is not dragged from a column view (the press goes into it), and a wheel moves the last column only.
+- **Several names at once** (`src/rename_many*.blood`). Rename with more than one file chosen (the menus, `F2`, in
+  Glass `Enter`) lists every old and new name before anything is done, what changes marked, and beside one that cannot
+  be done why: two files with one name, one that is there already, an empty name, a `/`, a name too long, a file that
+  went away. While one cannot, nothing is renamed. Glass has a sheet after the Finder's (Replace Text, Add Text before
+  or after, Format: name and number, counter or date, an example line), Skylight a window after PowerRename's (search
+  and replace; case, whole words, the first or all; name, ending or both; upper, lower, title case; numbering, also as
+  `${start=1,padding=3,increment=1}` in the text), drawn over the Files window (`ask_window` of the look's file). One
+  set of rules is under both. The ending stays unless it is asked for. No regular expressions (the tree has no small
+  safe engine for them). Nothing is written over; names that swap go by way of a free name; if one fails half way,
+  those done are put back and it is said. One step of Undo and Redo takes all of them back or none. The names' rules
+  (numbering, title case) follow Microsoft PowerToys' PowerRename (MIT, Copyright (c) Microsoft Corporation, read at
+  commit b260b185), written anew here (its licence: `LICENSE-PowerToys`). The check: `tools/files-many.sh [OUT [glass|sky|plain]]`.
 - **Keys.** Arrows (`Shift` extends), `Enter` (opens; in Glass renames), `Ctrl+O` or `Ctrl+Down` opens,
   `Backspace`, `Alt+Up` up, `Alt+Left` and `Alt+Right` (or `Ctrl+[` and `Ctrl+]`) back and forward, `F2` rename,
   `Del` (Glass also `Ctrl+Backspace`) to the Trash, `Space` Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D`
