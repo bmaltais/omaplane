@@ -139,6 +139,11 @@ with none, the keys for it do nothing.
 | `Super+arrows` | use the nearest app that way; the view goes there if it is out of sight |
 | `Super+C`, `Super+V` | copy and paste, by `Ctrl+Insert` and `Shift+Insert` (no `Ctrl+C` to a terminal) |
 
+A look with Windows' keys (`[title_keys] win_keys`, Skylight) gives the arrows to the window in use instead: left and
+right snap it to that half (the other way puts it back), up fills (from a half: its quarter first), down puts a filled
+one back, and one that stands free is minimised. `Alt+F4` asks the window to close and `Alt+Space` opens its menu; a
+key Omarchy binds stays Omarchy's (`Alt+Space` with dictation installed, `Super+Tab`, `Alt+Tab`).
+
 Hyprland takes a bound key before any window sees it, so `hypr/omaplane.lua` binds these again. Load it with
 one line at the end of `~/.config/hypr/bindings.lua`, in place of the block `omaplane: start/end` if you have
 one (it binds `Super+Space` too):
@@ -357,10 +362,8 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 | `hover_share` | 0 | over 0: the icon under the pointer stands on the chosen one's plate, this share of the names' ink; the pointer is followed only then, and the ink redrawn only when the icon under it changes |
 | `field_line`, `field_day`, `field_night`, `field_corner`, `field_high`, `field_pad` | none, white, `#2b2b2b`, 4, 0, 10 | with a line said (and no `rename_ring`), the box a name is typed in is a plain one: that line, its fill by day and at night, its corner, its height (0: a line of words) and its room beside the name; the chosen words lie on the solid colour of `band` |
 
-The ground's menu is the look's to order, under `[desk]`: `ground_new_folder`, `ground_paste`, `ground_info`,
-`ground_wallpaper`, `ground_sort`, `ground_clean_up`, each a number that is the row's place (the tens part the groups;
-0 or unsaid: left out). What such a menu leaves out must be in a bar's menu, as Glass has it at the sign. In a bar's
-menu some rows are the desk's own ("Menus"), for what a theme cannot name. A look's `[search] esc_clears = 1` makes `Esc`
+The ground's menu is the look's to say whole (`desktop_menu`, "The right-click menu"). What it leaves out must be in a
+bar's menu, as Glass has it at the sign. A look's `[search] esc_clears = 1` makes `Esc`
 empty the field first.
 
 ### Quick Look
@@ -419,7 +422,7 @@ and title, the chosen one ringed. A card's picture (here, in the snap offer and 
 without its title bar, and the card as wide as the window's shape asks. The key above `Tab` again goes on, with `Shift` back, the arrows too. Letting go
 goes there (a minimised window comes back), `Esc` or a press beside the pane leaves all as it was, a press on a card
 goes to it. The pane comes after `after` ms (150), so that a tap only switches. The cards are Snap Assist's (`[snap]`:
-`card_*`, `assist_*`) with a picture `high` and `pad` round them; more windows than fit a row shrink to `least` of
+`card_*`, `assist_*`) with a picture `high`, `pad` round them and `gap` between them (0: the snap offer's); more windows than fit a row shrink to `least` of
 their size and then wrap into rows; `margin` is left to the screen's edges. The places are `kit.look.Switch.lay`
 (`kit/src/snap_tests.blood`), the walk `src/switcher.blood` (`switcher_tests.blood`), the window check
 `tools/taskbar.sh`. A bar's key with `click = view.windows` (Skylight's after Start) opens "All windows" and leaves it.
@@ -944,8 +947,8 @@ when a file of the menu has changed, so what Omarchy adds or changes is here the
 
 A look's files say where it stands (`../looks/bars/glass-top.toml`, `skylight-start.toml`, `skylight-dock.toml`):
 the action `omarchy.menu` is the whole menu as a submenu under the file's words, `omarchy.row id=system.suspend` one
-entry by Omarchy's id, not listed when it is gone or hidden. A file names an entry, never a command line. A ground
-menu of listed rows asks for it with `ground_omarchy = N`.
+entry by Omarchy's id, not listed when it is gone or hidden. A file names an entry, never a command line. A look's
+`desktop_menu` asks for the whole menu with a line of its own (`Omarchy > omarchy.menu`).
 
 **A video:** start the player with the desk: `./start.sh --app 'mpv FILE'`. The search has no row for mpv on
 Omarchy, whose launcher hides it.
@@ -1362,7 +1365,7 @@ from the right; the first stays. With a menu open, the pointer on another title 
 
 A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
 in use), `{windows}` (its app's windows, the one in use ticked), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
-`{sort}`, `{clean_up}` (the desktop folder). There is no row that copies or pastes inside an app: the desk sends
+`{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
 
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
@@ -1417,7 +1420,7 @@ off where `[bar]` says no wait:
 - `preview_fade`, `tip_fade` (ms; none with reduced movement), and the sizes and colours (`_night`) of the cards
   (`preview_wide`, `preview_tall`, `preview_picture_wide`, `preview_picture_tall`, `preview_over`, `preview_icon`,
   `preview_size`, `preview_round`, `preview_close`, `preview_row`, `preview_fill`, `preview_line`, `preview_lit`,
-  `preview_close_fill`) and of the plate (`tip_tall`, `tip_pad`, `tip_over`, `tip_size`, `tip_round`, `tip_fill`,
+  `preview_close_fill`, and `preview_strip`: the picture is then the whole window, its title bar a plate of this colour) and of the plate (`tip_tall`, `tip_pad`, `tip_over`, `tip_size`, `tip_round`, `tip_fill`,
   `tip_line`).
 
 `tools/taskbar.sh` tries it.
@@ -1974,6 +1977,7 @@ quitting).
 | `key_fit`, `key_pad` | 0, 16 | 1 (with `share`): keys that do not fit in halves get unequal widths before they lie one over the other; the room beside a key's words |
 | `smoke` | 0 | over 0: this share of black over the whole window behind the card |
 | `middle` | 0 | 1: the question stands in the middle of the window, not by what it asks about |
+| `accent_first` | 0 | 1: the key Enter takes stands first, at the left |
 | `foot`, `foot_day`, `foot_night` | 0, 0, 0 | over 0: the keys stand in a strip this high at the card's foot, darker than the card by this share of black, with a line over it |
 
 | `[notices]` alone | default | |
@@ -1995,6 +1999,8 @@ height and do not shade one another. A window filled with a border and one in fu
 | `soft`, `behind_soft` | 20, 12 | how soft its edge is, px (the blur's sigma, 1 to 40) |
 | `down`, `behind_down` | 0, 0 | how far down it is moved, px (0 to 40) |
 | `line_day`, `line_night` | 0, 0 | how dark a 1 px line round the window's edge is |
+| `side_soft`, `behind_side_soft` | as `soft` | the softness at the window's sides, where it is not the foot's |
+| `line_alone_day` | 0 | 1: by day the line lies in place of the shadow there, one colour all round |
 
 A small key (`[icon_key]`) that stands less than 1 px high (after Depth) has no body on a title bar: its rim would
 be drawn only here and there.
@@ -2238,6 +2244,26 @@ slices over the rim.
 is an action, so `Ctrl+Z` takes back what it did. A new action needs one row in `src/menu_rows.blood`.
 
 `tools/front.sh` checks it (part `menu`, needs foot); its rows, keys and place are unit tests.
+
+**Menus a look says whole.** A look's bar may give, in `[bar]`, `desktop_menu` (a flat desktop's ground),
+`icon_menu` (the chosen icons) and `title_menu` (a window's title bar on a flat desktop; `-`: no menu, as on the
+Mac), written as a top bar's menus are ("Bars"). `{file:WHAT}` places the desk's own row for `desktop.file WHAT`,
+left out where it cannot be done; a file action itself a look cannot name. `Head / {…}` puts it in a submenu.
+`[row_words]` of the look's settings file renames a row by what it does (`desktop.file:trash = Delete`),
+`[row_signs]` gives its drawing (an empty one: none). Without these keys the menus are the desk's.
+
+- **Glass:** the Mac's desktop menu; an icon's is the desk's; a title bar has none. Look, Night, Undo, Redo, the
+  search, the HUD, full screen and Settings are under the sign at the top bar's left, with "About This Computer".
+  The top bar's File on the desktop has Finder's rows, grey while they can do nothing (`greys = yes` of the piece).
+- **Skylight:** Windows' desktop menu (what it has not is under "Show more options"), file menu (Copy, Rename,
+  Delete as keys) and window menu (Restore, Minimize, Maximize, Close).
+
+How wide a list is: `[menu_row] end` of the look's set is the room after its longest name (0: the desk's own), and
+`least` the least it is wide (0: the desk's 190), `strip_least` that of a list with a row of keys.
+
+`Home` and `End` light the first and last row. While a submenu is open, a pointer going slantwise towards it
+crosses other rows without choosing them; one it stays on is taken after 0.3 s. `tools/menus.sh` checks the looks'
+menus.
 
 ## Close, asked first
 

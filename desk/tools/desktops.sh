@@ -223,6 +223,8 @@ strip_part() { # look, a y on the strip
   settle
   carry slab.1 3
   [ "$(of slab.1 1)" -gt 7000 ] || fail "Alpha is not on the third: $(place slab.1)"
+  # a window carried away leaves Skylight's bar at once
+  if [ "$1" = Skylight ]; then ! last dock | grep -q '\[Alpha:\|\[Bravo:' || fail "the bar keeps what was carried away: $(last dock)"; fi
   point "to 960 $edge"
   settle
   # shellcheck disable=SC2046

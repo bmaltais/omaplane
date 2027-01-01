@@ -13,6 +13,8 @@ const TURN_NS: u64 = 300000000
 const STILL: f32 = 3.0
 const SPOT: f32 = 6.0
 /// Keys: Menu, F10, keypad Enter, Shift_L to Hyper_R, ISO_Level3_Shift, Num_Lock.
+const XK_HOME: u32 = 0xff50
+const XK_END: u32 = 0xff57
 const XK_MENU: u32 = 65383
 const XK_F10: u32 = 65479
 /// The kinds of menu that belong to what is held to the window: the view may move under them.
@@ -39,7 +41,7 @@ struct MenuSub {
 struct MenuAbove { rows: Vec<desk.scene.MenuRow>, at: u64, top: u64 = 0 }
 
 @derive(Copy)
-struct MenuWait { until: u64, open: Option<u64>, by_pointer: bool }
+struct MenuWait { until: u64, open: Option<u64>, by_pointer: bool, lit: Option<u64> = .None }
 
 struct Menu {
     /// There is one: open, or fading away.
@@ -80,6 +82,8 @@ struct Menu {
     sub: MenuSub = MenuSub {}
     wait: Option<MenuWait> = .None
     rest: [f32; 2] = [0.0, 0.0]
+    /// Where the pointer was before, on its way (`heading`).
+    last: [f32; 2] = [0.0, 0.0]
     moved: bool = false
     pointed: Option<(u32, u64)> = .None
     pressed: Option<(u32, u64)> = .None
@@ -338,7 +342,11 @@ fn Page.walls_offered(p: Page) -> Vec<(str, str, bool)> needs { std.sys.Fs } {
 /// What a right click at `x y` is on, as the menu's kind, title and rows.
 fn Page.menu_of(mut p: Page, x: f32, y: f32) -> (str, str, Vec<desk.scene.MenuRow>) needs { std.sys.Fs } {
     match p.under(x, y) {
-        .Slab { win, spot } => if !(spot is .Window) && p.plane.slab_index(win) is .Some(_) { return p.plane.menu(p.v.of_plane, win, p.handed_over(win)) }
+        .Slab { win, spot } => if !(spot is .Window) && p.plane.slab_index(win) is .Some(_) {
+            // a look's own window menu on a flat desktop's title bar (`-`: none, as on the Mac)
+            if p.menu_asks(win).0 is .Some(said) { return ("app", p.plane.space.card(win).name.clone(), said.clone()) }
+            return p.plane.menu(p.v.of_plane, win, p.handed_over(win))
+        }
         // an object's own menu, on its body or its frame
         .Body(id) | .Frame(id) => { return p.plane.menu(p.v.of_plane, id, p.handed_over(id)) }
         _ => {}
@@ -353,14 +361,11 @@ fn Page.menu_of(mut p: Page, x: f32, y: f32) -> (str, str, Vec<desk.scene.MenuRo
         return (p.name_of(id), if text.is_empty() { "This control" } else { text }, rows)
     }
     let view = p.v.camera.to
-    let icons = p.ground_asks()
-    let asked: Vec<(str, u32)> = []
-    for name in kit.hold.GROUND_ROWS {
-        let place = p.settings.desk_value("${kit.hold.GROUND}$name", 0.0)
-        if place >= 1.0 { asked.push((name.clone(), place.to_u32())) }
-    }
+    let (said, icons) = p.menu_asks(0)
+    // a look may say the whole menu of a flat desktop itself
+    if said is .Some(rows) { return ("ground", "Everything", rows.clone()) }
     let ground = desk.scene.Ground {
-        folder: icons.0, paste: icons.1.clone(), omarchy: icons.2.clone(), asked: move asked
+        folder: icons.0, paste: icons.1.clone(), omarchy: icons.2.clone()
         night: p.night, away: view.tilt != 0.0 || view.turn != 0.0, can_undo: p.plane.space.history.can(false, p.v.key), can_redo: p.plane.space.history.can(true, p.v.key)
         fullscreen: p.v.fullscreen, flat: p.held(), inside: p.v.inside.is_some(), looks: p.looks_offered(), walls: p.walls_offered()
     }
@@ -433,6 +438,7 @@ fn Page.menu_show(mut p: Page, kind: str, title: str, move rows: Vec<desk.scene.
     // the Mac's: the desktop's, an icon's and the bar's menus have signs, the dock's none
     // a window's menu where the look says so
     let window = p.look.chrome.row_sign_windows && (kind == "app" || kind == "thing")
+    p.menu_words(mut rows)
     if p.look.chrome.row_sign_words > 0.0 && (kind == "ground" || kind == "desktop" || kind == "bar" || window) { p.menu_signs(mut rows) }
     // a file's menu may begin with a row of keys
     if kind == "desktop" && p.look.chrome.strip_high > 0.0 { p.menu_keys(mut rows) }
@@ -486,6 +492,19 @@ fn row_does(r: desk.scene.MenuRow) -> str {
     r.call.name.clone()
 }
 
+/// The words the look has for its rows (`[row_words]`), in place of the desk's.
+fn Page.menu_words(p: Page, mut rows: Vec<desk.scene.MenuRow>) {
+    let pages = p.settings.store.shelf.pages_of(p.settings.kept)
+    for r in mut rows {
+        let said: str = pages.row_word(row_does(r))
+        if !said.is_empty() { r.name = said }
+        for s in mut r.sub {
+            let under: str = pages.row_word(row_does(s))
+            if !under.is_empty() { s.name = under }
+        }
+    }
+}
+
 /// Each row's drawing, where the look's file names one.
 fn Page.menu_signs(p: Page, mut rows: Vec<desk.scene.MenuRow>) {
     let pages = p.settings.store.shelf.pages_of(p.settings.kept)
@@ -505,7 +524,7 @@ fn Page.menu_keys(p: Page, mut rows: Vec<desk.scene.MenuRow>) {
 /// Named by the action and its value, else by the action alone (`app.start`: an icon's Open); empty: none.
 fn row_drawing(pages: kit.pages.Pages, r: desk.scene.MenuRow) -> Vec<Vec<(f32, f32)>> {
     let name: str = pages.row_sign(row_does(r))
-    if name.is_empty() { name = pages.row_sign(r.call.name) }
+    if name.is_empty() && !pages.row_bare(row_does(r)) { name = pages.row_sign(r.call.name) }
     // a submenu of choices is named by their action, whichever is first
     if name.is_empty() && r.call.name.is_empty() && !r.sub.is_empty() { name = pages.row_sign("under:${r.sub[0].call.name}") }
     let .Some(sign) = pages.sign(name) else { return [] }
@@ -619,6 +638,8 @@ fn Page.menu_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wir
         p.menu_jump(key)
     } else if key == 32 && p.menu_shortcut(key, mods) {
         // Space does what a row shows it for, else it takes the chosen one
+    } else if key == XK_HOME || key == XK_END {
+        p.v.front.menu.to_end(key == XK_END)
     } else if p.v.front.menu.strip_step(key) {
         // along the row of keys, into it or out of it
     } else if (enters || key == outside.XK_RIGHT) && shown {
@@ -660,6 +681,51 @@ fn Page.menu_hit(p: Page, x: f32, y: f32) -> Option<(u32, u64)> {
 
 fn far(a: [f32; 2], x: f32, y: f32, by: f32) -> bool { std.f32.hypot(a[0] - x, a[1] - y) > by }
 
+/// How long a row passed on the way to a submenu waits before it is taken after all.
+const AIM_NS: u64 = 300000000
+
+/// Which side of the line from `u` to `v` the point `p` is on, by the sign.
+fn side_of(p: [f32; 2], u: [f32; 2], v: [f32; 2]) -> f32 { (p[0] - v[0]) * (u[1] - v[1]) - (u[0] - v[0]) * (p[1] - v[1]) }
+
+/// Whether `p` lies in the triangle of `a`, `b` and `c`.
+fn in_triangle(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> bool {
+    let (x, y, z) = (side_of(p, a, b), side_of(p, b, c), side_of(p, c, a))
+    !((x < 0.0 || y < 0.0 || z < 0.0) && (x > 0.0 || y > 0.0 || z > 0.0))
+}
+
+/// Whether the pointer, now at `x y`, is on its way to the open submenu: inside the triangle from where it was to
+/// the submenu's near side. A list only: a sun has no submenu beside a row.
+fn Menu.heading(m: Menu, x: f32, y: f32) -> bool {
+    if m.sun || !m.sub.up || (m.last[0] == x && m.last[1] == y) { return false }
+    let (left, right, top, foot) = (1000000.0f32, -1000000.0f32, 1000000.0f32, -1000000.0f32)
+    for s in m.drawn.spots {
+        if s.what != desk.scene.AT_SUB { continue }
+        left = std.f32.min(left, s.x - s.hw)
+        right = std.f32.max(right, s.x + s.hw)
+        top = std.f32.min(top, s.y - s.hh)
+        foot = std.f32.max(foot, s.y + s.hh)
+    }
+    if right < left { return false }
+    let near = if left >= m.last[0] { left } else if right <= m.last[0] { right } else { return false }
+    // nearer to it than before: a straight way down the menu is not a way to it
+    std.f32.abs(near - x) < std.f32.abs(near - m.last[0]) - 0.5 && in_triangle([x, y], m.last, [near, top - 4.0], [near, foot + 4.0])
+}
+
+/// The first or the last row of the level the keys are in.
+fn Menu.to_end(mut m: Menu, last: bool) {
+    let inside = m.inside()
+    let n = if inside { m.rows[m.sub.of].sub.len() } else { m.rows.len() }
+    let to = if last { n.to_i64() - 1 } else { 0i64 }
+    if inside {
+        m.sub.turn = to
+        return
+    }
+    m.unlit = false
+    m.turn = to
+    m.wait = .None
+    m.hide()
+}
+
 /// The pointer moved over the open menu, or beside it.
 fn Menu.point(mut m: Menu, over: Option<(u32, u64)>, x: f32, y: f32, now: u64) -> bool {
     if !m.moved {
@@ -690,7 +756,15 @@ fn Menu.point(mut m: Menu, over: Option<(u32, u64)>, x: f32, y: f32, now: u64) -
     let by_pointer = m.wait is .Some(w) && w.by_pointer
     let part = if spot is .Some(s) { s.0 } else { desk.scene.AT_CENTRE }
     let i = if spot is .Some(s) { s.1 } else { 0u64 }
+    if part != desk.scene.AT_ROW { m.last = [x, y] }
     if part == desk.scene.AT_ROW {
+        // a row crossed on the way to the submenu is not chosen, unless the pointer stays on it
+        let aims = i != m.sub.of && m.heading(x, y)
+        m.last = [x, y]
+        if aims {
+            m.wait = .Some(MenuWait { until: now + AIM_NS, open: if m.opens(i) { .Some(i) } else { .None }, by_pointer: true, lit: .Some(i) })
+            return changed
+        }
         // coming onto the first disk gives it the wheel back
         if m.inside() && fresh { m.sub.back = true }
         // in a list the pointer chooses; a sun keeps its lit one at the right
@@ -839,6 +913,7 @@ fn Page.menu_due(mut p: Page) {
     let due = p.menu_deadline()
     if due == 0 || p.now() < due { return }
     if p.v.front.menu.wait is .Some(w) {
+        if w.lit is .Some(i) { p.v.front.menu.turn = i.to_i64() }
         if w.open is .Some(i) { p.v.front.menu.show(i) } else { p.v.front.menu.hide() }
         p.v.front.menu.wait = .None
         p.v.front.old = true
