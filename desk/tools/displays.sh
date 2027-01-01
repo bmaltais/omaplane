@@ -204,10 +204,16 @@ sleep 2
 grep -q '{display' "$log" && fail "a row without the folder"
 stop
 
+# ---- a 3D look: the plain rows
+start plain 1
+until_ "the rows in a 3D look" 1 shows display.screen 'value 0 '
+quiet
+shot plain
+
 # ---- Skylight
 start skylight Skylight
 until_ "the three screens" 1 shows display.map 'screens 1*:0,0,1920,1080 2:1920,0,1920,1080 3:3840,0,1920,1080'
-[ "$(asked omarchy-monitor-state)" = 1 ] || fail "read $(asked omarchy-monitor-state) times"
+[ "$(asked omarchy-monitor-state)" = 2 ] || fail "read $(asked omarchy-monitor-state) times, not once a page"
 quiet
 shot skylight
 press set:screen:1
