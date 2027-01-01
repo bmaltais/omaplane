@@ -2087,9 +2087,13 @@ The ground can show a wash of colour or a picture of your own in place of its on
   picture of yours, PNG or JPEG, type its path in the search (`~/Pictures/hills.jpg`) and press Enter. By
   hand: `look.Glass.wallpaper.show = Picture` and `look.Glass.wallpaper.file = PATH` in `settings.conf` while the desk is
   not running, or
-  `build/desk --do 'wallpaper.set PATH'`. It fills the screen, centred, never stretched, and always covers what is in view: where a turned or low view
-  sees no ground (past the horizon, or farther than is drawn), it is behind all. One that is missing or
-  broken is said once and the plain ground is shown.
+  `build/desk --do 'wallpaper.set PATH'`. As it starts it fills the screen, centred, never stretched, and covers what
+  is in view: where a turned or low view sees no ground (past the horizon, or farther than is drawn), it is behind
+  all. One that is missing or broken is said once and the plain ground is shown.
+- **Fit:** your setting "Wallpaper's fit" (`wallpaper.fit`, every look), on the Wallpaper page under the small
+  pictures. **Fill** covers the screen and leaves off what sticks out; **Fit** shows all of the picture, **Centre**
+  shows it point for point in the middle, and both leave the plain ground beside it; **Stretch** puts all of it over
+  all of the screen, out of its shape. A wash has no fit, and the small pictures in Settings are drawn filled.
 - **A look brings one:** under `[day]` and `[night]` apart, `wallpaper = none`, `wash`, a picture, or a wash of its
   own (`NAME.toml`), a path being taken from the look's own folder. A wash's file must not lie in `looks/` itself,
   where every `.toml` is a look. Your setting wins over the look. Of the shipped looks Glass brings one, `../looks/wash-glass.toml`.
