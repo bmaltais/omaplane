@@ -16,8 +16,9 @@ pub const PARKED: u32 = 3
 pub const PICTURE: u32 = 4
 
 /// The parts: the tray, the keys (`dock.key.N`), the line, and the name plate where there is one.
-/// `solid`: the name plate is no pane of the tray's glass, so that its words read.
-pub fn dock_parts(l: desk.dock.Layout, keys: [DockKey], label: Option<NamePlate>, solid: bool = false) -> Vec<Part> {
+/// `solid`: the name plate is no pane of the tray's glass, so that its words read; `tint`: it is one, with that share
+/// of white on it. `line_share` above 0: the line between the parts is one flat px, not the look's groove.
+pub fn dock_parts(l: desk.dock.Layout, keys: [DockKey], label: Option<NamePlate>, solid: bool = false, tint: f32 = 0.0, line_share: f32 = 0.0) -> Vec<Part> {
     let out: Vec<Part> = []
     out.push(part(SLAB, "", l.panel, 0))
     for i in 0..l.keys.len() {
@@ -38,9 +39,10 @@ pub fn dock_parts(l: desk.dock.Layout, keys: [DockKey], label: Option<NamePlate>
             item: how, fixed: if keys[i].in_use { 1.0 } else { 0.0 }, colour: if keys[i].asks { engine.palette.FILL } else { AUTO }, lines: keys[i].lines.clone(), at: mark, ..key
         })
     }
-    if l.seam is .Some(line) { out.push(part(SEAM, "", line, 1)) }
-    if l.tail is .Some(line) { out.push(part(SEAM, "", line, 1)) }
-    name_plate(mut out, label, solid)
+    let groove: f32 = if line_share > 0.0 { 1.0 } else { 0.0 }
+    if l.seam is .Some(line) { out.push(Part { fixed: groove, ..part(SEAM, "", line, 1) }) }
+    if l.tail is .Some(line) { out.push(Part { fixed: groove, ..part(SEAM, "", line, 1) }) }
+    name_plate(mut out, label, solid, tint)
     out
 }
 
@@ -69,24 +71,25 @@ pub fn plain_plate(move placed: Option<(engine.geom.Rect, str)>) -> Option<NameP
 }
 
 /// The pointed one's name on a plate of its own.
-fn name_plate(mut out: Vec<Part>, label: Option<NamePlate>, solid: bool = false) {
+fn name_plate(mut out: Vec<Part>, label: Option<NamePlate>, solid: bool = false, tint: f32 = 0.0) {
     let .Some(named) = label else { return }
     // the plate makes the next face: after the panel's, and the ground's where there is one
     let face: u32 = 2
     for p in out { if p.kind == TRAY { face = 3 } }
-    for p in plate_parts(named, solid, face) { out.push(p.clone()) }
+    for p in plate_parts(named, solid, face, tint) { out.push(p.clone()) }
 }
 
 /// The plate, its words and its tail. `face`: the number of the face the plate makes.
-pub fn plate_parts(named: NamePlate, solid: bool, face: u32) -> Vec<Part> {
+pub fn plate_parts(named: NamePlate, solid: bool, face: u32, tint: f32 = 0.0) -> Vec<Part> {
     let at = named.at
     // with a tail its ends are round
     let round: f32 = if named.tail is .Some { at.h * 0.5 } else { 0.0 }
     let out: Vec<Part> = []
-    out.push(Part { other: if solid { "solid" } else { "" }, extra: round, ..part(SLAB, "", at, 0) })
+    let how: str = if solid { "solid" } else if tint > 0.0 { "tinted" } else { "" }
+    out.push(Part { other: how.clone(), extra: round, fixed: tint, ..part(SLAB, "", at, 0) })
     out.push(Part { text: named.words.clone(), size: 13.0, at: [at.cx(), at.cy()], ..part(TEXT, "", engine.geom.rect(0.0, 0.0, 0.0, 0.0), face) })
     // which way it points: down, up, left, right
-    if named.tail is .Some(tail) { out.push(Part { item: if tail.h > tail.w { if tail.x < at.x { 2 } else { 3 } } else if tail.y < at.y { 1 } else { 0 }, ..part(POINT, "", tail, face) }) }
+    if named.tail is .Some(tail) { out.push(Part { other: how, fixed: tint, item: if tail.h > tail.w { if tail.x < at.x { 2 } else { 3 } } else if tail.y < at.y { 1 } else { 0 }, ..part(POINT, "", tail, face) }) }
     out
 }
 
@@ -128,7 +131,8 @@ fn Scene.paint_launch(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Lo
             sc.card.rect(face.on(), behind, row.mark_plate, fill)
             sc.card.ring(face.on(), behind, row.mark_plate, 1.0, engine.scene.EDGE)
         }
-        sc.card.rect(face.on(), r, row.mark_plate, fill)
+        // an asking app's plate has its own colour and no line
+        if calls { sc.card.rect(face.on(), r, row.mark_plate, fill) } else { sc.bar_plate(face.on(), r, fill) }
         if row.group_edge > 0.0 && !p.other.is_empty() { sc.card.ring(face.on(), r, row.mark_plate, 1.0, engine.scene.EDGE) }
     }
     let on = if stands { a.top } else { face.on() }
@@ -167,7 +171,11 @@ fn Scene.paint_launch(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Lo
             let used = p.fixed != 0.0
             let wide = if wants && row.mark_wide_asks > 0.0 { row.mark_wide_asks } else if used { row.mark_wide_active } else { row.mark_wide }
             let at = engine.geom.rect(std.f32.floor(r.cx() - wide * 0.5), r.y + r.h - row.mark_high - 1.0, wide, row.mark_high)
-            sc.card.rect(face.on(), at, row.mark_high * 0.5, if wants { owned(row, kit.dock.ASKS_MARK, engine.palette.FILL) } else if used { engine.palette.ACCENT_TEXT } else { owned(row, kit.dock.MARK, engine.palette.MUTE) })
+            if used && !wants && row.trim[0] >= 0.0 {
+                sc.card.swatch(face.on(), at, row.mark_high * 0.5, row.trim[0].to_u32())
+            } else {
+                sc.card.rect(face.on(), at, row.mark_high * 0.5, if wants { owned(row, kit.dock.ASKS_MARK, engine.palette.FILL) } else if used { engine.palette.ACCENT_TEXT } else { owned(row, kit.dock.MARK, engine.palette.MUTE) })
+            }
         }
     } else if row.dot > 0.0 {
         // one dot under an app that is open or on its way, in the room under the keys

@@ -333,6 +333,8 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 | `rename_ring`, `rename_weight`, `rename_wide`, `rename_lines` | 0, 400, 134, 3 | with a ring, the box a name is typed in is square with a see-through ring, wraps at that width, is that many lines high and then scrolls |
 | `plate_wide`, `plate_high`, `plate_up` | 0, 0, 0 | over 0: a chosen icon stands on a plate of the names' ink (`chosen_share`) this wide and high, a line more for a name of two, so far over the picture; its name stays on the ground |
 | `band_share`, `band_line` | 0.2, 0 | the box of choice: the share of its colour that fills it, and its line's (0: as ever) |
+| `enter_opens`, `rename_f2`, `info_alt_enter`, `arrows_move`, `all_ctrl_a` | 0 | 1: `Enter` opens (else it renames), `F2` renames, `Alt+Enter` is Get Info, the arrows move the choice, `Ctrl+A` chooses all. Skylight has all five; `tools/quicklook.sh OUT keys` tries them, and that Glass's `Enter` renames |
+| `name_end` | 0 | 1: a name too long for two lines is cut at its end (else in its middle) and a chosen icon's is shown whole, over what is under it |
 | `hover_share` | 0 | over 0: the icon under the pointer stands on the chosen one's plate, this share of the names' ink; the pointer is followed only then, and the ink redrawn only when the icon under it changes |
 | `field_line`, `field_day`, `field_night`, `field_corner`, `field_high`, `field_pad` | none, white, `#2b2b2b`, 4, 0, 10 | with a line said (and no `rename_ring`), the box a name is typed in is a plain one: that line, its fill by day and at night, its corner, its height (0: a line of words) and its room beside the name; the chosen words lie on the solid colour of `band` |
 
@@ -1221,13 +1223,18 @@ A dock that says `full` is a bar over the whole width (below).
 
 **What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius
 room` (see "Room for bars");
-of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid label_tail label_fade count
-grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends new_window show_all
+of its `apps` piece, `icon plate tile dot gap split squeeze line_share line_inset ends_grow label label_gap label_solid
+label_tint label_tail label_fade count
+grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends new_window show_all hide
 menu_tail click middle right drag` (`new_window`, `show_all`: the words of those two rows of a key's menu, Glass: the
-Mac's "New Window" and "Show All Windows"; `count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
+Mac's "New Window" and "Show All Windows"; `hide`: a row that puts the app's windows into its key, `apps.hide`, shown
+only where the file has the words; `line_share` above 0: the line between the parts is 1 px of the ink at that share,
+ending `line_inset` inside the pane; `ends_grow`: the pictures of the places at the end are that much larger;
+`label_solid = no` with `label_tint`: the name's plate is a pane of the dock's glass with that share of white, at
+night near black; `count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
 
 **What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
-it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.front apps.new apps.keep apps.move
+it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.front apps.hide apps.new apps.keep apps.move
 apps.menu apps.files apps.place dock dock.option view.back view.home view.desktop view.windows view.all view.straight view.set view.pan
 search night sound.volume sound.mute sound.output sound.input open settings`. Any other (`quit`, `app.start` ...)
 breaks the file: it is said with its line. The keys of the dock and the rest of an app's menu are the program's.
@@ -1335,7 +1342,8 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
   app's key. Keys touch: each has half the gap beside it. `group_edge` shows a second edge on the plate of an app
   with several windows, in place of their number; `press_icon` is the share a held key's picture shrinks to;
   `mark_wide_asks` is the mark under an app that asks. `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
-  (each also `_night`) are colours of the bar's own; `keep` and `unkeep` are the words of the app menu's row.
+  (each also `_night`) are colours of the bar's own, and so are `mark_colour_active` (the mark under the app in use,
+  else the accent), `plate_line` (a line round the flat plate) and `plate_foot` (its darker foot); `keep` and `unkeep` are the words of the app menu's row.
 - `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
   let go on it, by `click` and `right`; `menu` is not opened there. A `key` with `only_pointed = 1` draws its sign
   only while the pointer is on it (the show-desktop line).
@@ -1410,7 +1418,7 @@ order they take the first free place.
 - `shows` is a word of ours, never a command: `wifi`, `bluetooth`, `dnd`, `nightlight`, `awake`, `night`, `mic`,
   `volume`, `power`, `output`, `media`.
 - `strokes` (and `strokes_on`, a slider's `strokes_high` and `strokes_more`) are its sign, `name` its words, `sign_on`
-  its colour when on, `page` the settings page a right click opens, `press = disc` switches by the disc alone,
+  its colour when on, `page` the settings page a right click opens, `press = disc` switches by the disc alone, `chevron = 1` gives a tile of a plate a right half with a chevron that opens that page,
   `more = output` gives a slider the list of outputs.
 
 A tile whose program or device is not there is left out and the rest close up. Omarchy's rows, and `nmcli` and
@@ -1440,7 +1448,9 @@ Where the key that opens it is on the bar over the whole width, the pane hangs o
 A look that names a file for it (`[bars] month`, Skylight: `looks/bars/skylight-month.toml`) has the clock's key on a
 bar open the month as a pane instead of the clock's tab: a head (`say`), the month's name with the two ways to the
 months beside it, the days' names and six weeks, today in a round mark (`width`, `head`, `title_tall`, `names_tall`,
-`row`, `mark`, `size`, `padding`, `foot`; `inset`, `drop`, `radius`). The keys, the wheel, the week numbers and the
+`row`, `mark`, `size`, `padding`, `foot`; `inset`, `drop`, `radius`; `head_weight`, the head's words' weight;
+`ways_filled = 1`, the two ways as filled triangles; `fold = 1`, a key in the head that folds the month away under
+it). The keys, the wheel, the week numbers and the
 first day of the week are the clock's. `tools/taskbar.sh` tries both panes.
 
 **The notices over it.** Where the month's file says `notices` (the head's words; Skylight: "Notifications"), a second
@@ -1787,6 +1797,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `[title_bar] down_after_ms`, `down_ms`, `down_black` | 0, 0, 0 | the bars brought down in full screen: the rest at the top edge before they come, how long they slide (0: the look's time for a change), 1: the top bar is solid black then |
 | `[title_bar] double_click` | 0 | what a double click on a title bar does: 0 fill the view, 1 minimise, 2 nothing |
 | `[title_bar] icon`, `x` | 16, 0 | the app's icon: its width, and how far in from the window's corner it starts (0: beside the keys); the name follows it |
+| `[title_bar] gap` | 8 | from the icon's tile, which begins 1 before the icon, to the name |
 | `one_name` | 0 | 1: the window's title alone, else the app's name, in place of both |
 | `ink_day`, `ink_night`, `pale_day`, `pale_night` | the look's ink and muted ink | the name of the window in use and of the others (their icons fade with it); said with `ink_day` |
 | `line_day`, `line_night` | none | a hairline under the bar, in place of the accent's line of the window in use; said with `line_day` |
@@ -1984,11 +1995,13 @@ pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by
 `materials/glass-NAME.toml`, six at the most: blur, tint by day and night (its share over a calm ground and over
 one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
 inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
-plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), each explained in
+plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), `colour_past` (1: the colour behind, made stronger, is cut only after the tint
+is over it), `night_add` (0 to 1: how far the rim's light adds at night instead of mixing toward white), `outline_day` and `outline_night` (a 1 px dark line just
+outside menus and the search), each explained in
 `glass-pane.toml`. A glass may also give the panels of components (Control Centre, Notification Center and the
-like; not menus or banners) a shade of their own in place of that shadow: `cast_ink` (the share of black; 0: none),
-`cast_soft` (how softly it fades, a Gaussian in px), `cast_out` (how far past what it lies under half of it is) and
-`cast_plates = 1` (under each card or tile, those that line up as one, instead of under the whole panel). Your own file of a name goes over the shipped one, and so does a section of that name in a look
+like; and menus and the search, unless it is one a plate) a shade of their own in place of that shadow: `cast_ink` (the share of black; 0: none),
+`cast_soft` (how softly it fades, a Gaussian in px), `cast_out` (how far past what it lies under half of it is),
+`cast_down` (px it lies lower) and `cast_plates = 1` (under each card or tile, those that line up as one, instead of under the whole panel). Your own file of a name goes over the shipped one, and so does a section of that name in a look
 (`[glass-menu]`). The corners of a pane are the look's `[panel]` and `[floating]` `radius`. All panes of a screen
 share one blurred picture of what is behind them, made again only when that changes: it is as blurred and bent as
 the strongest glass among them asks. It is not the gauges' `glass` cover above, whose numbers are a look's
@@ -2241,7 +2254,7 @@ desktop entry, app id or name. It is one component of the HUD (below).
   yours in any look: padding, gap, seam and corners follow it in proportion. `--back dock.size` returns to the
   file's. A row with more apps than fit shrinks them together.
 - The actions are `dock`, `apps.press`, `apps.front`, `apps.quit`, `apps.new`, `apps.keep`, `apps.move`,
-  `apps.menu`, `apps.files`, `apps.place`, `dock.option`; keeping and moving can be undone. The kept apps and their order are one line each in
+  `apps.menu`, `apps.files`, `apps.place`, `apps.hide`, `dock.option`; keeping and moving can be undone. The kept apps and their order are one line each in
   `$XDG_STATE_HOME/omaplane/dock`.
 
 An app asks with

@@ -145,8 +145,11 @@ fn Page.dock_along(p: Page, at: [f32; 2]) -> f32 { if p.dock_upright() { at[1] }
 fn Page.dock_pictures(p: Page, mut items: Vec<desk.dock.Item>) {
     // a bar over the whole width keeps a minimised window in its app's key
     if p.settings.habit.into_icon || p.dock_style().tall > 0.0 { return }
-    let names: Vec<str> = p.stow.ids.map { id => space.slab_name(id) }
-    for it in desk.dock.minimised(p.v.dock.open, p.stow.ids, names) { items.push(it.clone()) }
+    // what was hidden is in its app's key alone
+    let ids: Vec<u32> = []
+    for id in p.stow.ids { if !p.stow.hidden.contains(id) { ids.push(id) } }
+    let names: Vec<str> = ids.map { id => space.slab_name(id) }
+    for it in desk.dock.minimised(p.v.dock.open, ids.view_of(), names) { items.push(it.clone()) }
 }
 
 /// How many of the keys are minimised windows' pictures.
@@ -607,6 +610,11 @@ fn Page.dock_press(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { h
 fn Page.dock_front(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if it.open.is_empty() { return p.dock_open_one(it) }
     let ids: Vec<u32> = it.open.map { o => o.0 }
+    // what was hidden comes back, every window of it
+    for id in ids {
+        if !p.stow.hidden.contains(id) { continue }
+        let _ = p.perform(.AppPark, desk.act.call("app.park").word("app", p.plane.space.card(id).name).flag("on", false))
+    }
     p.windows_front(ids.view_of())
 }
 
@@ -647,6 +655,15 @@ fn Page.dock_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.
     match verb {
         .DockPress => p.dock_press(it)
         .DockFront => p.dock_front(it)
+        .DockHide => {
+            let answer = desk.act.done()
+            for o in it.open {
+                if p.plane.space.object(o.0).parked() { continue }
+                p.stow.hidden.push(o.0)
+                answer = p.perform(.AppPark, desk.act.call("app.park").word("app", p.plane.space.card(o.0).name).flag("on", true))
+            }
+            answer
+        }
         // each window is asked to close, and asks what it asks
         .DockQuit => {
             let names: Vec<str> = it.open.map { o => p.plane.space.card(o.0).name.clone() }
@@ -797,6 +814,10 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, how: WinRows, 
     }
     if flat && !choose && !it.open.is_empty() {
         rows.push(desk.scene.row(group + 2, p.dock_says("show_all") ?? "Show all windows", desk.act.call("apps.front").word("app", it.key)))
+        // the Mac's Hide, where the bar's file has words for it and there is a window to hide
+        if p.dock_says("hide") is .Some(words) && it.open.any({ o => !p.plane.space.object(o.0).parked() }) {
+            rows.push(desk.scene.row(group + 2, words, desk.act.call("apps.hide").word("app", it.key)))
+        }
         rows.push(desk.scene.row(group + 2, "Quit", desk.act.call("apps.quit").word("app", it.key)))
     }
     let (_, down) = kit.tab.side(place)
@@ -1048,6 +1069,14 @@ fn Page.dock_row(p: Page) -> (Vec<desk.dock.Item>, Option<u64>) {
     (p.v.dock.items.clone(), .None)
 }
 
+/// The pictures whose middle lies in `key`, each `by` times its size about that middle.
+fn sized_in(mut icons: Vec<(u32, engine.geom.Rect)>, key: engine.geom.Rect, by: f32) {
+    for n in 0..icons.len() {
+        let r = icons[n].1
+        if key.has(r.cx(), r.cy()) { icons[n] = (icons[n].0, engine.geom.rect(r.cx() - 0.5 * r.w * by, r.cy() - 0.5 * r.h * by, r.w * by, r.h * by)) }
+    }
+}
+
 /// What a target's plate says.
 fn said_of(it: desk.dock.Item, count: bool) -> str {
     if !count { it.name.clone() } else if it.starting { "${it.name} · starting…" } else if it.parked { "${it.name} · minimised" } else if it.open.len() > 1 { "${it.name} · ${it.open.len()} open" } else { it.name.clone() }
@@ -1099,9 +1128,12 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
     // the picture of a key held down is smaller
     if style.press_icon < 1.0 && p.v.hud.trays[desk.hud.DOCK].pressed is .Some(down) && down.0 < layout.keys.len() {
         let k = layout.keys[down.0]
-        for n in 0..icons.len() {
-            let r = icons[n].1
-            if k.has(r.cx(), r.cy()) { icons[n] = (icons[n].0, engine.geom.rect(r.cx() - 0.5 * r.w * style.press_icon, r.cy() - 0.5 * r.h * style.press_icon, r.w * style.press_icon, r.h * style.press_icon)) }
+        sized_in(mut icons, k, style.press_icon)
+    }
+    // the pictures of the places at the row's end are larger
+    if style.ends_grow != 1.0 {
+        for i in 0..layout.keys.len() {
+            if !row[i].place.is_empty() { sized_in(mut icons, layout.keys[i], style.ends_grow) }
         }
     }
     let shown: Option<u64> = if dragged is .Some(i) { .Some(i) } else { p.dock_shown_key() }
@@ -1133,7 +1165,7 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
     p.v.hud.trays[desk.hud.DOCK].shaded = if under is .Some(i) && i < p.v.dock.layout.keys.len() { .Some((p.v.dock.layout.keys[i], shade)) } else { .None }
     let how = p.tray_look()
     let panel = layout.panel
-    let parts = desk.scene.dock_parts(layout, keys, label, style.label_solid)
+    let parts = desk.scene.dock_parts(layout, keys, label, style.label_solid, style.label_tint, style.line_share)
     if full {
         // the pane reaches past the screen's sides and foot, so that its glass has no rim there
         parts[0] = desk.scene.Part { r: engine.geom.rect(panel.x - 32.0, panel.y, panel.w + 64.0, panel.h + 32.0), ..parts[0].clone() }
@@ -1145,10 +1177,11 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
     let look = p.look.clone()
     look.parts.panel_radius = style.radius
     let own = if p.night { style.colours_night } else { style.colours }
-    p.v.hud.trays[desk.hud.DOCK].scene.row = kit.dock.Style { colours: own, ..style }
+    p.v.hud.trays[desk.hud.DOCK].scene.row = kit.dock.Style { colours: own, trim: if p.night { style.trim_night } else { style.trim }, ..style }
     p.v.hud.trays[desk.hud.DOCK].corner = style.radius
     let focused: Option<u64> = if p.v.dock.keys { .Some(p.v.dock.chosen) } else { .None }
     if p.v.hud.trays[desk.hud.DOCK].build(look, p.plane.model, mut p.text, how, move parts, row.len(), 1, dragged, focused, .None) { p.atlas_old() }
+    style.line_ink(mut p.v.hud.trays[desk.hud.DOCK].globals, p.look.paint.theme(p.night).ink)
     for n in 0..own.len() {
         if own[n] < 0.0 { continue }
         engine.scene.lend(mut p.v.hud.trays[desk.hud.DOCK].globals, n, kit.colour.hex(own[n].to_u32()))
@@ -1167,7 +1200,7 @@ fn Page.dock_named(mut p: Page, move now: Option<desk.scene.NamePlate>) needs { 
     let style = p.dock_style()
     let .Some(named) = before else { return }
     if style.label_fade <= 0.0 || p.dock_hop_speed() <= 0.0 || !p.v.dock.menu_of.is_empty() { return }
-    p.plate_gone(desk.hud.DOCK, named, style.label_solid, style.radius, style.label_fade / 1000.0 / p.dock_hop_speed())
+    p.plate_gone(desk.hud.DOCK, named, style.label_solid, style.radius, style.label_fade / 1000.0 / p.dock_hop_speed(), style.label_tint)
 }
 
 // The dock's own menu: the rows its bar's file names (`menu` of its apps), over the settings there are.
