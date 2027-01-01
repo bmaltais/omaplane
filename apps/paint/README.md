@@ -18,6 +18,14 @@ The left button draws with the first colour, the right one with the second; the 
 second, `X` swaps them. `[` `]` change the width, `+` `-` the zoom (`Ctrl+0`: 100 %), the arrows move a large picture.
 `Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y`, `Ctrl+N` for a new picture.
 
+## Files
+
+Pictures are PNG files, opened and saved in omaplane's chooser: `Ctrl+O`, `Ctrl+S`, `Ctrl+Shift+S`, the File menu and
+the keys **Open** and **Save**. Paint also opens a `.png` from the Files window (Open With) or dropped on its window.
+The title says the file's name and marks unsaved changes; **New**, opening another file and closing the window ask
+about them first. What is see-through in a file is laid on white. A file that is no PNG, or larger than the limits, is
+refused in the foot line, and the picture there is stays.
+
 ## Limits
 
 An app has 64 MB and a fixed budget of work for each event, so:
@@ -30,14 +38,14 @@ An app has 64 MB and a fixed budget of work for each event, so:
 
 ## Not yet
 
-- **Open and Save.** `Pic.png` and `Pic.from_png` (`src/pic.blood`) make and read the file; an app gets no files yet. So
-  **a picture is gone when its window closes**; the tool, the colours, the width and the size are kept.
+- JPEG and other kinds of picture; recent files. A picture not saved is gone if the app stops or the desk ends: only
+  the tool, the colours, the width and the size are kept.
 - Copy, paste and resizing of what is chosen; turning, cropping and scaling the picture (`shot` can do them).
 - The wheel does not zoom or scroll: the canvas hears strokes only.
 
 ## Code
 
-`src/pic.blood` the picture and its steps, `src/app.blood` the tools, `src/view.blood` the keys and menus,
+`src/pic.blood` the picture, its steps and its PNG, `src/file.blood` its file, `src/app.blood` the tools, `src/view.blood` the keys and menus,
 `src/lib.blood` the events, `shot/` from Bloodshot. The looks (`looks/`) place the same parts: `plain`, `glass`,
 `skylight`. Tests: `blood test paint` and `blood test shot` from the repo's root; in a window
 `desk/tools/paint-app.sh [OUT [glass|sky|plain]]`.

@@ -25,15 +25,21 @@ pub enum Step {
     Shift { id: u64, dx: f64, dy: f64 }
 }
 
+/// A step that can be done, and the stamp of the picture it leads to.
+struct Done { s: Step, stamp: u64 }
+
 pub struct Pic {
     pub w: u64
     pub h: u64
     base: svg.Canvas
     pub flat: svg.Canvas
     pub objects: Vec<shot.Object>
-    undo: Vec<Step>
-    redo: Vec<Step>
+    undo: Vec<Done>
+    redo: Vec<Done>
     next_id: u64
+    /// Which picture this is among those its steps make: undone back to what was saved, it says so again.
+    pub stamp: u64 = 0
+    stamps: u64 = 0
 }
 
 /// Whether a picture may be `w` by `h`.
@@ -110,8 +116,10 @@ fn Pic.apply(mut p: Pic, move s: Step, f: shot.Font) -> (Option<Step>, shot.Rect
 
 fn Pic.remember(mut p: Pic, move s: Step) {
     if p.undo.len() >= UNDO_MOST { let _ = (try p.undo.remove(0)).ok() }
-    p.undo.push(move s)
+    p.undo.push(Done { s: move s, stamp: p.stamp })
     p.redo.clear()
+    p.stamps += 1
+    p.stamp = p.stamps
 }
 
 /// An id for an object about to be made.
@@ -149,17 +157,21 @@ pub fn Pic.can_undo(p: Pic) -> bool { !p.undo.is_empty() }
 pub fn Pic.can_redo(p: Pic) -> bool { !p.redo.is_empty() }
 
 pub fn Pic.undo(mut p: Pic, f: shot.Font) -> shot.Rect {
-    let step = try { p.undo.pop()? } catch { std.NotFound { .. } => { return nothing() } }
-    let (back, r) = p.apply(move step, f)
-    if back is .Some(s) { p.redo.push(move s) }
+    let done = try { p.undo.pop()? } catch { std.NotFound { .. } => { return nothing() } }
+    let Done { s, stamp } = move done
+    let (back, r) = p.apply(move s, f)
+    if back is .Some(s) { p.redo.push(Done { s: move s, stamp: p.stamp }) }
+    p.stamp = stamp
     p.redraw(r, f)
     p.within(r)
 }
 
 pub fn Pic.redo(mut p: Pic, f: shot.Font) -> shot.Rect {
-    let step = try { p.redo.pop()? } catch { std.NotFound { .. } => { return nothing() } }
-    let (back, r) = p.apply(move step, f)
-    if back is .Some(s) { p.undo.push(move s) }
+    let done = try { p.redo.pop()? } catch { std.NotFound { .. } => { return nothing() } }
+    let Done { s, stamp } = move done
+    let (back, r) = p.apply(move s, f)
+    if back is .Some(s) { p.undo.push(Done { s: move s, stamp: p.stamp }) }
+    p.stamp = stamp
     p.redraw(r, f)
     p.within(r)
 }
@@ -196,8 +208,8 @@ fn Pic.settle(mut p: Pic, f: shot.Font) {
     }
     p.objects.retain { o => !gone.any({ id => id == o.id }) }
     for id in gone {
-        p.undo.retain { s => !step_of(s, id) }
-        p.redo.retain { s => !step_of(s, id) }
+        p.undo.retain { d => !step_of(d.s, id) }
+        p.redo.retain { d => !step_of(d.s, id) }
     }
 }
 
@@ -240,16 +252,42 @@ pub fn Pic.pour(mut p: Pic, x: f64, y: f64, colour: u32, f: shot.Font) -> Option
     .Some(p.add(move o, false, f))
 }
 
-/// The picture as a PNG file.
-pub fn Pic.png(p: Pic) -> Option<Vec<u8>> {
-    try { .Some(image.png_encode(shot.to_image(p.flat))?) } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None }
+/// The picture as a PNG file. Its pixels are lent to the writer, not copied: an app has little memory.
+pub fn Pic.png(mut p: Pic) -> Option<Vec<u8>> {
+    let lent = image.Image { w: p.w.to_u32(), h: p.h.to_u32(), pixels: std.mem.take(mut p.flat.pixels) }
+    let out: Option<Vec<u8>> = try { .Some(image.png_encode(lent)?) } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None }
+    p.flat.pixels = move lent.pixels
+    out
 }
 
-/// A PNG (or any picture `image` reads) as a picture to draw on, what is see-through in it laid on white. `.None`: not
-/// a picture, or one larger than the limits.
-pub fn Pic.from_png(bytes: [u8]) -> Option<Pic> {
-    let read = try { image.decode(bytes, image.Caps { max_pixels: PIXELS_MOST })? } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
-    if !fits(read.w.to_u64(), read.h.to_u64()) { return .None }
+/// Why a file is not a picture to draw on, in plain words.
+pub const NO_PNG: str = "not a PNG picture"
+pub const TOO_LARGE: str = "too large: at most 2048 on a side and 1920 × 1200 pixels"
+
+/// A PNG file as pixels, read whole and no larger than a picture may be.
+pub fn read_png(bytes: [u8]) -> Result<image.Image, str> {
+    if bytes.len() < 24 || !png_signed(bytes) { return .Err(NO_PNG) }
+    // the size stands first, and is asked about before anything is made of it
+    if !fits(side(bytes, 16), side(bytes, 20)) { return .Err(TOO_LARGE) }
+    try { .Ok(image.decode(bytes, image.Caps { max_pixels: PIXELS_MOST })?) } catch { image.Error.PixelLimit { .. } => .Err(TOO_LARGE), image.Error.Malformed | image.Error.Unsupported => .Err(NO_PNG) }
+}
+
+/// A side as a PNG's head says it: four bytes, the large end first.
+fn side(bytes: [u8], at: u64) -> u64 {
+    let n: u64 = 0
+    for i in at..at + 4 { n = n * 256 + bytes[i].to_u64() }
+    n
+}
+
+fn png_signed(bytes: [u8]) -> bool {
+    let signature = [137u8, 80, 78, 71, 13, 10, 26, 10]
+    for i in 0..8u64 { if bytes[i] != signature[i] { return false } }
+    true
+}
+
+/// The pixels as a picture to draw on, what is see-through in them laid on white. The picture there was should have
+/// been let go first: this one asks for its two canvases.
+pub fn Pic.of_image(move read: image.Image) -> Pic {
     let c = shot.from_image(move read)
     let i: u64 = 0
     while i + 4 <= c.pixels.len() {
@@ -260,5 +298,13 @@ pub fn Pic.from_png(bytes: [u8]) -> Option<Pic> {
     }
     let (w, h) = (c.width, c.height)
     let flat = svg.Canvas { width: w, height: h, pixels: c.pixels.clone() }
-    .Some(Pic { w, h, base: move c, flat: move flat, objects: [], undo: [], redo: [], next_id: 1 })
+    Pic { w, h, base: move c, flat: move flat, objects: [], undo: [], redo: [], next_id: 1 }
+}
+
+/// A PNG as a picture to draw on. `.None`: not one, or one larger than the limits.
+pub fn Pic.from_png(bytes: [u8]) -> Option<Pic> {
+    match read_png(bytes) {
+        .Ok(read) => .Some(Pic.of_image(move read))
+        .Err(_) => .None
+    }
 }

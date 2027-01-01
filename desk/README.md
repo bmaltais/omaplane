@@ -836,8 +836,11 @@ window. It is a first version.
   name, never a path, and reaches no other file or folder.
   - Asks: `{"file":{"do","handle","types","name"}}`, `do` one of `new`, `open` (`types`: the endings offered),
     `save` (the file of `handle`, or with none the one this window was given last; without a file it is `save_as`) and
-    `save_as` (`name`: offered). `{"file":{"do":"edited","on":true}}` says there are unsaved changes (for an app
-    with no box of text; the box knows of its own). Only an answer to a press, a key or a menu row may ask.
+    `save_as` (`name`: offered). `{"file":{"do":"edited","on":true,"name","types"}}` says there are unsaved changes (for
+    an app with no box of text; the box knows of its own), with the name and endings a save is offered when the desk
+    itself asks for one, as from the question at closing. `{"file":{"do":"drop","handle"}}` lets a handle go, as of a
+    file the app could not read, so that no later save reaches it. Only an answer to a press, a key or a menu row may
+    ask for a chooser or a write.
   - Events: `{"file":{"opened":{"id","handle","name","bytes"}}}`, `{"file":{"saved":{…}}}`, `{"file":{"new":{"id"}}}`,
     `{"file":{"cancelled":{}}}`, `{"file":{"failed":{"why"}}}`. A handle is the app's alone, made by the desk, and
     dies with the window; none is kept over a restart of the desk. An app with no box also loses its handles when it

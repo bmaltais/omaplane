@@ -20,6 +20,8 @@ pub struct Answer {
     @std.Json(omit_empty) order: Vec<str> = []
     @std.Json(omit_empty) paint: Option<Painted> = .None
     @std.Json(omit_empty) state: str = ""
+    @std.Json(omit_empty) title: Option<str> = .None
+    @std.Json(omit_empty) asks: Vec<Ask> = []
 }
 
 fn member(v: std.json.Value, name: str) -> std.json.Value {
@@ -34,6 +36,7 @@ fn number(v: std.json.Value, name: str) -> Option<f64> { member(v, name).as_f64(
 fn App.sized(mut app: App, view: std.json.Value, values: std.json.Value) {
     if number(values, "above") is .Some(n) { app.above = n }
     if number(values, "beside") is .Some(n) { app.beside = n }
+    if member(values, "edited_sign").as_str() is .Some(v) { app.edited_word = v == "word" }
     if number(view, "w") is .Some(n) { app.view_w = n }
     if number(view, "h") is .Some(n) { app.view_h = n }
     app.room_w = std.f64.max(app.view_w - app.beside, 40.0)
@@ -64,18 +67,21 @@ fn App.press(mut app: App, id: str) {
     else if id == "clear" { app.clear() }
     else if id == "delete" { app.delete() }
     else if id == "new" { app.ask(true) }
+    else if id == "open" { app.open_file() }
+    else if id == "save" { app.save_file(false) }
+    else if id == "save-as" { app.save_file(true) }
     else if id == "cancel" { app.ask(false) }
     else if id == "create" {
         let w = std.num.parse_u64(app.wide) catch { std.Malformed { .. } | std.Overflow => 0u64 }
         let h = std.num.parse_u64(app.high) catch { std.Malformed { .. } | std.Overflow => 0u64 }
-        app.fresh(w, h)
+        app.want_new(w, h)
     } else if id == "zoom-in" { app.zoom_by(1) }
     else if id == "zoom-out" { app.zoom_by(-1) }
     else if id == "zoom" { app.zoom_by(0) }
     else if id == "now2" {
         app.key("x", Mods {})
     } else {
-        for i in 0..SIZES.len() { if id == "s$i" { app.fresh(SIZES[i].0, SIZES[i].1) } }
+        for i in 0..SIZES.len() { if id == "s$i" { app.want_new(SIZES[i].0, SIZES[i].1) } }
         for i in 0..WIDTHS.len() {
             if id == "w$i" {
                 app.finish()
@@ -134,8 +140,10 @@ pub fn App.hear(mut app: App, v: std.json.Value) {
     let second = member(v, "context")
     let size = member(v, "size")
     let values = member(v, "values")
+    let file = member(v, "file")
     let frame = app.frame()
     if stroke is .Object { .. } { app.stroke(stroke) }
+    else if file is .Object { .. } { app.filed(file) }
     else if press is .Object { .. } { app.press(text_of(press, "id")) }
     else if chosen is .Object { .. } { app.press(text_of(chosen, "id")) }
     else if key is .Object { .. } {
@@ -174,6 +182,8 @@ pub fn App.answer(mut app: App) -> Answer {
         a.state = app.kept()
         app.changed = false
     }
+    a.title = app.tell_file()
+    a.asks = std.mem.take(mut app.doc.asks)
     let r = app.pic.within(app.dirty)
     if !r.is_empty() { a.paint = .Some(Painted { id: "canvas", w: app.pic.w, h: app.pic.h, rect: [r.x.to_u64(), r.y.to_u64(), r.w.to_u64(), r.h.to_u64()] }) }
     app.dirty = nothing()
@@ -224,6 +234,29 @@ pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     let a = app.answer()
     std.hot.box_put(s.at, move app)
     put(a, mut out)
+}
+
+/// The bytes of a file the person gave the app.
+@export("oa_data_in")
+pub fn data_in(mut s: State, bytes: [u8]) -> u32 {
+    if s.made == 0 { return 0 }
+    let app: App = std.hot.box_take(s.at)
+    app.load(bytes)
+    std.hot.box_put(s.at, move app)
+    0
+}
+
+/// The bytes of the picture's file. Never none: the desk would write an empty file over the picture.
+@export("oa_data_out")
+pub fn data_out(mut s: State, mut room: [u8]) -> u32 {
+    if s.made == 0 { return TOO_SMALL }
+    let app: App = std.hot.box_take(s.at)
+    let n = app.store(mut room)
+    std.hot.box_put(s.at, move app)
+    match n {
+        .Some(n) => n.to_u32()
+        .None => TOO_SMALL
+    }
 }
 
 /// The rectangle's pixels, RGBA, into `out`.

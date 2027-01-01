@@ -198,6 +198,11 @@ test "events: strokes in, the changed rectangle out, and what is kept comes back
     hears(mut h, "{\"text\":{\"id\":\"new-w\",\"value\":\"321\"}}")
     hears(mut h, "{\"text\":{\"id\":\"new-h\",\"value\":\"123\"}}")
     hears(mut h, "{\"press\":{\"id\":\"create\"}}")
+    // not before the desk has asked about the picture there is
+    assert h.pic.w == 800
+    let asked = h.answer()
+    assert asked.asks.any({ a => a.file.what == "new" })
+    hears(mut h, "{\"file\":{\"new\":{\"id\":\"\"}}}")
     assert h.pic.w == 321 && h.pic.h == 123 && !h.asking
     let kept = h.answer().state
     let again = started(std.json.decode<std.json.Value>("{\"start\":{\"state\":\"$kept\"}}") catch { std.json.Bad { .. } => .Null })
@@ -210,4 +215,62 @@ test "zoom keeps what is seen inside the picture" {
     assert ZOOMS[a.zoom] == 2.0 && a.x > 0.0 && a.x <= 1920.0 - a.room_w / 2.0
     a.zoom_by(-10)
     assert ZOOMS[a.zoom] == 0.25 && a.x == 0.0 && a.y == 0.0
+}
+
+fn said(h: App, what: str) -> u64 {
+    let n: u64 = 0
+    for a in h.doc.asks { if a.file.what == what { n += 1 } }
+    n
+}
+
+test "a file: what is not saved is told, a save is marked, and an undo back to it is clean again" {
+    let h = App.new(60, 40)
+    assert !h.unsaved() && h.tell_file() == .Some("Untitled") && said(h, "edited") == 1
+    drag(mut h, "line", 5.0, 5.0, 30.0, 5.0)
+    assert h.unsaved() && h.tell_file() == .Some("● Untitled")
+    // with no file, Save asks where
+    h.key("s", Mods { ctrl: true })
+    assert said(h, "save_as") == 1
+    hears(mut h, "{\"file\":{\"write\":{\"handle\":7}}}")
+    let room: Vec<u8> = Vec.filled(20000, 0u8)
+    let n = h.store(mut room.items.slice_mut(0, 20000)) ?? 0u64
+    assert n > 60
+    hears(mut h, "{\"file\":{\"saved\":{\"handle\":7,\"name\":\"a.png\"}}}")
+    assert !h.unsaved() && h.doc.handle == 7 && h.tell_file() == .Some("a.png")
+    drag(mut h, "line", 5.0, 15.0, 30.0, 15.0)
+    h.edited_word = true
+    assert h.tell_file() == .Some("a.png — Edited")
+    h.undo()
+    assert !h.unsaved()
+    h.redo()
+    assert h.unsaved()
+    h.key("s", Mods { ctrl: true })
+    assert said(h, "save") == 1
+    // a text being typed is not yet in the picture, and counts
+    let t = App.new(60, 40)
+    t.take("text")
+    t.down(10.0, 10.0, false)
+    assert !t.unsaved()
+    t.key("a", Mods {})
+    assert t.unsaved()
+}
+
+test "a file given is opened with the same pixels; one that cannot be leaves the picture and lets the file go" {
+    let h = App.new(60, 40)
+    h.one = 0x0000ff
+    drag(mut h, "line", 5.0, 5.0, 30.0, 5.0)
+    let file = h.pic.png() ?? []
+    let other = App.new(9, 9)
+    other.load(file.view_of())
+    hears(mut other, "{\"file\":{\"opened\":{\"handle\":3,\"name\":\"b.png\"}}}")
+    assert other.pic.w == 60 && other.pic.flat.pixels == h.pic.flat.pixels && other.doc.name == "b.png" && other.doc.handle == 3 && !other.unsaved()
+    // not a picture, and one too large, by what its head says
+    let large = file.clone()
+    large[16] = 1u8
+    for bad in [[1u8, 2, 3].to_vec(), move large] {
+        other.load(bad.view_of())
+        hears(mut other, "{\"file\":{\"opened\":{\"handle\":4,\"name\":\"c.png\"}}}")
+        assert other.pic.w == 60 && other.doc.handle == 3 && other.doc.name == "b.png" && other.note.starts_with("Not opened")
+    }
+    assert said(other, "drop") == 2
 }
