@@ -294,7 +294,10 @@ unasked() { until_ "the question is gone" "" question; }
 search_key() { grep '^top:' "$log" | tail -1 | grep -o '\[search [0-9]*+[0-9]*' | awk -F'[ +]' '{ print $2 + int($3 / 2) }'; }
 # the question fades out before the next press
 cancel() { sleep 0.3; key -k Return; unasked; sleep 0.5; }
-agree() { sleep 0.3; key -k Right -k Return; unasked; sleep 0.5; }
+# the stand-in's searches that still run are ended
+stop_searches() { while read -r p; do kill "$p" 2>/dev/null || true; done < <(cat "$state/searches" 2>/dev/null); }
+# (by Tab: the arrows go by side, and the key that agrees is at the left in Skylight)
+agree() { sleep 0.3; key -k Tab -k Return; unasked; sleep 0.5; }
 page_of() { system | awk '{ print $2 }'; }
 go() { press "set:page:$1"; until_ "the page $1" "$1" page_of; }
 lists() { asked 'nmcli -t -f IN-USE'; }
@@ -563,10 +566,10 @@ dv() { echo "bluetooth.devices=0000000000$1"; }
 # how many of the processes noted in a file of the stand-in's still run
 alive() {
   local n=0 p s
-  for p in $(cat "$state/$1" 2>/dev/null); do
+  while read -r p; do
     s=$(awk '{ print $3 }' "/proc/$p/stat" 2>/dev/null || true)
-    [ -n "$s" ] && [ "$s" != Z ] && n=$((n + 1))
-  done
+    if [ -n "$s" ] && [ "$s" != Z ]; then n=$((n + 1)); fi
+  done < <(cat "$state/$1" 2>/dev/null)
   echo "$n"
 }
 order() { { system | grep -o '{bluetooth.nearby=[0-9]*' || true; } | sed 's/.*=0000000000//' | tr '\n' ' '; }
@@ -577,7 +580,7 @@ connect() { press "set:do:0:$(nr "$1")"; }
 anew() {
   kill "$desk" 2>/dev/null && wait "$desk" 2>/dev/null || true
   desk=
-  for p in $(cat "$state/searches" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+  stop_searches
   : >"$state/searches"
   start "$@"
 }
@@ -741,7 +744,7 @@ go bluetooth
 # the numbers are on the card alone, and the session writes no file of the person's
 found=$(grep -laE 'Qz7k42|482 ?913|042 ?137' "$out"/*.log || true)
 [ -z "$found" ] || fail "a code is in: $found"
-grep -q '^XDG_CACHE_HOME=/dev/null$' "$state/session.env" && grep -q '^INPUTRC=/dev/null$' "$state/session.env" || fail "the session's environment"
+if ! grep -q '^XDG_CACHE_HOME=/dev/null$' "$state/session.env" || ! grep -q '^INPUTRC=/dev/null$' "$state/session.env"; then fail "the session's environment"; fi
 
 # ---- the search ends with what it is for
 scroll_up
@@ -841,7 +844,7 @@ wait "$desk" 2>/dev/null || true
 desk=
 until_ "killed: the session ends by itself" 0 alive sessions
 say "killed: $(alive searches) search left, which ends by its own --timeout 30"
-for p in $(cat "$state/searches"); do kill "$p" 2>/dev/null || true; done
+stop_searches
 
 # ---- Appearance: two pictures, by press and by day and night
 start appearance --do 'settings appearance'
@@ -893,7 +896,7 @@ agree
 until_ "off by the disc, once agreed" false value_of wifi
 
 # ---- Skylight's quick settings list both in the pane, by the settings' own rows
-for p in $(cat "$state/searches" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+stop_searches
 : >"$state/searches"
 : >"$state/secret.input"
 rm -f "$state/saved"
