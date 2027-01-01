@@ -1,0 +1,103 @@
+/// The banners on plain data: which notices are to be shown (those nobody showed, notices.blood `unshown`), which
+/// of them are on the screen, and until when.
+namespace desk.notices
+
+/// The most on the screen at once, waiting for their turn, and remembered as had.
+pub const SHOWN_MOST: u64 = 3
+const WAITING_MOST: u64 = 12
+const SEEN_MOST: u64 = 256
+/// How long one stays after the pointer has left it, when its time ran out under the pointer, ns.
+const AFTER_HOLD_NS: u64 = 400000000
+
+/// `born`: when it came into sight (ns; 0: it waits its turn), `until`: when it starts to leave, `left`: when it
+/// did (0: not).
+pub struct Banner { notice: Notice, born: u64 = 0, until: u64 = 0, left: u64 = 0 }
+
+/// `list` in the order they came. `after`: rows written before this are none of ours (seconds after 1970).
+pub struct Banners { list: Vec<Banner> = [], seen: Vec<(str, f64)> = [], after: f64 = 0.0 }
+
+/// Takes in history.json as it is now: what is new in it waits for its turn, unless `wanted` is false, when it is
+/// only marked as had. A new row for one still there takes its place.
+pub fn Banners.arrived(mut b: Banners, history: str, wanted: bool) {
+    for u in unshown(history, b.after) {
+        let key: str = u.notice.key.clone()
+        if b.seen.any({ s => s.0 == key && s.1 == u.at }) { continue }
+        b.seen.push((key.clone(), u.at))
+        if !wanted { continue }
+        let there = false
+        for i in 0..b.list.len() {
+            if b.list[i].notice.key != key || b.list[i].left != 0 { continue }
+            b.list[i].notice = notice_again(u.notice)
+            there = true
+        }
+        if !there { b.list.push(Banner { notice: notice_again(u.notice) }) }
+    }
+    if b.seen.len() > SEEN_MOST {
+        let kept: Vec<(str, f64)> = []
+        for i in b.seen.len() - SEEN_MOST..b.seen.len() { kept.push((b.seen[i].0.clone(), b.seen[i].1)) }
+        b.seen = move kept
+    }
+    // of those that wait, the oldest go first: Notification Center has them all
+    let waiting: u64 = 0
+    for x in b.list { if x.born == 0 { waiting += 1 } }
+    let at: u64 = 0
+    while waiting > WAITING_MOST && at < b.list.len() {
+        if b.list[at].born == 0 {
+            let _ = try {
+                let _ = b.list.remove(at)?
+                true
+            } catch { std.NotFound { .. } => false }
+            waiting -= 1
+        } else {
+            at += 1
+        }
+    }
+}
+
+fn notice_again(n: Notice) -> Notice { Notice { key: n.key.clone(), app: n.app.clone(), summary: n.summary.clone(), body: n.body.clone(), ts: n.ts } }
+
+/// Time has come to `now`: the gone are dropped (`gone` ns after they started to leave), those that wait take the
+/// free places for `stay` ns, and those whose time is up start to leave. `held`: the pointer is on one, and none
+/// leaves.
+pub fn Banners.turn(mut b: Banners, now: u64, stay: u64, gone: u64, held: bool) {
+    b.list.retain({ x => x.left == 0 || now < x.left + gone })
+    let shown: u64 = 0
+    for x in b.list { if x.born != 0 { shown += 1 } }
+    for i in 0..b.list.len() {
+        if b.list[i].born != 0 || shown >= SHOWN_MOST { continue }
+        b.list[i].born = now
+        b.list[i].until = now + stay
+        shown += 1
+    }
+    for i in 0..b.list.len() {
+        if b.list[i].born == 0 || b.list[i].left != 0 { continue }
+        if held {
+            b.list[i].until = std.num.max(b.list[i].until, now + AFTER_HOLD_NS)
+        } else if now >= b.list[i].until {
+            b.list[i].left = now
+        }
+    }
+}
+
+/// The one of `key` leaves now.
+pub fn Banners.close(mut b: Banners, key: str, now: u64) {
+    for i in 0..b.list.len() { if b.list[i].notice.key == key && b.list[i].born != 0 && b.list[i].left == 0 { b.list[i].left = now } }
+}
+
+/// How many are on the screen, those on their way out among them.
+pub fn Banners.shown(b: Banners) -> u64 {
+    let out: u64 = 0
+    for x in b.list { if x.born != 0 { out += 1 } }
+    out
+}
+
+/// When something next happens by itself (ns; 0: nothing does).
+pub fn Banners.due(b: Banners, gone: u64) -> u64 {
+    let next: u64 = 0
+    for x in b.list {
+        if x.born == 0 { continue }
+        let at = if x.left != 0 { x.left + gone } else { x.until }
+        if next == 0 || at < next { next = at }
+    }
+    next
+}
