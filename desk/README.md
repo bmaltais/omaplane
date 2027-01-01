@@ -1061,8 +1061,9 @@ pointer moves the field gives up room at its right to three round keys, applicat
 or Ctrl+1 to 3 at any time, narrows the results to its kind, and the field says which; with nothing typed they list
 the installed apps, the recently used files (`$XDG_DATA_HOME/recently-used.xbel`, only read) and every action. Esc or
 Backspace in the emptied field, or the same key again, leaves. Their signs are `[signs] scope_*` of the look's
-settings file, their words `[search_words] apps`, `files`, `actions`. There is no key for a clipboard's history: the
-desk keeps none. Where a look's app rows are of one line (`app_second = 0`), an open window's says no more either,
+settings file, their words `[search_words] apps`, `files`, `actions`. A fourth key (`[signs] scope_clipboard`, Ctrl+4)
+is there where Omarchy's menu has its row `trigger.clipboard-history`, and does what that row does: the desk keeps no
+clipboard history of its own. Where a look's app rows are of one line (`app_second = 0`), an open window's says no more either,
 unless two have one name.
 
 ## The glowing cube

@@ -232,7 +232,7 @@ shot() { sleep 0.5; grim "$out/$1.png"; }
 
 # ---- browsing: the pointer, and the menu's and the pane's lines
 parts=("${@:2}")
-[ "${#parts[@]}" -gt 0 ] || parts=(search glass ground skylight lists menus asks settings whole)
+[ "${#parts[@]}" -gt 0 ] || parts=(search clipboard glass ground skylight lists menus asks settings whole)
 wants() { [[ " ${parts[*]} " == *" $1 "* ]]; }
 hand() {
   mkfifo "$dir/pointer.fifo"
@@ -291,6 +291,44 @@ sign() {
   click 27 15
   hx=27 hy=15
   until_ "the sign's menu" 1 has '[row Omarchy '
+}
+
+# the search's fourth key in Glass: only with Omarchy's row of the clipboard's history, and it does what the row does
+part_clipboard() {
+  local to x y
+  browse_start clipboard-none
+  hand
+  key /
+  until_ "the search came" 1 up
+  at 900 300 0.3; at 960 280 0.5
+  until_ "no row, three keys" 0 rows '{scope3 '
+  unhand
+  more_menu
+  menu ', "trigger.clipboard-history": {"label":"Clipboard History","action":"omarchy-shell shell summon omarchy.clipboard"}'
+  : >"$state/calls"
+  start clipboard
+  until_ "the desk is up" 1 grep -c -m1 '^frame ' "$log"
+  sleep 2
+  hand
+  key /
+  until_ "the search came" 1 up
+  at 900 300 0.3; at 960 280 0.5
+  until_ "the row, four keys" 1 rows '{scope3 '
+  shot clipboard-keys
+  to=$(search | sed -n 's/.*{scope3 \([0-9]*\),\([0-9]*\)}.*/\1 \2/p')
+  if [ -n "$to" ]; then
+    read -r x y <<<"$to"
+    click "$x" "$y"
+    until_ "the key: the row's line" 1 grep -c '^omarchy-shell \[shell\] \[summon\] \[omarchy.clipboard\]' "$state/calls"
+    until_ "and the search went" 0 up
+  fi
+  : >"$state/calls"
+  key /
+  until_ "the search came again" 1 up
+  sleep 0.5
+  key -M ctrl 4 -m ctrl
+  until_ "Ctrl+4: the row's line" 1 grep -c '^omarchy-shell \[shell\] \[summon\] \[omarchy.clipboard\]' "$state/calls"
+  unhand
 }
 
 part_glass() {
@@ -945,7 +983,7 @@ part_asks() {
   grep -q "^omarchy-menu-select \[Pick a colour\] \[Red\] \[\*.Green\] \[Blue\] on " "$state/calls" || fail "not handed over as asked: $(cat "$state/calls")"
 }
 
-for part in search glass ground skylight lists menus asks settings whole; do
+for part in search clipboard glass ground skylight lists menus asks settings whole; do
   wants "$part" || continue
   "part_$part"
   say "$part done in $SECONDS s"
