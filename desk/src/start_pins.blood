@@ -1,0 +1,151 @@
+/// Folders of the pinned apps (start_view.blood), as plain data. The pins stay one flat list in their order; a
+/// folder only names some of them, and stands where its first one does.
+namespace desk.launcher
+
+@derive(Eq)
+pub struct Folder { name: str = "", keys: Vec<str> = [] }
+
+/// A cell of the pins: one app, by its place in the list, or a folder, by its place among the folders.
+@derive(Copy, std.Eq)
+pub enum Slot {
+    One(u64)
+    Held(u64)
+}
+
+/// The folder that holds `key`.
+pub fn holder(folders: [Folder], key: str) -> Option<u64> {
+    for f in 0..folders.len() { if folders[f].keys.any({ k => k == key }) { return .Some(f) } }
+    .None
+}
+
+/// The places in `keys` of a folder's apps. Fewer than two: it is no folder here.
+pub fn members(keys: [str], folder: Folder) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..keys.len() { if folder.keys.any({ k => k == keys[i] }) { out.push(i) } }
+    out
+}
+
+/// What the cells of the pins hold, in order. An app of a folder with no other one here stands alone.
+pub fn slots(keys: [str], folders: [Folder]) -> Vec<Slot> {
+    let out: Vec<Slot> = []
+    for i in 0..keys.len() {
+        match holder(folders, keys[i]) {
+            .Some(f) => {
+                let held = members(keys, folders[f])
+                if held.len() < 2 { out.push(.One(i)) } else if held[0] == i { out.push(.Held(f)) }
+            }
+            .None => out.push(.One(i))
+        }
+    }
+    out
+}
+
+/// `drag` is dropped on `onto` (an app on its own, or one of a folder): they are one folder, which stands where
+/// `onto` did. An app alone in it leaves a folder it came from, and a folder with one left is none.
+pub fn join(mut pins: Vec<desk.dock.Kept>, mut folders: Vec<Folder>, drag: str, onto: str) {
+    if drag == onto { return }
+    take_out(mut folders, drag)
+    let from: Option<u64> = .None
+    for i in 0..pins.len() { if pins[i].key == drag { from = .Some(i) } }
+    let .Some(at) = from else { return }
+    if !pins.any({ p => p.key == onto }) { return }
+    let moving = pins[at].clone()
+    unpin(mut pins, drag)
+    let after: u64 = 0
+    let into = holder(folders.view_of(), onto)
+    for i in 0..pins.len() {
+        let same = pins[i].key == onto || (into is .Some(f) && folders[f].keys.any({ k => k == pins[i].key }))
+        if same { after = i + 1 }
+    }
+    let out: Vec<desk.dock.Kept> = []
+    for i in 0..pins.len() {
+        if i == after { out.push(moving.clone()) }
+        out.push(pins[i].clone())
+    }
+    if after >= pins.len() { out.push(moving.clone()) }
+    pins = out
+    match into {
+        .Some(f) => folders[f].keys.push(drag.clone())
+        .None => folders.push(Folder { keys: [onto.clone(), drag.clone()] })
+    }
+}
+
+/// `key` leaves its folder; a folder with one app left is none.
+pub fn take_out(mut folders: Vec<Folder>, key: str) {
+    for f in mut folders { f.keys.retain { k => k != key } }
+    folders.retain { f => f.keys.len() >= 2 }
+}
+
+/// `key` leaves its folder and stands right after it.
+pub fn out_of(mut pins: Vec<desk.dock.Kept>, mut folders: Vec<Folder>, key: str) {
+    let .Some(f) = holder(folders.view_of(), key) else { return }
+    let last: str = ""
+    for p in pins { if p.key != key && folders[f].keys.any({ k => k == p.key }) { last = p.key.clone() } }
+    take_out(mut folders, key)
+    let moving: Option<desk.dock.Kept> = .None
+    for p in pins { if p.key == key { moving = .Some(p.clone()) } }
+    let .Some(m) = moving else { return }
+    if last.is_empty() { return }
+    unpin(mut pins, key)
+    let out: Vec<desk.dock.Kept> = []
+    for p in pins {
+        out.push(p.clone())
+        if p.key == last { out.push(m.clone()) }
+    }
+    pins = out
+}
+
+/// Which way a cell of the pins is moved.
+@derive(Copy, std.Eq)
+pub enum Way { Front, Left, Right }
+
+/// The cell that holds `key` is moved, a folder with all of it.
+pub fn shift(mut pins: Vec<desk.dock.Kept>, folders: [Folder], key: str, way: Way) {
+    let keys: Vec<str> = pins.map { p => p.key.clone() }
+    let cells = slots(keys.view_of(), folders)
+    let held: Vec<Vec<u64>> = cells.map { s => match s { .One(i) => [i], .Held(f) => members(keys.view_of(), folders[f]) } }
+    let at: Option<u64> = .None
+    for c in 0..held.len() { if held[c].any({ i => keys[i] == key }) { at = .Some(c) } }
+    let .Some(c) = at else { return }
+    let to: u64 = match way {
+        .Front => 0u64
+        .Left => if c == 0 { 0u64 } else { c - 1 }
+        .Right => std.num.min(c + 1, held.len() - 1)
+    }
+    if to == c { return }
+    let order: Vec<u64> = []
+    for k in 0..held.len() { if k != c { order.push(k) } }
+    let next: Vec<u64> = []
+    for k in 0..held.len() {
+        if k == to { next.push(c) }
+        if k < order.len() { next.push(order[k]) }
+    }
+    let out: Vec<desk.dock.Kept> = []
+    for k in next { for i in held[k] { out.push(pins[i].clone()) } }
+    pins = out
+}
+
+/// The folders as lines of the pins' file. Each begins with an empty field, so that a reader of pins alone (an
+/// older omaplane) passes over it.
+pub fn folders_written(folders: [Folder]) -> str {
+    let out: str = ""
+    for f in folders {
+        if f.keys.len() < 2 { continue }
+        out.push("\tfolder\t${f.name}")
+        for k in f.keys { out.push("\t$k") }
+        out.push("\n")
+    }
+    out
+}
+
+pub fn folders_read(text: str) -> Vec<Folder> {
+    let out: Vec<Folder> = []
+    for line in std.text.split(text, "\n") {
+        let words = std.text.split(line, "\t")
+        if words.len() < 5 || !words[0].is_empty() || words[1] != "folder" { continue }
+        let keys: Vec<str> = []
+        for i in 3..words.len() { if !words[i].is_empty() { keys.push(words[i].clone()) } }
+        if keys.len() >= 2 { out.push(Folder { name: words[2].clone(), keys }) }
+    }
+    out
+}

@@ -58,6 +58,11 @@ struct DeskFiles {
     copied: Vec<DeskDone> = []
     /// For the loop, which has the window: files to put on the clipboard, and a paste asked for.
     offer: Vec<str> = []
+    /// The offer is a cut; and the folder a paste goes into ("": the desktop's).
+    cutting: bool = false
+    paste_into: str = ""
+    moving: Vec<str> = []
+    moving_into: str = ""
     /// Words to hold on the clipboard ("": none).
     said: str = ""
     paste: bool = false
@@ -80,7 +85,7 @@ fn Page.desktop_item(p: Page, file: str) -> Option<u64> {
 /// The chosen files, in the order they are listed.
 fn Page.desktop_chosen(p: Page) -> Vec<str> {
     let out: Vec<str> = []
-    for item in p.desktop.listing.items { if p.desktop.selected.contains(item.file) { out.push(item.file.clone()) } }
+    for item in p.desktop.listing.items { if p.desktop.selected.contains(item.file) && !a_pseudo(item.file) { out.push(item.file.clone()) } }
     out
 }
 
@@ -301,16 +306,27 @@ fn Page.desktop_file(mut p: Page, what: str, app: str) -> desk.act.Answer needs 
         p.desktop.files.queue.push(CopyAsked { from: p.desktop_path(chosen[0]), into: p.desktop.listing.folder.clone(), name: chosen[0].clone(), packed: chosen.clone() })
     } else if what == "alias" {
         why = p.desktop_alias(chosen.view_of())
-    } else if what == "copy" {
+    } else if what == "copy" || what == "cut" {
         let paths: Vec<str> = []
         for file in chosen { paths.push(p.desktop_path(file)) }
         if files_offered(paths.view_of(), GNOME_FILES).len() > COPY_MOST || files_offered(paths.view_of(), URI_LIST).len() > COPY_MOST {
             why = "too many to copy at once"
         } else {
             p.desktop.files.offer = move paths
+            p.desktop.files.cutting = what == "cut"
         }
     } else if what == "paste" {
         p.desktop.files.paste = true
+        p.desktop.files.paste_into = ""
+    } else if what == "paste-into" {
+        if chosen.len() == 1 && is_folder(p.desktop_path(chosen[0])) && p.clip.by == .Desk && p.clip.cut {
+            p.desktop.files.paste_into = p.desktop_path(chosen[0])
+            p.desktop.files.paste = true
+        } else {
+            why = "cut a file first, then choose one folder"
+        }
+    } else if what == "share" {
+        why = p.desktop_share(chosen[0])
     } else if what == "clean-up" || what.starts_with("sort-") {
         p.desktop_order(what)
     }
@@ -382,7 +398,7 @@ fn Page.desktop_order(mut p: Page, how: str) needs { std.sys.Fs, std.os.Libc } {
     let keys: Vec<SortKey> = []
     for i in 0..n {
         let item = p.desktop.listing.items[i].clone()
-        if p.desktop.cells[i] is .None { continue }
+        if p.desktop.cells[i] is .None || (p.desktop.stacked && (a_stack(item.file) || !stack_of(item).is_empty())) { continue }
         shown.push(i)
         keys.push(sort_key(std.text.ascii_lower_str(item.name), item.icon, p.desktop_path(item.file)))
     }
@@ -397,6 +413,10 @@ fn Page.desktop_order(mut p: Page, how: str) needs { std.sys.Fs, std.os.Libc } {
     } else {
         order = sorted_by(how, keys.view_of())
     }
+    let first: Vec<u64> = []
+    for k in order { if p.desktop.listing.items[shown[k]].file == BIN { first.push(k) } }
+    for k in order { if p.desktop.listing.items[shown[k]].file != BIN { first.push(k) } }
+    order = first
     let none: Vec<Option<(u64, u64)>> = []
     for _ in 0..order.len() { none.push(.None) }
     let cells = grid.lay(none.view_of())
@@ -620,6 +640,15 @@ fn Page.desktop_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wi
     let one = p.desktop.selected.len()
     let what: str = ""
     // Delete, as the file managers here; Shift+Delete, which elsewhere deletes for good, is not ours
+    if one == 1 && a_stack(p.desktop.selected[0]) && enter && !alt && !ctrl && !shift {
+        let file: str = p.desktop.selected[0].clone()
+        p.desktop_stack_press(file)
+        return true
+    }
+    if one == 1 && p.desktop.selected[0] == BIN && enter && !alt && !ctrl && !shift {
+        p.desktop_bin_open()
+        return true
+    }
     if ev.key == outside.XK_DELETE && !shift && one > 0 {
         what = "trash"
     } else if alt {
@@ -632,7 +661,7 @@ fn Page.desktop_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wi
         what = "rename"
     } else if ctrl && !shift && c == 97 && keys.all_ctrl_a {
         let all: Vec<str> = []
-        for item in p.desktop.listing.items { all.push(item.file.clone()) }
+        for item in p.desktop.listing.items { if !a_pseudo(item.file) { all.push(item.file.clone()) } }
         p.desktop.selected = all
         p.desktop_redraw()
         return true
@@ -641,6 +670,8 @@ fn Page.desktop_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wi
         return true
     } else if ctrl && !shift && c == 99 && one > 0 {
         what = "copy"
+    } else if ctrl && !shift && c == 120 && one > 0 && p.settings.desk_value(kit.hold.CUT, 0.0) > 0.0 {
+        what = "cut"
     } else if ctrl && !shift && c == 105 {
         what = "info"
     } else if ctrl && !shift && c == 100 && one > 0 {
@@ -671,7 +702,13 @@ fn Page.desktop_file_row(p: Page, what: str) -> Option<desk.scene.MenuRow> {
         if n == 0 || (what == "folder-of" && n < 2) { return .None }
         if what == "rename" && (n != 1 || (p.desktop_item(chosen[0]) is .Some(i) && p.desktop.listing.items[i].entry)) { return .None }
     }
+    let cut = p.settings.desk_value(kit.hold.CUT, 0.0) > 0.0
+    if what == "cut" && !cut { return .None }
+    if what == "share" && (n != 1 || p.system_program(SHARE).is_empty()) { return .None }
+    // on the one chosen folder, when something was cut
+    if what == "paste-into" && !(n == 1 && p.clip.by == .Desk && p.clip.cut && !p.clip.files.is_empty() && p.desktop_item(chosen[0]) is .Some(at) && p.desktop.listing.items[at].icon == "folder" && !p.desktop_is_cut(chosen[0])) { return .None }
     let row = desk.scene.row(0, desk.scene.file_words(what), desk_file(what))
+    if what == "cut" { row.cap = "Ctrl+X" }
     // the key that does the same, where the look has one
     let keys = p.look.chrome.names
     if what == "open" && keys.enter_opens { row.cap = "Enter" }
@@ -732,6 +769,12 @@ fn Page.desktop_rows(p: Page, i: u64) -> Vec<desk.scene.MenuRow> needs { std.sys
     rows.push(desk.scene.row(2, "Make Alias", desk_file("alias")))
     rows.push(desk.scene.row(2, "Quick Look", desk_file("quick-look")))
     rows.push(desk.scene.row(3, "Copy", desk_file("copy")))
+    if p.desktop_file_row("paste-into") is .Some(paste) { rows.push(paste) }
+    if p.desktop_file_row("share") is .Some(share) {
+        let last = share.clone()
+        last.group = 3
+        rows.push(move last)
+    }
     rows
 }
 
@@ -773,6 +816,9 @@ fn Page.desktop_clip(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire,
         let types: Vec<str> = [GNOME_FILES.clone(), URI_LIST.clone()]
         p.clip_held(.Desk, types.clone(), files_offered(paths.view_of(), ""))
         p.clip.files = move paths
+        p.clip.cut = p.desktop.files.cutting
+        p.desktop.files.cutting = false
+        p.desktop_redraw()
         if !p.plane.selected.is_empty() { p.plane.selected[0] = types.clone() }
         outside.Win.clip(win, .Offer { board: 0, types: types.clone() })
         if p.plane.apps is .Some(apps) {
@@ -795,7 +841,16 @@ fn Page.desktop_clip(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire,
     p.desktop.files.paste = false
     if p.clip.by == .Desk {
         let paths = p.clip.files.clone()
-        p.desktop_paste_files(paths.view_of())
+        let into: str = std.mem.take(mut p.desktop.files.paste_into)
+        if p.clip.cut {
+            // moved once, by the loop's turn: there is nothing left to paste
+            p.desktop.files.moving = paths.clone()
+            p.desktop.files.moving_into = if into.is_empty() { p.desktop.listing.folder.clone() } else { into }
+            p.clip.cut = false
+            p.clip.files = []
+        } else {
+            p.desktop_paste_files(paths.view_of())
+        }
         return
     }
     let kind: str = if p.clip.types.contains(GNOME_FILES) { GNOME_FILES } else if p.clip.types.contains(URI_LIST) { URI_LIST } else { return }
@@ -858,6 +913,12 @@ fn Page.desktop_choice_free(p: Page) -> bool { p.desktop.files.acted == p.deskto
 /// The copies go on one at a time, beside the loop; a slow click opens its name; a new folder's is opened once it
 /// is listed; and a name being typed is left when its file or the desktop is gone.
 fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc, std.sys.Clock, host.wire.Wire, host.wire.Server } {
+    if !p.desktop.files.moving.is_empty() {
+        let paths = std.mem.take(mut p.desktop.files.moving)
+        let why = p.desktop_move_into(paths.view_of(), std.mem.take(mut p.desktop.files.moving_into))
+        if !why.is_empty() { p.looks_show([why.clone()]) }
+        p.desktop_redraw()
+    }
     let again = std.mem.take(mut p.desktop.files.again)
     if again { p.desktop.files.quick.reread = true }
     p.desktop_info_mind(again)

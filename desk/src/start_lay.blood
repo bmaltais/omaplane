@@ -31,6 +31,9 @@ pub struct Sizes {
     label: f32 = 49.0
     /// The key that says how all apps are shown.
     view_key: f32 = 150.0
+    /// A row of the recent things, two of them beside each other (0: no such section), and the key that shows more.
+    recent: f32 = 0.0
+    more: f32 = 72.0
 }
 
 /// The pane on a screen `w` by `h` whose bar begins at `floor` (`h`: no bar), standing at the start, in the middle
@@ -45,10 +48,15 @@ pub fn pane(w: f32, floor: f32, s: Sizes, side: u32) -> engine.geom.Rect {
 /// What a cell of the pane's body is.
 @derive(Copy, std.Eq)
 pub enum Item {
-    /// The heading of the pinned apps (0) or of all apps (1).
+    /// The heading of the pinned apps (0), of all apps (1) or of the recent things (2).
     Heading(u64)
-    /// A pinned app, by its place in the list.
+    /// A pinned app, by its place in the list; a folder of them, and an opened folder's name, by the folder.
     Pin(u64)
+    Folder(u64)
+    FolderName(u64)
+    /// A recent app or file, by its place among them, and the key that shows them all.
+    Recent(u64)
+    More
     /// Said where the pinned apps would be while there are none.
     Empty
     /// A letter over its apps, by its place among the letters.
@@ -69,7 +77,7 @@ pub enum Item {
     Row(u64)
 }
 
-pub fn Item.picked(i: Item) -> bool { i is .Pin(_) || i is .App(_) || i is .Square(_) || i is .Tile(_) || i is .Back || i is .View || i is .Extra(_) || i is .Row(_) }
+pub fn Item.picked(i: Item) -> bool { i is .Folder(_) || i is .FolderName(_) || i is .Recent(_) || i is .More || i is .Pin(_) || i is .App(_) || i is .Square(_) || i is .Tile(_) || i is .Back || i is .View || i is .Extra(_) || i is .Row(_) }
 
 /// How all apps are shown: not at all, by letter, in a grid, in categories, or one category opened.
 @derive(Copy, std.Eq)
@@ -190,7 +198,8 @@ fn grid(mut out: Body, wide: f32, s: Sizes, y: f32, items: [Item]) -> f32 {
 /// The body of a pane `wide`: `pins`: how many are pinned, none: it has no grid; `all`: how all apps are shown;
 /// `names`: all apps, in the order of the list (`sorted`); `kinds`: their categories. An opened category stands
 /// alone.
-pub fn body(wide: f32, s: Sizes, pins: Option<u64>, all: All, names: [str], kinds: [Group], extras: u64 = 0) -> Body {
+/// `recent`: how many recent things are seen, two in a row, before all apps; `more`: there are others.
+pub fn body(wide: f32, s: Sizes, pins: Option<u64>, all: All, names: [str], kinds: [Group], extras: u64 = 0, recent: u64 = 0, more: bool = false) -> Body {
     let out = Body {}
     let inner = std.f32.max(wide - 2.0 * s.side, 1.0)
     let y = s.over
@@ -214,6 +223,12 @@ pub fn body(wide: f32, s: Sizes, pins: Option<u64>, all: All, names: [str], kind
         for i in 0..n { items.push(Item.Pin(i)) }
         y += grid(mut out, wide, s, y, items.view_of())
         y += s.between
+    }
+    if recent > 0 && s.recent > 0.0 {
+        out.cells.push(Cell { item: .Heading(2), r: engine.geom.rect(s.side, y, inner, s.heading) })
+        if more { out.cells.push(Cell { item: .More, r: engine.geom.rect(s.side + std.f32.max(inner - 32.0 - s.more, 0.0), y, s.more, s.heading) }) }
+        y += s.heading + s.under
+        y += pairs(mut out, wide, s, y, recent) + s.between
     }
     if !(all is .None) {
         out.cells.push(Cell { item: .Heading(1), r: engine.geom.rect(s.side, y, inner, s.heading) })
@@ -251,6 +266,39 @@ pub fn body(wide: f32, s: Sizes, pins: Option<u64>, all: All, names: [str], kind
         }
     }
     out.tall = y + 8.0
+    out
+}
+
+/// The recent things from `y` down, two in a row; the height they take.
+fn pairs(mut out: Body, wide: f32, s: Sizes, y: f32, count: u64) -> f32 {
+    let half = std.f32.floor(std.f32.max(wide - 2.0 * s.side, 2.0) * 0.5)
+    for i in 0..count { out.cells.push(Cell { item: .Recent(i), r: engine.geom.rect(s.side + (i % 2).to_f32() * half, y + (i / 2).to_f32() * s.recent, half, s.recent) }) }
+    ((count + 1) / 2).to_f32() * s.recent
+}
+
+/// The way back and a name in place of the headings, at the top of a page; where what is under them begins.
+fn headed(mut out: Body, wide: f32, s: Sizes, name: Item) -> f32 {
+    let inner = std.f32.max(wide - 2.0 * s.side, 1.0)
+    out.cells.push(Cell { item: .Back, r: engine.geom.rect(s.side + 24.0, s.over, s.heading, s.heading) })
+    out.cells.push(Cell { item: name, r: engine.geom.rect(s.side + 24.0 + s.heading + 8.0, s.over, std.f32.max(inner - s.heading - 56.0, 1.0), s.heading) })
+    s.over + s.heading + s.under
+}
+
+/// All the recent things in place of the body.
+pub fn recent_page(wide: f32, s: Sizes, count: u64) -> Body {
+    let out = Body {}
+    let y = headed(mut out, wide, s, .PageName)
+    out.tall = y + pairs(mut out, wide, s, y, count) + 8.0
+    out
+}
+
+/// The folder `folder` opened: its name, and its apps (their places among the pinned) in cells.
+pub fn folder_page(wide: f32, s: Sizes, folder: u64, apps: [u64]) -> Body {
+    let out = Body {}
+    let y = headed(mut out, wide, s, .FolderName(folder))
+    let items: Vec<Item> = []
+    for i in apps { items.push(Item.Pin(i)) }
+    out.tall = y + grid(mut out, wide, s, y, items.view_of()) + 8.0
     out
 }
 
