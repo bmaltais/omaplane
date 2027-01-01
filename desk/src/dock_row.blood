@@ -5,7 +5,7 @@
 namespace desk.app
 
 /// A key held by the left button: whose, where it was taken and where the pointer is; `going` once it has moved.
-struct DockDrag { key: str, from: [f32; 2], x: f32, going: bool }
+struct DockDrag { key: str, from: [f32; 2], x: f32, going: bool, at: [f32; 2] = [0.0, 0.0], far: bool = false }
 
 /// One thing of a component that can be pressed: an app's key of the dock, or an object's block of the map. `item`
 /// is what it stands for, of a block with that object alone; `more`: it stands for those that have no room.
@@ -325,8 +325,20 @@ fn Page.dock_places(p: Page, mut items: Vec<desk.dock.Item>) {
     }
 }
 
+/// The bin's row that asks to empty it, off where nothing is in it.
+fn bin_empty_row(full: bool) -> desk.scene.MenuRow {
+    let r = desk.scene.row(1, "Empty Trash", desk.act.call("apps.place").word("which", "empty-trash"))
+    r.on = full
+    r
+}
+
 /// The action `apps.place`.
 fn Page.open_place(mut p: Page, which: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    // the desktop's turn of the loop puts the card up
+    if which == "empty-trash" {
+        p.desktop.files.asks = true
+        return desk.act.done()
+    }
     // (the shell that runs it knows where the person's downloads are)
     let what: str = "xdg-open \"$$(xdg-user-dir DOWNLOAD)\""
     if which == "trash" {
@@ -775,7 +787,15 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, how: WinRows, 
     let choose = how == .Choose
     let titled = how == .Titles
     let flat = p.held()
-    for i in 0..it.open.len() {
+    // Windows' jump list: no rows of the windows, the app's own name first (a value of the bar)
+    let jump = !choose && it.place.is_empty() && (p.dock_says("jump") ?? "") == "yes"
+    if jump {
+        let call = if it.open.is_empty() { "apps.press" } else if !it.start.is_empty() && it.key != SETTINGS_APP { "apps.new" } else { "apps.front" }
+        let r = desk.scene.row(0, it.name, desk.act.call(call).word("app", it.key))
+        r.icon = it.icon.clone()
+        rows.push(move r)
+    }
+    for i in 0..if jump { 0u64 } else { it.open.len() } {
         let id = it.open[i].0
         let title: str = titles[i].clone()
         let stowed = p.plane.space.object(id).stowed
@@ -803,8 +823,11 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, how: WinRows, 
         }
     }
     let group: u32 = if rows.is_empty() { 0u32 } else { rows[rows.len() - 1].group + 1 }
-    if it.open.is_empty() { rows.push(desk.scene.row(group, "Open", desk.act.call("apps.press").word("app", key))) }
-    if !it.open.is_empty() && !it.start.is_empty() && it.key != SETTINGS_APP { rows.push(desk.scene.row(group, p.dock_says("new_window") ?? "New window", desk.act.call("apps.new").word("app", it.key))) }
+    // (Windows draws no lines in it)
+    let group = if jump { 0u32 } else { group }
+    if !jump && it.open.is_empty() { rows.push(desk.scene.row(group, "Open", desk.act.call("apps.press").word("app", key))) }
+    if it.place == "trash" { rows.push(bin_empty_row(p.v.dock.full)) }
+    if !jump && !it.open.is_empty() && !it.start.is_empty() && it.key != SETTINGS_APP { rows.push(desk.scene.row(group, p.dock_says("new_window") ?? "New window", desk.act.call("apps.new").word("app", it.key))) }
     // the bar's file may name rows of its own here, in place of the one that keeps (the Mac's Options)
     let options = if choose || !it.place.is_empty() { [] } else { p.dock_rows("options", .Some(it.clone()), group + 1) }
     let named = !options.is_empty()
@@ -815,13 +838,15 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, how: WinRows, 
         rows.push(desk.scene.row(group, words, desk.act.call("apps.keep").word("app", it.key).flag("on", !it.kept)))
     }
     if flat && !choose && !it.open.is_empty() {
-        rows.push(desk.scene.row(group + 2, p.dock_says("show_all") ?? "Show all windows", desk.act.call("apps.front").word("app", it.key)))
+        if !jump { rows.push(desk.scene.row(group + 2, p.dock_says("show_all") ?? "Show all windows", desk.act.call("apps.front").word("app", it.key))) }
         // the Mac's Hide, where the bar's file has words for it and there is a window to hide
         if p.dock_says("hide") is .Some(words) && it.open.any({ o => !p.plane.space.object(o.0).parked() }) {
             rows.push(desk.scene.row(group + 2, words, desk.act.call("apps.hide").word("app", it.key)))
         }
-        rows.push(desk.scene.row(group + 2, p.dock_says("quit") ?? "Quit", desk.act.call("apps.quit").word("app", it.key)))
+        let quit: str = if jump && several { "Close all windows" } else { p.dock_says("quit") ?? "Quit" }
+        rows.push(desk.scene.row(if jump { group } else { group + 2 }, quit, desk.act.call("apps.quit").word("app", it.key)))
     }
+    p.dock_signed(mut rows)
     let (_, down) = kit.tab.side(place)
     // beside a dock that stands, `x` being how far down it its key is
     let side = kit.tab.beside(place, panel)
@@ -831,6 +856,19 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, how: WinRows, 
         p.v.front.menu.over = .Some(panel)
         p.v.front.menu.tail = p.dock_style().menu_tail
         p.v.front.menu.side = side
+    }
+}
+
+/// Which rows of a dock's menus have signs (the bar's `signs`: all; `window_signs`: its windows' alone) and where
+/// their words start (`sign_words`).
+fn Page.dock_signed(p: Page, mut rows: Vec<desk.scene.MenuRow>) {
+    let all = (p.dock_says("signs") ?? "") == "yes"
+    let windows = (p.dock_says("window_signs") ?? "") == "yes"
+    if !all && !windows { return }
+    let words = std.num.parse_f32(p.dock_says("sign_words") ?? "0") catch { std.Malformed { .. } => 0.0f32 }
+    for r in mut rows {
+        r.signed = all || r.call.name == "app.go"
+        r.words = words
     }
 }
 
@@ -864,7 +902,7 @@ fn Page.dock_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire,
         let going = d.going || std.f32.hypot(x - d.from[0], y - d.from[1]) > DRAG_START
         if going { p.v.dock.hold_due = 0 }
         let along = p.dock_along([x, y])
-        p.v.dock.drag = .Some(DockDrag { key: d.key.clone(), from: d.from, x: along, going })
+        p.v.dock.drag = .Some(DockDrag { key: d.key.clone(), from: d.from, x: along, going, at: [x, y], far: going && p.drag_far(d.key, x, y) })
         p.dock_follow(along)
         if going {
             p.v.hud.trays[desk.hud.DOCK].hover = .None
@@ -890,6 +928,16 @@ fn Page.dock_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire,
     p.v.hud.trays[desk.hud.DOCK].over = false
     p.dock_point(.None)
     false
+}
+
+/// Whether the key of `key`, dragged to (x, y), is so far from the dock that letting go removes it: a kept app,
+/// where the bar's file has a word for it (`remove`, `remove_past`).
+fn Page.drag_far(p: Page, key: str, x: f32, y: f32) -> bool {
+    if p.dock_says("remove") is .None || !p.pins.order.kept.any({ k => k.key == key }) { return false }
+    let past = std.num.parse_f32(p.dock_says("remove_past") ?? "0") catch { std.Malformed { .. } => 0.0f32 }
+    let r = p.v.dock.layout.panel
+    let off = std.f32.max(std.f32.max(r.x - x, x - (r.x + r.w)), std.f32.max(r.y - y, y - (r.y + r.h)))
+    past > 0.0 && off > past
 }
 
 fn Page.dock_down(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
@@ -957,7 +1005,8 @@ fn Page.dock_up(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.w
     let drag = std.mem.replace(mut p.v.dock.drag, .None)
     if drag is .Some(d) && d.going {
         let place = p.v.dock.layout.place(d.x)
-        let _ = p.act(desk.act.call("apps.move").word("app", d.key).num("place", place.to_f32()))
+        let call = if d.far { desk.act.call("apps.keep").word("app", d.key).flag("on", false) } else { desk.act.call("apps.move").word("app", d.key).num("place", place.to_f32()) }
+        let _ = p.act(call)
         p.dock_marked()
         return true
     }
@@ -1066,6 +1115,7 @@ fn Page.dock_row(p: Page) -> (Vec<desk.dock.Item>, Option<u64>) {
         let row = order.items(p.v.dock.open)
         p.dock_dress(mut row)
         p.dock_pictures(mut row)
+        p.dock_places(mut row)
         for i in 0..row.len() { if row[i].key == d.key { return (row, .Some(i)) } }
     }
     (p.v.dock.items.clone(), .None)
@@ -1117,6 +1167,8 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
         let off: f32 = if up && sx < 0.0 { 6.0 } else { -6.0 }
         let moved = engine.geom.rect(std.f32.round(std.f32.clamp(d.x - r.w * 0.5, panel.x, panel.x + panel.w - r.w)), r.y + off, r.w, r.h)
         layout.keys[i] = if up { desk.dock.across(moved) } else { moved }
+        // one on its way out goes with the pointer wherever that is
+        if d.far { layout.keys[i] = engine.geom.rect(std.f32.round(d.at[0] - r.w * 0.5), std.f32.round(d.at[1] - r.h * 0.5), layout.keys[i].w, layout.keys[i].h) }
     }
     for i in 0..layout.keys.len() {
         let it = row[i].clone()
@@ -1157,6 +1209,13 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
             let side = kit.tab.beside(p.v.hud.trays[desk.hud.DOCK].place, p.v.hud.trays[desk.hud.DOCK].panel)
             label = .Some(desk.scene.NamePlate { at: made.0, words: made.1, tail: desk.scene.name_tail(made.0, key, style.label_tail, down < 0.0, side) })
         }
+    }
+    // far out, what letting go does is said over the icon
+    if dragged is .Some(i) && i < layout.keys.len() && p.v.dock.drag is .Some(d) && d.far {
+        let words: str = p.dock_says("remove") ?? ""
+        let wide = desk.scene.label_width(mut p.text, words)
+        let k = layout.keys[i]
+        label = .Some(desk.scene.NamePlate { at: engine.geom.rect(std.f32.round(k.cx() - wide * 0.5), k.y - style.label - 6.0, wide, style.label), words, tail: .None })
     }
     p.dock_named(label.clone())
     if full { for one in p.full_pictures(layout.panel.cy(), spots.view_of()) { icons.push(one) } }
@@ -1278,6 +1337,7 @@ fn Page.dock_rows(p: Page, said: str, it: Option<desk.dock.Item>, group: u32) ->
         made.mark = marked
         listed_under(mut rows, desk.dock.said_when(line.words, on ?? false), move made)
     }
+    if said == "menu" { p.dock_signed(mut rows) }
     rows
 }
 

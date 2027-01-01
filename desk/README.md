@@ -312,7 +312,7 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   by the default program and its `Exec` never run. Asked again when it is started, not only when listed. A trusted one
   runs what its `Exec` says, under whatever name and icon it gives itself.
 - The right button on an icon has Open, Open With, Move to Trash, Get Info, Rename, Compress, Duplicate, Make Alias, Quick Look
-  and Copy; with several chosen, "New Folder with Selection" first, and the rows that make sense for several act on all
+  and Copy, then Share where the computer can, and on one PNG or JPEG "Quick Actions > Set Desktop Picture"; with several chosen, "New Folder with Selection" first, and the rows that make sense for several act on all
   of them. The ground's own menu has New Folder, Paste (when files are on the clipboard), Get Info (of the folder),
   Change Wallpaper, Sort By and Clean Up where the look lists them (below); a look that lists none has the desk's own
   rows with New Folder, Paste and Get Info among them. See "What is done to the files".
@@ -336,8 +336,12 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   Places by hand are not written while stacks are on, and are as they were after.
 - **The bin** (`[desk] bin_icon`: Skylight): an icon of its own, first, full or empty; `[row_words] desktop.bin`
   names it (else "Trash"). A double click or `Enter` opens the trash as the dock's key does; files dragged onto it go
-  to the Trash, with Undo. It is no file: nothing else is done to it. (One emptied elsewhere shows as full until the
+  to the Trash, with Undo. It is no file: nothing else is done to it but emptying. (One emptied elsewhere shows as full until the
   desktop folder is next read.)
+- **Emptying the Trash.** The bin's menu, on the desktop and on the dock's key, has "Empty Trash" (`apps.place
+  which=empty-trash`; a look renames it by `[row_words]` `apps.place:empty-trash`), grey while there is nothing in it.
+  A card asks first, with Cancel chosen; nothing but the person's answer to it deletes. What lies in the home trash's
+  `files` and `info` then goes for good, by `/usr/bin/find -delete`, which follows no link. There is no Undo for it.
 - The menu's rows that set these are `setting.set` rows in the look's `desktop_menu`, marked while that is so: Skylight
   has View (Large, Medium, Small icons, Auto arrange icons, Show desktop icons), Glass has Use Stacks. There is no
   "Align to grid": places are kept as cells.
@@ -363,7 +367,7 @@ Nothing is ever written over, and nothing is deleted.
 | Copy, Paste | `x-special/gnome-copied-files` and `text/uri-list`, as file managers do. A list cut there is pasted as copies | `Ctrl+C`, `Ctrl+V` |
 | Cut (`[desk] cut_fade`: Skylight) | the icons fade and the clipboard says "cut", so a file manager that pastes them moves them. Here they are moved by Paste on a folder's menu (on the ground they are where they are already); another copy ends the cut | `Ctrl+X` |
 | Move into a folder | by that Paste, or a drag onto the folder: `move_new`, so a name in use gets "x copy", never written over; another drive is refused with a notice. One step of Undo | |
-| Share | `omarchy-menu-share`, as Quick Look does; no row without the command | |
+| Share | `omarchy-menu-share`, as Quick Look does; no row without the command. Skylight has it twice, as Windows does: a key, and "Share with > LocalSend" | |
 | Get Info | a window of the desk's own, one per file, with sections that fold: General (kind, size and size on disk by `du`, where, created, modified), More Info (a picture's size, and where a download came from: `user.xdg.origin.url`), Name & Extension, Comments (`user.xdg.comment`, shown, not written here; only where the file system keeps such attributes), Open with, Preview (a PNG or JPEG small, or a text file's first 4 KB, read once and never run), and Sharing & Permissions (who may read and write, shown; nothing changes a file's rights). The Mac's Stationery pad and Locked boxes and its tags are left out: nothing true stands behind them. `[title_bar] doc_icon`, `doc_gap`: the file's sign before the window's title. It follows a rename and closes when the file is gone. `[desk] info_wide`, `info_x`, `info_y`. With `[desk] properties_wide` (Skylight: 362) it is instead a Properties dialog in the middle: the tabs General and Details, and OK, Cancel, Apply (`Esc` and `Enter` close it; nothing in it can be changed, so Apply stays pale); the menu's row says "Properties" | `Ctrl+I`, `Alt+Enter` where the look has it |
 | Undo, Redo | with everything else (`Ctrl+Z`): back out of the trash or to the old name; a new folder or a copy goes to the trash | `Ctrl+Z`, `Ctrl+Shift+Z` |
 
@@ -741,7 +745,7 @@ setting ("Double-click a window's title bar to": as the look, fill, minimise, no
 **The places** (`[title_keys] places_ms`, Glass 830): resting on the maximize key opens a small pane of pictures
 under it: a half of the screen (left, right, top, bottom); fill, or the window and the ones next in front on its
 screen side by side (two, one and two quarters, four); and full screen. It closes when the pointer has left it for
-`places_leave_ms` (0.4 s; Glass 1.5 s), on `Esc` and on a press elsewhere. `app.arrange how=left-right` does the same from `--do`.
+`places_leave_ms` (0.4 s; 0: they stay, as in Glass), on `Esc` and on a press elsewhere. Full Screen has a list beside it: Entire, Left, Right of Screen (a half of the room for windows, not a full-screen split). `app.arrange how=left-right` does the same from `--do`.
 
 **Maximised with a border:** the same, but the window stops short of the screen's edges and stays the solid it is:
 its rim, rounded corners, bar and shadow, the desk seen round it. A pixel of the app is still one of the screen. The
@@ -955,8 +959,8 @@ of its own where the bar shows no box). At rest it has Suggested apps, Quick sea
 apps; with words typed, tabs, the best match over groups, and what can be done with it at the right: Open, pin to
 Start or the taskbar, Open file location, Uninstall (Omarchy's own Remove row, which asks first). Words typed in
 Start's field go on there. An arrow before the tabs goes back to the rest view, and every row under the best match
-ends in a chevron. With `named = 1` only settings the look has a name for (`[row_words]`) are listed, so not the rows
-of one bar or thing. A setting's sign is its page's; Omarchy's rows and the actions take theirs from the settings
+ends in a chevron. With `named = 1` the rows of one bar or thing, which the look has no name for (`[row_words]`),
+are listed only where no setting with a name is found. A setting's sign is its page's; Omarchy's rows and the actions take theirs from the settings
 file's `[finds]` (`omarchy.install` and so on, by the menu a row is in). Its place, size, tabs, words and signs are
 the file's.
 
@@ -1364,10 +1368,13 @@ A dock that says `full` is a bar over the whole width (below).
 room` (see "Room for bars");
 of its `apps` piece, `icon plate tile dot gap split squeeze line_share line_inset ends_grow label label_gap label_solid
 label_tint label_tail label_fade count
-grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends new_window show_all hide
+grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends new_window show_all hide remove remove_past drop_files
 menu_tail click middle right drag` (`new_window`, `show_all`: the words of those two rows of a key's menu, Glass: the
 Mac's "New Window" and "Show All Windows"; `hide`: a row that puts the app's windows into its key, `apps.hide`, shown
-only where the file has the words; `line_share` above 0: the line between the parts is 1 px of the ink at that share,
+only where the file has the words; `remove` with `remove_past` (a
+plain number of px): a kept app's key dragged that far from the dock goes with the pointer, says the word, and let go
+there is no longer kept (`Ctrl+Z` takes it back); `drop_files = yes`: the desktop's files let go on an app's key open
+there, where the app takes their kind, and on the bin's go to the Trash; `line_share` above 0: the line between the parts is 1 px of the ink at that share,
 ending `line_inset` inside the pane; `ends_grow`: the pictures of the places at the end are that much larger;
 `label_solid = no` with `label_tint`: the name's plate is a pane of the dock's glass with that share of white, at
 night near black; `count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
@@ -1451,7 +1458,9 @@ from the right; the first stays. With a menu open, the pointer on another title 
 | `{a/b}` in the words | `a` while what the row switches is off, `b` while it is on: the window's full screen (`app.maximize`), `fullscreen`, `view.windows`, `view.desktop`, `night` or `hud.arrange` |
 | `Head / Name` | `Name` in the submenu `Head` |
 
-A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
+A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{recent}` (the apps
+started and the files used of late; none where recent things are switched off), `{quit_apps}` (the open windows by
+app, each asked about before it is closed), `{close}` (the window
 in use), `{windows}` (its app's windows, the one in use ticked), `{desks}` (the window to another desktop: `Move to / {desks}`), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
 `{sort}`, `{clean_up}` (the desktop folder), `{close_short}` (`{close}` said "Close"), `{file:…}` (above). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
@@ -1509,6 +1518,9 @@ off where `[bar]` says no wait:
   smaller cards, and narrower than `preview_least` they are a list of titles. The card pointed at is lit and has a
   key that closes its window (the app's own question comes as usual); a press on it goes to the window, a minimised
   one too. No key is taken from the app that has the keys; a press on the bar or beside, or a key typed, takes them away.
+  With `preview_peek = yes` the card pointed at shows its window alone: the others are clear until the pointer leaves.
+- `caption_tips = Close | Maximize | Minimize | Restore Down`: the keys of a window's title bar say these under the
+  resting pointer (none: they have no names).
 - `tip_after` (ms): any other key says its name on a plate (a piece's `tip`, which may have the {readings} of `say`;
   an app's name), in place of the dock's `label`. A key the dock's keyboard is on shows it, or its cards, at once.
 - `preview_fade`, `tip_fade` (ms; none with reduced movement), and the sizes and colours (`_night`) of the cards
@@ -1516,6 +1528,14 @@ off where `[bar]` says no wait:
   `preview_size`, `preview_round`, `preview_close`, `preview_row`, `preview_fill`, `preview_line`, `preview_lit`,
   `preview_close_fill`, and `preview_strip`: the picture is then the whole window, its title bar a plate of this colour) and of the plate (`tip_tall`, `tip_pad`, `tip_over`, `tip_size`, `tip_round`, `tip_fill`,
   `tip_line`).
+
+Its menus: `jump = yes` of the apps' piece makes a key's menu Windows' jump list (the app's picture and name, which opens one more
+of it; pin or unpin; close window or windows; no rows of its windows and no "Show all windows", which the cards and
+the key already do). The piece's `signs = yes` gives its rows and the bar's own menu their signs (`[row_signs]`),
+`sign_words` is where their words start, and `window_signs = yes` (Glass) gives a window's row alone its sign, after
+its tick. `bar_menu_wide` and `bar_menu_gap` of `[bar]` are the least width of the bar's own menu and how far it
+stands off the bar, its left edge at the pointer. A key with `sign = {notices.sign}` is there only while there are notices or do not disturb is on, with
+`strokes_off` then; the switch is asked once and is then as the desk last read or set it.
 
 `tools/taskbar.sh` tries it.
 
@@ -2020,6 +2040,8 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `filled_resizes` | 0 | 1: a maximised window is resized by its edges too, and is then maximised no longer |
 | `filled_square` | 0 | 1: a window that fills the view has no corner, line, shadow or edge, also where it leaves the bars their room |
 | `[title_bar] size`, `weight` | 13, 700 | the words of a title bar: their size (10 to 16) and weight |
+| `[window] cascade` | 0 | how far right and down of the last one a new window of a flat desktop opens (0: a title bar's height; Skylight 26) |
+| `[pointer] light` | 0 | 1: where the cursor theme's arrow is dark, its greys are turned over, so that a black arrow edged white is white edged black; a light theme stays as it is (Skylight) |
 | `[pointer] hands` | 1 | 0: the pointer stays the arrow on bars, keys, the dock and whatever is dragged, where it is a hand else. Text, resizing and an app's own pointer are as ever |
 | `[title_keys] left` | 0 | 1: the keys are on the left, and icon and title stand beside them |
 | `close`, `maximize`, `minimise`, `fit` | 1, 2, 3, 4 | each key's place, counted from the corner on the keys' side; 0: no such key (its action stays in the window's menu and the search) |
@@ -2035,7 +2057,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `sign_round` | 0 | the corner of the square sign, up to 3 |
 | `full_screen` | 0 | 1: a press on the maximize key goes to full screen, with `Alt` it fills (below) |
 | `places_ms` | 0 | above 0: resting on the maximize key this long (up to 3000) opens the places (below) |
-| `places_leave_ms` | 400 | how long the places stay once the pointer has left them |
+| `places_leave_ms` | 400 | how long the places stay once the pointer has left them (0: until Esc or a press) |
 | `screen_minimise` | 1 | 0: in full screen the minimise key is greyed and does nothing |
 | `info_maximize` | 0 | Get Info's maximize key, which does nothing: 0 none, 1 greyed, 2 in its colour (for a key that is a disc) |
 | `[title_bar] down_after_ms`, `down_ms`, `down_black` | 0, 0, 0 | the bars brought down in full screen: the rest at the top edge before they come, how long they slide (0: the look's time for a change), 1: the top bar is solid black then |
@@ -2043,6 +2065,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `[title_bar] icon`, `x` | 16, 0 | the app's icon: its width, and how far in from the window's corner it starts (0: beside the keys); the name follows it |
 | `[title_bar] gap` | 8 | from the icon's tile, which begins 1 before the icon, to the name |
 | `one_name` | 0 | 1: the window's title alone, else the app's name, in place of both |
+| `ink_night_share`, `pale_night_share`, `behind_night_share` | 1 | under 1: by night the name in use, the one behind and the keys of a window behind are white over the bar at that share, so that they follow the bar's colour |
 | `ink_day`, `ink_night`, `pale_day`, `pale_night` | the look's ink and muted ink | the name of the window in use and of the others (their icons fade with it); said with `ink_day` |
 | `line_day`, `line_night` | none | a hairline under the bar, in place of the accent's line of the window in use; said with `line_day` |
 | `[menu_row] fill` | 0 | 1: the chosen or pointed row is filled with the accent, its words in white or ink, whichever reads |
@@ -2420,7 +2443,9 @@ setting's id (`overall.gloss = Shine`), `[row_words]` is also what the settings 
   Delete as keys) and window menu (Restore, Minimize, Maximize, Close).
 
 How wide a list is: `[menu_row] end` of the look's set is the room after its longest name (0: the desk's own), and
-`least` the least it is wide (0: the desk's 190), `strip_least` that of a list with a row of keys.
+`least` the least it is wide (0: the desk's 190), `strip_least` that of a list with a row of keys, `file_least` that of
+the menu of the desktop's icons. `plain:ROW =` in `[row_signs]` (`plain:under:search =`) gives a row that opens to the
+side no chevron, as Windows' "Show more options" has none.
 
 `Home` and `End` light the first and last row. While a submenu is open, a pointer going slantwise towards it
 crosses other rows without choosing them; one it stays on is taken after 0.3 s. `tools/menus.sh` checks the looks'
