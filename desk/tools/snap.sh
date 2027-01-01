@@ -316,4 +316,31 @@ part_none() {
   [ "$(of slab.2 3)x$(of slab.2 4)" = "${was#* }" ] || fail "Glass tiled it: $(place slab.2)"
 }
 
-checks snap "$@" -- pane bar night none assist
+# a snapped window that is maximised and restored stands where it was snapped, and Win+Down goes on to the quarter
+part_restore() {
+  local x y
+  run "${sky[@]}" --do 'app.start test-one' --do 'app.move slab.1 300 200'
+  until_ "it runs" "slab.1 running"
+  sleep 1
+  settle
+  click 600 500
+  await "the window has the keys" plane "keys=slab.1 "
+  press -M logo -k Left -m logo
+  stands 1 "0,32 960x1000" "Win+Left"
+  press -k Escape
+  sleep 0.5
+  settle
+  read -r x y <<<"$(key_of 1)"
+  click "$x" "$y"
+  await "maximised" plane "large=slab.1 "
+  sleep 1
+  settle
+  press -M logo -k Down -m logo
+  stands 1 "0,32 960x1000" "restored from the maximise"
+  sleep 0.5
+  settle
+  press -M logo -k Down -m logo
+  stands 1 "0,548 960x484" "Win+Down again"
+}
+
+checks snap "$@" -- pane bar night none assist restore
