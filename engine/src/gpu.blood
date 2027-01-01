@@ -46,6 +46,8 @@ pub service Gpu {
     fn bands(g: u64, at: u32, data: [u32])
     /// 1 drawn (and presented, with a window), 0 nothing could be drawn now, 2 (a `paced` target alone) not now:
     /// its last picture is still being drawn or the compositor has given none back, and nothing was done
+    /// What falls over the ground in the chosen window from the next picture on (gpu_weather.blood).
+    fn weather(g: u64, draws: [WeatherDraw], glass: bool)
     fn draw(g: u64, r: f32, gr: f32, b: f32) -> u32
     /// For a loop that draws several windows, each when its frame is due (`on`): nothing about the chosen target
     /// waits for its window. `draw` answers 2 where it would have waited, and a picture goes out at once, taking
@@ -88,6 +90,11 @@ pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe }
         let out = !c.refused.is_empty()
         let _ = std.hot.try_box_put(g, move c)
         out
+    }
+    fn weather(g: u64, draws: [WeatherDraw], glass: bool) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        c.set_weather(draws, glass)
+        let _ = std.hot.try_box_put(g, move c)
     }
     fn again(g: u64) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
@@ -397,6 +404,8 @@ struct Card {
     dmabuf: bool = false
     /// The front layer (gpu_front.blood); none until there is one.
     front: Option<FrontLayer> = .None
+    /// What draws weather (gpu_weather.blood); none until there is some.
+    weather: Option<WeatherKit> = .None
     /// The meshes on it (gpu_figures.blood); none until a look brings one.
     figures: Option<FigureKit> = .None
     /// The see-through panes' pipelines (gpu_glass.blood).
@@ -1194,9 +1203,9 @@ fn Card.drop_targets(c: Card) needs { Vk } {
 /// room. The card must be done with the old ones.
 fn Card.targets(mut c: Card, w: u32, h: u32) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let none = Picture { image: 0, memory: 0, view: 0 }
-    // drawn into (16), depth (32), copied from (1), copied to (2)
+    // drawn into (16), depth (32), copied from (1), copied to (2), sampled (4: weather reads the solid layer)
     let msaa = c.picture(c.format, w, h, 1, 4, 18, COLOUR)
-    let still = c.picture(c.format, w, h, 1, 4, 17, COLOUR)
+    let still = c.picture(c.format, w, h, 1, 4, 21, COLOUR)
     let depth = c.picture(DEPTH32, w, h, 1, 4, 33, DEPTH)
     let off: Option<Picture> = .Some(none)
     let readback: Option<(u64, u64, u64)> = .Some((0u64, 0u64, 0u64))
@@ -1444,7 +1453,7 @@ fn Card.flush(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.idle()
 }
 
-fn Card.pass(c: Card, how: Pass) needs { Vk, Mem, std.Unsafe } {
+fn Card.pass(mut c: Card, how: Pass) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let colour = keep(c.pad, AttachmentInfo {
         sType: 1000044001, pNext: 0, imageView: how.view, imageLayout: COLOUR_TARGET
         // the samples are averaged into `resolve`
@@ -1477,6 +1486,8 @@ fn Card.pass(c: Card, how: Pass) needs { Vk, Mem, std.Unsafe } {
     if how.ink {
         let flat = c.t.n_ink - c.t.n_front
         if !c.t.covered {
+            // what falls lies on the kept solid layer, under the ink
+            if !how.solid { c.draw_weather() }
             Vk.bind_pipeline(c.t.cb, 0, c.ink_now())
             Vk.draw_instances(c.t.cb, 6, flat, 0, 0)
             // and over the ink, the icons on the bars, then the apps, and over those the things
@@ -1534,7 +1545,7 @@ fn Card.plane(mut c: Card, into: u64, canvas: [f32; 4], keep_samples: bool) need
         c.turn(c.t.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
         c.turn(c.t.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
         c.pass(Pass { view: c.t.msaa.view, resolve: into, canvas, load: CLEAR, store: samples, depth_load: CLEAR, depth_store: deep, solid: false, ink: true })
-    } else if c.t.solid_changed && (c.t.n_things == 0 || c.t.sun_new) {
+    } else if c.t.solid_changed && (c.t.n_things == 0 || c.t.sun_new) && c.t.weather.draws.is_empty() {
         // one pass, both layers, nothing kept: as cheap as it gets when everything changes
         c.t.still_ok = false
         c.turn(c.t.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
@@ -1548,11 +1559,11 @@ fn Card.plane(mut c: Card, into: u64, canvas: [f32; 4], keep_samples: bool) need
             c.turn(c.t.still.image, COLOUR, UNDEFINED, COLOUR_TARGET)
             c.turn(c.t.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
             c.pass(Pass { view: c.t.still.view, resolve: 0, canvas, load: CLEAR, store: STORE, depth_load: CLEAR, depth_store: STORE, solid: true, ink: false })
-            c.turn(c.t.still.image, COLOUR, COLOUR_TARGET, COPY_FROM)
+            c.turn(c.t.still.image, COLOUR, COLOUR_TARGET, GENERAL)
         }
         c.turn(c.t.msaa.image, COLOUR, UNDEFINED, COPY_TO)
         let whole = keep(c.pad, ImageCopy { srcSubresource: [COLOUR, 0, 0, 1], srcOffset: [0, 0, 0], dstSubresource: [COLOUR, 0, 0, 1], dstOffset: [0, 0, 0], extent: [c.t.w, c.t.h, 1] })
-        Vk.copy_image(c.t.cb, c.t.still.image, COPY_FROM, c.t.msaa.image, COPY_TO, 1, whole)
+        Vk.copy_image(c.t.cb, c.t.still.image, GENERAL, c.t.msaa.image, COPY_TO, 1, whole)
         c.turn(c.t.msaa.image, COLOUR, COPY_TO, COLOUR_TARGET)
         c.turn(c.t.depth.image, DEPTH, DEPTH_TARGET, DEPTH_TARGET)
         // the ink tests against the kept depth and writes none; models do write theirs, into a copy of it
@@ -1565,6 +1576,8 @@ fn Card.plane(mut c: Card, into: u64, canvas: [f32; 4], keep_samples: bool) need
     }
     c.t.solid_changed = false
     c.t.sun_new = false
+    c.t.weather.new = false
+    c.t.weather.glass = false
     c.lend_imports(pictured.view_of(), false)
     c.draw_outlines(into)
 }
@@ -1760,6 +1773,7 @@ fn Card.destroy(move c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     while !c.rest.is_empty() { c.drop_target(c.rest.pop() ?? Target {}) }
     let t = std.mem.replace(mut c.t, Target {})
     c.drop_target(move t)
+    c.drop_weather()
     c.drop_apps()
     c.drop_badges()
     c.drop_front()

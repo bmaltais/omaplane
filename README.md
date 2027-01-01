@@ -282,6 +282,12 @@ In both you can have several desktops, work with the files on the desktop, and r
 (`Super+Space` on its desktop) from the search and the settings. They are not exact copies, and both are still being
 worked on.
 
+**Weather on the wallpaper (a first trial, not in Settings).** Drops of water on the glass, snow, and the slow
+lift of the light in a thunderstorm can be drawn over any wallpaper, under the windows. It is off, and nothing is
+fetched: start the program with `OMAPLANE_SKY=rain`, `snow`, or `KIND:AMOUNT:WIND:thunder` with the numbers from 0 to 1
+(`rain:1:0.3:thunder`). Only what moves asks for pictures (24 a second while a drop runs or snow falls, 4 while new drops
+come), none under a maximised window, and none with reduced motion, where the drops stand.
+
 ## Omarchy's keys
 
 While omaplane has the focus, the keys below act on what is in it; everywhere else they do what they always did. The
@@ -547,6 +553,9 @@ Earlier trials (light, text, navigation, menus, materials, hosting) stay on thei
 `main` is the newest release, `dev` what the next one will be. Merge `dev` into `main`, then push a tag `vX.Y.Z` on `main`: `.github/workflows/release.yml` builds in an Arch container, runs the unit tests and makes the release with the package. `desk/tools/package.sh VERSION` makes the same package here.
 
 ## Credits
+
+The wallpaper app Ebb (`apps/ebb`): the idea is from Drift for the Mac ([driftwallpaper.com](https://driftwallpaper.com/));
+no code or artwork of it. Its formula is from the `omarchy-drift` plugin.
 
 The text engine of the text editor (`text/`: its buffer, undo and redo, caret and word moves, finding, typing and
 row widths) is taken from [Scarlet](https://github.com/parthchilwerwar/Scarlet) by parthchilwerwar, under the MIT

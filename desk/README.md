@@ -930,6 +930,36 @@ window. It is a first version.
   - A look's values: `[page]` `size`, `code_size`, `h1`…`h6`, `line` (a row's height in hundredths), `gap`, `margin`,
     `indent`, `width` (the widest the text is set); `[day.page]`, `[night.page]` `fill`, `words`, `heading`, `muted`,
     `link`, `code_fill`, `code_words`, `line`, `select`. Without any, the look's own colours.
+- **An app's wallpaper** (`wallpaper = true` in `app.toml`; `apps/ebb`). The app may ask to be the ground's picture,
+  `{"wallpaper":{"on":true}}` in `asks`, and only the answer to a press or a key counts: no app sets itself and no
+  look can name one. The window is told `{"wallpaper_is":{"on":…}}`.
+  - It then runs a second time with no window, in a runner and a box of its own as ever, and goes on when the window
+    is closed. It gets `start` (with what the app kept; the answer's parts are dropped), then
+    `{"wallpaper":{"w":240,"h":135,"ms":N}}`, `ms` the time gone by, and `state` when the window's app kept another.
+    It answers with `paint` of a canvas `wallpaper` of that size, whole, and `oa_paint` paints it. A `timer` ask says
+    when the next picture is worth asking; with no `paint` the last one stays.
+  - At most 12 pictures a second. None while no screen shows the wallpaper (a maximised or full-screen window over
+    each, with other windows over it or not; another program over omaplane; screens asleep); with reduced motion only a still one.
+  - It lies over the wallpaper as a picture that fills the screen, dithered at full size. One that ends, hangs or
+    answers wrongly leaves its last picture, or the wallpaper there was if it had none.
+  - It comes back after a restart. Only an app in `~/Applications` can be one. Turned off, or with another wallpaper
+    chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
+  - The check: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`.
+
+  What Ebb costs on an RTX 3090, a still desktop at 1920x1080 (`measure`; processor as a share of one core):
+
+  | a still desktop | pictures/s | card, ms/s | desk | runner |
+  |---|---|---|---|---|
+  | Glass, the wash | 0 | 0 | 0.0 % | none |
+  | Glass, Ebb moving | 12 | 7.1, 10.4 | 7.0, 7.2 % | 1.5, 1.5 % |
+  | Skylight, Ebb moving | 12 | 8.4, 9.8 | 4.9, 5.0 % | 1.3, 1.3 % |
+  | Glass, two screens | 12 on each | 7.8, 7.3 on each | 7.0, 6.7 % | 1.3, 1.3 % |
+  | Skylight, two screens | 12 on each | 15.8, 6.1 on each | 6.7, 6.4 % | 1.3, 1.5 % |
+  | resting, or covered by a maximised window | 0 | 0 | 0.0 to 0.2 % | 0.0 % |
+
+  With two screens and one of them covered, both are still drawn (12 pictures/s each). The card's time a picture
+  went from 0.5 to 2.3 ms between runs, on a card other programs used meanwhile; with `--no-glass` it was the same.
+
 - **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
   opens that menu, the desk's rows in it; a window with such words has no menu sign.
 - **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
@@ -2628,6 +2658,8 @@ The keys **Forget**, **Disconnect** and **Cancel** are reached by the pointer on
 `Enter` too).
 
 ## Wallpaper
+
+An app of one file may be the wallpaper too (Apps in one file, An app's wallpaper).
 
 The ground can show a wash of colour or a picture of your own in place of its one colour. It is fixed to the screen
 (each screen fits it for itself) and does not move with the camera; shadows fall on it and panes of glass blur it.
