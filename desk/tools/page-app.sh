@@ -19,7 +19,6 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   rm -rf "${out:?}/big-app"
   mkdir -p "$out/big-app/apps"
   cp -R ../apps/markdown "$out/big-app/apps/markdown"
-  cp ../package.lock "$out/big-app/"
   sed -i 's/^name = .*/name = "Big"/; s/^id = .*/id = "org.omaplane.markdown.big"/' "$out/big-app/apps/markdown/app.toml"
   sed -i 's/^fn document() -> str .*/fn document() -> str {\n    let out: str = ""\n    for i in 0..4400u64 { out.push("## Part $i\\n\\nSome *words* of a long text, with `code` and a [link](#part-1), and more of them so that the paragraph is a few rows long in any window: the quick brown fox jumps over the lazy dog, again and again.\\n\\n- one point\\n- another\\n\\n") }\n    out\n}/' "$out/big-app/apps/markdown/src/lib.blood"
   tools/pack-app.sh "$out/big-app/apps/markdown" "$out" >/dev/null 2>&1 || { echo "page-app: the long one does not pack"; exit 1; }
