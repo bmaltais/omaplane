@@ -38,7 +38,8 @@ fn op_of(code: str) -> reckon.Op {
 }
 
 fn func_of(code: str) -> reckon.Func {
-    if code == "sin" { .Sin } else if code == "cos" { .Cos } else if code == "tan" { .Tan }
+    if code == "floor" { .Floor } else if code == "ceil" { .Ceil }
+    else if code == "sin" { .Sin } else if code == "cos" { .Cos } else if code == "tan" { .Tan }
     else if code == "sec" { .Sec } else if code == "csc" { .Csc } else if code == "cot" { .Cot }
     else if code == "asec" { .Asec } else if code == "acsc" { .Acsc } else if code == "acot" { .Acot }
     else if code == "asin" { .Asin } else if code == "acos" { .Acos } else if code == "atan" { .Atan }
@@ -88,12 +89,44 @@ fn copy_of(typed: [Tok], from: u64, to: u64) -> Vec<Tok> {
     out
 }
 
+fn binding(code: str) -> u32 {
+    if code == "+" || code == "-" { 1 } else if code == "*" || code == "/" || code == "mod" { 2 } else { 3 }
+}
+
+/// With precedence, the operator that ends the expression works out only what binds at least as tightly
+/// (`2 + 3 ×` shows 3): where that part begins.
+fn App.bound_from(app: App, least: u32, rank: fn(str) -> u32) -> u64 {
+    if app.order() == .AtOnce && !app.programming() { return 0 }
+    let depth: u64 = 0
+    let i = app.typed.len() - 1
+    while i > 0 {
+        i -= 1
+        let k: str = app.typed[i].k.clone()
+        if k == ")" { depth += 1 }
+        if k == "(" || k == "f" {
+            if depth == 0 { return i + 1 }
+            depth -= 1
+        }
+        if k == "o" && depth == 0 && rank(app.typed[i].s) < least { return i + 1 }
+    }
+    0
+}
+
 /// The value the display stands for: the result, else the last operand, else what came before the operator.
 pub fn App.current(app: App) -> reckon.Num fails { reckon.Wrong } {
     if app.done { return num(app.result) }
     let end = app.typed.len()
     if operand_last(app) { return worth(app, app.typed[operand_start(app.typed.view_of(), end)..end])? }
-    if last(app) == "o" { return worth(app, app.typed[0..end - 1])? }
+    if last(app) == "o" {
+        let from = app.bound_from(binding(app.typed[end - 1].s), binding)
+        return worth(app, app.typed[from..end - 1])?
+    }
+    // an open bracket: the number before it still shows
+    let back = end
+    while back > 0 && (app.typed[back - 1].k == "(" || app.typed[back - 1].k == "o") { back -= 1 }
+    if back < end && back > 0 && (app.typed[back - 1].k == "n" || app.typed[back - 1].k == "v") {
+        return worth(app, app.typed[back - 1..back])?
+    }
     reckon.Num.zero()
 }
 
@@ -103,6 +136,14 @@ fn App.failed(mut app: App, e: reckon.Wrong) {
     app.typed.clear()
     app.again.clear()
     app.done = false
+}
+
+/// `=` or an operator failed. Applied at once, the line above ends at the operator that broke.
+fn App.failed_sum(mut app: App, e: reckon.Wrong) {
+    let end = app.typed.len()
+    let at = if app.applied() && operand_last(app) { operand_start(app.typed.view_of(), end) } else { 0 }
+    if at > 0 && app.typed[at - 1].k == "o" && (app.typed[end - 1].k == "n" || app.typed[end - 1].s.is_empty()) { app.typed.truncate(at) }
+    app.failed(e)
 }
 
 fn App.wipe(mut app: App) {
@@ -116,7 +157,12 @@ fn App.wipe(mut app: App) {
 
 /// A new operand starts: what is finished goes.
 fn App.fresh_for_operand(mut app: App) {
-    if app.done || !app.wrong.is_empty() { app.wipe() }
+    // applied: a number typed over a result still takes the same again at =
+    if app.done && app.applied() {
+        let again = copy_of(app.again.view_of(), 0, app.again.len())
+        app.wipe()
+        app.again = again
+    } else if app.done || !app.wrong.is_empty() { app.wipe() }
 }
 
 /// An operator goes on from the result.
@@ -135,6 +181,7 @@ fn App.digit(mut app: App, d: str) {
     app.fresh_for_operand()
     // a result or a value brought in is replaced by what is typed
     if last(app) == "v" { app.typed.truncate(app.typed.len() - 1) }
+    app.times_after_bracket()
     if last(app) != "n" { app.add_tok(Tok.of("n", "")) }
     if last(app) != "n" { return }
     let i = app.typed.len() - 1
@@ -146,7 +193,7 @@ fn App.digit(mut app: App, d: str) {
         if s == "0" || s == "-0" { s = if s == "0" { "" } else { "-" } }
         let figures: i64 = 0
         for c in 0..s.len() { if s.byte(c) >= 48u8 && s.byte(c) <= 57u8 { figures += 1 } }
-        if s == "0." || s == "-0." { figures = 0 }
+        if s.starts_with("0.") || s.starts_with("-0.") { figures -= 1 }
         if figures >= app.digits() { return }
         s.push(d)
     }
@@ -156,9 +203,15 @@ fn App.digit(mut app: App, d: str) {
 fn App.point(mut app: App) {
     app.fresh_for_operand()
     if last(app) == "v" { app.typed.truncate(app.typed.len() - 1) }
+    app.times_after_bracket()
     if last(app) != "n" { app.add_tok(Tok.of("n", "0.")); return }
     let i = app.typed.len() - 1
     if !app.typed[i].s.contains(".") && !app.typed[i].s.contains("e") { app.typed[i].s.push(".") }
+}
+
+/// A number after a bracket or a sign written behind its operand multiplies it.
+fn App.times_after_bracket(mut app: App) {
+    if last(app) == ")" || last(app) == "p" { app.add_tok(Tok.of("o", "*")) }
 }
 
 /// The power of ten of a typed number.
@@ -208,7 +261,7 @@ fn App.negate(mut app: App) {
     match try app.current() {
         .Ok(v) => {
             let at = if operand_last(app) { operand_start(app.typed.view_of(), app.typed.len()) } else { app.typed.len() }
-            let inner: str = if at < app.typed.len() { app.written(app.typed[at..app.typed.len()]) } else { app.shown(v, false) }
+            let inner: str = app.inner(at, app.typed.len(), v)
             app.typed.truncate(at)
             app.add_tok(held_value(v.neg(), "negate($inner)"))
         },
@@ -221,16 +274,20 @@ fn App.operator(mut app: App, code: str) {
     app.go_on()
     if app.typed.is_empty() { app.add_tok(Tok.of("n", "0")) }
     if last(app) == "o" { app.typed.truncate(app.typed.len() - 1) }
+    app.again.clear()
     if last(app) == "(" || last(app) == "f" {
-        if code == "-" { app.add_tok(Tok.of("o", "-")) }
-        return
+        // applied: the bracket starts from 0
+        if app.applied() { app.add_tok(Tok.of("n", "0")) } else {
+            if code == "-" { app.add_tok(Tok.of("o", "-")) }
+            return
+        }
     }
     if app.typed.is_empty() { app.add_tok(Tok.of("n", "0")) }
     // at once: what is there is worked out before the next operator
     if app.order() == .AtOnce && open_brackets(app.typed.view_of()) == 0 && app.typed.len() > 1 && operand_start(app.typed.view_of(), app.typed.len()) > 0 {
         match try worth(app, app.typed.view_of()) {
             .Ok(v) => { app.typed.clear(); app.add_tok(held_value(v, "")) },
-            .Err(e) => { app.failed(e); return },
+            .Err(e) => { app.failed_sum(e); return },
         }
     }
     app.add_tok(Tok.of("o", code))
@@ -239,6 +296,12 @@ fn App.operator(mut app: App, code: str) {
 fn App.percent(mut app: App) {
     if !app.wrong.is_empty() { return }
     app.go_on()
+    if app.applied() && last(app) == "o" {
+        match try app.current() {
+            .Ok(v) => app.add_tok(held_value(v, "")),
+            .Err(e) => { app.failed(e); return },
+        }
+    }
     if !operand_last(app) { return }
     if !app.applied() { app.add_tok(Tok.of("p", "%")); return }
     // applied at once: of what is before it; with nothing before, 0
@@ -271,7 +334,12 @@ fn App.function(mut app: App, code: str) {
             let at = operand_start(app.typed.view_of(), end)
             let out = copy_of(app.typed.view_of(), 0, at)
             out.push(Tok.of("f", code))
-            for i in at..end { out.push(app.typed[i].clone()) }
+            // its bracket is the function's
+            if app.typed[at].k == "(" && app.typed[end - 1].k == ")" {
+                for i in at + 1..end - 1 { out.push(app.typed[i].clone()) }
+            } else {
+                for i in at..end { out.push(app.typed[i].clone()) }
+            }
             out.push(Tok.of(")", ""))
             app.typed = out
         } else { app.add_tok(Tok.of("f", code)) }
@@ -280,10 +348,10 @@ fn App.function(mut app: App, code: str) {
     let at = if operand_last(app) { operand_start(app.typed.view_of(), end) } else { end }
     match try app.current() {
         .Ok(x) => {
-            let inner: str = if at < end { app.written(app.typed[at..end]) } else { app.shown(x, false) }
+            let inner: str = app.inner(at, end, x)
             let label: str = if code == "sq" { "sqr($inner)" } else if code == "cube" { "cube($inner)" }
                 else if code == "fact" { "fact($inner)" } else {
-                    let w = func_words(code)
+                    let w = app.applied_words(code)
                     w.push(inner)
                     w.push(")")
                     w
@@ -304,6 +372,30 @@ fn App.function(mut app: App, code: str) {
         },
         .Err(e) => app.failed(e),
     }
+}
+
+/// The operand a function is said to be of: as written, without brackets of its own; else its value.
+fn App.inner(app: App, at: u64, end: u64, x: reckon.Num) -> str {
+    if at >= end { return app.shown(x, false) }
+    if app.typed[at].k == "(" && app.typed[end - 1].k == ")" { return app.written(app.typed[at + 1..end - 1]) }
+    app.written(app.typed[at..end])
+}
+
+/// A function's name as the line above says it once applied: an angle function says its unit.
+fn App.applied_words(app: App, code: str) -> str {
+    if code == "inv" { return "1/(" }
+    let turns = ["sin", "cos", "tan", "sec", "csc", "cot"]
+    for name in turns {
+        let back = code.len() == 4 && code.starts_with("a") && code[1..4] == name
+        if code != name && !back { continue }
+        let mark: str = if app.kept.angle == "rad" { "ᵣ" } else if app.kept.angle == "grad" { "_g" } else { "₀" }
+        let out: str = name.clone()
+        out.push(mark)
+        if back { out.push("⁻¹") }
+        out.push("(")
+        return out
+    }
+    func_words(code)
 }
 
 fn applied_value(app: App, code: str, x: reckon.Num) -> reckon.Num fails { reckon.Wrong } {
@@ -349,10 +441,14 @@ fn App.equals(mut app: App) {
         app.done = false
     }
     if app.typed.is_empty() { return }
+    // one number typed over a result: the same is done to it
+    if app.applied() && operand_last(app) && app.typed.len() == 1 {
+        for t in app.again { app.typed.push(t.clone()) }
+    }
     if last(app) == "o" {
         // written: it waits; applied: the number stands on both sides
         if !app.applied() { return }
-        match try worth(app, app.typed[0..app.typed.len() - 1]) {
+        match try app.current() {
             .Ok(v) => app.add_tok(held_value(v, "")),
             .Err(e) => { app.failed(e); return },
         }
@@ -376,7 +472,7 @@ fn App.equals(mut app: App) {
             app.typed.clear()
             if sum { app.remember(line, v) }
         },
-        .Err(e) => app.failed(e),
+        .Err(e) => app.failed_sum(e),
     }
 }
 
@@ -419,7 +515,7 @@ fn App.back(mut app: App) {
         let s: str = app.typed[i].s.clone()
         s = s[0..s.len() - 1].clone()
         if s.is_empty() || s == "-" { app.typed.truncate(i) } else { app.typed[i].s = s }
-    } else if !app.applied() || app.typed[i].k != "v" { app.typed.truncate(i) }
+    } else if !app.applied() { app.typed.truncate(i) }
 }
 
 /// Clears the last number only.
@@ -471,11 +567,33 @@ fn App.memory(mut app: App, what: str) {
     }
 }
 
+/// MC, M+ and M− of one number of the list.
+fn App.memory_at(mut app: App, i: u64, what: str) {
+    if i >= app.kept.memory.len() { return }
+    if what == "ctx-mc" {
+        let left: Vec<str> = []
+        for j in 0..app.kept.memory.len() { if j != i { left.push(app.kept.memory[j].clone()) } }
+        app.kept.memory = left
+        return
+    }
+    match try app.current() {
+        .Ok(x) => {
+            match try num(app.kept.memory[i]).add(if what == "ctx-msub" { x.neg() } else { x.clone() }) {
+                .Ok(sum) => { app.kept.memory[i] = sum.keep() },
+                .Err(e) => app.failed(e),
+            }
+        },
+        .Err(e) => app.failed(e),
+    }
+}
+
 fn App.switch_mode(mut app: App, mode: str) {
     if app.kept.mode == mode { return }
     if !app.wrong.is_empty() { app.wipe() }
     // what is typed in one kind of number means nothing in the other; a converter takes the number along
-    if mode == "programmer" || app.kept.mode == "programmer" || app.kept.mode == "date" { app.wipe() }
+    // applied at once: Standard and Scientific do not pass a number to each other either
+    let sums = (mode == "basic" || mode == "scientific") && (app.kept.mode == "basic" || app.scientific())
+    if mode == "programmer" || app.kept.mode == "programmer" || app.kept.mode == "date" || app.applied() && sums { app.wipe() }
     app.conv = Conv { side: 0, picking: -1 }
     app.date.picking = ""
     app.date.step = ""
@@ -504,7 +622,7 @@ fn is_function(id: str) -> bool {
     id == "sec" || id == "csc" || id == "cot" || id == "asec" || id == "acsc" || id == "acot" || id == "sin" || id == "cos" || id == "tan" || id == "asin" || id == "acos" || id == "atan" || id == "sinh"
         || id == "cosh" || id == "tanh" || id == "asinh" || id == "acosh" || id == "atanh" || id == "sqrt" || id == "cbrt"
         || id == "inv" || id == "ln" || id == "log" || id == "log2" || id == "exp" || id == "ten-x" || id == "two-x"
-        || id == "abs" || id == "sq" || id == "cube" || id == "fact"
+        || id == "abs" || id == "sq" || id == "cube" || id == "fact" || id == "floor" || id == "ceil"
 }
 
 /// A press on the part `id`.
@@ -544,6 +662,9 @@ pub fn App.press(mut app: App, id: str) {
     else if id == "angle" {
         let next: str = if app.kept.angle == "deg" { "rad" } else if app.kept.angle == "rad" && app.set.angles == "three" { "grad" } else { "deg" }
         app.kept.angle = next
+    }
+    else if id == "deg" || id == "rad" || id == "grad" {
+        if app.scientific() && (id != "grad" || app.set.angles == "three") { app.kept.angle = id.clone() }
     }
     else if id == "mode-basic" { app.switch_mode("basic") }
     else if id == "mode-scientific" { app.switch_mode("scientific") }
@@ -606,6 +727,7 @@ pub fn App.key_id(app: App, name: str) -> str {
         else if name == "%" { "percent" } else if name == "(" { "open" } else if name == ")" { "close" }
         else if name == "^" || name == "y" { "pow" } else if name == "!" { "fact" } else if name == "F9" { "sign" }
         else if name == "r" { "inv" } else if name == "q" { "sq" } else if name == "@" { "sqrt" } else if name == "p" { "pi" }
+        else if name == "F3" { "deg" } else if name == "F4" { "rad" } else if name == "F5" { "grad" }
         else if name == "s" { "sin" } else if name == "o" { "cos" } else if name == "t" { "tan" }
         else if name == "l" { "log" } else if name == "n" { "ln" } else if name == "e" { "e" } else if name == "x" { "ee" }
         else { "" }
