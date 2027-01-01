@@ -56,6 +56,9 @@ Removing gives Omarchy's keys back and ends *Start at login*; your settings stay
 takes, [Build it](#build-it) compiles it from source, and [Security and trust](#security-and-trust) says what you are
 trusting.
 
+The mixing console, the weather and the glowing cube are part of it; the weather needs the internet and no account.
+Music (internet radio) is there too, but its player, `musicd`, is not in the package yet.
+
 ### Update from omaplane
 
 In Settings, on the page for updates (Glass: **General**, **Software Update**; Skylight: **System update**), or by
@@ -70,9 +73,6 @@ typing `omaplane` in the search:
 
 **Look for new versions once a day** is a switch there, **off as shipped**. With it on, omaplane says once that a
 newer release is out. It never installs by itself. A copy you built from source says so and offers no update.
-
-The mixing console, the weather and the glowing cube are part of it; the weather needs the internet and no account.
-Music (internet radio) is there too, but its player, `musicd`, is not in the package yet.
 
 ## Install by hand
 
