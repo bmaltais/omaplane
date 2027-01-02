@@ -1,0 +1,179 @@
+/// The clouds: soft noise of several octaves, warped, drawn out along the wind and lit from above on one side.
+/// Worked out at `CLOUD_ACROSS` by `CLOUD_DOWN` places over the picture and taken evenly between; each place keeps
+/// how much cloud there is and its colour by that much.
+namespace ebb
+
+const CLOUD_ACROSS: u64 = 57
+const CLOUD_DOWN: u64 = 33
+const CLOUD_ROOM: u64 = CLOUD_ACROSS * CLOUD_DOWN * 4
+/// A number by chance at each corner of a lattice that comes round after `LATTICE` either way (a divisor of the 256
+/// after which `blown` comes round).
+const LATTICE: u64 = 64
+
+/// How much of the sky is covered, the colours of a cloud's lit and shaded sides and of its thin edges near a low
+/// sun (`glow`: how much of that), and how far the wind has taken it. (Apart from `Field`, which the loop over the
+/// pixels copies: what is in it costs at every pixel.)
+@derive(Copy)
+struct Clouds { cover: f32, light: [f32; 3], shade: [f32; 3], rim: [f32; 3], glow: f32, blown: f32 }
+
+fn clouds(chosen: Chosen, mixing: f32, m: Mood, blown: f32) -> Clouds {
+    let hues = now(chosen, mixing)
+    let tint = [0.0f32; 3]
+    for i in 0..8u64 {
+        let c = parts_of(hues[i])
+        for k in 0..3u64 { tint[k] += c[k] * 0.125 }
+    }
+    let c = m.sky * m.cloud
+    // in fair weather white over a shade of the palette; covered, nearer to one another and more of the palette
+    let white: [f32; 3] = [244.0, 243.0, 246.0]
+    let dim: [f32; 3] = [62.0, 70.0, 104.0]
+    let light = [0.0f32; 3]
+    let shade = [0.0f32; 3]
+    for k in 0..3u64 {
+        light[k] = mix(tint[k], white[k], 0.74 - 0.2 * c)
+        shade[k] = mix(tint[k], dim[k], 0.4 + 0.15 * c)
+    }
+    // gold where the sun stands low, less under a covered sky
+    let glow = m.day * m.warm * (1.0 - 0.4 * c) * 1.6
+    // at night a little moonlight on the side that is lit
+    let moon = m.day * (1.0 - m.bright)
+    let lit = hour(light, m)
+    let at_night: [f32; 3] = [10.0, 15.0, 24.0]
+    for k in 0..3u64 { lit[k] += at_night[k] * moon }
+    Clouds { cover: c, light: lit, shade: hour(shade, m), rim: [255.0, 180.0 + 36.0 * m.bright, 76.0 + 52.0 * m.bright], glow, blown }
+}
+
+fn lattice(mut out: [f32]) {
+    for j in 0..LATTICE { for i in 0..LATTICE { out[j * LATTICE + i] = (chance(i, j) >> 16).to_f32() * 0.000015259 } }
+}
+
+/// 0 to 1, soft. `x` and `y` are not under 0.
+fn soft(at: [f32], x: f32, y: f32) -> f32 {
+    let (i, j) = (x.to_u64(), y.to_u64())
+    let (a, b) = (x - i.to_f32(), y - j.to_f32())
+    let (a, b) = (a * a * (3.0 - 2.0 * a), b * b * (3.0 - 2.0 * b))
+    let (i, next) = (i % LATTICE, (i + 1) % LATTICE)
+    let (j, below) = ((j % LATTICE) * LATTICE, ((j + 1) % LATTICE) * LATTICE)
+    let up = mix(at[j + i], at[j + next], a)
+    mix(up, mix(at[below + i], at[below + next], a), b)
+}
+
+/// How thick and of what colour the clouds are at each place, into `out` (`CLOUD_ROOM`).
+fn banks(c: Clouds, mut out: [f32]) {
+    if c.cover <= 0.0 { return }
+    let noise: [f32; 4096] = [0.0; 4096]
+    lattice(mut noise)
+    // where the cover begins, how wide the step to its thickest is, and how much it hides there
+    let from = 0.67 - 0.43 * c.cover
+    let wide = 0.20 + 0.26 * c.cover
+    let most = (0.72 + 0.08 * c.cover) * std.f32.min(c.cover * 4.0, 1.0)
+    // under a covered sky the light is spread: less between its sides
+    let relief = 3.0 - 1.4 * c.cover
+    for j in 0..CLOUD_DOWN {
+        let v = j.to_f32() / (CLOUD_DOWN - 1).to_f32()
+        for i in 0..CLOUD_ACROSS {
+            let u = i.to_f32() / (CLOUD_ACROSS - 1).to_f32() * ASPECT
+            // the noise is pushed about by a slow one, which bends the banks and changes them as they go
+            let push = soft(noise, u * 1.5 + c.blown + 5.0, v * 3.1 + 1.0) - 0.5
+            let lift = soft(noise, u * 1.9 + c.blown + 23.0, v * 3.7 + 17.0) - 0.5
+            // drawn out along the wind: some three times as fine down as across; the finer ones go a little faster
+            let x = u * 1.25 + c.blown + push * 0.55 + 2.0
+            let y = v * 3.7 + lift * 0.75 + 2.0
+            let broad = soft(noise, x, y)
+            let middle = soft(noise, x * 2.0 + c.blown + 31.0, y * 2.0 + 11.0)
+            let fine = soft(noise, x * 4.0 + 2.0 * c.blown + 7.0, y * 3.6 + 29.0)
+            let finest = soft(noise, x * 8.0 + 3.0 * c.blown + 13.0, y * 5.3 + 3.0)
+            let n = 0.47 * broad + 0.28 * middle + 0.16 * fine + 0.09 * finest
+            let thick = ease((n - from) / wide)
+            // lit where there is less cloud towards the sun, which stands up and to the left
+            let towards = 0.62 * soft(noise, x - 0.16, y - 0.45) + 0.38 * soft(noise, x * 2.0 + c.blown + 30.68, y * 2.0 + 10.1)
+            let lit = std.f32.clamp(0.5 + (0.62 * broad + 0.38 * middle - towards) * relief + (fine - 0.5) * 0.3, 0.0, 1.0)
+            // the thin parts towards the sun catch its colour
+            let edge = std.f32.min(c.glow * lit * std.f32.min(thick * 4.0, 1.0) * (1.45 - thick), 1.0)
+            let a = thick * most
+            let at = (j * CLOUD_ACROSS + i) * 4
+            out[at] = 1.0 - a
+            for k in 0..3u64 { out[at + 1 + k] = mix(mix(c.shade[k], c.light[k], lit), c.rim[k], edge) * a }
+        }
+    }
+}
+
+/// The clouds over one row of colours. Between two places of the banks what is taken of each goes by even steps,
+/// which are added from pixel to pixel: it is the least there is to do at each.
+fn cloud_over(g: Grid, v: f32, banks: [f32], mut out: [f32]) {
+    let down = std.f32.clamp(v * (CLOUD_DOWN - 1).to_f32(), 0.0, (CLOUD_DOWN - 1).to_f32() - 0.001)
+    let j = down.to_u64()
+    let t = down - j.to_f32()
+    let row: [f32; 228] = [0.0; 228]
+    for i in 0..CLOUD_ACROSS * 4 { row[i] = mix(banks[j * CLOUD_ACROSS * 4 + i], banks[(j + 1) * CLOUD_ACROSS * 4 + i], t) }
+    let to = (CLOUD_ACROSS - 1).to_f32() / ASPECT
+    let step = g.step * to
+    let first = g.from * to
+    let x: u64 = 0
+    for i in 0..CLOUD_ACROSS - 1 {
+        // the pixels up to the next place, and the first one's values
+        let until = (i + 1).to_f32()
+        let s = first + step * x.to_f32() - i.to_f32()
+        let at = i * 4
+        let (dk, dr, dg, db) = (row[at + 4] - row[at], row[at + 5] - row[at + 1], row[at + 6] - row[at + 2], row[at + 7] - row[at + 3])
+        let (keep, r, gr, b) = (row[at] + dk * s, row[at + 1] + dr * s, row[at + 2] + dg * s, row[at + 3] + db * s)
+        let (dk, dr, dg, db) = (dk * step, dr * step, dg * step, db * step)
+        while x < g.wide && (first + step * x.to_f32() < until || i == CLOUD_ACROSS - 2) {
+            let o = x * 3
+            out[o] = out[o] * keep + r
+            out[o + 1] = out[o + 1] * keep + gr
+            out[o + 2] = out[o + 2] * keep + b
+            keep += dk
+            r += dr
+            gr += dg
+            b += db
+            x += 1
+        }
+    }
+}
+
+// ---- tests ----
+
+/// Of all the places of the banks under `cover` of cloud: how many are open sky, and how much the clouds hide on
+/// the whole.
+fn open_and_hidden(cover: f32) -> (f32, f32) {
+    let s = untouched()
+    s.mood.sky = 1.0
+    s.mood.cloud = cover
+    let c = clouds(s.chosen, 0.0, s.mood, 0.0)
+    let out: Vec<f32> = Vec.filled(CLOUD_ROOM, 0.0)
+    banks(c, mut out.items.slice_mut(0, CLOUD_ROOM))
+    let (open, hidden) = (0.0f32, 0.0f32)
+    for i in 0..CLOUD_ACROSS * CLOUD_DOWN {
+        if cover <= 0.0 { assert out[i * 4] == 0.0 }
+        if out[i * 4] > 0.98 { open += 1.0 }
+        hidden += 1.0 - out[i * 4]
+    }
+    let all = (CLOUD_ACROSS * CLOUD_DOWN).to_f32()
+    (open / all, hidden / all)
+}
+
+test "a few clouds leave open sky, a covered one hardly any, and no cloud is none" {
+    let few = open_and_hidden(0.35)
+    let over = open_and_hidden(1.0)
+    assert few.0 > 0.3 && few.0 < 0.85 && few.1 > 0.05 && few.1 < 0.35
+    assert over.0 < 0.05 && over.1 > 0.35 && over.1 < 0.75
+    let _ = open_and_hidden(0.0)
+}
+
+test "the clouds over a row are the banks' own at their places, and a row of every other pixel is made whole" {
+    let s = untouched()
+    s.mood.sky = 1.0
+    s.mood.cloud = 1.0
+    let c = clouds(s.chosen, 0.0, s.mood, 0.0)
+    let out: Vec<f32> = Vec.filled(CLOUD_ROOM, 0.0)
+    banks(c, mut out.items.slice_mut(0, CLOUD_ROOM))
+    // one pixel on each place of the top row, over black
+    let line: [f32; 720] = [0.0; 720]
+    cloud_over(Grid { from: 0.0, step: ASPECT / (CLOUD_ACROSS - 1).to_f32(), wide: CLOUD_ACROSS }, 0.0, out.view_of(), mut line)
+    for i in 0..CLOUD_ACROSS { assert std.f32.abs(line[i * 3] - out[i * 4 + 1]) < 0.1 }
+    let row: [f32; 720] = [0.0; 720]
+    for i in 0..121u64 { for k in 0..3u64 { row[i * 3 + k] = i.to_f32() * 2.0 } }
+    doubled(mut row)
+    for x in 0..240u64 { assert row[x * 3] == x.to_f32() && row[x * 3 + 2] == x.to_f32() }
+}

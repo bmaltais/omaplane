@@ -594,7 +594,7 @@ widest screen again and 200; when a screen comes or goes, everything moves by th
   a step that undo takes back; closing a desktop is none.
 - The look's `[desktops]` says the strip: `high` (0: none), `rest` (its height with names only until pointed at; 0:
   always grown), `pad` (the pictures' top below the strip's), `tile` (the pictures' height), `gap`, `inset`,
-  `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
+  `ground` (how much of what is under it the strip covers; 0: 0.72), `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
   at the end), `mark` (a bar under the one in use, else a ring), `shut_left`. `bar_here = 1`: the bar's apps are the
   windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac). `peek = 1` (Skylight): while
   the strip points at another desktop, the windows spread below are that one's; off the strip, the one in use again.
@@ -707,6 +707,18 @@ folder). The dock's file key and the person's default file manager are as they w
 - **Size.** As any window: its edges, the maximise key (Glass's green one fills the room, not the screen), a double
   click on its bar, `Super+F`, and snapping to the sides.
 - **Signs.** Desktop, Documents, Downloads, Pictures, Music and Videos carry the side column's sign on their folder.
+- **Folders in place** (`src/browse_tree.blood`; the look's `disclose`, Glass). In the list a folder has a sign that
+  opens it where it stands; `Right` opens, `Left` closes or goes to the folder above. Choosing, dragging, renaming,
+  sorting and the rest go on in what is open. Several files of open folders are not renamed or resized together, and
+  Compress takes files of one folder.
+- **Recents** (`src/browse_recents.blood`; a place the look's `[column]` names, Glass): what was opened from a Files
+  window, the last first, as a list in `$XDG_STATE_HOME/omaplane/files-recent`. A file that is gone drops out. Files
+  are not made, pasted or renamed there; the menu has Show in Enclosing Folder.
+- **Widths and places by dragging.** The list's column widths are kept for the windows to come
+  (`$XDG_STATE_HOME/omaplane/files-columns-finder`, `-explorer`); in the column view the line at a column's right
+  widens it, in that window; a tab is dragged to another place among the tabs.
+- **New** (`src/browse_new.blood`; the look's `new_menu`, Skylight): the key asks Folder or Text Document. An empty
+  `New Text Document.txt` is made under a name that is free, named at once, and taken back by Undo.
 - **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
   Trash too), a crumb of the path, another Files window or the desktop, and the desktop's icons onto a window. A drag
   moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
@@ -726,7 +738,13 @@ folder). The dock's file key and the person's default file manager are as they w
   that stops it (`files.do what=stop-copy`). What was copied whole stays and Undo takes it back; of the one under way
   nothing is left under its name. A copy made with no Files window open shows nothing, as before.
 - **Files are safe.** Renaming, moving and copying never write over a file (a taken name gets another one), "Delete"
-  goes to the Trash, and each step is undone as the desktop's own are. Inside the Trash nothing is changed.
+  goes to the Trash, and each step is undone as the desktop's own are. Inside the Trash nothing is changed
+  (files leave it only by Put Back, Undo or Empty).
+- **The bin's window** (`src/browse_bin.blood`). Over the files: Put Back (Skylight: Restore) and Empty, which are in
+  the menus too and are `files.do what=put-back` and `empty-bin`. Put Back moves what is chosen to where its note says
+  it was, making the folder again if it is gone; where that name is taken, nothing moves and it is said. Undo sends it
+  to the bin again. Empty asks first ("deleted for good. This cannot be undone") and nothing else deletes anything.
+- **The side column** scrolls under the pointer where its places do not all fit (many drives, a low window).
 - **Drives** (`src/browse_drives.blood`). Those mounted under `/run/media` and `/mnt` are in the column, and so are
   the drives plugged in and mounted nowhere, in muted ink, by their label or else their size ("250 GB drive"). A
   press mounts one (`udisksctl mount`) and opens it. A drive inside the computer asks for an administrator's password
@@ -893,6 +911,13 @@ window. It is a first version.
     app's path too, noted in `apps/ID.home`. Another app with the id keeps its own (`ID@HASH`). An id noted for no one,
     or for an app that is gone, is taken over by one in `~/Applications`, or by any while nothing is kept. Two apps
     with one id are not open at once.
+- **Asking later** (`ask_later = true` in `app.toml`, beside `asks` with `net`, `local` or `sound`): the desk does not
+  put the question when the window opens. The app asks for it with `{"rights":{"ask":true}}` in `asks`, in the answer
+  to a press or a key, when what needs it is turned on, and hears `{"rights":…}` once it is answered.
+- **The wallpaper's run and the net.** An app that is the wallpaper and may use the net has `rights` in its `start`, may
+  `fetch` (nothing else) from the answers to `wallpaper` lines, and hears `fetched` and `rights` between pictures. A
+  `state` it answers with is kept; a window of it then hears `{"wallpaper_kept":{"state":…}}` and keeps it with its own
+  choices (`apps/ebb`: the weather follows with the window closed).
 - **An app's files** (`asks = ["files"]`). The app asks, the person chooses in omaplane's own chooser (the Files
   window in another dress), and that choice is the leave for that one file. The app is told a handle and the file's
   name, never a path, and reaches no other file or folder.
@@ -1061,7 +1086,8 @@ window. It is a first version.
     answers wrongly leaves its last picture, or the wallpaper there was if it had none.
   - It comes back after a restart. Only an app in `~/Applications` can be one. Turned off, or with another wallpaper
     chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
-  - The check: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`.
+  - The checks: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`, and `tools/ebb-weather.sh [OUT [glass|sky|plain]]`
+    for real weather, against a made-up service on this computer.
 - **An app's sign in the bar** (`apps/ebb`). Any app may say one; none has to. An answer may carry
   `"bar":{"sign":[…],"parts":[…]}`: the sign drawn as a key's, and the parts of a small panel.
   - Off at first. The person turns it on in the app's menu ("Show in Menu Bar", in the words of the look), and off
@@ -1220,7 +1246,11 @@ person's yes. `apps/radio` is the sample.
 - **Sound.** `{"sound":{"play":url}}`, `pause`, `resume`, `stop`, `volume` 0 to 100; the app hears `playing`, `time`,
   `title` (a stream's own), `ended` or `failed`. MP3, AAC, Ogg, FLAC or WAV, not lists of pieces (HLS). One sound a
   window. It goes on with the window minimised, and stops when the window closes or the app or the desk ends. In the
-  sound settings it has the app's name. Needs `ffmpeg`.
+  sound settings it has the app's name. Needs `ffmpeg`. An Ogg stream's title is read from its own comments.
+- **Bars.** A part `{"id":…,"kind":"bars"}` shows how loud what the window plays is, in 32 bands (16 or 8 where it is
+  narrow), in the `fill` of its role (`rest`: at rest). The desk draws it; the app hears nothing of it. The process
+  that plays works the bands out, about 25 times a second, only while the window is seen (not minimised, not on
+  another desktop, not behind a large window) and never with reduced motion.
 - **Sound of a file.** `{"sound":{"file":name,"seek":seconds}}` plays a file of the app's folder (below), and
   `{"sound":{"handle":n}}` one the person chose (`files`). It needs `sound` only, never the net. The app also hears
   `length` in seconds. M4A with AAC or ALAC plays too.
@@ -2501,6 +2531,8 @@ A file may give the pane another shape (`looks/bars/skylight-quick.toml`, Skylig
   `piece = key` stands in it (`strokes`, `click`). One with `say` is a capsule of those words under the last tile. One called `edit` is the pencil: on, a press on a tile leaves it
   out (a line at its corner) or takes it back (a cross), which is the setting `quick.wifi`, `quick.bluetooth`,
   `quick.power`, `quick.nightlight`, `quick.dnd` or `quick.night`; kept, and heeded by every look's pane.
+  One called `battery` is the computer's charge at the foot's left, its picture filled as `fill` says (as the top
+  bar's) with the percent beside it; left out on a computer with none.
 - `tall` a tile's height where it is not `cell`, `under` the room under it for its name (a `round`, `wide` or `list`
   tile is then one cell and switches by a press anywhere on it), `corner` the tile's corner.
 - `slider_tall`: each slider has a row of this height, without name and state; `knob` is its knob.
@@ -3091,6 +3123,7 @@ quitting).
 | `radius` | 0 | the corner; 0: the floating things' |
 | `inset`, `title`, `title_y`, `text`, `text_y` | 22, 17, 36, 13, 62 | the words' distance from the sides, the title's size and baseline from the top, the words' size and first baseline |
 | `line` | 0 | from one line of those words to the next; 0: by their size |
+| `app_y` | 0 | `[notices]` only: the baseline of a line over the title that names the desk; 0: none (`title_y`, `text_y` leave it room) |
 | `muted` | 1 | 0: the words under the title in ink |
 | `space`, `key_high`, `bottom` | 24, 32, 20 | above the keys, their height, under them |
 | `key_wide`, `key_gap`, `side` | 0, 16, 24 | a key's width (0: 82, 110 on a wider card, 154 before a quit), between the two, and from the card's sides |
