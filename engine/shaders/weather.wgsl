@@ -13,14 +13,14 @@
 struct Mark { a: vec4f, b: vec4f, c: vec4f }
 @group(1) @binding(1) var<storage, read> marks: array<Mark>;
 
-// what: 0 the marks of the rain, 1 what falls, 3 the lift of the light
+// what: 0 the marks of the rain, 1 what falls, 3 the lift of the light, 4 the grain of a film over all of it
 struct Push {
     // what, time s, amount 0..1, plane px for 1 px of a window 1080 high
     head: vec4f,
     // what falls and the lift: the area they are in (left, top, wide, tall)
     a: vec4f,
     // what falls: its row of the table, how many of them go on falling, and when the others stopped coming (s).
-    // The lift: how far it is
+    // The lift: how far it is. The grain: how much, 0..1 (its `t` is the number of the film's picture)
     b: vec4f,
     // wind 0..1, the ground's height, how far the steady wind has carried (px of a window 1080 high)
     c: vec4f,
@@ -127,6 +127,31 @@ fn gust_way(t: f32, y: f32, way: f32) -> f32 {
     return way + 110.0 * (gust_pos(at, 5.0) - 0.5) + 28.0 * (gust_pos(at, 1.9) - 0.5);
 }
 
+// Three numbers by chance for a place in the film's picture number `n`, -1 to 1, mostly little.
+fn chance3(at: vec2i, n: u32) -> vec3f {
+    var h = vec3u(bitcast<u32>(at.x), bitcast<u32>(at.y), n + 7919u) * 1664525u + 1013904223u;
+    h.x += h.y * h.z; h.y += h.z * h.x; h.z += h.x * h.y;
+    h ^= h >> vec3u(16u);
+    h.x += h.y * h.z; h.y += h.z * h.x; h.z += h.x * h.y;
+    return (vec3f(h & vec3u(65535u)) - vec3f(h >> vec3u(16u))) / 65535.0;
+}
+
+// The grain of a film, by the pixels of the screen: single pixels and clumps of about two (turned, so that they make
+// no weave of rows and columns), nearly grey, most in the middle tones and little in the dark and the light. Every
+// picture of the film has its own. `c` is what it lies on; what it takes away and adds come as the blending wants them.
+fn grain_over(c: vec3f, px: vec2f, n: u32, much: f32) -> vec4f {
+    let one = chance3(vec2i(px), n);
+    let q = vec2f(0.83 * px.x + 0.56 * px.y, 0.83 * px.y - 0.56 * px.x) / 1.7 + 8192.0;
+    let i = vec2i(floor(q));
+    let t = smoothstep(vec2f(0.0), vec2f(1.0), fract(q));
+    let clump = mix(mix(chance3(i, n).x, chance3(i + vec2i(1, 0), n).x, t.x), mix(chance3(i + vec2i(0, 1), n).x, chance3(i + vec2i(1, 1), n).x, t.x), t.y);
+    let l = saturate(luma(c));
+    let d = much * 0.2 * mix(0.4, 1.0, sqrt(4.0 * l * (1.0 - l))) * (0.65 * mix(vec3f(one.x), one, 0.35) + 0.75 * clump);
+    let less = max(-d, vec3f(0.0)) / max(c, vec3f(0.02));
+    let a = saturate(max(less.r, max(less.g, less.b)));
+    return vec4f(max(d + a * c, vec3f(0.0)), a);
+}
+
 @vertex fn vs_weather(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Out {
     let what = u32(m.head.x);
     let t = m.head.y;
@@ -211,9 +236,9 @@ fn gust_way(t: f32, y: f32, way: f32) -> f32 {
         clip.z = ground_depth(clip, floor_z) * clip.w;
         return Out(clip, p, c * 1.7, vec4f(1.0, r, soft, opaque), hash(i, 12u, 7u), vec4f(cos(turn), sin(turn), flat_seen, kind.shape), vec2f(f32(u32(m.b.x)), 0.0));
     }
-    // the lift of the light, over all the ground
+    // the lift of the light and the grain of a film, over all the ground
     let p = m.a.xy + (c * 0.5 + 0.5) * m.a.zw;
-    return Out(seen(p, floor_z + 0.7), p, c, vec4f(3.0, 0.0, 0.0, m.b.x), 0.0, vec4f(0.0), vec2f(1.0, 0.0));
+    return Out(seen(p, floor_z + 0.7), p, c, vec4f(m.head.x, 0.0, 0.0, m.b.x), 0.0, vec4f(0.0), vec2f(1.0, 0.0));
 }
 
 // The ground as drawn, at px of the window.
@@ -285,6 +310,7 @@ fn shape_of(f: Out, at: vec2f) -> vec3f {
 
 @fragment fn fs_weather(f: Out) -> @location(0) vec4f {
     let what = u32(f.look.x);
+    if what == 4u { return grain_over(textureLoad(under, vec2i(f.clip.xy), 0).rgb, f.clip.xy, u32(m.head.y), m.b.x); }
     if what == 3u {
         // added light, bluish: the ground is lit, not covered
         return vec4f(vec3f(0.066, 0.075, 0.115) * f.look.w, 0.0);

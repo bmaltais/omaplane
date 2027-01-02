@@ -132,15 +132,26 @@ if [ "$screens" = 1 ]; then
   goes && fail "a pause in the window does not stop the wallpaper"
   press pause
   goes || fail "it does not go on after the pause"
+  [ "${4:-}" = measure ] && measure "no grain"
+  # the grain chosen in the window is laid over the wallpaper by the desk
+  press grain
+  case "$(wall)" in *" grain 0 "*) fail "the grain does not reach the wallpaper" ;; esac
+  shot grain
+  # its grain is another in every picture of the film, and stands with the pause
+  press pause
+  sleep 0.5
+  shot grain-stands; sleep 0.3; shot grain-stands2
+  cmp -s <(magick "$out/$name-grain-stands.png" -crop 200x200+1500+600 rgb:-) <(magick "$out/$name-grain-stands2.png" -crop 200x200+1500+600 rgb:-) || fail "the grain moves in a pause"
+  press pause
+  sleep 0.5
+  shot grain-moves; sleep 0.3; shot grain-moves2
+  cmp -s <(magick "$out/$name-grain-moves.png" -crop 200x200+1500+600 rgb:-) <(magick "$out/$name-grain-moves2.png" -crop 200x200+1500+600 rgb:-) && fail "the grain does not move"
+  [ "${4:-}" = measure ] && measure "with grain"
   # the weather chosen in the window falls over the wallpaper, and stops when none is chosen again
   press weather-2
   case "$(wall)" in *"sky 2 "*) ;; *) fail "the snow chosen in the window does not fall" ;; esac
   shot snow
   press weather-0
-  # the grain chosen in the window is laid over the wallpaper by the desk
-  press grain
-  case "$(wall)" in *" grain 0 "*) fail "the grain does not reach the wallpaper" ;; esac
-  shot grain
   case "$(wall)" in *"sky 2 "*) fail "the snow does not stop" ;; esac
   ebb=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
   act "app.close slab.$ebb"

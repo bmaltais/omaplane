@@ -1012,8 +1012,10 @@ window. It is a first version.
     "none","amount":0..100}`: it falls over
     the picture while the app is the wallpaper (the desk draws it, as `OMAPLANE_SKY` does; `--stats` ends
     `sky KIND AMOUNT`). Ebb has it as a choice made by hand: nothing goes online.
-  - And `"grain":0..100`: film grain over the picture, which the desk lays by the pixels of the screen
-    (`wallpaper.wgsl`: `grained`). An app's own grain would be stretched with its small picture into blotches.
+  - And `"grain":0..100`: film grain over the picture, by the pixels of the screen (an app's own would be stretched
+    with its small picture into blotches). It is the last draw of the weather's pass (`weather.wgsl`: `grain_over`),
+    new in every picture of the film: 24 a second, 8 on a battery. It stands with reduced motion, and while the app's
+    picture stands. The desk itself is not drawn anew for it; glass shows the ground behind it without grain.
   - At most 12 pictures a second, and fewer the slower it moves: the next waits by how far the last was from the
     one before (a step of about 4 levels of 255 is aimed at), 5 a second at the least. On a battery
     (`wallpaper.battery`, "On battery": Slower, As plugged in, Rest) at most 8, with steps of about 6; Rest keeps it
