@@ -243,6 +243,8 @@ if [ "$look" = Skylight ]; then
   press side:start; says "Home page" 'folder <start:>'
   spot quick:documents && spot "file:$D/bravo.txt"; shot home-page
   on "file:$D/bravo.txt"; row "Copy as path"; until_ "Home: copy path" holds "$D/bravo.txt"
+  ctrl f; wtype zzz; says "a search there finds nothing by a wrong name" 'items 0 '; key Escape
+  ctrl f; wtype brav; says "and the recent file by its name" 'items 1 '; shot home-search; key Escape
   press quick:documents; says "a pinned tile goes there" "folder <$D>"
   press side:start; says "Home page again" 'folder <start:>'
   press side:home; says "the home folder is a press away" "folder <$H>"
