@@ -314,6 +314,21 @@ focused() { plane | sed 's/.* focus=\([a-z]*\.[0-9]*\) .*/\1/'; }
 part_tips() {
   local x y
   local trial=(--do 'app.close console' --do 'look Skylight' --do 'app.start test-alpha' --do 'app.start test-bravo' --do 'app.start test-alpha')
+  # with agents let in, the desk says so for a moment: the tip of a piece comes after it as ever
+  run --agents all "${trial[@]}"
+  await "its pieces" dock "{clock "
+  # the word is there 5 s
+  sleep 6
+  aside
+  settle
+  grim "$dir/no-tip.png"
+  point "to $(piece clock)"
+  await "the clock's name" tips "name at "
+  settle
+  grim "$dir/tip.png"
+  local tx ty tw th
+  read -r tx ty tw th <<<"$(last tips | sed -n 's/.*name at \([0-9]*\),\([0-9]*\) \([0-9]*\)x\([0-9]*\) .*/\1 \2 \3 \4/p')"
+  [ "$(differ "$dir/no-tip.png" "$dir/tip.png" "${tw}x$th+$tx+$ty")" -gt $((tw * th / 2)) ] || fail "the tip is not drawn after the desk has said something: $(last tips)"
   run "${trial[@]}"
   await "two windows of Alpha" dock "[Alpha:2"
   await "its pieces" dock "{clock "
