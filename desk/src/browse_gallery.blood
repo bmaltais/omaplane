@@ -1,0 +1,111 @@
+/// The gallery (Finder's fourth view): the chosen file large, with its name under it, over a strip of small ones
+/// along which the arrows go; the preview pane beside it says what is known of it. The pictures are those of the
+/// thumbnails' readers (thumbs.blood), asked for the one shown large and for what the strip has in sight. Its sizes
+/// are the look's (`gallery_*`).
+namespace desk.app
+
+const VIEW_GALLERY: u32 = 3
+/// The room of the line with the name, under the large picture.
+const GALLERY_NAME: f32 = 28.0
+
+/// Where a strip of `n` cells, `cell` wide each, stands in `wide`: how far it is scrolled and may be, where its first
+/// cell's left edge is, and which are in sight (from, before). `seek`: the one brought into sight. A strip that does
+/// not fill the room stands in its middle.
+struct GallerySpan { scroll: f32 = 0.0, most: f32 = 0.0, left: f32 = 0.0, first: u64 = 0, until: u64 = 0 }
+
+fn gallery_span(n: u64, cell: f32, wide: f32, scroll: f32, seek: Option<u64>) -> GallerySpan {
+    if n == 0 || cell <= 0.0 { return GallerySpan {} }
+    let all = n.to_f32() * cell
+    let most = std.f32.max(all - wide, 0.0)
+    let at = std.f32.clamp(scroll, 0.0, most)
+    if seek is .Some(i) {
+        let from = i.to_f32() * cell
+        if from < at { at = from }
+        if from + cell > at + wide { at = std.f32.min(from + cell - wide, most) }
+    }
+    let first = (at / cell).to_u64()
+    let until = std.num.min(n, ((at + wide) / cell).to_u64() + 1)
+    GallerySpan { scroll: at, most, left: if most > 0.0 { -at } else { (wide - all) * 0.5 }, first, until }
+}
+
+/// The one shown large: where the keys are if that is chosen, else the first chosen; none while nothing is.
+fn gallery_one(shown: [FileEntry], picked: [str], cursor: str) -> Option<u64> {
+    if picked.is_empty() { return .None }
+    let want: str = if picked.any({ f => f == cursor }) { cursor.clone() } else { picked[0].clone() }
+    for i in 0..shown.len() { if shown[i].file == want { return .Some(i) } }
+    .None
+}
+
+/// The gallery of window `k`, `wide` by `high` from `x`, `y`; `scrolled` and `sought` are as the window had them
+/// before its other views' part was laid, which has none of the gallery's files.
+fn Page.browse_gallery_parts(mut p: Page, k: u64, mut l: Laid, x: f32, y: f32, wide: f32, high: f32, scrolled: f32, sought: bool) {
+    let look = p.plane.browse.look.clone()
+    let w: FilesWin = p.plane.browse.wins[k].brief()
+    let id = w.id
+    let n = p.plane.browse.wins[k].shown.len()
+    let pad = look.gallery_pad
+    let strip_top = y + high - look.gallery_strip
+    let picked: Map<str, bool> = Map.new()
+    for f in w.picked { picked.insert(f.clone(), true) }
+
+    // the large picture and its name, in the middle of what is over the strip
+    let room = strip_top - y - GALLERY_NAME
+    let side = std.f32.max(std.f32.min(std.f32.min(wide - pad * 2.0, room - pad * 2.0), look.gallery_picture), 16.0)
+    let one = gallery_one(p.plane.browse.wins[k].shown.view_of(), w.picked.view_of(), w.cursor)
+    if one is .Some(i) {
+        let e: FileEntry = p.plane.browse.wins[k].shown[i].clone()
+        let path = p.browse_path(k, e.file)
+        let icon: str = if e.dir { p.browse_folder_icon(path) } else { p.file_icon(path, e.modified, kind_icon(e.file)) }
+        let thumb: str = p.browse_thumb(k, e, side)
+        let top = y + std.f32.max((room - side) * 0.5, 0.0)
+        let left = x + (wide - side) * 0.5
+        l.picture("big-pic", left, top, side, if thumb.is_empty() { icon } else { thumb }, icon)
+        // pressed, dragged and asked for its menu as the small one is
+        let _ = l.hit("item:$i:big", left, top, side, side, 0u32)
+        let cy = strip_top - GALLERY_NAME * 0.5
+        let named: str = p.file_shown(e.name)
+        if w.renaming == e.file {
+            p.browse_entry_field(k, mut l, x + wide * 0.5 - 130.0, cy, 260.0, look)
+        } else {
+            let _ = l.said("big-name", x + pad, cy, wide - pad * 2.0, named, look.text, engine.palette.INK, 600u32, 1.0)
+            l.dots("tag:big", std.f32.max(x + (wide - browse_wide(named, look.text)) * 0.5 - 8.0, x + pad), cy - 3.5, p.tag_colours(e.tags))
+        }
+    }
+
+    // the strip
+    l.line("strip-line", x, strip_top, wide, 1.0)
+    let seek: Option<u64> = if sought && !w.cursor.is_empty() { p.browse_entry(k, w.cursor) } else { .None }
+    let strip = gallery_span(n, look.gallery_cell, wide, scrolled, seek)
+    p.plane.browse.wins[k].scroll = strip.scroll
+    p.plane.browse.wins[k].most = strip.most
+    p.plane.browse.wins[k].cols = 1
+    p.plane.browse.wins[k].sight = std.num.max((wide / look.gallery_cell).to_u64(), 1u64)
+    let from = l.parts.len()
+    let cell = look.gallery_cell
+    let small = look.gallery_small
+    let top = strip_top + (look.gallery_strip - small) * 0.5
+    let thumbs: u64 = 0
+    for i in strip.first..strip.until {
+        let e: FileEntry = p.plane.browse.wins[k].shown[i].clone()
+        let cx = x + strip.left + i.to_f32() * cell
+        // one that the edge would cut is left out: pictures are not clipped at their sides
+        if cx < x - 1.0 || cx + cell > x + wide + 1.0 { continue }
+        let path = p.browse_path(k, e.file)
+        let icon: str = if e.dir { p.browse_folder_icon(path) } else { p.file_icon(path, e.modified, kind_icon(e.file)) }
+        let thumb: str = if thumbs < THUMB_MOST { p.browse_thumb(k, e, small) } else { "" }
+        if !thumb.is_empty() { thumbs += 1 }
+        let chosen = picked.contains(e.file)
+        if chosen { let _ = l.shade("pick:$i", cx + 1.0, top - 4.0, cell - 2.0, small + 8.0, 0.16, look.radius) }
+        l.picture("icon:$i", cx + (cell - small) * 0.5, top, small, if thumb.is_empty() { icon } else { thumb }, icon)
+        if w.keyed && w.cursor == e.file { l.ringed("focus:$i", cx + 1.0, top - 4.0, cell - 2.0, small + 8.0, look.focus) }
+        if e.dir && p.browse_takes(id, DROP_ITEM, path) { l.takes("drop:$i", cx + 1.0, top - 4.0, cell - 2.0, small + 8.0, look) }
+        let _ = l.hit("item:$i", cx, top - 4.0, cell, small + 8.0, 0u32)
+    }
+    l.clipped(from, strip_top, y + high)
+}
+
+/// The gallery always has one to show: the first is chosen where nothing is, as the listing comes or the view.
+fn Page.browse_gallery_picks(mut p: Page, k: u64) {
+    if p.plane.browse.wins[k].view != VIEW_GALLERY || !p.plane.browse.wins[k].picked.is_empty() || !p.plane.browse.wins[k].fresh.is_empty() || p.plane.browse.wins[k].shown.is_empty() { return }
+    p.browse_pick(k, p.plane.browse.wins[k].shown[0].file.clone())
+}
