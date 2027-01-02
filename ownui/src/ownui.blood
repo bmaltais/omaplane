@@ -1,0 +1,271 @@
+/// An app written with Blood's `ui` package as an app of one file. The app keeps its `ui.App` (its `draw` and `on`)
+/// and exports three names that call here; the desk sends it the pointer, the keys and the time, and draws the list
+/// of shapes it gets back (frame.blood). It steps `ui` without a window of its own, as `ui.web` of Blood's
+/// repository does for a browser (MIT, (c) 2026 Anomaly), but measures letters by the desk's font.
+///
+/// A line in (all numbers whole):
+///   start WIDE HIGH NIGHT MS CAP W,W,W…    the window, the font (cap height and 5 × 224 advances in thousandths)
+///   e KIND MODS A B MS                     one of `ui`'s host events (ui.engine.EV_*)
+///   n NIGHT                                the desk went to night or day
+///   p HEX MS                               the clipboard's text is pasted
+///
+/// The desk's words on files (JSON, as a parts app hears them) are for `ownfiles` (ownfiles/), for an app that has any.
+namespace ownui
+
+/// What lasts between two calls, in the host's keeping: the box the app is in.
+@repr(C) @derive(Copy)
+pub struct Held { pub handle: u64 }
+
+/// The app with its window that is none.
+pub struct Box_<A, Msg> {
+    win: ui.Scene<Msg>
+    shell: ui.Window
+    app: A
+    text: DeskText
+    copied: str = ""
+    /// The desk's night, and the window's size in points: what its ground is painted by.
+    night: bool = false
+    view: [f32; 2] = [0.0, 0.0]
+}
+
+/// The answer did not fit the room given for it.
+pub const TOO_SMALL: u32 = 0xffffffff
+/// The longest paste.
+const PASTE_MOST: u64 = 200000
+
+pub fn state_size() -> u32 { std.mem.size_of<Held>().to_u32() }
+
+/// The words of a line, one at a time.
+@derive(Copy)
+struct Words { at: u64 = 0 }
+
+fn Words.next(mut w: Words, line: [u8]) -> [u8] {
+    while w.at < line.len() && line[w.at] == ' ' { w.at += 1 }
+    let from = w.at
+    while w.at < line.len() && line[w.at] != ' ' { w.at += 1 }
+    line[from..w.at]
+}
+
+fn number(word: [u8]) -> i64 {
+    let n: i64 = 0
+    let i: u64 = 0
+    let minus = word.len() > 0 && word[0] == '-'
+    if minus { i = 1 }
+    while i < word.len() && word[i] >= '0' && word[i] <= '9' && n < 1000000000000000 {
+        n = n * 10 + (word[i] - '0').to_i64()
+        i += 1
+    }
+    if minus { -n } else { n }
+}
+
+fn is(word: [u8], text: str) -> bool {
+    let want = std.bytes.of_str(text)
+    if word.len() != want.len() { return false }
+    for i in 0..word.len() { if word[i] != want[i] { return false } }
+    true
+}
+
+fn held_in(n: i64, least: i64, most: i64) -> i64 { std.num.min(std.num.max(n, least), most) }
+fn small(n: i64) -> u32 { held_in(n, 0i64, 4000000000i64).to_u32() }
+fn signed(n: i64) -> i32 { held_in(n, -2000000000i64, 2000000000i64).to_i32() }
+
+fn metrics(mut w: Words, line: [u8], cap: i64) -> Metrics {
+    let m = Metrics.plain()
+    m.cap = held_in(cap, 400i64, 1000i64).to_f32() / 1000.0
+    let list = w.next(line)
+    let from: u64 = 0
+    let n: u64 = 0
+    for i in 0..list.len() + 1 {
+        if i < list.len() && list[i] != ',' { continue }
+        if n < FACES * COUNT { m.adv[n] = held_in(number(list[from..i]), 0i64, 4000i64).to_u16() }
+        n += 1
+        from = i + 1
+    }
+    m
+}
+
+/// The first call: `line` is the `start` line. The app's box is made and its first picture is the answer.
+pub fn start<A: ui.App<Msg> + std.Storable, Msg: std.Clone + std.Storable>(mut held: Held, line: [u8], mut out: [u8], move app: A) -> u32 {
+    start_with<A, Msg>(mut held, line, mut out, move app,
+        { (s: A, mut v: ui.View<Msg>) -> () => ui.App.draw(s, mut v) },
+        { (mut s: A, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> => { let c = move cmds; ui.App.on(mut s, msg, mut c); move c } })
+}
+
+/// The same for an app whose `draw` and `on` ask for services (`needs`), which a `ui.App` may not: they are handed in
+/// as closures, made where those services are provided, as `ui.app.Runner.next` takes them.
+pub fn start_with<A: std.Storable, Msg: std.Clone + std.Storable>(mut held: Held, line: [u8], mut out: [u8], move app: A, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }) -> u32 {
+    let w = Words {}
+    let _ = w.next(line)
+    let wide = held_in(number(w.next(line)), 1i64, 8192i64).to_f32()
+    let high = held_in(number(w.next(line)), 1i64, 8192i64).to_f32()
+    let night = number(w.next(line)) != 0
+    let ms = number(w.next(line))
+    let cap = number(w.next(line))
+    let text = DeskText { m: metrics(mut w, line, cap) }
+    let win = ui.Scene.open<Msg>(256u64, wide, high)
+    let shell = ui.Window.headless(if night { .Dark } else { .Light })
+    let b = Box_<A, Msg> { win: move win, shell: move shell, app: move app, text, night, view: [0.0, 0.0] }
+    turn(mut b, ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0u32, a: signed(wide.to_i64() * 16), b: signed(high.to_i64() * 16), t_ns: nanos(ms) }, draw, on)
+    let n = answer(mut b, "", mut out)
+    held.handle = match std.hot.try_box_new<Box_<A, Msg>>(move b) {
+        .Ok(handle) => handle
+        .Err(_) => 0u64
+    }
+    n
+}
+
+fn nanos(ms: i64) -> u64 { held_in(ms, 1i64, 100000000000i64).to_u64() * 1000000u64 }
+
+/// An app that keeps a clipboard of its own, where `ui`'s window code would have carried it.
+pub trait Desk<Msg> {
+    /// It asked for the clipboard and the person pasted: the message that takes it.
+    fn pasted(mut s: Self, clipboard: str) -> Option<Msg>
+    /// What it copied since the last time ("" for nothing).
+    fn copied(mut s: Self) -> str
+}
+
+/// Every later call of a `ui.App`: one line, one picture.
+pub fn event<A: ui.App<Msg> + std.Storable, Msg: std.Clone + std.Storable>(held: Held, line: [u8], mut out: [u8]) -> u32 {
+    apply<A, Msg>(held, line,
+        { (s: A, mut v: ui.View<Msg>) -> () => ui.App.draw(s, mut v) },
+        { (mut s: A, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> => { let c = move cmds; ui.App.on(mut s, msg, mut c); move c } })
+    picture<A, Msg>(held, "", mut out)
+}
+
+/// One line of the desk's given to the app.
+pub fn apply<A: std.Storable, Msg: std.Clone + std.Storable>(held: Held, line: [u8], draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }) {
+    let .Some(b) = std.hot.try_box_take<Box_<A, Msg>>(held.handle) else { return }
+    heard(mut b, line, draw, on)
+    let _ = std.hot.try_box_put<Box_<A, Msg>>(held.handle, move b)
+}
+
+/// A message of the box's own to the app (a file chosen or written), and the frame it asks for.
+pub fn send<A: std.Storable, Msg: std.Clone + std.Storable>(held: Held, move msg: Msg, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { msg, on }) {
+    let .Some(b) = std.hot.try_box_take<Box_<A, Msg>>(held.handle) else { return }
+    ui.dispatch_with(mut b.win, mut b.app, move msg, draw, on)
+    step(mut b, draw)
+    let _ = std.hot.try_box_put<Box_<A, Msg>>(held.handle, move b)
+}
+
+/// After an event, for an app with a clipboard of its own (`Desk`).
+pub fn clipboard<A: ownui.Desk<Msg> + std.Storable, Msg: std.Clone + std.Storable>(held: Held, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }) {
+    let .Some(b) = std.hot.try_box_take<Box_<A, Msg>>(held.handle) else { return }
+    if ownui.Desk.pasted(mut b.app, b.win.clipboard) is .Some(msg) {
+        ui.dispatch_with(mut b.win, mut b.app, move msg, draw, on)
+        step(mut b, draw)
+    }
+    let copied: str = ownui.Desk.copied(mut b.app)
+    if !copied.is_empty() { b.copied = copied }
+    let _ = std.hot.try_box_put<Box_<A, Msg>>(held.handle, move b)
+}
+
+/// The picture as it is now, with `said` for the desk ("" for nothing); how long it is.
+pub fn picture<A: std.Storable, Msg: std.Storable>(held: Held, said: str, mut out: [u8]) -> u32 {
+    let .Some(b) = std.hot.try_box_take<Box_<A, Msg>>(held.handle) else { return 0u32 }
+    let n = answer(mut b, said, mut out)
+    let _ = std.hot.try_box_put<Box_<A, Msg>>(held.handle, move b)
+    n
+}
+
+/// Draws the app again, after something of its own was set from outside a message.
+pub fn redraw<A: std.Storable, Msg: std.Clone + std.Storable>(held: Held, draw: |A, mut ui.View<Msg>| -> () from { draw }) {
+    let .Some(b) = std.hot.try_box_take<Box_<A, Msg>>(held.handle) else { return }
+    b.win.invalidate()
+    step(mut b, draw)
+    let _ = std.hot.try_box_put<Box_<A, Msg>>(held.handle, move b)
+}
+
+/// Runs `f` on the app: to read or set what is its own.
+pub fn with_app<A: std.Storable, Msg: std.Storable, R>(held: Held, f: (mut A) -> R from { f }) -> Option<R> {
+    let .Some(b) = std.hot.try_box_take<Box_<A, Msg>>(held.handle) else { return .None }
+    let r = f(mut b.app)
+    let _ = std.hot.try_box_put<Box_<A, Msg>>(held.handle, move b)
+    .Some(move r)
+}
+
+fn heard<A, Msg: std.Clone + std.Storable>(mut b: Box_<A, Msg>, line: [u8], draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }) {
+    let w = Words {}
+    let kind = w.next(line)
+    if is(kind, "e") {
+        let k = small(number(w.next(line)))
+        let mods = small(number(w.next(line)))
+        let a = signed(number(w.next(line)))
+        let c = signed(number(w.next(line)))
+        let t_ns = nanos(number(w.next(line)))
+        turn(mut b, ui.engine.HostEvent { kind: k, mods, a, b: c, t_ns }, draw, on)
+    } else if is(kind, "n") {
+        b.night = number(w.next(line)) != 0
+        b.shell = ui.Window.headless(if b.night { .Dark } else { .Light })
+        b.win.invalidate()
+        turn(mut b, ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: 0i32, b: 0i32, t_ns: b.win.now_ns }, draw, on)
+    } else if is(kind, "p") {
+        let text = unhex(w.next(line))
+        let ms = number(w.next(line))
+        // `ui` pastes what its own clipboard holds, on the chord for it
+        b.win.clipboard = move text
+        // the chord itself, as `ui`'s Linux window sends it: an app's own `on_input` hears Cmd+V too
+        turn(mut b, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1u32, a: 118i32, b: 0i32, t_ns: nanos(ms) }, draw, on)
+    }
+}
+
+fn hex(c: u8) -> u8 { if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { 0u8 } }
+
+fn unhex(word: [u8]) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < word.len() && out.len() < PASTE_MOST {
+        out.push(hex(word[i]) * 16 + hex(word[i + 1]))
+        i += 2
+    }
+    // a long paste is cut by bytes: a letter cut in two at its end goes too
+    while !out.is_empty() {
+        let text: str = std.text.from_utf8_slice(out.view_of()) catch { std.Malformed { .. } => {
+            out = out.view_of()[0..out.len() - 1].to_vec()
+            continue
+        } }
+        return text.clone()
+    }
+    ""
+}
+
+/// `ui`'s width of a run of letters, asked outside its own layout (`View.measure_text`): the desk's letters. The
+/// face is its slot, with features above.
+layer DeskMeasure(m: ownui.Metrics): ui.engine.MeasureTextHost {
+    fn measure(_handle: u64, text: [u8], size_pt: f32, face: u32) -> f32 {
+        ownui.width(m, (face & 255).to_u8(), size_pt, 0.0, text, 0, text.len())
+    }
+}
+
+/// `Scene.step` with the widths an app measures answered, as `ui`'s own windows answer them. Without it `ui` guesses
+/// them in a headless window, and an app that lays its own lines (a text editor) wraps and places its caret wrongly.
+fn step<A, Msg: std.Clone + std.Storable>(mut b: Box_<A, Msg>, draw: |A, mut ui.View<Msg>| -> () from { draw }) {
+    let text = ui.engine.HostText { handle: 1u64, fallback_adv: 7.8, fontset_rev: 0u64 }
+    provide { DeskMeasure(b.text.m) } {
+        ui.prepare_host_measure(mut b.win, text)
+        let ctx = ui.step_begin(mut b.win, mut b.shell)
+        if (ctx.flags & ui.STEP_FLAG_NEED_DRAW) != 0u8 {
+            let pass: u8 = 0u8
+            loop {
+                draw(b.app, mut b.win.slab.v)
+                if !ui.finish_or_retry_measure_draw(mut b.win.slab.v, pass) { break }
+                pass = pass + 1u8
+            }
+            ui.step_end_draw(mut b.win, ctx.kind)
+        }
+        let _ = ui.step_finish(mut b.win, mut b.shell, b.text, ctx)
+    }
+}
+
+/// One event, and the frame it asks for.
+fn turn<A, Msg: std.Clone + std.Storable>(mut b: Box_<A, Msg>, ev: ui.engine.HostEvent, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }) {
+    let at = std.num.max(ev.t_ns, b.win.now_ns)
+    let now = ui.engine.HostEvent { kind: ev.kind, mods: ev.mods, a: ev.a, b: ev.b, t_ns: at }
+    if ev.kind == ui.engine.EV_RESIZE { b.view = [ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0] }
+    if ui.engine.route_event_tick_with(now, mut b.win, mut b.app, draw, on) { let _ = ui.engine.dispatch_host_event_with(now, mut b.win, mut b.app, draw, on) }
+    step(mut b, draw)
+    // what was copied or cut goes to the desk's clipboard, once
+    if b.win.clipboard_dirty {
+        b.copied = b.win.clipboard.clone()
+        b.win.clipboard_dirty = false
+    }
+}

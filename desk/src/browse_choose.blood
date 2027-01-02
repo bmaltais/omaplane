@@ -53,8 +53,8 @@ fn Page.fpick_start(p: Page, win: u32) -> str needs { std.sys.Env, std.sys.Fs } 
 
 fn Page.fpick_open(mut p: Page, move job: FileJob) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.sys.Env, desk.ffi.Proc } {
     if p.file_busy(job.win) { return }
-    let save = job.what != JOB_OPEN
-    let folder = p.fpick_start(job.win)
+    let save = job.what != JOB_OPEN && job.what != JOB_FOLDER
+    let folder: str = if job.what == JOB_FOLDER { p.plane.browse.home.clone() } else { p.fpick_start(job.win) }
     let front = p.plane.browse.front
     let answer = p.browse_open(folder, true)
     if !answer.done {
@@ -87,7 +87,8 @@ fn Page.fpick_done(mut p: Page, c: u64, path: str, replaced: bool) {
 fn Page.fpick_cancel(mut p: Page, c: u64) {
     let win = p.plane.bundles.files.fpicks[c].job.win
     p.plane.bundles.files.fpicks[c].done = true
-    p.file_event(win, "{\"cancelled\":{}}")
+    if p.plane.bundles.files.fpicks[c].job.what == JOB_FOLDER && p.bundle_index(win) is .Some(k) { p.folder_event(k, "{\"cancelled\":{}}") }
+    else { p.file_event(win, "{\"cancelled\":{}}") }
 }
 
 /// `Enter` or the accepting key: what the field says, else what is chosen.
@@ -95,6 +96,11 @@ fn Page.fpick_accept(mut p: Page, c: u64, k: u64) needs { std.sys.Fs } {
     let save = p.plane.bundles.files.fpicks[c].save
     let typed: str = if save || p.plane.bundles.files.fpicks[c].naming { p.plane.bundles.files.fpicks[c].name.text.trim().clone() } else { "" }
     let picked = p.browse_chosen(k)
+    if typed.is_empty() && p.plane.bundles.files.fpicks[c].job.what == JOB_FOLDER {
+        let at: str = p.fpick_folder_target(k)
+        p.fpick_done(c, at, false)
+        return
+    }
     if typed.is_empty() {
         if !picked.is_empty() { p.fpick_enter(c, k, picked.view_of()) }
         return
@@ -182,6 +188,10 @@ fn Page.fpick_settle(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.
 fn Page.fpick_filter(p: Page, id: u32, mut shown: Vec<FileEntry>) {
     let .Some(c) = p.fpicking(id) else { return }
     if p.plane.bundles.files.fpicks[c].all || p.plane.bundles.files.fpicks[c].save { return }
+    if p.plane.bundles.files.fpicks[c].job.what == JOB_FOLDER {
+        shown.retain { e => e.dir }
+        return
+    }
     let types = p.plane.bundles.files.fpicks[c].job.types.clone()
     shown.retain { e => e.dir || file_of_types(e.file, types.view_of()) }
 }
@@ -199,7 +209,7 @@ fn Page.fpick_look(p: Page, id: u32, mut look: BrowseLook) {
 /// The height of the chooser's foot (0: no chooser).
 fn Page.fpick_foot(p: Page, id: u32) -> f32 {
     let .Some(c) = p.fpicking(id) else { return 0.0 }
-    if p.plane.bundles.files.fpicks[c].save || p.plane.bundles.files.fpicks[c].naming { 94.0 } else { 56.0 }
+    if p.plane.bundles.files.fpicks[c].save || p.plane.bundles.files.fpicks[c].naming || p.plane.bundles.files.fpicks[c].job.what == JOB_FOLDER { 94.0 } else { 56.0 }
 }
 
 /// The foot under the list, and the question before a file is replaced.
@@ -235,9 +245,16 @@ fn Page.fpick_parts(p: Page, id: u32, mut l: Laid, wide: f32, tall: f32) {
     let by = tall - 42.0
     if ch.save { l.choice("ch-new", 16.0, by, 104.0, "New Folder", false, corner) }
     else if !ch.job.types.is_empty() { l.choice("ch-all", 16.0, by, 104.0, if ch.all { "✓ All files" } else { "All files" }, false, corner) }
-    let ok: str = if ch.save { "Save" } else { "Open" }
-    l.choice("ch-ok", wide - if last { 106.0 } else { 204.0 }, by, 90.0, ok, true, corner)
-    l.choice("ch-cancel", wide - if last { 204.0 } else { 106.0 }, by, 90.0, "Cancel", false, corner)
+    let gives = ch.job.what == JOB_FOLDER
+    if gives && !ch.naming && p.browse_index(id) is .Some(k) {
+        let (first, second) = p.fpick_folder_words(c, k)
+        let _ = l.said("chwords", 16.0, y + 20.0, wide - 32.0, first, 13.0, engine.palette.INK, 600u32, 0.0)
+        let _ = l.said("chwords2", 16.0, y + 40.0, wide - 32.0, second, 12.5, engine.palette.MUTE, 400u32, 0.0)
+    }
+    let ok: str = if ch.save { "Save" } else if gives { "Use Folder" } else { "Open" }
+    let okw: f32 = if gives { 110.0 } else { 90.0 }
+    l.choice("ch-ok", wide - if last { okw + 16.0 } else { okw + 114.0 }, by, okw, ok, true, corner)
+    l.choice("ch-cancel", wide - if last { okw + 114.0 } else { 106.0 }, by, 90.0, "Cancel", false, corner)
     if ch.replace.is_empty() { return }
     let w = std.f32.min(wide - 24.0, 380.0)
     let x = (wide - w) * 0.5

@@ -1,0 +1,522 @@
+/// `desk --app-folder JOB`: this program again, the one that touches the folder a person gave an app
+/// (bundle_folder.blood), so that a slow or hung drive never holds the desk's loop. One for each window that has a
+/// folder. A request is a line of JSON, and each gets one line back, the event the app hears; bytes go before it as
+/// `#data N` and N bytes.
+///
+/// A name is relative to the folder and is walked one step at a time from a handle of it, and no step goes through
+/// a link: no `..`, no whole path, no link out (or in), nothing but plain files and folders.
+namespace desk.app
+
+/// Flags of `open` on x86_64: O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC, and O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC to read
+/// (a pipe put in a file's place is not waited for).
+const FOLDER_DIR: i32 = 2818048
+const FOLDER_READ: i32 = 657408
+/// The most a listing holds, how deep it goes, and how much of it one answer holds.
+const FOLDER_ENTRIES: u64 = 100000
+const FOLDER_DEEP: u64 = 32
+const FOLDER_PAGE: u64 = 4000
+const FOLDER_PAGE_BYTES: u64 = 262144
+/// Of one `read`: how many pieces and how many bytes in all.
+const FOLDER_PIECES: u64 = 128
+const FOLDER_READ_MOST: u64 = 8388608
+/// The longest text written.
+const FOLDER_TEXT_MOST: u64 = 1048576
+const FOLDER_PICTURE_MOST: u64 = 1024
+const NET_FFPROBE: str = "/usr/bin/ffprobe"
+
+@derive(std.Json)
+struct FolderJob {
+    root: str
+    write: bool
+    /// Chosen just now: it is looked at and said where it is.
+    fresh: bool
+    home: str
+    data: str
+}
+
+// ---- names ----
+
+/// The steps of a name in the folder; none for a name that may not be. `""` is the folder itself.
+fn folder_steps(name: str) -> Option<Vec<str>> {
+    if name.is_empty() { return .Some([]) }
+    if name.len() > 4096 { return .None }
+    for i in 0..name.len() { if name.byte(i) == 0u8 { return .None } }
+    let out: Vec<str> = []
+    for step in std.text.split(name, "/") {
+        if step.is_empty() || step == "." || step == ".." || step.len() > 255 || out.len() > FOLDER_DEEP { return .None }
+        out.push(step.clone())
+    }
+    .Some(out)
+}
+
+/// Whether a name may be made, written, renamed or put in the trash: one that may be, and no step of it hidden.
+fn folder_writable(name: str) -> bool {
+    let .Some(steps) = folder_steps(name) else { return false }
+    !steps.is_empty() && !steps.any({ s => s.starts_with(".") })
+}
+
+/// Why a folder at `real` may not be given, "" when it may. The whole home and its hidden folders are not, for they
+/// hold keys and passwords, and a file written there could turn into the person's own rights; nor, to be changed, the
+/// apps' folder.
+fn folder_refused(real: str, home: str, write: bool) -> str {
+    if real.is_empty() || !real.starts_with("/") || real == "/" { return "the whole computer cannot be given" }
+    if home.is_empty() { return "" }
+    if real == home || home.starts_with("$real/") { return "your whole home folder cannot be given: choose a folder in it" }
+    if !real.starts_with("$home/") { return "" }
+    let below: str = real[home.len() + 1..real.len()].clone()
+    let first: str = std.text.split(below, "/")[0].clone()
+    if first.starts_with(".") { return "a hidden folder of your home cannot be given" }
+    if write && first == "Applications" { return "the folder of your apps cannot be given to be changed" }
+    ""
+}
+
+// ---- walking ----
+
+fn folder_root(root: str) -> i32 needs { desk.ffi.Proc } { desk.ffi.Proc.open(c_path(root), FOLDER_DIR, 0u32) }
+
+/// A handle of the folder that `steps` lead to from `top`, or -1: one step at a time, none through a link. The
+/// caller closes it (it is never `top` itself).
+fn folder_walk(top: i32, steps: [str]) -> i32 needs { desk.ffi.Proc } {
+    let at = desk.ffi.Proc.open(c_path("/proc/self/fd/$top/."), FOLDER_DIR, 0u32)
+    for step in steps {
+        if at < 0 { break }
+        let next = desk.ffi.Proc.open(c_path("/proc/self/fd/$at/$step"), FOLDER_DIR, 0u32)
+        let _ = desk.ffi.Proc.close(at)
+        at = next
+    }
+    at
+}
+
+/// The folder that holds `name`, as a handle to be closed, and the path of `name` through it.
+fn folder_at(top: i32, name: str) -> Option<(i32, str)> needs { desk.ffi.Proc } {
+    let steps = folder_steps(name)?
+    if steps.is_empty() { return .None }
+    let dir = folder_walk(top, steps.view_of()[0..steps.len() - 1])
+    if dir < 0 { return .None }
+    .Some((dir, "/proc/self/fd/$dir/${steps[steps.len() - 1]}"))
+}
+
+/// What lies at `path`, a link not followed: whether it is a folder, its size, when it was changed (ns) and its
+/// rights. None: not there, or neither a plain file nor a folder.
+fn folder_lstat(path: str) -> Option<(bool, u64, i64, u32)> needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(path))?
+        if st.kind != .File && st.kind != .Dir { return .None }
+        let mode: u16 = st.mode
+        .Some((st.kind == .Dir, if st.kind == .Dir { 0u64 } else { st.len }, st.modified.ns, mode.to_u32()))
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// A handle of the plain file `name` to read, or -1.
+fn folder_open(top: i32, name: str) -> i32 needs { desk.ffi.Proc, std.sys.Fs } {
+    let .Some(at) = folder_at(top, name) else { return -1i32 }
+    let fd = desk.ffi.Proc.open(c_path(at.1), FOLDER_READ, 0u32)
+    let _ = desk.ffi.Proc.close(at.0)
+    if fd < 0 { return -1i32 }
+    if !(file_kind("/proc/self/fd/$fd") is .Some(k) && k.0) {
+        let _ = desk.ffi.Proc.close(fd)
+        return -1i32
+    }
+    fd
+}
+
+// ---- listing ----
+
+struct FolderEntry { name: str, dir: bool, size: u64, changed: i64 }
+
+/// What of a folder is listed: all below it too, and the hidden names.
+@derive(Copy)
+struct FolderWanted { deep: bool = false, hidden: bool = false }
+
+/// What is in `dir` of the folder, and with `deep` all below, by name; `cut`: there was more than is listed.
+fn folder_entries(top: i32, dir: str, wanted: FolderWanted) -> Result<(Vec<FolderEntry>, bool), str> needs { desk.ffi.Proc, std.sys.Fs } {
+    let .Some(steps) = folder_steps(dir) else { return .Err("that name is not allowed") }
+    let out: Vec<FolderEntry> = []
+    let dirs: Vec<(str, u64)> = [(dir.clone(), 0u64)]
+    let cut = false
+    let at: u64 = 0
+    while at < dirs.len() {
+        let here: str = std.mem.take(mut dirs[at].0)
+        let depth = dirs[at].1
+        at += 1
+        let fd = folder_walk(top, (folder_steps(here) ?? []).view_of())
+        if fd < 0 {
+            if at == 1 { return .Err(if steps.is_empty() { "the folder is not there" } else { "there is no such folder" }) }
+            continue
+        }
+        let found = std.sys.Fs.list_lossless("/proc/self/fd/$fd") catch { std.sys.IoError { .. } => {
+            let _ = desk.ffi.Proc.close(fd)
+            if at == 1 { return .Err("the folder cannot be read") }
+            continue
+        } }
+        for e in found.entries {
+            if !wanted.hidden && e.name.starts_with(".") { continue }
+            let .Some(st) = folder_lstat("/proc/self/fd/$fd/${e.name}") else { continue }
+            if out.len() >= FOLDER_ENTRIES {
+                cut = true
+                break
+            }
+            let name: str = if here.is_empty() { e.name.clone() } else { "$here/${e.name}" }
+            if wanted.deep && st.0 {
+                if depth + 1 < FOLDER_DEEP { dirs.push((name.clone(), depth + 1)) } else { cut = true }
+            }
+            out.push(FolderEntry { name, dir: st.0, size: st.1, changed: st.2 })
+        }
+        let _ = desk.ffi.Proc.close(fd)
+        if cut && out.len() >= FOLDER_ENTRIES { break }
+    }
+    out.sort_by({ a, b => a.name.cmp(b.name) })
+    .Ok((move out, cut))
+}
+
+/// A word that is another when a name, a size or a time in the listing is.
+fn folder_stamp(all: [FolderEntry]) -> str {
+    let sum: Vec<u8> = []
+    for e in all {
+        sum.push_bytes(std.bytes.of_str("${e.name}/${e.size}/${e.changed}\n").view_of())
+    }
+    "${all.len()}.${std.hash.crc32(sum.view_of())}"
+}
+
+/// The listing from place `from`, as the app hears it: as much as one answer holds, and `next` when there is more.
+fn folder_page(all: [FolderEntry], cut: bool, stamp: str, id: u64, dir: str, from: u64) -> str {
+    let rows: str = ""
+    let at = std.num.min(from, all.len())
+    let first = at
+    while at < all.len() && at - first < FOLDER_PAGE && rows.len() < FOLDER_PAGE_BYTES {
+        let e = all[at]
+        if !rows.is_empty() { rows.push(",") }
+        rows.push("[${quoted_json(e.name)},${if e.dir { 1i32 } else { 0i32 }},${e.size},${e.changed}]")
+        at += 1
+    }
+    let next: str = if at < all.len() { "$at" } else { "null" }
+    "{\"folder\":{\"listed\":{\"id\":$id,\"dir\":${quoted_json(dir)},\"from\":$first,\"next\":$next,\"total\":${all.len()},\"cut\":$cut,\"stamp\":\"$stamp\",\"entries\":[$rows]}}}"
+}
+
+// ---- reading ----
+
+/// The bytes of one piece of a file, put after `data`; what the app is told of it.
+fn folder_piece(top: i32, name: str, from: u64, len: u64, mut data: Vec<u8>) -> str needs { desk.ffi.Proc, std.sys.Fs } {
+    let fd = folder_open(top, name)
+    if fd < 0 { return "{\"failed\":\"it cannot be read\"}" }
+    let (size, changed) = match folder_lstat_open(fd) { .Some(s) => s, .None => (0u64, 0i64) }
+    let want = std.num.min(len, FOLDER_READ_MOST - std.num.min(data.len(), FOLDER_READ_MOST))
+    let got: u64 = 0
+    let chunk: Vec<u8> = Vec.filled(65536, 0u8)
+    while got < want {
+        let n = std.num.min(want - got, 65536u64)
+        let read = desk.ffi.Proc.pread(fd, mut chunk, n, (from + got).to_i64())
+        if read <= 0 { break }
+        data.push_bytes(chunk[0..read.to_u64()])
+        got += read.to_u64()
+    }
+    let _ = desk.ffi.Proc.close(fd)
+    "{\"len\":$got,\"size\":$size,\"changed\":$changed}"
+}
+
+fn folder_lstat_open(fd: i32) -> Option<(u64, i64)> needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/proc/self/fd/$fd"))?
+        .Some((st.len, st.modified.ns))
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// The formats and picture kinds `ffmpeg` may read of a person's file.
+const FOLDER_FORMATS: str = "mp3,flac,ogg,wav,aac,mov,jpeg_pipe,png_pipe,webp_pipe,image2"
+const FOLDER_PICTURE_CODECS: str = "mjpeg,png,webp"
+
+/// The picture in a file (a song's cover, or a picture itself) as `side` by `side` pixels of RGBA, by an `ffmpeg`
+/// that has no net and no file but this one, open.
+fn folder_picture(top: i32, name: str, side: u64) -> Result<Vec<u8>, str> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    if !there(NET_FFMPEG) { return .Err("ffmpeg is not installed") }
+    let fd = folder_open(top, name)
+    if fd < 0 { return .Err("it cannot be read") }
+    let ends: Vec<i32> = [-1i32, -1]
+    if !net_pipe(mut ends) {
+        let _ = desk.ffi.Proc.close(fd)
+        return .Err("no pipe")
+    }
+    let argv: Vec<str> = [NET_TIMEOUT.clone(), "15"]
+    for a in net_box(false) { argv.push(a.clone()) }
+    for a in [NET_FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "quiet", "-threads", "1", "-protocol_whitelist", "fd,pipe", "-format_whitelist", FOLDER_FORMATS, "-codec_whitelist", FOLDER_PICTURE_CODECS, "-i", "fd:", "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=$side:$side:force_original_aspect_ratio=increase,crop=$side:$side,format=rgba", "-f", "rawvideo", "pipe:1"] { argv.push(a.clone()) }
+    let pid = net_spawn(move argv, ends[1], fd)
+    let _ = desk.ffi.Proc.close(ends[1])
+    let _ = desk.ffi.Proc.close(fd)
+    let want = side * side * 4
+    let heard = if pid == 0 { [] } else { net_all(ends[0], want) }
+    let _ = desk.ffi.Proc.close(ends[0])
+    let status: i32 = 0
+    if pid != 0 { let _ = launch.Posix.wait(pid, mut status, 0i32) }
+    if heard.len() != want { return .Err("no picture") }
+    .Ok(move heard)
+}
+
+/// How long a sound is, in seconds (0: not known).
+fn folder_length(fd: i32) -> u64 needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    if !there(NET_FFPROBE) { return 0 }
+    let ends: Vec<i32> = [-1i32, -1]
+    if !net_pipe(mut ends) { return 0 }
+    let argv: Vec<str> = [NET_TIMEOUT.clone(), "10"]
+    for a in net_box(false) { argv.push(a.clone()) }
+    for a in [NET_FFPROBE, "-v", "quiet", "-protocol_whitelist", "fd,pipe", "-format_whitelist", FOLDER_FORMATS, "-show_entries", "format=duration", "-of", "csv=p=0", "-i", "fd:"] { argv.push(a.clone()) }
+    let pid = net_spawn(move argv, ends[1], fd)
+    let _ = desk.ffi.Proc.close(ends[1])
+    let heard = if pid == 0 { [] } else { net_all(ends[0], 64) }
+    let _ = desk.ffi.Proc.close(ends[0])
+    let status: i32 = 0
+    if pid != 0 { let _ = launch.Posix.wait(pid, mut status, 0i32) }
+    let text: str = std.text.from_utf8_lossy(heard)
+    let whole: str = std.text.split(std.text.trim(text), ".")[0].clone()
+    std.num.parse_u64(whole) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+}
+
+// ---- writing ----
+
+/// What `write`, `make_folder`, `rename` and `trash` come to: "" when done, else why not; `changed`: the file is not
+/// the one the app had.
+struct FolderDone { why: str = "", changed: bool = false }
+
+const FOLDER_CHANGED: str = "it was changed since you read it"
+const FOLDER_TAKEN: str = "something with that name is there now"
+
+fn folder_move(from: str, to: str, replace: bool) -> bool needs { desk.ffi.Proc } {
+    // AT_FDCWD; RENAME_NOREPLACE
+    desk.ffi.Proc.renameat2(-100, c_path(from), -100, c_path(to), if replace { 0u32 } else { 1u32 }) == 0
+}
+
+/// Writes `bytes` whole as `name`. `was`: the size and time of the file the app made this from (none: a new file,
+/// which nothing may be in the way of). The bytes lie beside it first; the file is looked at again just before
+/// they take its name.
+fn folder_write(top: i32, name: str, bytes: [u8], was: Option<(u64, i64)>) -> FolderDone needs { desk.ffi.Proc, std.sys.Fs, std.os.Libc, DeskWatch } {
+    if !folder_writable(name) { return FolderDone { why: "that name is not allowed" } }
+    let .Some(at) = folder_at(top, name) else { return FolderDone { why: "its folder is not there" } }
+    let done = folder_write_at(at.1, "/proc/self/fd/${at.0}/.omaplane-new-${std.perf.now_ns()}", bytes, was)
+    let _ = desk.ffi.Proc.close(at.0)
+    done
+}
+
+/// Whether what lies at `path` is what `was` says, as `FolderDone`.
+fn folder_unchanged(path: str, was: Option<(u64, i64)>) -> FolderDone needs { std.sys.Fs } {
+    let now = folder_lstat(path)
+    match was {
+        .Some(w) => {
+            if now is .Some(n) && !n.0 && n.1 == w.0 && n.2 == w.1 { FolderDone {} } else { FolderDone { why: FOLDER_CHANGED.clone(), changed: true } }
+        }
+        // a link or a pipe is no `lstat` of ours, and is in the way all the same
+        .None => if now is .Some(_) || there(path) || file_linked(path) { FolderDone { why: FOLDER_TAKEN.clone(), changed: true } } else { FolderDone {} }
+    }
+}
+
+fn folder_write_at(path: str, new: str, bytes: [u8], was: Option<(u64, i64)>) -> FolderDone needs { desk.ffi.Proc, std.sys.Fs, std.os.Libc, DeskWatch } {
+    let first = folder_unchanged(path, was)
+    if !first.why.is_empty() { return first }
+    let old = folder_lstat(path)
+    // (a rename would go round a file's own rights; 2: W_OK)
+    if old is .Some(o) && (o.3 & 146u32 == 0 || desk.ffi.Proc.access(c_path(path), 2) != 0) { return FolderDone { why: "it is read-only" } }
+    let why: str = ""
+    try {
+        std.os.save_atomic(new, bytes)?
+    } catch {
+        std.os.Errno { code } => {
+            why = if code == 28 || code == 122 { "the disk is full" } else if code == 13 || code == 1 { "its folder may not be written in" } else if code == 30 { "the drive is read-only" } else { "it could not be written (error $code)" }
+        }
+    }
+    if !why.is_empty() { return FolderDone { why } }
+    match old {
+        .Some(o) => {
+            let _ = desk.ffi.Proc.chmod(c_path(new), o.3 & 4095u32)
+            let tags: Vec<u8> = Vec.filled(1024, 0u8)
+            let tagged: i64 = DeskWatch.attr_get(c_path(path), c_path(FILE_TAGS), mut tags, 1024u64)
+            if tagged > 0 { let _ = DeskWatch.attr_set(c_path(new), c_path(FILE_TAGS), tags.view_of()[0..tagged.to_u64()], tagged.to_u64(), 0) }
+        }
+        .None => { let _ = desk.ffi.Proc.chmod(c_path(new), file_new_mode()) }
+    }
+    let now = folder_unchanged(path, was)
+    let done = if !now.why.is_empty() { now }
+        else if folder_move(new, path, was.is_some()) { FolderDone {} }
+        else if was.is_none() && (there(path) || file_linked(path)) { FolderDone { why: FOLDER_TAKEN.clone(), changed: true } }
+        else { FolderDone { why: "it could not be put in its place" } }
+    if !done.why.is_empty() { let _ = desk.ffi.Proc.unlink(c_path(new)) }
+    done
+}
+
+fn folder_make(top: i32, name: str) -> FolderDone needs { desk.ffi.Proc } {
+    if !folder_writable(name) { return FolderDone { why: "that name is not allowed" } }
+    let .Some(at) = folder_at(top, name) else { return FolderDone { why: "its folder is not there" } }
+    let made = desk.ffi.Proc.mkdir(c_path(at.1), 511u32) == 0
+    let _ = desk.ffi.Proc.close(at.0)
+    if made { FolderDone {} } else { FolderDone { why: "it cannot be made, or something has that name" } }
+}
+
+/// `name` gets the name `to`, which nothing may have.
+fn folder_rename(top: i32, name: str, to: str) -> FolderDone needs { desk.ffi.Proc, std.sys.Fs } {
+    if !folder_writable(name) || !folder_writable(to) { return FolderDone { why: "that name is not allowed" } }
+    let .Some(from) = folder_at(top, name) else { return FolderDone { why: "it is not there" } }
+    let done = match folder_at(top, to) {
+        .Some(into) => {
+            let out = if folder_lstat(from.1) is .None { FolderDone { why: "it is not there" } }
+                else if folder_move(from.1, into.1, false) { FolderDone {} }
+                else { FolderDone { why: FOLDER_TAKEN.clone() } }
+            let _ = desk.ffi.Proc.close(into.0)
+            out
+        }
+        .None => FolderDone { why: "that folder is not there" }
+    }
+    let _ = desk.ffi.Proc.close(from.0)
+    done
+}
+
+/// `name` into the trash: never deleted. `root`: the folder's own path, which the trash's note keeps.
+fn folder_trash(top: i32, root: str, name: str, trash: str, zone: i64) -> FolderDone needs { desk.ffi.Proc, std.sys.Fs } {
+    if !folder_writable(name) { return FolderDone { why: "that name is not allowed" } }
+    let .Some(at) = folder_at(top, name) else { return FolderDone { why: "it is not there" } }
+    let ok = folder_lstat(at.1) is .Some(_)
+    let _ = desk.ffi.Proc.close(at.0)
+    // the walk met no link, so the path is the folder's and the name
+    if !ok { return FolderDone { why: "it is not there" } }
+    match trash_in("$root/$name", trash, zone) {
+        .Ok(_) => FolderDone {}
+        .Err(why) => FolderDone { why: why.clone() }
+    }
+}
+
+// ---- the process ----
+
+fn folder_failed(id: u64, name: str, why: str, changed: bool = false) -> str {
+    "{\"folder\":{\"failed\":{\"id\":$id,\"name\":${quoted_json(name)},\"why\":${quoted_json(why)},\"changed\":$changed}}}"
+}
+
+fn folder_data(data: [u8]) needs { desk.ffi.Proc } {
+    net_say("#data ${data.len()}")
+    let put: u64 = 0
+    while put < data.len() {
+        let wrote = desk.ffi.Proc.write(1, data[put..data.len()], data.len() - put)
+        if wrote <= 0 { return }
+        put += wrote.to_u64()
+    }
+}
+
+/// The last listing asked for, so that its pages are of one reading.
+struct FolderListed { key: str = "", all: Vec<FolderEntry> = [], cut: bool = false, stamp: str = "" }
+
+fn json_count(v: std.json.Value, key: str) -> u64 { std.num.max(json_member(v, key).as_i64() ?? 0i64, 0i64).to_u64() }
+
+/// One request done and answered.
+fn folder_request(top: i32, job: FolderJob, v: std.json.Value, mut last: FolderListed) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc, std.sys.Clock, DeskWatch } {
+    let what: str = json_text(v, "do")
+    let id = json_count(v, "id")
+    let name: str = json_text(v, "name")
+    if what == "list" {
+        let dir: str = json_text(v, "dir")
+        let from = json_count(v, "from")
+        let deep = json_flag(v, "deep", false)
+        let hidden = json_flag(v, "hidden", false)
+        let key = "$deep $hidden $dir"
+        if from == 0 || key != last.key {
+            match folder_entries(top, dir, FolderWanted { deep, hidden }) {
+                .Ok(found) => {
+                    last.stamp = folder_stamp(found.0.view_of())
+                    last.cut = found.1
+                    last.all = []
+                    for e in found.0 { last.all.push(FolderEntry { name: e.name.clone(), dir: e.dir, size: e.size, changed: e.changed }) }
+                    last.key = key
+                }
+                .Err(why) => {
+                    net_say(folder_failed(id, dir, why))
+                    return
+                }
+            }
+        }
+        net_say(folder_page(last.all.view_of(), last.cut, last.stamp, id, dir, from))
+    } else if what == "stamp" {
+        match folder_entries(top, "", FolderWanted { deep: true }) {
+            .Ok(found) => net_say("{\"folder\":{\"stamp\":{\"id\":$id,\"stamp\":\"${folder_stamp(found.0.view_of())}\"}}}")
+            .Err(why) => net_say(folder_failed(id, "", why))
+        }
+    } else if what == "read" {
+        let data: Vec<u8> = []
+        let told: str = ""
+        let pieces = json_list(v, "parts")
+        for i in 0..std.num.min(pieces.len(), FOLDER_PIECES) {
+            let .List { items } = pieces[i] else { continue }
+            if items.len() != 3 { continue }
+            let file: str = items[0].as_str() ?? ""
+            let from = std.num.max(items[1].as_i64() ?? 0i64, 0i64).to_u64()
+            let len = std.num.max(items[2].as_i64() ?? 0i64, 0i64).to_u64()
+            if !told.is_empty() { told.push(",") }
+            told.push(folder_piece(top, file, from, len, mut data))
+        }
+        folder_data(data.view_of())
+        net_say("{\"folder\":{\"read\":{\"id\":$id,\"parts\":[$told]}}}")
+    } else if what == "picture" {
+        let side = std.num.clamp(json_count(v, "size"), 16u64, FOLDER_PICTURE_MOST)
+        match folder_picture(top, name, side) {
+            .Ok(pixels) => {
+                folder_data(pixels.view_of())
+                net_say("{\"folder\":{\"picture\":{\"id\":$id,\"name\":${quoted_json(name)},\"w\":$side,\"h\":$side}}}")
+            }
+            .Err(why) => net_say(folder_failed(id, name, why))
+        }
+    } else if what == "write" || what == "make_folder" || what == "rename" || what == "trash" {
+        let done: FolderDone = if !job.write { FolderDone { why: "this folder may only be read" } }
+            else if what == "make_folder" { folder_make(top, name) }
+            else if what == "rename" { folder_rename(top, name, json_text(v, "to")) }
+            else if what == "trash" { folder_trash(top, job.root, name, trash_folder(job.data, job.home), zone_now()) }
+            else if json_member(v, "text").as_str() is .Some(text) && text.len() <= FOLDER_TEXT_MOST {
+                let was = json_member(v, "was")
+                let before: Option<(u64, i64)> = if was is .Object { .. } { .Some((json_count(was, "size"), json_member(was, "changed").as_i64() ?? 0i64)) } else { .None }
+                folder_write(top, name, std.bytes.of_str(text).view_of(), before)
+            } else { FolderDone { why: "no text, or more than 1 MB of it" } }
+        if !done.why.is_empty() {
+            net_say(folder_failed(id, name, done.why, done.changed))
+            return
+        }
+        let event: str = if what == "write" { "wrote" } else if what == "make_folder" { "made" } else if what == "rename" { "renamed" } else { "trashed" }
+        let now: str = if what == "write" && folder_at(top, name) is .Some(at) {
+            let st = folder_lstat(at.1)
+            let _ = desk.ffi.Proc.close(at.0)
+            match st { .Some(s) => ",\"size\":${s.1},\"changed\":${s.2}", .None => "" }
+        } else { "" }
+        net_say("{\"folder\":{\"$event\":{\"id\":$id,\"name\":${quoted_json(name)}$now}}}")
+    } else {
+        net_say(folder_failed(id, name, "no such thing can be asked"))
+    }
+}
+
+/// `desk --app-folder JOB`.
+fn folder_child(text: str) -> u8 needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc, std.sys.Clock, DeskWatch } {
+    // it ends with the desk (PR_SET_PDEATHSIG, SIGKILL), and a closed pipe is an answer, not its end (SIGPIPE)
+    let _ = desk.ffi.Proc.prctl(1, 9u64)
+    if desk.ffi.Proc.getppid() == 1 { return 1u8 }
+    let _ = desk.ffi.Proc.signal(13, 1u64)
+    let job: FolderJob = std.json.decode<FolderJob>(text) catch { std.json.Bad { .. } => { return 2u8 } }
+    let real: str = file_real(job.root)
+    let refused: str = if job.fresh { folder_refused(real, file_real(job.home), job.write) }
+        // a link that has taken its place since would lead elsewhere than the person chose
+        else if real != job.root { "the folder is not where it was" } else { "" }
+    let top: i32 = if refused.is_empty() { folder_root(real) } else { -1i32 }
+    if top < 0 {
+        net_say("{\"refused\":${quoted_json(if refused.is_empty() { "the folder is not there, or cannot be read" } else { refused })}}")
+        return 1u8
+    }
+    job.root = real
+    if job.fresh { net_say("{\"ready\":${quoted_json(job.root)}}") }
+    let heard: Vec<u8> = []
+    let chunk: Vec<u8> = Vec.filled(65536, 0u8)
+    let last = FolderListed {}
+    while true {
+        let got = desk.ffi.Proc.read(0, mut chunk, 65536u64)
+        if got <= 0 { break }
+        heard.push_bytes(chunk[0..got.to_u64()])
+        while true {
+            let .Some(end) = net_newline(heard.view_of()) else { break }
+            let line: str = std.text.from_utf8_lossy(heard.view_of()[0..end])
+            heard = heard.view_of()[end + 1..heard.len()].to_vec()
+            let v: std.json.Value = std.json.decode<std.json.Value>(line) catch { std.json.Bad { .. } => { .Null } }
+            folder_request(top, job, v, mut last)
+        }
+        // a request is not longer than its text
+        if heard.len() > 4 * FOLDER_TEXT_MOST { break }
+    }
+    0u8
+}

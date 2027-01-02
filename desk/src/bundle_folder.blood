@@ -1,0 +1,279 @@
+/// The folder of an app of one file (`asks = ["folder"]`, with `"folder_write"` to change it; README "A folder").
+/// The app asks, the desk's chooser opens, and the person's pick is the yes: for that folder and all in it. It is
+/// kept with the file's SHA-256, so a changed app is not given it, and the app's menu takes it back. The app never
+/// learns where the folder is: it is told its name, and asks by names in it. A process of its own does the work
+/// (bundle_folder_io.blood); the desk only hands lines and bytes on.
+namespace desk.app
+
+/// Requests of one window not yet answered, and how long its process may take over them.
+const FOLDER_AT_ONCE: u64 = 16
+const FOLDER_LATE_NS: u64 = 30000000000
+/// The most the helper's pipe holds unread.
+const FOLDER_HEARD: u64 = 16777216
+/// The id of the desk's row that takes the folder back (no app's id has a `~`).
+const FOLDER_ROW: str = "~folder"
+
+/// One thing an app asks of its folder: `pick` a folder, or a request for the helper as the app wrote it.
+struct FolderAsk { pick: bool = false, id: u64 = 0, writes: bool = false, request: str = "" }
+
+/// What one window has of a folder. `path`: the folder given ("": none).
+struct FolderWin {
+    path: str = ""
+    write: bool = false
+    /// Where the yes is kept.
+    file: str = ""
+    run: Piped = Piped {}
+    /// Requests not yet answered, and since when the first of them waits.
+    waiting: u64 = 0
+    since: u64 = 0
+    /// Bytes on their way from the helper, and those that wait for their line.
+    expect: Option<u64> = .None
+    data: Vec<u8> = []
+    /// Whether the window had the keys at the last turn.
+    front: bool = false
+}
+
+/// What is kept of a yes.
+@derive(std.Json)
+struct FolderKept { hash: str, path: str, write: bool }
+
+/// `{"folder":{"do":…}}`, among an answer's `asks`.
+fn folder_asked(ask: std.json.Value, mut out: Vec<FolderAsk>) {
+    let v = json_member(ask, "folder")
+    if !(v is .Object { .. }) { return }
+    let what: str = json_text(v, "do")
+    if what == "pick" {
+        out.push(FolderAsk { pick: true })
+        return
+    }
+    let writes = what == "write" || what == "make_folder" || what == "rename" || what == "trash"
+    if !writes && what != "list" && what != "stamp" && what != "read" && what != "picture" { return }
+    let request: str = std.json.encode(v)
+    out.push(FolderAsk { id: json_count(v, "id"), writes, request })
+}
+
+fn folder_kept_file(stem: str) -> Option<str> needs { std.sys.Env } { if stem.is_empty() { .None } else { state_file("apps/$stem.folder") } }
+
+fn Page.folder_event(mut p: Page, k: u64, body: str) { p.bundle_send(k, "{\"folder\":$body}", false) }
+
+fn Page.folder_no(mut p: Page, k: u64, id: u64, why: str) { p.bundle_send(k, folder_failed(id, "", why), false) }
+
+/// The app is told what it has.
+fn Page.folder_given(mut p: Page, k: u64) {
+    if p.plane.bundles.wins[k].folder.path.is_empty() { return }
+    let name: str = quoted_json(shown_name(last_name(p.plane.bundles.wins[k].folder.path)))
+    p.folder_event(k, "{\"given\":{\"name\":$name,\"write\":${p.plane.bundles.wins[k].folder.write}}}")
+}
+
+/// The folder kept for this app's file as it is now, if there is one.
+fn Page.folder_load(mut p: Page, k: u64) needs { std.sys.Env, std.sys.Fs } {
+    p.plane.bundles.wins[k].folder.path = ""
+    let info = p.plane.bundles.wins[k].info
+    if !info.folder || info.hash.is_empty() { return }
+    let .Some(file) = folder_kept_file(p.plane.bundles.wins[k].kept) else { return }
+    p.plane.bundles.wins[k].folder.file = file.clone()
+    let .Some(text) = said_in(file) else { return }
+    let kept: FolderKept = std.json.decode<FolderKept>(text) catch { std.json.Bad { .. } => { return } }
+    if kept.hash != info.hash { return }
+    p.plane.bundles.wins[k].folder.path = kept.path.clone()
+    p.plane.bundles.wins[k].folder.write = kept.write && info.folder_write
+}
+
+/// The app has started: it hears of the folder it was given before.
+fn Page.folder_start(mut p: Page, k: u64) needs { std.sys.Env, std.sys.Fs } {
+    p.folder_load(k)
+    p.folder_given(k)
+}
+
+/// The process for `path`; `fresh`: just chosen, to be looked at first.
+fn Page.folder_spawn(mut p: Page, k: u64, path: str, fresh: bool) -> bool needs { desk.ffi.Proc, launch.Posix, std.sys.Env } {
+    let job = FolderJob {
+        root: path.clone(), write: p.plane.bundles.wins[k].info.folder_write && (fresh || p.plane.bundles.wins[k].folder.write), fresh
+        home: std.sys.Env.var("HOME") ?? "", data: std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    }
+    let run = Piped {}
+    let why: str = ""
+    run.start(["/proc/self/exe", "--app-folder", std.json.encode(job)], true, mut why)
+    if run.pid == 0 { return false }
+    p.plane.bundles.wins[k].folder.run = move run
+    true
+}
+
+/// The window's process ends.
+fn Page.folder_end(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix } {
+    p.plane.bundles.wins[k].folder.run.end(mut p.plane.uncollected)
+    p.plane.bundles.wins[k].folder.waiting = 0
+    p.plane.bundles.wins[k].folder.expect = .None
+    p.plane.bundles.wins[k].folder.data = []
+}
+
+/// The person chose `path` for window `k`.
+fn Page.folder_choose(mut p: Page, k: u64, path: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Env } {
+    p.folder_end(k)
+    p.plane.bundles.wins[k].folder.path = ""
+    if !p.folder_spawn(k, path, true) {
+        p.folder_no(k, 0, "the folder cannot be opened here")
+        return
+    }
+    // the answer to come is whether it may be given
+    p.plane.bundles.wins[k].folder.waiting = 1
+    p.plane.bundles.wins[k].folder.since = std.perf.now_ns()
+}
+
+/// The yes taken back.
+fn Page.folder_take(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix } {
+    let file: str = p.plane.bundles.wins[k].folder.file.clone()
+    if !file.is_empty() { let _ = desk.ffi.Proc.unlink(c_string(file)) }
+    // what plays of it ends with it
+    p.net_quiet(k)
+    p.folder_end(k)
+    p.plane.bundles.wins[k].folder.path = ""
+    p.folder_event(k, "{\"gone\":{}}")
+    p.settings_redraw()
+}
+
+/// What an answer of window `k` asked.
+fn Page.folder_heard(mut p: Page, k: u64, asks: [FolderAsk], by_hand: bool) needs { desk.ffi.Proc, launch.Posix, std.sys.Env } {
+    if !p.plane.bundles.wins[k].info.folder { return }
+    let win = p.plane.bundles.wins[k].id
+    for a in asks {
+        if a.pick {
+            // only a press or a key brings the chooser up
+            if by_hand && !p.file_busy(win) { p.file_queue(FileJob { win, what: JOB_FOLDER }) }
+            continue
+        }
+        if p.plane.bundles.wins[k].folder.path.is_empty() { p.folder_no(k, a.id, "no folder has been chosen") }
+        else if a.writes && !p.plane.bundles.wins[k].folder.write { p.folder_no(k, a.id, "this folder may only be read") }
+        else if p.plane.bundles.wins[k].folder.waiting >= FOLDER_AT_ONCE { p.folder_no(k, a.id, "too many at once") }
+        else {
+            let path: str = p.plane.bundles.wins[k].folder.path.clone()
+            if p.plane.bundles.wins[k].folder.run.pid == 0 && !p.folder_spawn(k, path, false) {
+                p.folder_no(k, a.id, "the folder cannot be opened here")
+                continue
+            }
+            if p.plane.bundles.wins[k].folder.waiting == 0 { p.plane.bundles.wins[k].folder.since = std.perf.now_ns() }
+            p.plane.bundles.wins[k].folder.waiting += 1
+            p.plane.bundles.wins[k].folder.run.out.push_bytes(std.bytes.of_str("${a.request}\n").view_of())
+        }
+    }
+}
+
+/// Whether the app has room for what the helper says: it is not read faster than the app takes it.
+fn Page.folder_room(p: Page, k: u64) -> bool { p.plane.bundles.wins[k].run.to >= 0 && p.plane.bundles.wins[k].waits.len() < 4 }
+
+/// The folder chosen may be given: kept, and said to the app.
+fn Page.folder_ready(mut p: Page, k: u64, real: str) needs { std.os.Libc, desk.ffi.Proc } {
+    p.plane.bundles.wins[k].folder.path = real.clone()
+    p.plane.bundles.wins[k].folder.write = p.plane.bundles.wins[k].info.folder_write
+    let file: str = p.plane.bundles.wins[k].folder.file.clone()
+    if !file.is_empty() {
+        let kept: str = std.json.encode(FolderKept { hash: p.plane.bundles.wins[k].info.hash.clone(), path: real.clone(), write: p.plane.bundles.wins[k].folder.write })
+        let why = write_whole(file, kept)
+        if !why.is_empty() { p.looks_show(["the folder is not kept: $why"]) }
+    }
+    p.folder_given(k)
+    p.settings_redraw()
+}
+
+/// One line of the helper's.
+fn Page.folder_line(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.os.Libc } {
+    if line.starts_with("#data ") {
+        let n = std.num.parse_u64(line[6..line.len()].clone()) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+        p.plane.bundles.wins[k].folder.expect = .Some(std.num.min(n, FILE_BYTES_MOST))
+        return
+    }
+    if p.plane.bundles.wins[k].folder.waiting > 0 { p.plane.bundles.wins[k].folder.waiting -= 1 }
+    p.plane.bundles.wins[k].folder.since = std.perf.now_ns()
+    let v: std.json.Value = std.json.decode<std.json.Value>(if line.starts_with("{\"r") { line.clone() } else { "" }) catch { std.json.Bad { .. } => { .Null } }
+    if json_member(v, "ready").as_str() is .Some(real) {
+        p.folder_ready(k, real)
+    } else if json_member(v, "refused").as_str() is .Some(why) {
+        p.looks_show(["the folder is not given: $why"])
+        p.folder_end(k)
+        p.folder_load(k)
+        p.folder_no(k, 0, why)
+    } else {
+        let data = std.mem.take(mut p.plane.bundles.wins[k].folder.data)
+        if !data.is_empty() {
+            p.plane.bundles.wins[k].run.out.push_bytes(std.bytes.of_str("#data ${data.len()}\n").view_of())
+            p.plane.bundles.wins[k].run.out.push_bytes(data.view_of())
+        }
+        p.bundle_send(k, line, false)
+    }
+}
+
+/// Once a turn of the loop, for window `k`.
+fn Page.folder_turn(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.os.Libc } {
+    if !p.plane.bundles.wins[k].info.folder { return }
+    // an app is told when its window gets the keys, so that it may look whether something changed
+    let front = p.v.hands.keys == p.plane.bundles.wins[k].id
+    if front && !p.plane.bundles.wins[k].folder.front && !p.plane.bundles.wins[k].folder.path.is_empty() && p.plane.bundles.wins[k].answered { p.folder_event(k, "{\"front\":{}}") }
+    p.plane.bundles.wins[k].folder.front = front
+    if p.plane.bundles.wins[k].folder.run.pid == 0 { return }
+    p.plane.bundles.wins[k].folder.run.flush()
+    if !p.folder_room(k) { return }
+    let over = p.plane.bundles.wins[k].folder.run.listen(FOLDER_HEARD)
+    while p.folder_room(k) && p.plane.bundles.wins[k].folder.run.pid != 0 {
+        if p.plane.bundles.wins[k].folder.expect is .Some(n) {
+            if p.plane.bundles.wins[k].folder.run.heard.len() < n { break }
+            let bytes: Vec<u8> = p.plane.bundles.wins[k].folder.run.heard.view_of()[0..n].to_vec()
+            let rest: Vec<u8> = p.plane.bundles.wins[k].folder.run.heard.view_of()[n..p.plane.bundles.wins[k].folder.run.heard.len()].to_vec()
+            p.plane.bundles.wins[k].folder.run.heard = move rest
+            p.plane.bundles.wins[k].folder.data = move bytes
+            p.plane.bundles.wins[k].folder.expect = .None
+        }
+        let .Some(line) = p.plane.bundles.wins[k].folder.run.line() else { break }
+        p.folder_line(k, line)
+    }
+    if p.plane.bundles.wins[k].folder.run.pid == 0 { return }
+    let late = p.plane.bundles.wins[k].folder.waiting > 0 && std.perf.now_ns() - p.plane.bundles.wins[k].folder.since > FOLDER_LATE_NS
+    // (what is still to be read is read first)
+    if late || over && p.folder_room(k) {
+        let waited = p.plane.bundles.wins[k].folder.waiting > 0
+        p.folder_end(k)
+        if waited { p.folder_no(k, 0, "the folder does not answer") }
+    }
+}
+
+/// When the loop is to come round for window `k`'s folder (0: by itself).
+fn Page.folder_due(p: Page, k: u64) -> u64 {
+    let f = p.plane.bundles.wins[k].folder
+    if f.run.pid == 0 { 0 } else if !f.run.out.is_empty() { std.perf.now_ns() + 5000000 } else if f.waiting > 0 { f.since + FOLDER_LATE_NS } else { 0 }
+}
+
+/// For the checks (--stats).
+fn Page.folder_said(p: Page, k: u64) -> str {
+    let w = p.plane.bundles.wins[k]
+    if !w.info.folder { return "" }
+    " folder ${if w.folder.path.is_empty() { "none" } else if w.folder.write { "write" } else { "read" }} helper ${w.folder.run.pid}"
+}
+
+/// The row that takes the folder back, where one is given.
+fn Page.folder_row(p: Page, id: u32, group: u32) -> Option<desk.scene.MenuRow> {
+    let .Some(k) = p.bundle_index(id) else { return .None }
+    let w = p.plane.bundles.wins[k]
+    if !w.why.is_empty() || w.folder.path.is_empty() { return .None }
+    let words: str = "Stop Using the Folder “${shown_name(last_name(w.folder.path))}”"
+    .Some(menu_row(group, words, desk.act.call("app.menu_row").word("app", p.plane.space.card(id).name).word("id", FOLDER_ROW), "", true, false))
+}
+
+// ---- the chooser ----
+
+/// The folder the chooser's key would give: the one chosen in the list, else the one shown.
+fn Page.fpick_folder_target(p: Page, k: u64) -> str {
+    let picked = p.browse_chosen(k)
+    if picked.len() == 1 && p.browse_entry(k, picked[0]) is .Some(i) && p.plane.browse.wins[k].shown[i].dir { return p.browse_path(k, picked[0]) }
+    p.plane.browse.wins[k].folder.clone()
+}
+
+/// What the pick means, in plain words, for the chooser's foot.
+fn Page.fpick_folder_words(p: Page, c: u64, k: u64) -> (str, str) {
+    let job = p.plane.bundles.files.fpicks[c].job.clone()
+    let .Some(w) = p.bundle_index(job.win) else { return ("", "") }
+    let info = p.plane.bundles.wins[w].info
+    let at: str = p.fpick_folder_target(k)
+    let folder: str = if at == p.plane.browse.home { "your home folder" } else if at == "/" { "the whole computer" } else { "“${shown_name(last_name(at))}”" }
+    let sends: str = if info.net || info.local { " It may use the network, so it could send them on." } else { "" }
+    if info.folder_write { ("“${info.name}” may read, change and add to all in $folder.", "What it deletes goes to the Trash.$sends") }
+    else { ("“${info.name}” may read all in $folder.", "It cannot change anything there.$sends") }
+}
