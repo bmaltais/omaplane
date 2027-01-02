@@ -645,6 +645,10 @@ that states none paints as before while nothing is chosen.
 a row, its sign and its letters together. A look may say the steps (`side_grow`, `side_grow_text` for Settings,
 `column_grow`, `column_grow_text` for Files; 4 and 2 px where it says none).
 
+**Display Downloads as** (the Downloads key's menu, and Settings; a dock with a stack, as Glass's): Folder (the
+folder's picture) or Stack (the picture of the file that came last). The folder is read by Files' readers and watched
+by them, so the desk never waits for a drive.
+
 **Show scroll bars** (Settings; holds in every look): Always, or When scrolling: a bar comes with a scroll, stays a
 second and fades (`src/scroll_bars.blood`, for apps' boxes, Settings, Files and the search; the search's goes without
 the fade). A bar that is not seen is not pressed. There is no Automatic: nothing tells the desk a mouse from a
