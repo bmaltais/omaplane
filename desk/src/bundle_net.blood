@@ -80,9 +80,22 @@ fn Page.net_tell(mut p: Page, k: u64) { p.bundle_send(k, "{\"rights\":${p.net_ri
 
 fn Page.net_no_sound(mut p: Page, k: u64, why: str) { p.bundle_send(k, "{\"sound\":{\"failed\":${quoted_json(why)}}}", false) }
 
-/// Why an app may not ask now, "" when it may.
-fn Page.net_refused(mut p: Page, k: u64) -> str {
-    if !p.plane.bundles.wins[k].allowed { return "you have not allowed it" }
+/// Why no process is started for a fetch or a sound an app asks, "" when one may be. `allowed`: the person said yes;
+/// `fetching`: how many of its fetches are under way.
+fn net_why_not(info: BundleInfo, allowed: bool, fetching: u64, ask: NetAsk) -> str {
+    let far = info.net || info.local
+    if ask.what == NET_PLAY && !info.sound { "the app does not ask to play sound" }
+    else if !far { "the app does not ask for the internet" }
+    else if ask.what == NET_FETCH && !ask.plain { "only a plain GET can be asked for now" }
+    else if ask.what == NET_FETCH && fetching >= NET_AT_ONCE { "too many at once" }
+    else if !allowed { "you have not allowed it" }
+    else { "" }
+}
+
+/// `net_why_not`, and not too often.
+fn Page.net_refused(mut p: Page, k: u64, ask: NetAsk) -> str {
+    let why = net_why_not(p.plane.bundles.wins[k].info, p.plane.bundles.wins[k].allowed, p.plane.bundles.wins[k].net.fetches.len(), ask)
+    if !why.is_empty() { return why }
     let now = std.perf.now_ns()
     if now - p.plane.bundles.wins[k].net.since > NET_WINDOW_NS {
         p.plane.bundles.wins[k].net.since = now
@@ -116,10 +129,8 @@ fn Page.net_start(mut p: Page, k: u64, mode: str, ask: NetAsk) -> Piped needs { 
 /// What an answer of window `k` asked.
 fn Page.net_heard(mut p: Page, k: u64, asks: [NetAsk]) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
     for ask in asks {
-        let info_net = p.plane.bundles.wins[k].info.net || p.plane.bundles.wins[k].info.local
-        let info_sound = p.plane.bundles.wins[k].info.sound
         if ask.what == NET_FETCH {
-            let why: str = if !info_net { "the app does not ask for the internet" } else if !ask.plain { "only a plain GET can be asked for now" } else if p.plane.bundles.wins[k].net.fetches.len() >= NET_AT_ONCE { "too many at once" } else { p.net_refused(k) }
+            let why = p.net_refused(k, ask)
             if !why.is_empty() {
                 p.bundle_send(k, net_fetch_failed(ask.id, why), false)
                 continue
@@ -127,11 +138,9 @@ fn Page.net_heard(mut p: Page, k: u64, asks: [NetAsk]) needs { desk.ffi.Proc, la
             let run = p.net_start(k, "get", ask)
             if run.pid == 0 { p.bundle_send(k, net_fetch_failed(ask.id, "it cannot be fetched here"), false) }
             else { p.plane.bundles.wins[k].net.fetches.push(NetFetch { id: ask.id, run: move run }) }
-        } else if !info_sound {
-            if ask.what == NET_PLAY { p.net_no_sound(k, "the app does not ask to play sound") }
         } else if ask.what == NET_PLAY {
-            let why: str = if !info_net { "the app does not ask for the internet" } else { p.net_refused(k) }
             p.net_quiet(k)
+            let why = p.net_refused(k, ask)
             if !why.is_empty() {
                 p.net_no_sound(k, why)
                 continue
