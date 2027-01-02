@@ -46,7 +46,8 @@ Fewer words to read means a faster agent, a smaller bill, and work that a small 
 
 **You stay in charge:**
 
-- It is **off** until you turn it on: **Let agents connect** in the search. It is off again after every restart.
+- It is **off** until you turn it on: **Let agents connect** in the search. It is off again after every restart,
+  unless you turn on *Let agents connect when omaplane starts* in the settings.
 - A **violet dot** shows while it is on. Press it and every agent is out.
 - What you turn on there is the **safe** set: an agent can arrange windows, change the look and open installed apps. It
   reads the names and titles of your windows, and cannot type, click, take pictures, touch files or close anything.
@@ -64,7 +65,7 @@ shell omaplane keeps tells its screen in words (tried with Foot and Ghostty).
 **What it cannot do yet:** see inside a program that tells accessibility nothing, except by a picture; fill a field of
 Chrome by its name (the agent presses it and types); say which field has the keys when it types into another program,
 so a password field there is protected only when it is named. Everyday apps have not been tried one by one. The
-connection comes with the release after v0.5.0; until then, [build the `dev` branch](#build-it) to try it.
+connection came with v0.6.0.
 
 ## Install
 
@@ -127,7 +128,7 @@ the other.
 
 ```sh
 cd "$(mktemp -d)"
-v=0.5.0
+v=0.6.0
 curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v-1-x86_64.pkg.tar.zst
 curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v-1-x86_64.pkg.tar.zst.sha256
 ```
@@ -236,6 +237,19 @@ the apps that were open, each window where and as it was.
 
 **Text Editor** finds with `Ctrl+F` and replaces with `Ctrl+H` (`Ctrl+Alt+F` too, as Glass shows it): every place marked
 and counted, match case, whole words, and Replace All as one step of Undo.
+
+### Files and the apps
+
+**Files** is a file manager of omaplane's own: like Finder in Glass, like File Explorer in Skylight. It has tabs, a
+preview pane, grouping, colour tags, folders you pin, search, zip files and drives, and takes back what it did with
+`Ctrl+Z`. Your default file manager stays what it was.
+
+These apps come along, each in one file (`Name.omaplane`): **Calculator, Text Editor, Terminal, Paint, Markdown,
+Radio, Characters** and **Ebb**, a living wallpaper. Type a name in the search. An app somebody gives you goes into
+`~/Applications`; your own copy of one that came along goes before it there.
+
+Such an app runs closed off from your files and the internet. If it needs more, omaplane asks you the first time, says
+what for, and lets you take the yes back in the app's menu. [Make your own](desk/README.md).
 
 It is early: things change and break.
 
@@ -374,7 +388,10 @@ it.** If your computer needs that, wait, or read the code first.
   them.
 - It lets an AI agent see or steer the desktop [only if you turn that on](#a-desktop-for-people-and-ai-agents). What an
   agent reads goes wherever that agent sends it, so choose one you trust.
-- It is not a sandbox. An app you open in it can do what the same app can do in Omarchy.
+- It is not a sandbox for ordinary programs. One you open in it can do what the same program can do in Omarchy.
+- An app of one file (`.omaplane`) is different: it runs in a box of its own, without your files, the internet or
+  sound, and gets through omaplane only what you said yes to. A terminal is the exception by its nature: what you type
+  there runs as you. That box has had no outside audit either.
 - Apps in it cannot read each other's keys or take pictures of each other's windows through omaplane. They **can** read
   the clipboard at any time, because clipboard tools like `wl-paste` need that.
 
@@ -384,6 +401,9 @@ it.** If your computer needs that, wait, or read the code first.
 |---|---|---|
 | the weather | while the weather app runs | your place, rounded to about 1 km, goes to `open-meteo.com`; land pictures come from `maps.eox.at` and `terrascope.be`. If Omarchy does not know your place, `geo.omarchy.org` guesses it from your internet address |
 | music | when you play a station | that station, through `musicd` |
+| Radio | after your yes to the app, while you use it | the lists of `bitdial.nl` and `radio-browser.info`, and the station you play |
+| Ebb's weather | only if you choose *Real* in it and say yes | the name of the place you look for, then its position rounded to about 1 km, to `open-meteo.com`, every 30 minutes at most |
+| other apps of one file | after your yes, which names what is asked for | as the question says |
 | apps of another computer | when you set one up | that computer, through your own `ssh` |
 | updates, AI models and their usage | when you open those pages | Omarchy's own commands, which go online themselves |
 | a newer release of omaplane | when you press **Check now**, or once a day if you turn that on (off as shipped) | one request to `github.com` for the newest release's number, with nothing about you in it; **Update** downloads the release from there |
@@ -391,7 +411,7 @@ it.** If your computer needs that, wait, or read the code first.
 The apps you open go online as they always do.
 
 **What it keeps,** on your computer only: your settings, where your windows were, which apps were open (with their
-command lines) and which you start often. They are in the folders [named above](#install-by-hand).
+command lines), which you start often, the last 100 files you opened from Files, and what you said yes to. They are in the folders [named above](#install-by-hand).
 
 **How a release is made.** GitHub builds the package from the tagged source, with
 [this recipe](.github/workflows/release.yml), not on somebody's own computer; each run's log is public under
@@ -545,7 +565,7 @@ the Movie drawing, or with three screens, your own view may drop a few pictures 
 | `outside` | what speaks to the compositor the program runs in ([outside/README.md](outside/README.md)) |
 | `host` | the Wayland server for the apps on it, a library of the program |
 | `launch` | finds and starts installed apps, and keeps terminals' shells |
-| `apps` | the apps that come with it: the mixing console, the weather, music, the glowing cube |
+| `apps` | the apps that come with it: the mixing console, the weather, music, the glowing cube, and the apps of one file |
 | `thing` | what such an app and the program say to each other |
 | `programs` | small programs that try one part by itself |
 | `reel` | an example: a film of one scene, with the engine alone |
