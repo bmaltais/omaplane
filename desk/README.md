@@ -364,7 +364,7 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   thumbnail cache's (`$XDG_CACHE_HOME/thumbnails`, named by the MD5 of the file's URI, taken only when its
   `Thumb::URI` and `Thumb::MTime` are the file's) where one is there; else it is made by the decoder Quick Look
   uses, upright, 256 px at most, and kept the same way in `$XDG_CACHE_HOME/omaplane/thumbnails`, the only folder
-  written. A thread of its own does it. Bounded: 32 pictures a folder, files of 32 MiB and 40 million pixels (the
+  written. A thread of its own does it. Bounded: 32 pictures a folder, files of 32 MiB and 120 million pixels (the
   time is bounded by those, there is no timer). One that cannot be read keeps its type's icon. Films keep theirs,
   and PDFs keep theirs but where the look says `[desk] thumb_pages = 1` (Glass): a PDF is then its first page (32 a
   folder too). The page is drawn by `/usr/bin/pdftoppm`, boxed and bounded as Quick Look's is (no network, a view of
@@ -663,7 +663,7 @@ folder). The dock's file key and the person's default file manager are as they w
   toolbar from two on. Up to 12; none is dragged out or reordered.
 - **Columns** (`src/browse_cols.blood`, Glass: `Ctrl+3`). A column for each folder from the home (or the top) down,
   and beside the last what the chosen file is. A press on a folder shows it in the next column; the arrows walk
-  them. A folder is not dragged from a column view (the press goes into it), and a wheel moves the last column only.
+  them. A folder is not dragged from a column view (the press goes into it).
 - **Several names at once** (`src/rename_many*.blood`). Rename with more than one file chosen (the menus, `F2`, in
   Glass `Enter`) lists every old and new name before anything is done, what changes marked, and beside one that cannot
   be done why: two files with one name, one that is there already, an empty name, a `/`, a name too long, a file that
@@ -683,7 +683,7 @@ folder). The dock's file key and the person's default file manager are as they w
   each, `NAME (Small).png`, then `NAME (Small) (1).png`, never over a file; "Replace the originals" (off) sends the
   old one to the Trash first and gives the new one its name. JPEG stays JPEG (quality 90), PNG stays PNG. One at a
   time on the hand's thread, said in the strip where a copy is, with its stop; those made stay, and one Undo takes all
-  of them back. A picture is read as Quick Look reads one (at most 64 MB and 40 million pixels) and turned as its
+  of them back. A picture is read as Quick Look reads one (at most 256 MB and 120 million pixels) and turned as its
   EXIF says; a broken or larger one is said and the rest go on. **The new file has the pixels only**: camera, place,
   date, colour profile and every other note of the old one are not carried over, and 16 bits become 8. Sizes, modes
   and names are those of Microsoft PowerToys' Image Resizer (MIT, `LICENSE-PowerToys`), written anew here (it keeps
@@ -1202,7 +1202,8 @@ names and titles of your apps, and an app's title is its own words: data for an 
 
 The socket is `$XDG_RUNTIME_DIR/omaplane-agents/PID.sock` (folder 0700, socket 0600, and whoever connects must be your
 user); without `XDG_RUNTIME_DIR` there is none. A restart of omaplane turns the connection off: `--agents` is not
-carried over, and neither is the search's row. `hello` tells the version of the asks; within a version things are only added.
+carried over, and neither is the search's row. The setting *Let agents connect when omaplane starts* (`agents.start`, off as
+shipped) opens a safe one at every start; no connection can turn it on. `hello` tells the version of the asks; within a version things are only added.
 One JSON object a line, both ways: `{"id":1,"ask":"do","line":"view.all"}`
 answers `{"id":1,"done":true,...}` or `{"id":1,"done":false,"why":"..."}`. A safe connection has no hand, and its `see` tells only what `list` does.
 A line over 64 KiB or one that is no JSON
