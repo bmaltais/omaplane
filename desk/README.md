@@ -786,7 +786,7 @@ folder). The dock's file key and the person's default file manager are as they w
   over every window, the dock and the bar, and it takes no press. In Glass, as Finder: the file's icon, or its
   thumbnail as the window shows it, with its name, held where it was pressed (a press far along a row of a list holds
   it near the icon), up to three fanned with a red count for several. In Skylight, as Explorer (from memory, not
-  measured): a large icon over the pointer with a square count in its middle, and under it "Move to NAME" or "Copy to
+  measured): a large icon over the pointer with a square count in its middle, and under it, in a solid box, "Move to NAME" or "Copy to
   NAME", nothing where nothing takes it. The desktop's own icons follow the pointer on the desktop and are pictured
   this way over a window, the dock or the bar. The form, sizes, how much is seen and the count's colour are the look's
   files window file (`carried*`).
