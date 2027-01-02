@@ -684,10 +684,14 @@ folder). The dock's file key and the person's default file manager are as they w
   old one to the Trash first and gives the new one its name. JPEG stays JPEG (quality 90), PNG stays PNG. One at a
   time on the hand's thread, said in the strip where a copy is, with its stop; those made stay, and one Undo takes all
   of them back. A picture is read as Quick Look reads one (at most 256 MB and 120 million pixels) and turned as its
-  EXIF says; a broken or larger one is said and the rest go on. **The new file has the pixels only**: camera, place,
-  date, colour profile and every other note of the old one are not carried over, and 16 bits become 8. Sizes, modes
-  and names are those of Microsoft PowerToys' Image Resizer (MIT, `LICENSE-PowerToys`), written anew here (it keeps
-  the metadata; this does not).
+  EXIF says; a broken or larger one is said and the rest go on, and so is an animated PNG, which is left as it is
+  (16 bits become 8). **The new file keeps what the old one says of the picture** (`src/pictures_keep.blood`): camera,
+  date taken, place, captions and colour profile (JPEG: Exif, XMP, IPTC, ICC and the density; PNG: its colour, size,
+  text, time and Exif pieces). It is corrected where the pixels changed (the sizes, and in a JPEG "upright"). No old
+  small picture is carried: no thumbnail, maker's preview, second picture or extended XMP, so nothing cut away stays
+  in the file. A broken piece is left out and the resize goes on. Not carried: a JPEG's comment, a colour profile that
+  is grey or CMYK, a PNG's compressed XMP and "Raw profile type" dumps, and any piece not named here. Sizes, modes and
+  names are those of Microsoft PowerToys' Image Resizer (MIT, `LICENSE-PowerToys`), written anew here.
 - **Keys.** Arrows (`Shift` extends), `Enter` (opens; in Glass renames), `Ctrl+O` or `Ctrl+Down` opens,
   `Backspace`, `Alt+Up` up, `Alt+Left` and `Alt+Right` (or `Ctrl+[` and `Ctrl+]`) back and forward, `F2` rename,
   `Del` (Glass also `Ctrl+Backspace`) to the Trash, `Space` Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D`
@@ -756,11 +760,28 @@ Files window (double click, `Ctrl+O`, Skylight's `Enter`) or from an icon on the
   the wheel zoom, the wheel about the pointer; `Ctrl+0`, `Ctrl+9` fit, `Ctrl+1` actual size; a drag moves a picture
   larger than the window. `Ctrl+R` and `Ctrl+L` turn it, for the view only. `Ctrl+W` closes; `Esc` fits a zoomed
   picture, else closes. `viewer.do what=…` does the same.
-- **Files are safe.** The viewer only reads. It never writes to, renames or deletes a file.
-- **Limits.** A file over 128 MB or 80 million pixels is not shown. One longer than 4096 px on a side is made smaller
+- **Editing** (PNG and JPEG; the toolbar's Edit or `Ctrl+E`). Turn left and right (`Ctrl+L`, `Ctrl+R`), flip,
+  crop by dragging the frame (free, the picture's own shape, 1:1, 4:3, 16:9), straighten by a slider, and light,
+  contrast, saturation and warmth. Compare, or `M`, held, shows the picture as it was. Undo and Redo (`Ctrl+Z`,
+  `Ctrl+Shift+Z`) are the edit's own, Reset takes it all back. `Enter` ends the crop, `Esc` ends the crop or cancels.
+  "Save a copy" (`Ctrl+S`) writes `NAME (Edited).jpg` beside it, never over a file, and shows it; "Replace" sends the
+  old one to the Trash and gives the new one its name. One `Ctrl+Z` in the viewer or in Files takes either back. The
+  new file keeps what the old one said of the picture ("Resize Pictures" above). Cancel, closing, or going to another
+  picture with edits not saved asks first (quitting omaplane does not). The edit is shown on a copy no larger than the
+  window, made on the reading threads; saving does it to the whole picture on the hand's thread. An animated PNG, and
+  WebP and BMP, are not edited. In Glass the tools are in the toolbar and the sliders in a panel at the right with the
+  save keys under them; in Skylight Crop and Adjust and the save keys are on the bar. The sizes and colours are the
+  look's file's (`edit_*`, `crop_*`). From `--do` and agents: `viewer.do what=edit|flip|crop|ratio|straighten|light|
+  contrast|saturation|warmth|reset|undo-edit|redo-edit|save|replace|cancel`, with `with=` for a value. The set of
+  edits follows [Microsoft's photo editor sample](https://github.com/microsoft/Windows-appsample-photo-editor) (MIT),
+  written anew here.
+- **Files are safe.** The viewer only reads until Save is pressed. A save never writes over a file, and what it
+  replaces goes to the Trash first.
+- **Limits.** A file over 128 MB or 120 million pixels is not shown or edited. One longer than 4096 px on a side is made smaller
   for the graphics card, so its actual size is not as sharp as the file. A broken, empty or vanished file says so.
 - **Reading** is on two threads of its own, so a drive that hangs holds neither the desk nor the next picture.
-- **Safe connections** are refused `viewer.open` and `viewer.do`, and a look's file may not name them.
+- **Safe connections** are refused `viewer.open` and `viewer.do` (so they can neither save nor replace), and a
+  look's file may not name them.
 - **For other kinds of page.** The window asks only how many pages a file has, how large a page is and for its
   pixels at a scale (`src/viewer_pages.blood`); a picture is one page.
 - **PDF documents** open in it from the Files window's menu ("Open in viewer") and by `viewer.open file=…`; a double
@@ -780,8 +801,8 @@ Files window (double click, `Ctrl+O`, Skylight's `Enter`) or from an icon on the
 - **Not yet:** maximise, full screen and snapping of the window, a second window, thumbnails, a slide show, the
   picture shown again after a restart, and noticing that the folder changed while a picture is shown.
 
-The checks: `tools/viewer-window.sh [OUT [glass|sky|plain]]` on made-up pictures and `tools/viewer-pdf.sh` (the same
-arguments) on made-up PDFs, in a hidden session.
+The checks: `tools/viewer-window.sh [OUT [glass|sky|plain]]` on made-up pictures, `tools/viewer-edit.sh` (the same
+arguments) for editing, and `tools/viewer-pdf.sh` on made-up PDFs, in a hidden session.
 
 ## Apps in one file
 
