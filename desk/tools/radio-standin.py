@@ -19,7 +19,7 @@ PLAYLIST = "#EXTM3U\n" + "".join([
     label("Made-up Tone FLAC", "flac.ogg", "Nowhere | Jazz/Swing | FLAC 24-bit / 96 kHz"),
     label("The Noise Hour", "noise.ogg", "Elsewhere | Ambient | FLAC 16-bit / 48 kHz"),
     label("Nobody Here", "gone", "Nowhere | Rock | FLAC 16-bit / 44.1 kHz"),
-] + [label(f"{a} {b}", "flac.ogg", f"{c} | {g} | FLAC {d}-bit / 48 kHz") for a, b, c, g, d in [
+] + [label(f"{a} {b}", f"flac.ogg?{a}", f"{c} | {g} | FLAC {d}-bit / 48 kHz") for a, b, c, g, d in [
     ("Atlantis", "Classical", "Atlantis", "Classical", 24), ("Bright", "Harbour Radio", "Elsewhere", "Pop/Rock", 16),
     ("Cedar", "Valley Folk", "Nowhere", "World/Folk", 16), ("Deep", "Space Ambient", "Elsewhere", "Ambient/Chill", 24),
     ("Evening", "Strings", "Atlantis", "Classical", 16), ("Foghorn", "Blues", "Nowhere", "Blues", 16),
@@ -61,7 +61,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.path == "/playlists/Lossless-Radio.m3u":
                 self.head("audio/x-mpegurl")
                 self.wfile.write(PLAYLIST.encode())
-            elif self.path == "/flac.ogg":
+            elif self.path.split("?")[0] == "/flac.ogg":
                 self.head("application/ogg")
                 self.wfile.write(FLAC)
             elif self.path == "/noise.ogg":

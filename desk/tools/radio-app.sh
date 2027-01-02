@@ -187,6 +187,22 @@ part bitdial
 see "Made-up Tone FLAC" 10000
 part s1
 said "<big-status=Playing"
+# the wheel moves the list; a narrow window has what plays along its foot
+slab=$(d see window Radio | sed -n 's/^window slab\.\([0-9]*\) .*/\1/p')
+d scroll "ab:$slab:s3" 12 >>"$out/$n-press.log" 2>&1 || fail "not scrolled"
+d settled 3000 >/dev/null
+d picture "$out/$n-8-scrolled.png" >/dev/null
+d do "app.resize app=Radio width=460 height=560" >/dev/null || fail "not resized"
+said "<station=Made-up Tone FLAC"
+said "bars moving"
+d settled 3000 >/dev/null
+d picture "$out/$n-9-narrow.png" >/dev/null
+d do 'night on=true' >/dev/null
+sleep 1
+d picture "$out/$n-10-narrow-night.png" >/dev/null
+d do 'night on=false' >/dev/null
+d do "app.resize app=Radio width=820 height=560" >/dev/null
+said "<big-name=Made-up Tone FLAC"
 d do "app.park app=Radio on=true" >/dev/null
 sleep 0.5
 tone "minimised"
