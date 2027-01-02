@@ -14,6 +14,10 @@ it, then the choices in four groups, which scroll when the window is low, and th
 - **Sky**: **Weather** is **By hand** (as at first) or **Real** (below). By hand: just the colours, clear, a few clouds, overcast or haze; what falls (rain on the glass, snow, wet snow,
   ice pellets, petals, leaves of maple, oak, birch, ginkgo and willow, dust and pollen) and how much; thunder with
   rain; the wind, and which way it blows. The wind moves the clouds and what falls.
+  The clouds (`src/clouds.blood`) are noise of several octaves, warped and drawn out along the wind, lit from one
+  side with the hour's colours (gold at their edges while the sun is low) over the palette. Under them the colours
+  are worked out at every other pixel across, so a covered sky costs no more than the plain banks of before did
+  (about 16.6 M of the runner's fuel a picture of 240 by 135; a clear one 12.9 M).
 - **Motion**: speed, and Rest & drift (still for 30 s, drifting for 30 s).
 - **Shape**: grain, 2 to 8 pools, and a small clock at the bottom left of the wallpaper.
 
