@@ -1656,7 +1656,13 @@ dock below it; the window is cut into 32 rows. With a bar that is not below the 
 
 Where there is no bar to go to, the window is a tile as above, so none can be lost: a view that is not held, a bar
 with no apps in it, the dock set to Never or switched off on that window's screen. A hidden dock that shows at its edge
-still takes it. The console and 3D things are tiles in any look. The settings window goes to the bar as its icon.
+still takes it. The console and 3D things are tiles in any look.
+
+**A window of the desk's own** (Settings, Files, the viewer, an app of one file) has no picture of an app's on the
+card, so when it is minimised by hand (`app.park`) the window as it is seen is first copied off the card
+(`src/own_picture.blood`), and flies, lies in the dock and comes back with that picture, title bar and all. Where that
+cannot be it goes as before and the dock shows its icon: another window over it (by the order of use), a film or a
+screenshot being taken, no animation, or one parked again after a restart.
 
 What differs from the Mac: the flying window and its picture have the body, the title keys and the app's picture, but
 no title words, no icon in the title bar and no shadow; an app's menus and pop-ups are not in them.
@@ -3405,7 +3411,8 @@ Mac), written as a top bar's menus are ("Bars"). `{file:WHAT}` places the desk's
 left out where it cannot be done; a file action itself a look cannot name. `Head / {…}` puts it in a submenu.
 `[row_words]` of the look's settings file renames a row by what it does (`desktop.file:trash = Delete`),
 `[row_signs]` gives its drawing (an empty one: none). Without these keys the menus are the desk's. Keyed by a
-setting's id (`overall.gloss = Shine`), `[row_words]` is also what the settings window and the search call it.
+setting's id (`overall.gloss = Shine`), `[row_words]` is also what the settings window and the search call it; `accent:NAME` is
+what the search's line and a group's menu call the accent of that place (Glass: `accent:amber = red`).
 
 - **Glass:** the Mac's desktop menu; an icon's is the desk's; a title bar has none. Look, Night, Undo, Redo, the
   search, the HUD, full screen and Settings are under the sign at the top bar's left, with "About This Computer".
