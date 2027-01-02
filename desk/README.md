@@ -836,7 +836,8 @@ heading to sort, arrows move the choice and unfold, `Enter` or a double press go
 - **Looks** are `looks/monitor/*.toml`: Glass has the tabs in the toolbar and totals in the foot, Skylight a side column
   (Processes, Performance, Details), the others a plain one.
 - **Ending** (`Delete`, or the End key; `Shift+Delete` forces) asks first, Cancel chosen. An app with windows is asked to
-  close them; End again sends SIGTERM, Force SIGKILL, through `pidfd_open` with the start time compared. Only your own
+  close them; End again (while its windows are the ones asked,
+  or what it put up in answer) sends SIGTERM, Force SIGKILL, through `pidfd_open` with the start time compared. Only your own
   processes; never omaplane and its programs, what it runs under, Hyprland, systemd or dbus; nor a helper it runs for
   itself (what descends from the desk and belongs to no window or started program, such as a boxed app's runner),
   except what runs in its terminals.
