@@ -1205,8 +1205,8 @@ also change what is in it. `apps/songs` (Music) is the sample, read only.
 - **Names, never paths.** The app is told the folder's own name, and names files by their way in it (`a/b.txt`). No
   `..`, no name from `/`, no link is followed (not even one that stays inside), and nothing but files and folders is
   opened. Hidden names are listed only if the app asks, and are never written, renamed or trashed.
-- **Refused folders:** `/`; and for writing the home folder, a folder that holds it, its hidden folders and
-  `~/Applications`.
+- **Refused folders:** `/`, the home folder, a folder that holds it and the home's hidden folders, for they hold keys
+  and passwords; and for writing `~/Applications` too.
 - **Reading.** `list` (`dir`, `deep`, `hidden`, `from`: pages of name, folder or file, size, changed; 100 000 entries
   at most), `read` (`parts`: name, from, how many; the bytes come by `oa_data_in`), `picture` (a picture or a song's
   cover as a square of pixels), `stamp` (a word that is another when the listing is). A `front` event says the window
