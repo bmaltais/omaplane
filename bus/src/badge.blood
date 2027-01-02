@@ -1,0 +1,264 @@
+/// What programs say of their icon on a dock (com.canonical.Unity.LauncherEntry.Update): a count, a progress and
+/// that they want attention. We only listen, keep the last words of each program, and forget them when it leaves
+/// the bus.
+///
+/// Everything here is any program's words: a name and a few numbers, checked and bounded, never run and never a path.
+/// Nothing waits and nothing is asked again and again. The talk is plain data (tests); `Host` adds the socket.
+namespace bus.badge
+
+const ENTRY: str = "com.canonical.Unity.LauncherEntry"
+/// Programs send only while this name is held (libunity); we queue for it where another has it.
+const UNITY: str = "com.canonical.Unity"
+const DAEMON: str = "org.freedesktop.DBus"
+const APPLICATION: str = "application://"
+/// The most programs kept and questions waiting, the longest name, and the highest count kept.
+pub const MOST_PROGRAMS: u64 = 64
+const MOST_ASKED: u64 = 128
+const MOST_NAME: u64 = 255
+pub const MOST_COUNT: i64 = 1000000
+
+/// A program's last words.
+@derive(Copy, std.Eq)
+pub struct Said { count: i64 = 0, counted: bool = false, progress: f32 = 0.0, progressing: bool = false, urgent: bool = false }
+
+/// The number to show (0: none).
+pub fn Said.number(s: Said) -> u64 { if s.counted && s.count > 0 { s.count.to_u64() } else { 0u64 } }
+
+/// A program by its desktop file's name (`mail.desktop`), and what it said.
+@derive(std.Eq)
+pub struct Entry { program: str, said: Said }
+
+struct Program { entry: Entry, owner: str }
+
+/// A question of whether a connection is still there.
+struct Asked { serial: u32, owner: str }
+
+struct Talk {
+    link: bus.Link = bus.Link {}
+    programs: Vec<Program> = []
+    asked: Vec<Asked> = []
+}
+
+// ---- whose words ----
+
+/// The desktop file's name in `application://NAME.desktop`; "" for anything else. It is only ever compared.
+fn program_name(uri: str) -> str {
+    if !uri.starts_with(APPLICATION) { return "" }
+    let name: str = uri[APPLICATION.len()..uri.len()].clone()
+    if name.len() <= 8 || name.len() > MOST_NAME || !name.ends_with(".desktop") || name.byte(0) == '.' { return "" }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < 32 || c == 127 || c == '/' || c == '\\' { return "" }
+    }
+    name
+}
+
+/// What the key `key` of a dock or taskbar says: `key` is a desktop file's name, or the app id of a window that no
+/// desktop file was matched to. Nothing said, or nothing matching: an empty `Said`.
+pub fn says(all: [Entry], key: str) -> Said {
+    let want = std.text.ascii_lower_str(key)
+    let file: str = "$want.desktop"
+    for e in all {
+        let of = std.text.ascii_lower_str(e.program)
+        if of == want || of == file { return e.said }
+    }
+    Said {}
+}
+
+// ---- the talk ----
+
+fn watching(owner: str) -> str { "type='signal',sender='$DAEMON',interface='$DAEMON',member='NameOwnerChanged',arg0='$owner'" }
+
+/// What we want to hear of, after the hello.
+fn Talk.start(mut t: Talk) {
+    let _ = t.link.bus("AddMatch", ["type='signal',interface='$ENTRY'"])
+    let _ = t.link.bus_named(UNITY)
+}
+
+fn Talk.owns(t: Talk, owner: str) -> bool { t.programs.any({ p => p.owner == owner }) }
+
+/// Hears of it when `owner` leaves, and asks whether it has left already (one that says its words and ends).
+fn Talk.watch(mut t: Talk, owner: str) {
+    let _ = t.link.bus("AddMatch", [watching(owner)])
+    let serial = t.link.bus("NameHasOwner", [owner.clone()])
+    if t.asked.len() >= MOST_ASKED { t.asked.clear() }
+    t.asked.push(Asked { serial, owner: owner.clone() })
+}
+
+fn Talk.unwatch(mut t: Talk, owner: str) {
+    if !t.owns(owner) { let _ = t.link.bus("RemoveMatch", [watching(owner)]) }
+}
+
+/// `owner` is gone from the bus, and what it said with it.
+fn Talk.gone(mut t: Talk, owner: str) {
+    if !t.owns(owner) { return }
+    t.programs.retain { p => p.owner != owner }
+    t.unwatch(owner)
+}
+
+/// An integer of any width of D-Bus's, as `kind` says; none for another kind.
+fn whole_number(mut body: bus.In, kind: str) -> Option<i64> {
+    let v: i64 = if kind == "y" {
+        body.u8().to_i64()
+    } else if kind == "q" {
+        body.u16().to_i64()
+    } else if kind == "n" {
+        let n = body.u16().to_i64()
+        if n >= 32768 { n - 65536 } else { n }
+    } else if kind == "u" {
+        body.u32().to_i64()
+    } else if kind == "i" {
+        let n = body.u32().to_i64()
+        if n >= 2147483648 { n - 4294967296 } else { n }
+    } else if kind == "x" {
+        // one below nought is none, as any count this high is the highest
+        let n = body.u64()
+        if n > std.i64.MAX.to_u64() { -1i64 } else { n.to_i64() }
+    } else if kind == "t" {
+        std.num.min(body.u64(), MOST_COUNT.to_u64()).to_i64()
+    } else {
+        return .None
+    }
+    .Some(v)
+}
+
+/// The words of an `Update` laid over what was said before: a program sends what has changed.
+fn words(mut body: bus.In, before: Said) -> Said {
+    let said = before
+    let end = body.array(8)
+    while body.at < end && !body.bad {
+        body.align(8)
+        let key = body.str()
+        let kind = body.signature()
+        let number = key == "count"
+        if number && (kind == "y" || kind == "n" || kind == "q" || kind == "i" || kind == "u" || kind == "x" || kind == "t") {
+            if whole_number(mut body, kind) is .Some(n) { said.count = std.num.clamp(n, 0i64, MOST_COUNT) }
+        } else if key == "progress" && kind == "d" {
+            let v = std.f64.from_bits(body.u64())
+            // (not a number fails both)
+            said.progress = if v >= 1.0 { 1.0 } else if v > 0.0 { v.to_f32() } else { 0.0 }
+        } else if kind == "b" && (key == "count-visible" || key == "progress-visible" || key == "urgent") {
+            let on = body.u32() != 0
+            if key == "urgent" { said.urgent = on } else if key == "count-visible" { said.counted = on } else { said.progressing = on }
+        } else {
+            let _ = body.skip(kind, 0, 0)
+        }
+    }
+    said
+}
+
+fn Talk.update(mut t: Talk, m: bus.Message) {
+    if m.signature != "sa{sv}" || !bus.tray.bus_name(m.sender) || !m.sender.starts_with(":") { return }
+    let body = m.body.clone()
+    let name = program_name(body.str())
+    if body.bad || name.is_empty() { return }
+    let at: Option<u64> = .None
+    for i in 0..t.programs.len() { if t.programs[i].entry.program == name { at = .Some(i) } }
+    let before = if at is .Some(i) { t.programs[i].entry.said } else { Said {} }
+    let said = words(mut body, before)
+    // a message that does not hold together says nothing
+    if body.bad { return }
+    let new_owner = !t.owns(m.sender)
+    if at is .Some(i) {
+        let was = std.mem.replace(mut t.programs[i].owner, m.sender.clone())
+        t.programs[i].entry.said = said
+        if was != m.sender { t.unwatch(was) }
+    } else {
+        if t.programs.len() >= MOST_PROGRAMS {
+            let old: str = t.programs[0].owner.clone()
+            let first: str = t.programs[0].entry.program.clone()
+            t.programs.retain { p => p.entry.program != first }
+            t.unwatch(old)
+        }
+        t.programs.push(Program { entry: Entry { program: name, said }, owner: m.sender.clone() })
+    }
+    if new_owner { t.watch(m.sender) }
+}
+
+fn Talk.hear(mut t: Talk, move m: bus.Message) {
+    if m.kind == bus.SIGNAL && m.interface == ENTRY && m.member == "Update" {
+        t.update(m)
+    } else if m.kind == bus.SIGNAL && m.member == "NameOwnerChanged" && m.sender == DAEMON && m.signature == "sss" {
+        let body = m.body.clone()
+        let name = body.str()
+        let _ = body.str()
+        let owner = body.str()
+        if !body.bad && owner.is_empty() { t.gone(name) }
+    } else if m.kind == bus.RETURN && m.signature == "b" && m.sender == DAEMON {
+        let at: Option<u64> = .None
+        for i in 0..t.asked.len() { if t.asked[i].serial == m.reply_serial { at = .Some(i) } }
+        let .Some(i) = at else { return }
+        let owner: str = t.asked[i].owner.clone()
+        t.asked.retain { a => a.serial != m.reply_serial }
+        let body = m.body.clone()
+        if body.u32() == 0 && !body.bad { t.gone(owner) }
+    }
+}
+
+/// Takes in what has come.
+fn Talk.take(mut t: Talk) {
+    while t.link.next() is .Some(m) { t.hear(m.clone()) }
+}
+
+fn Talk.entries(t: Talk) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for p in t.programs { out.push(p.entry.clone()) }
+    out
+}
+
+pub struct Host {
+    /// The bus was tried; it is not tried again.
+    tried: bool = false
+    talk: Talk = Talk {}
+}
+
+pub fn none() -> Host { Host {} }
+
+/// Connects to the bus of `address`. With none there, or tried before, nothing happens and `fd` stays -1.
+pub fn Host.connect(mut h: Host, address: str) needs { std.sys.Unix, std.sys.Net, bus.Sockets, std.os.Libc } {
+    if h.tried { return }
+    h.tried = true
+    if !h.talk.link.connect(address) { return }
+    h.talk.start()
+    h.flush()
+}
+
+/// The descriptor to wait on; -1 when there is no bus.
+pub fn Host.fd(h: Host) -> i32 { h.talk.link.raw }
+
+pub fn Host.open(h: Host) -> bool { h.tried }
+
+fn Host.drop_bus(mut h: Host) needs { std.os.Libc } {
+    h.talk.link.close()
+    h.talk = Talk {}
+}
+
+/// Lets go of the bus; `connect` may try again.
+pub fn Host.close(mut h: Host) needs { std.os.Libc } {
+    h.drop_bus()
+    h.tried = false
+}
+
+/// Sends what waits.
+pub fn Host.flush(mut h: Host) needs { std.sys.Net, std.os.Libc } {
+    if !h.talk.link.flush() { h.drop_bus() }
+}
+
+/// Reads what the bus has sent and takes it in; never waits.
+pub fn Host.read(mut h: Host) needs { std.sys.Net, std.os.Libc } {
+    // a bus that never stops is read again at the next turn
+    for _ in 0..64u64 {
+        if h.fd() < 0 { break }
+        let .Some(n) = h.talk.link.receive() else {
+            h.drop_bus()
+            break
+        }
+        h.talk.take()
+        if h.talk.link.broken { h.drop_bus() }
+        if n == 0 { break }
+    }
+    h.flush()
+}
+
+/// What each program that spoke said last.
+pub fn Host.entries(h: Host) -> Vec<Entry> { h.talk.entries() }
