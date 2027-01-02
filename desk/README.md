@@ -1886,7 +1886,8 @@ when a file of the menu has changed, so what Omarchy adds or changes is here the
 **Browsed** as well as searched, as deep as Omarchy's menu goes, in Omarchy's order:
 
 - **Glass:** "Omarchy" in the menu under the paper plane, submenus to the side; there too, in the Mac's order, Sleep,
-  Restart…, Shut Down…, Lock Screen and Log Out, which are Omarchy's own rows.
+  Restart…, Shut Down…, Lock Screen and Log Out, which are Omarchy's own rows. Lock Screen says its key, as Hyprland has it bound
+  (`hyprctl binds`, "Lock system"); where it has none, and for the others, no key is said.
 - **Skylight:** "Omarchy" above the apps of Start, each submenu a page in place with Back (`Right` or `Enter` goes in,
   `Left` or `Esc` comes back); the same in the menu of a right click on the Start button; the power key's rows.
 - **The neumorphic looks:** "Omarchy" in the ground's menu, after Settings. A sun has one ring, so there the row

@@ -165,6 +165,12 @@ d=\$(omarchy-menu-select "Many" one two -- --multiple --selected two)
 note "many \$? [\$d]"
 ASKS
   chmod +x "$bin/standin-asks"
+  # Hyprland's bindings, the lock's alone
+  cat >"$bin/hyprctl" <<'BINDS'
+#!/usr/bin/env bash
+[ "$*" = binds ] && printf 'bindd\n\tmodmask: 68\n\tsubmap: \n\tkey: SUPER + CTRL + L\n\tkeycode: 0\n\tdescription: Lock system\n\tdispatcher: __lua\n'
+BINDS
+  chmod +x "$bin/hyprctl"
   printf '[Desktop Entry]\nType=Application\nName=Stand-in App\nExec=standin-run app\n' >"$dir/data/applications/standin.desktop"
   menu ''
   echo '{ "mine": {"label":"Mine"}, "mine.tool": {"label":"My Own Tool","action":"standin-run mine"} }' >"$bin/omarchy-menu.jsonc"
@@ -339,6 +345,9 @@ part_glass() {
   sign
   until_ "the Mac's rows" 1 has '[row Restart… '
   [ "$(has '[row Sleep ')$(has '[row Shut Down… ')$(has '[row Lock Screen ')$(has '[row Log Out ')" = 1111 ] || fail "power rows: $(menu_)"
+  # a key is said where Hyprland has one: the lock's, and none for the rows that have none
+  until_ "the lock's key" 1 has 'key:Lock Screen=Super+Ctrl+L'
+  [ "$(has 'key:Log Out')$(has 'key:Quit an App')" = 00 ] || fail "a key nothing has: $(menu_)"
   reach "row Omarchy"
   until_ "its submenu" 1 has 'sub Omarchy:'
   reach "sub Appearance"
