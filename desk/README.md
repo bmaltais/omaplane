@@ -790,7 +790,7 @@ folder). The dock's file key and the person's default file manager are as they w
   in the system's own window: omaplane neither sees nor keeps it. Left out: swap, EFI, boot and recovery partitions,
   members of a raid or of LVM, what udisks is told to ignore, and encrypted containers (they cannot be unlocked
   here yet). They are listed (`lsblk`) when a window opens or reads a folder, so one just plugged in shows at the
-  next of those (`F5`). There is no unmount or eject yet. Hidden sessions list none (`OMAPLANE_FILES_DRIVES`). The
+  next of those (`F5`). There is no unmount or eject yet. Hidden sessions list none and show no mounted one (`OMAPLANE_FILES_DRIVES`, `OMAPLANE_FILES_MOUNTS`). The
   check: `tools/files-drives.sh [OUT [glass|sky|plain]]`, with made-up drives.
 - **A slow drive.** Folders are read on three threads of the window's own, and rename, new folder, move and the
   Trash run on one more, so a folder that does not answer says "Still loading…" and can be left. Copies, undo, Get
@@ -1954,6 +1954,11 @@ settings file, their words `[search_words] apps`, `files`, `actions`. A fourth k
 is there where Omarchy's menu has its row `trigger.clipboard-history`, and does what that row does: the desk keeps no
 clipboard history of its own. Where a look's app rows are of one line (`app_second = 0`), an open window's says no more either,
 unless two have one name.
+
+**Tab into a row** (with those keys, where `[search_words] tab` has a word; Glass): the chosen row of a found folder,
+or of Files, says "Search NAME" and a `tab` cap at its right, and Tab does that: the folder's own files, folders first
+(hidden ones left out; typing searches under it; Backspace in the empty field leaves), or the files. Once Tab is
+walking down the rows it goes on doing that, and Right still completes the name.
 
 ## The glowing cube
 

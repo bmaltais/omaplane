@@ -39,7 +39,7 @@ struct Search {
 }
 
 /// What the look calls things; "": as the desk does. `open`: what Enter does with an app; `copy`: with a sum.
-struct SeekWords { field: str = "", open: str = "", none: str = "", copy: str = "" }
+struct SeekWords { field: str = "", open: str = "", none: str = "", copy: str = "", tab: str = "" }
 
 /// `Up` at the top of the results: the search before what the field shows, selected, so that a letter replaces it.
 /// False where there is none, and the key is the rows'.
@@ -141,7 +141,7 @@ fn Page.search_fill(mut p: Page) needs { std.sys.Fs, launch.Posix } {
 fn Page.search_words(mut p: Page) {
     let said: Vec<str> = []
     let pages = desk.settings_page.pages(p.settings, mut said)
-    p.search.words = SeekWords { field: pages.word_for("field"), open: pages.word_for("open"), none: pages.word_for("none"), copy: pages.word_for("copy") }
+    p.search.words = SeekWords { field: pages.word_for("field"), open: pages.word_for("open"), none: pages.word_for("none"), copy: pages.word_for("copy"), tab: pages.word_for("tab") }
 }
 
 /// A setting's name as the search shows it: the look's word for it (`[row_words]`), or the desk's with its group
@@ -329,7 +329,7 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
 
     // files, by their names; what an earlier run brought stays while it still fits. The files' key shows the
     // recently used ones with nothing typed.
-    if empty && p.search.scopes.on == SCOPE_FILES { p.search.files.found = p.scope_recent() }
+    if empty && p.search.scopes.on == SCOPE_FILES && p.search.scopes.within.is_empty() { p.search.files.found = p.scope_recent() }
     if !empty || p.search.scopes.on == SCOPE_FILES {
         let words = query.trim().lower()
         for k in 0..p.search.files.found.len() {
@@ -365,6 +365,7 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
         if keep == .Some(what) { chosen = rows.len() }
         let row = p.entry_row(what, name, open)
         p.sign_row(mut row, what, signs)
+        if p.tab_goes(what, found[at].id) { row.tab = "${p.search.words.tab} ${row.name}" }
         entries.push(move row)
         rows.push(what)
     }
@@ -1078,6 +1079,10 @@ struct Scopes {
     signs: Vec<kit.pages.Sign> = []
     /// The recently used files, for the files' key with nothing typed.
     recent: Vec<FoundFile> = []
+    /// The folder Tab went into: the files are those in it ("": none). Only with `on` at the files.
+    within: str = ""
+    /// Tab is walking down the rows: it goes on doing that, and no row says otherwise.
+    walked: bool = false
 }
 
 /// Whether the look's search has the keys, and it is the search that is up.
@@ -1100,6 +1105,7 @@ fn Page.scope_count(p: Page) -> u32 { if p.scope_clipboard().is_some() { SCOPE_C
 /// The search has just come.
 fn Page.search_scopes_new(mut p: Page) {
     // the recently used files are read as the search comes (files_run.blood)
+    p.search_folder_leave()
     p.search.scopes = Scopes { recent: p.search.scopes.recent.clone() }
     if p.look.chrome.search.scope_gap <= 0.0 { return }
     let said: Vec<str> = []
@@ -1128,10 +1134,67 @@ fn Page.search_scope(mut p: Page, kind: u32) needs { host.wire.Wire, host.wire.S
         return
     }
     p.search.scopes.on = if kind == p.search.scopes.on { 0u32 } else { kind }
+    p.search_folder_leave()
+    p.search_narrowed()
+}
+
+/// The rows are to be made again, from the first.
+fn Page.search_narrowed(mut p: Page) {
     p.v.front.asked_query = true
     p.v.front.chosen = 0
     p.v.front.first = 0
     p.v.front.old = true
+}
+
+/// No folder is listed any more, and what its listing or a search in it brought is gone with it.
+fn Page.search_folder_leave(mut p: Page) {
+    if p.search.scopes.within.is_empty() { return }
+    p.search.scopes.within = ""
+    p.search.files.found = []
+    p.search.files.asked = ""
+}
+
+/// Whether the row `what`, found as `id`, is one that Tab goes into, in a look that says so: a folder found, and
+/// the Files app.
+fn Page.tab_goes(p: Page, what: desk.find.What, id: str) -> bool {
+    !p.search.words.tab.is_empty() && p.scopes_on() && tab_into(what, id, p.search.files.found.view_of(), !p.search.files.roots.is_empty())
+}
+
+/// The rule of it. `files`: what the search found by name; `searches`: whether folders are searched at all.
+fn tab_into(what: desk.find.What, id: str, files: [FoundFile], searches: bool) -> bool {
+    match what {
+        .File(k) => searches && k < files.len() && files[k].folder
+        .Open(_) | .Own(_) => id == FILES_APP
+        _ => false
+    }
+}
+
+/// Tab on the chosen row, where it says what Tab does: the results are of files, those of its folder; false on a
+/// row that says nothing, and while Tab walks the rows.
+fn Page.tab_take(mut p: Page) -> bool {
+    let at = p.v.front.chosen
+    if p.search.scopes.walked || at >= p.v.front.rows.len() || at >= p.v.front.entries.len() || p.v.front.entries[at].tab.is_empty() { return false }
+    let folder: str = match p.v.front.rows[at] {
+        .File(k) => if k < p.search.files.found.len() { p.search.files.found[k].path.clone() } else { "" }
+        _ => ""
+    }
+    // what led to the row is not what is looked for in it
+    let before: str = p.v.front.query.text.clone()
+    if !before.is_empty() {
+        p.v.front.query.select_all()
+        p.v.front.query.insert("")
+        p.front_edited(before)
+    }
+    p.search.scopes.on = SCOPE_FILES
+    p.search_folder_leave()
+    if !folder.is_empty() {
+        p.search.scopes.within = folder
+        p.search.files.found = []
+        // (no words are this: the listing starts, whatever was asked before)
+        p.search.files.asked = "\0"
+    }
+    p.search_narrowed()
+    true
 }
 
 /// Of `order`, what the key pressed leaves. With nothing typed (`empty`) files and actions are not among the
@@ -1167,6 +1230,7 @@ fn Page.scope_alike(p: Page, open: [OpenApp], name: str) -> u64 {
 fn Page.scope_field(p: Page) -> str {
     // a question says itself in the field
     if p.omenu.pick is .Some(pick) { return pick.prompt.clone() }
+    if !p.search.scopes.within.is_empty() { return "${p.search.words.tab} ${file_name(p.search.scopes.within)}" }
     let on = p.search.scopes.on.to_u64()
     if on > 0 && on <= p.search.scopes.words.len() { p.search.scopes.words[on - 1].clone() } else { p.search.words.field.clone() }
 }
