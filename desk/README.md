@@ -816,6 +816,26 @@ folder). The dock's file key and the person's default file manager are as they w
 The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.
 Every row of its menus: `tools/files-menus.sh [OUT [glass|sky|plain [1|2|3|4]]]`.
 
+## System Monitor
+
+A window of the desk's own, found in the search as System Monitor, Activity Monitor or Task Manager (`monitor.open`).
+It lists processes by app (icon, name, windows, sums; unfold for the processes), the rest under Background, and draws
+processor, memory, disk, network and the graphics card over the last minute. Type to search (name or number), press a
+heading to sort, arrows move the choice and unfold, `Enter` or a double press goes to the window.
+
+- **The reader** is a program of its own, `omaplane-monitor` (`../monitor`): a line of JSON for each line it is sent,
+  every 2 s. It runs only while the window is seen and ends with the desk. It reads `/proc` and `/sys`, and
+  `nvidia-smi` at most every 5 s. No command line or environment is read.
+- **Looks** are `looks/monitor/*.toml`: Glass has the tabs in the toolbar and totals in the foot, Skylight a side column
+  (Processes, Performance, Details), the others a plain one.
+- **Ending** (`Delete`, or the End key; `Shift+Delete` forces) asks first, Cancel chosen. An app with windows is asked to
+  close them; End again sends SIGTERM, Force SIGKILL, through `pidfd_open` with the start time compared. Only your own
+  processes; never omaplane and its programs, what it runs under, Hyprland, systemd or dbus.
+- **Agents** can neither open nor answer that question, and there is no action for it that a look or a bar could name.
+
+Not there yet: programs in omaplane's terminals are listed under "omaplane", apps started outside omaplane under
+Background; disk and network by process; Ctrl+Shift+Esc and the menus' entries.
+
 ## Viewer
 
 omaplane has a viewer of its own for pictures and PDF documents: one window, "Viewer", that shows one file. A picture opened in the
