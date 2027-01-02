@@ -1,0 +1,128 @@
+/// The count on an app's icon in the dock, macOS's red disc: programs say it on the session's bus (bus.badge), and a
+/// bar whose file says how to draw it (`badge` of its apps) shows it. The bus is heard only then; nothing is asked
+/// of it again and again, and the dock is drawn anew only when a number it shows changes.
+///
+/// A dock's pictures lie over all of its tray's ink, so the disc is a picture too, made here and kept with the icons.
+namespace desk.app
+
+/// The highest number written out.
+const MOST_WRITTEN: u64 = 999
+/// The side of the picture to the disc's height: room for the widest pill.
+const COUNT_ROOM: f32 = 2.5
+
+struct Counts {
+    host: bus.badge.Host = bus.badge.none()
+    /// What each program said last.
+    said: Vec<bus.badge.Entry> = []
+}
+
+/// Whether the dock's file says how to draw counts (the file and not a view's numbers: one answer for all screens).
+fn Page.counts_shown(p: Page) -> bool {
+    p.settings.dock is .Some(b) && b.pieces.any({ x => x.kind == .Apps && x.values.any({ v => v.key == "badge" }) })
+}
+
+/// Takes the bus up where the dock's file draws counts and lets it go where it does not. `live`: the desk is not run
+/// by a script or filming. With the person's switch off it is still heard, so that the numbers are there at once
+/// when it goes on again.
+fn Page.counts_mind(mut p: Page, live: bool) needs { std.sys.Env, std.sys.Unix, std.sys.Net, bus.Sockets, std.os.Libc } {
+    if live && p.counts_shown() {
+        if !p.counts.host.open() {
+            p.counts.host.connect(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
+        }
+    } else if p.counts.host.open() {
+        p.counts.host.close()
+        p.counts = Counts {}
+    }
+}
+
+/// Takes in what the bus has said.
+fn Page.counts_meet(mut p: Page) needs { std.sys.Net, std.os.Libc } {
+    if !p.counts.host.open() { return }
+    p.counts.host.read()
+    p.counts.said = p.counts.host.entries()
+}
+
+/// The number key `key` of the dock shows (0: none).
+fn Page.count_of(p: Page, key: str) -> u64 {
+    let style = p.dock_style()
+    if style.badge <= 0.0 || !style.badge_shown { 0u64 } else { bus.badge.says(p.counts.said.view_of(), key).number() }
+}
+
+/// The numbers the dock shows, as one line: it is drawn anew when this changes.
+fn Page.counts_line(p: Page) -> str {
+    let out = ""
+    // (asked at every turn of the loop: nothing is done while nothing is said)
+    if p.counts.said.is_empty() { return out }
+    for it in p.v.dock.items {
+        let n = p.count_of(it.key)
+        if n > 0 { out = "$out${it.key}=${count_words(n)};" }
+    }
+    out
+}
+
+fn count_words(n: u64) -> str { if n > MOST_WRITTEN { "$MOST_WRITTEN+" } else { "$n" } }
+
+/// The disc of `n` on the icon drawn in `icon`: the picture and where it goes; none while the card has not got it.
+fn Page.count_picture(mut p: Page, n: u64, icon: engine.geom.Rect) -> Option<(u32, engine.geom.Rect)> needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let style = p.dock_style()
+    let high = std.f32.round(icon.w * style.badge)
+    if high < 6.0 { return .None }
+    let wide = high * COUNT_ROOM
+    let side = engine.ffi.icon_step(wide)
+    let words = count_words(n)
+    let fill = style.badge_fill.to_u32()
+    let ink = style.badge_ink.to_u32()
+    let weight = style.badge_weight.to_u32()
+    let name: str = "count:$words:$fill:$ink:${style.badge_letter}:$weight"
+    // the words' width as the type has it (kept after the first time: a dock that grows asks at every frame)
+    let ems = p.text.run(p.text.style(weight, true), words).width * style.badge_letter
+    if !p.icons.known.contains(icon_key(name, side)) {
+        // no file to load: made here, it goes to the card as the loader's do
+        let tall = side.to_f32() / COUNT_ROOM
+        let digits = p.text.stencil(words, tall * style.badge_letter, weight)
+        p.icons.known.insert(icon_key(name, side), 0)
+        p.icons.came.push(Loaded { name: name.clone(), side, pixels: count_disc(digits, side, tall, pill_wide(ems * tall, tall), fill, ink) })
+    }
+    let slot = p.icons.get(name, wide)
+    if slot == 0 { return .None }
+    // the disc's top right stands a little past the icon's, and a wider pill grows leftward from there
+    let pill = pill_wide(ems * high, high)
+    let right = icon.x + icon.w * (1.0 + style.badge_past)
+    let top = icon.y - icon.w * style.badge_up
+    .Some((slot, engine.geom.rect(std.f32.round(right - pill * 0.5 - wide * 0.5), std.f32.round(top + high * 0.5 - wide * 0.5), wide, wide)))
+}
+
+/// How wide a disc `high` is with words `words` px wide: a circle, or a pill round two or three digits.
+fn pill_wide(words: f32, high: f32) -> f32 { std.f32.min(std.f32.max(words + high * 0.55, high), high * COUNT_ROOM) }
+
+/// The picture `side` px square of a disc (or pill) `high` by `pill` px in its middle, of `fill`, with `digits` on it in
+/// `ink`: `r g b a`, alpha multiplied in, as the icons' store takes a picture.
+fn count_disc(digits: engine.text.Stencil, side: u32, high: f32, pill: f32, fill: u32, ink: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled((side * side * 4).to_u64(), 0u8)
+    let mid = side.to_f32() * 0.5
+    let radius = high * 0.5
+    // half of the straight part
+    let run = pill * 0.5 - radius
+    let left = (side.to_i32() - digits.w.to_i32()) / 2
+    let top = (side.to_i32() - digits.h.to_i32()) / 2
+    for y in 0..side {
+        for x in 0..side {
+            let dx = std.f32.max(std.f32.abs(x.to_f32() + 0.5 - mid) - run, 0.0)
+            let dy = y.to_f32() + 0.5 - mid
+            let cover = std.f32.clamp(radius + 0.5 - std.f32.sqrt(dx * dx + dy * dy), 0.0, 1.0)
+            if cover <= 0.0 { continue }
+            let u = x.to_i32() - left
+            let v = y.to_i32() - top
+            let on: f32 = if u >= 0 && v >= 0 && u < digits.w.to_i32() && v < digits.h.to_i32() { digits.alpha[(v.to_u32() * digits.w + u.to_u32()).to_u64()].to_f32() / 255.0 } else { 0.0 }
+            let at = ((y * side + x) * 4).to_u64()
+            for c in 0..3u64 {
+                let shift = 16u32 - 8u32 * c.to_u32()
+                let under = ((fill >> shift) & 255u32).to_f32()
+                let over = ((ink >> shift) & 255u32).to_f32()
+                out[at + c] = std.f32.round((under + (over - under) * on) * cover).to_u8()
+            }
+            out[at + 3] = std.f32.round(255.0 * cover).to_u8()
+        }
+    }
+    out
+}
