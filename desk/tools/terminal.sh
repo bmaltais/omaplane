@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The terminal of one file in a hidden sway, on a made-up home with a plain `sh`: asked for and given, typed into,
-# copied and pasted, a close that asks, a restart of the desk that finds it again, a flood, pictures by day and night.
+# copied and pasted, found, made larger, a link followed, cleared, its menu, a close that asks, a restart of the desk
+# that finds it again, a flood, quick resizing, pictures by day and night.
 #   tools/terminal.sh [OUT [glass|sky|plain]]
 # shellcheck disable=SC2329  # `stop` is run by the trap
 # (an echo does not fail: `a && echo ok || fail` is an if here)
@@ -191,7 +192,8 @@ ctrls k
 says "Ctrl+Shift+K drops what went by" ' back 0 at 0'
 typed 'clear'
 # the right button's menu, with the key of each row
-point "to $((x + 20 * cell)) $((y + 2 * high))"; point rdown; point rup; sleep 0.6
+point "to $mx $my"; sleep 0.3; point rdown; point rup; sleep 0.6
+last front | grep -q 'shown true' && echo "  ok: the right button offers its menu, after a link too" || fail "no menu on the right button"
 shot menu
 wtype -k Escape; sleep 0.5
 # a bigger window: more letters, and the shell is told
