@@ -234,6 +234,9 @@ another computer, and a thing's own player, end with omaplane either way.
 **Reopen apps** (a setting, on): after a restart of the computer, a power cut or **Close them**, the next start opens
 the apps that were open, each window where and as it was.
 
+**Text Editor** finds with `Ctrl+F` and replaces with `Ctrl+H` (`Ctrl+Alt+F` too, as Glass shows it): every place marked
+and counted, match case, whole words, and Replace All as one step of Undo.
+
 It is early: things change and break.
 
 ## Looks
