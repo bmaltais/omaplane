@@ -46,9 +46,9 @@ pub struct Chosen {
 }
 
 /// All zero at first. `time` is the drift's own, `cycle` the seconds into Rest & drift, `mixing` the seconds of
-/// going from palette to palette, `wide` the window's width as it was last said.
+/// going from palette to palette, `wide` the window's width as it was last said. `before` what was chosen before a reset (`undo`: there is one).
 @repr(C) @derive(Copy)
-pub struct State { chosen: Chosen, on: u32, time: f32, cycle: f32, mixing: f32, wide: u32 }
+pub struct State { chosen: Chosen, on: u32, time: f32, cycle: f32, mixing: f32, wide: u32, undo: u32, before: Chosen }
 
 @derive(std.Json)
 pub struct Part {
@@ -87,7 +87,7 @@ pub struct Stroke {
 }
 
 @derive(std.Json)
-pub struct MenuRow { id: str, words: str, @std.Json(omit_empty) rows: Vec<MenuRow> = [] }
+pub struct MenuRow { id: str, words: str, on: bool = true, group: u32 = 0, @std.Json(omit_empty) rows: Vec<MenuRow> = [] }
 @derive(std.Json)
 pub struct Menu { id: str, rows: Vec<MenuRow> }
 @derive(std.Json)
@@ -186,16 +186,46 @@ fn colours(c: Chosen, which: u32) -> [u32; 8] {
     out
 }
 
+/// `from`'s settings with `keep`'s palette of its own.
+fn settings_of(from: Chosen, keep: Chosen) -> Chosen {
+    let c = from
+    c.mix = keep.mix
+    if c.palette == OWN && c.mix == 0 { c.palette = fresh().palette }
+    c
+}
+
+/// Whether a reset would change anything.
+fn changed(c: Chosen) -> bool { kept(c) != kept(settings_of(fresh(), c)) }
+
+/// Every setting as at first; its own palette stays.
+fn reset(mut s: State) -> bool {
+    if !changed(s.chosen) { return false }
+    s.before = s.chosen
+    s.undo = 1
+    s.chosen = settings_of(fresh(), s.chosen)
+    s.cycle = 0.0
+    s.mixing = 0.0
+    true
+}
+
+fn unreset(mut s: State) -> bool {
+    if s.undo == 0 { return false }
+    s.chosen = settings_of(s.before, s.chosen)
+    s.undo = 0
+    s.cycle = 0.0
+    s.mixing = 0.0
+    true
+}
+
 /// The palette `n` steps on from the chosen one.
 fn on_the_way(c: Chosen, n: u32) -> u32 {
     if n == 0 { c.palette } else if c.palette < OWN { (c.palette + n) % OWN } else { (n - 1) % OWN }
 }
 
-/// The colours now: the chosen palette's, or on the way from one to the next.
-fn now(s: State) -> [u32; 8] {
-    let c = s.chosen
+/// The colours now: the chosen palette's, or on the way from one to the next (`mixing` seconds along it).
+fn now(c: Chosen, mixing: f32) -> [u32; 8] {
     if c.blend == 0 { return colours(c, c.palette) }
-    let along = s.mixing / BLEND
+    let along = mixing / BLEND
     let step = along.to_u32()
     let far = along - step.to_f32()
     let (a, b) = (colours(c, on_the_way(c, step)), colours(c, on_the_way(c, step + 1)))
@@ -275,7 +305,7 @@ fn picture(s: State, y0: u32, rows: u32, mut out: [u8]) {
     let tall: [f32; 8] = [0.0; 8]
     let rr: [f32; 8] = [1.0; 8]
     let rgb: [[f32; 3]; 8] = [[0.0; 3]; 8]
-    let hues = now(s)
+    let hues = now(s.chosen, s.mixing)
     // how far a grain of the film may go from the colour, of 255
     let grain = s.chosen.grain.to_f32() * 0.14
     for i in 0..n {
@@ -506,11 +536,15 @@ fn bar(s: State) -> Bar {
     Bar { sign: sign("waves"), parts }
 }
 
-/// The credit is here alone.
-fn menus() -> Vec<Menu> {
+/// What the window does not show: reset and about (the credit is
+/// there alone).
+fn menus(s: State) -> Vec<Menu> {
+    let c = s.chosen
+    let edit: Vec<MenuRow> = [MenuRow { id: "reset", words: "Reset Settings", on: changed(c) }]
+    if s.undo != 0 { edit.push(MenuRow { id: "unreset", words: "Undo Reset" }) }
     let about = MenuRow { id: "about", words: "About Ebb" }
     about.rows = [MenuRow { id: "about-what", words: "Slow colour behind your work." }, MenuRow { id: "about-idea", words: "The idea is from Drift (driftwallpaper.com)." }]
-    [Menu { id: "view", rows: [move about] }]
+    [Menu { id: "edit", rows: move edit }, Menu { id: "view", rows: [move about] }]
 }
 
 /// What falls over the wallpaper, as the desk hears it.
@@ -539,13 +573,15 @@ fn press(mut s: State, id: str) -> bool {
         }
     }
     for i in 0..3u64 { if id == "weather-$i" { s.chosen.weather = i.to_u32(); return true } }
-    if id == "rest" {
-        s.chosen.rest = 1 - s.chosen.rest
-        s.cycle = 0.0
-    } else if id == "spark" {
+    if id == "reset" { return reset(mut s) }
+    if id == "unreset" { return unreset(mut s) }
+    if id == "spark" {
         s.chosen.mix = s.chosen.mix % 1000000 + 1
         s.chosen.palette = OWN
         s.mixing = 0.0
+    } else if id == "rest" {
+        s.chosen.rest = 1 - s.chosen.rest
+        s.cycle = 0.0
     } else if id == "blend" {
         s.chosen.blend = 1 - s.chosen.blend
         s.mixing = 0.0
@@ -592,7 +628,7 @@ pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     let v = member(heard(ev), "start")
     s.chosen = fresh()
     read(member(v, "state").as_str() ?? "", mut s.chosen)
-    put(Answer { parts: window(s), paint: painted("head"), asks: tick_in(s), menus: menus(), bar: .Some(bar(s)) }, mut out)
+    put(Answer { parts: window(s), paint: painted("head"), asks: tick_in(s), menus: menus(s), bar: .Some(bar(s)) }, mut out)
 }
 
 @export("oa_event")
@@ -627,26 +663,33 @@ pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
         return put(Answer { parts: window(s) }, mut out)
     }
     let key: str = member(member(v, "key"), "name").as_str() ?? ""
-    let id: str = if key == " " || key == "space" { "pause" } else { member(member(v, "press"), "id").as_str() ?? (member(member(v, "choose"), "item").as_str() ?? "") }
+    let pressed: str = member(member(v, "press"), "id").as_str() ?? (member(member(v, "menu_row"), "id").as_str() ?? "")
+    let id: str = if key == " " || key == "space" { "pause" } else if pressed.is_empty() { member(member(v, "choose"), "item").as_str() ?? "" } else { pressed }
     let slide = member(v, "slide")
     if slide is .Object { .. } {
         if !slid(mut s, member(slide, "id").as_str() ?? "", member(slide, "value").as_f64() ?? 0.0) { return put(Answer { parts: [] }, mut out) }
-        return put(Answer { parts: window(s), paint: painted("head"), state: .Some(kept(s.chosen)), bar: .Some(bar(s)) }, mut out)
+        return put(Answer { parts: window(s), paint: painted("head"), state: .Some(kept(s.chosen)), menus: menus(s), bar: .Some(bar(s)) }, mut out)
     }
     if id == "use" {
         // the desk says whether it is so (`wallpaper_is`)
         return put(Answer { parts: [], asks: [Ask { wallpaper: .Some(Wall { on: s.on == 0 }) }] }, mut out)
     }
+    let was_paused = s.chosen.paused != 0
     if !press(mut s, id) { return put(Answer { parts: [] }, mut out) }
     // (the tick that was asked for stays; a new one only after a pause)
-    let asks: Vec<Ask> = if id == "pause" { tick_in(s) } else { [] }
-    put(Answer { parts: window(s), paint: painted("head"), asks, state: .Some(kept(s.chosen)), bar: .Some(bar(s)) }, mut out)
+    // (a reset and its undo may pause or play)
+    let asks: Vec<Ask> = if id == "pause" || id == "reset" && was_paused || id == "unreset" && was_paused { tick_in(s) } else { [] }
+    put(Answer { parts: window(s), paint: painted("head"), asks, state: .Some(kept(s.chosen)), menus: menus(s), bar: .Some(bar(s)) }, mut out)
 }
 
 /// The rows of the picture; the canvas and the wallpaper are the same one.
 @export("oa_paint")
 pub fn paint(mut s: State, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) {
     if x == 0 && w == WIDE && y + h <= HIGH { picture(s, y, h, mut out) }
+}
+
+fn untouched() -> State {
+    State { chosen: fresh(), on: 0, time: 0.0, cycle: 0.0, mixing: 0.0, wide: 0, undo: 0, before: fresh() }
 }
 
 test "what was kept comes back, and a wrong number leaves its own" {
@@ -663,7 +706,7 @@ test "what was kept comes back, and a wrong number leaves its own" {
 
 test "rest and drift holds still, then drifts; a pause asks for nothing soon" {
     assert pace(10.0) == 0.0 && pace(45.0) == 1.0
-    let s = State { chosen: fresh(), on: 0, time: 0.0, cycle: 0.0, mixing: 0.0, wide: 0 }
+    let s = untouched()
     s.chosen.rest = 1
     drift(mut s, 10.0)
     assert s.time == 0.0 && next_ms(s) > 19000
@@ -672,7 +715,8 @@ test "rest and drift holds still, then drifts; a pause asks for nothing soon" {
 }
 
 test "the picture has the palette's colours and no holes" {
-    let s = State { chosen: fresh(), on: 0, time: 3.0, cycle: 0.0, mixing: 0.0, wide: 0 }
+    let s = untouched()
+    s.time = 3.0
     let out: Vec<u8> = Vec.filled(240 * 2 * 4, 0u8)
     picture(s, 60, 2, mut out.items.slice_mut(0, 1920))
     assert out[3] == 255u8 && out[0] > 0u8
@@ -684,19 +728,28 @@ test "the sine is near enough" {
 }
 
 test "the spark makes a palette of its own, and blending goes from one to the next" {
-    let s = State { chosen: fresh(), on: 0, time: 0.0, cycle: 0.0, mixing: 0.0, wide: 0 }
+    let s = untouched()
     assert !press(mut s, "palette-9") && press(mut s, "spark") && s.chosen.palette == OWN
-    let first = now(s)
-    assert press(mut s, "spark") && now(s)[0] != first[0]
-    assert press(mut s, "palette-0") && press(mut s, "blend") && now(s)[0] == PALETTES[0][0]
+    let first = now(s.chosen, s.mixing)
+    assert press(mut s, "spark") && now(s.chosen, s.mixing)[0] != first[0]
+    assert press(mut s, "palette-0") && press(mut s, "blend") && now(s.chosen, s.mixing)[0] == PALETTES[0][0]
     drift(mut s, BLEND)
-    assert now(s)[0] == PALETTES[1][0]
+    assert now(s.chosen, s.mixing)[0] == PALETTES[1][0]
     drift(mut s, BLEND * 0.5)
-    assert now(s)[0] != PALETTES[1][0] && now(s)[0] != PALETTES[2][0]
+    assert now(s.chosen, s.mixing)[0] != PALETTES[1][0] && now(s.chosen, s.mixing)[0] != PALETTES[2][0]
+}
+
+test "a reset keeps its own palette, and can be undone" {
+    let s = untouched()
+    assert !press(mut s, "reset") && !press(mut s, "unreset")
+    assert press(mut s, "spark") && press(mut s, "pause") && press(mut s, "weather-2") && slid(mut s, "speed", 80.0)
+    let before: str = kept(s.chosen)
+    assert press(mut s, "reset") && s.chosen.speed == 50 && s.chosen.paused == 0 && s.chosen.weather == 0 && s.chosen.mix == 1
+    assert press(mut s, "unreset") && kept(s.chosen) == before
 }
 
 test "the panel's keys choose, and its sign is there" {
-    let s = State { chosen: fresh(), on: 0, time: 0.0, cycle: 0.0, mixing: 0.0, wide: 0 }
+    let s = untouched()
     let b = bar(s)
     assert !b.sign.is_empty() && b.parts.len() < 48 && hex(0x0a1b2cu32) == "#0a1b2c"
     assert press(mut s, "next") && s.chosen.palette == fresh().palette + 1

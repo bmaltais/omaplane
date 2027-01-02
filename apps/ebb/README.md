@@ -16,6 +16,11 @@ it, then the choices in three groups, which scroll when the window is low, and t
 Turn on **Show in Menu Bar** (Skylight: **Show on the taskbar**) in its menu for a sign in the bar: palettes, next
 palette, pause, shuffle, speed and a key to the window, also with the window closed while it is the wallpaper.
 
+The app's menu (the top bar in Glass; the sign of three lines in the title bar in Skylight) has the rest:
+
+- **Reset Settings**: every setting as at first, its own palette kept; **Undo Reset** brings them back, as long as the window is open.
+- **About Ebb**.
+
 Pause (also Space) and shuffle are at the foot. It draws a picture of 240 by 135 on the processor, which the desk
 lays over every screen, so the grain is coarse there. `looks/` has its three faces.
 
