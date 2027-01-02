@@ -200,6 +200,14 @@ said "<heading=Folders · 2"
 shot 8-again
 part play
 tone "played again" 770
+part play
+quiet "paused again"
+part play
+tone "resumed" 770
+# a press in the middle of the song's slider: the sound starts there
+part seek
+said "<gone=0:2"
+tone "sought" 770
 d do "app.menu_row app=Music id=~folder" >/dev/null
 said "<note=Choose the folder"
 quiet "the folder taken back"
