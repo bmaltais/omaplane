@@ -1,0 +1,107 @@
+/// The search, the list that is kept, and the window's parts.
+namespace characters
+
+fn said(line: str) -> std.json.Value { read(std.bytes.of_str(line).view_of()) }
+
+fn fresh(state: str) -> App {
+    started(said("{\"start\":{\"view\":{\"w\":760,\"h\":588},\"state\":\"$state\",\"values\":{\"beside\":214}}}"))
+}
+
+fn names(app: App, query: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in search(app.signs.view_of(), query) { if out.len() < most { out.push(app.signs[i].name.clone()) } }
+    out
+}
+
+test "every sign is packed once, with a name and a group" {
+    let app = App.new()
+    assert app.signs.len() > 3000
+    for i in 0..app.signs.len() {
+        assert !app.signs[i].name.is_empty() && app.signs[i].group < GROUPS.len()
+        assert app.place(app.signs[i].code) is .Some(at) && at == i
+    }
+}
+
+test "a search finds by name, whole words first, by code point and by the sign itself" {
+    let app = App.new()
+    assert names(app, "euro sign", 1) == ["euro sign"]
+    assert names(app, "Greek small letter PI", 1) == ["greek small letter pi"]
+    // every word must be there, in any order
+    assert names(app, "arrow rightwards", 1) == ["rightwards arrow"]
+    // a whole word comes before the start of one
+    let sun = names(app, "sun", 200)
+    assert sun[0].contains("sun") && sun.contains("black sun with rays")
+    assert names(app, "u+2192", 5) == ["rightwards arrow"]
+    assert names(app, "20AC", 5) == ["euro sign"]
+    assert names(app, "€", 5) == ["euro sign"]
+    assert names(app, "zzzz", 5).is_empty() && names(app, "  ", 5).is_empty()
+}
+
+test "a sign is chosen, copied by a second press or Return, and heads the recently used" {
+    let app = fresh("")
+    assert app.group == "arrows" && app.chosen == 0x2190
+    app.hear(said("{\"press\":{\"id\":\"s-2192\"}}"))
+    assert app.chosen == 0x2192 && app.recent.is_empty()
+    app.hear(said("{\"press\":{\"id\":\"s-2192\"}}"))
+    let a = app.answer()
+    assert a.asks.any({ k => k.copy is .Some(t) && t.text == "→" })
+    assert app.recent == [0x2192u32]
+    // said once only
+    assert !app.answer().asks.any({ k => k.copy.is_some() })
+    app.hear(said("{\"text\":{\"id\":\"find\",\"value\":\"euro sign\"}}"))
+    app.hear(said("{\"key\":{\"name\":\"Return\",\"mods\":[]}}"))
+    assert app.recent == [0x20acu32, 0x2192u32]
+    // copied again, it goes to the front and stands once
+    app.hear(said("{\"choose\":{\"id\":\"side\",\"item\":\"g-arrows\"}}"))
+    app.hear(said("{\"press\":{\"id\":\"s-2192\"}}"))
+    app.hear(said("{\"press\":{\"id\":\"copy\"}}"))
+    assert app.recent == [0x2192u32, 0x20acu32]
+}
+
+test "the recently used and the favourites are kept between two starts" {
+    let app = fresh("")
+    app.hear(said("{\"press\":{\"id\":\"s-2191\"}}"))
+    app.hear(said("{\"press\":{\"id\":\"copy\"}}"))
+    app.hear(said("{\"key\":{\"name\":\"d\",\"mods\":[\"ctrl\"]}}"))
+    app.hear(said("{\"choose\":{\"id\":\"side\",\"item\":\"g-recent\"}}"))
+    let kept = app.answer().state
+    assert kept == "1|recent|2191|2191"
+    let again = fresh(kept)
+    assert again.group == "recent" && again.list == [0x2191u32] && again.favourites == [0x2191u32] && again.chosen == 0x2191
+}
+
+test "what is kept is read strictly and no more of it than is allowed" {
+    let app = fresh("1|nowhere|zz,41,2192,2192,110000,fffffff|")
+    // "A" is not packed, nor is what is no code point
+    assert app.recent == [0x2192u32] && app.group == "arrows"
+    let many: Vec<str> = []
+    for i in 0..100u64 { many.push(code_words((0x2200 + i).to_u32())[2..6].clone()) }
+    assert fresh("1|recent|${std.text.join(many, ",")}|").recent.len() == RECENT_MOST
+    assert fresh("2|recent|2192|").recent.is_empty()
+}
+
+test "the parts fit an app's window, page by page" {
+    let app = fresh("")
+    app.hear(said("{\"choose\":{\"id\":\"side\",\"item\":\"g-maths\"}}"))
+    assert app.pages() > 1
+    assert app.answer().parts.len() <= 256
+    app.hear(said("{\"key\":{\"name\":\"PageDown\",\"mods\":[]}}"))
+    assert app.page == 1 && app.chosen == app.list[app.per_page()]
+    // the arrows go over to the page before
+    app.hear(said("{\"key\":{\"name\":\"Left\",\"mods\":[]}}"))
+    assert app.page == 0 && app.chosen == app.list[app.per_page() - 1]
+    // a narrow window has fewer columns and pages no longer than the grid's rows
+    app.hear(said("{\"size\":{\"w\":300,\"h\":400}}"))
+    assert app.columns() == 4 && app.per_page() == 128
+    for p in app.answer().parts { if p.grid is .Some(g) { assert g.row < 64 && g.col < 32 } }
+}
+
+test "a search with no match says so and shows no sign" {
+    let app = fresh("")
+    app.hear(said("{\"text\":{\"id\":\"find\",\"value\":\"qqq\"}}"))
+    let a = app.answer()
+    assert app.chosen == 0 && a.parts.any({ p => p.id == "head" && p.words == "No sign is named so" })
+    assert !a.parts.any({ p => p.id == "big" })
+    app.hear(said("{\"key\":{\"name\":\"Escape\",\"mods\":[]}}"))
+    assert app.query.is_empty() && app.chosen == 0x2190
+}
