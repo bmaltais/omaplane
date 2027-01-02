@@ -1,0 +1,196 @@
+namespace writer
+
+fn said(mut app: App, line: str) -> str {
+    app.hear(read(std.bytes.of_str(line)))
+    std.json.encode(app.answer())
+}
+
+fn started() -> App {
+    let app = App.new()
+    let _ = app.answer()
+    app
+}
+
+fn typed(mut app: App, p: u64, a: u64, b: u64, text: str) -> str {
+    said(mut app, "{\"change\":{\"id\":\"page\",\"from\":[$p,$a],\"to\":[$p,$b],\"text\":${std.json.encode(text)}}}")
+}
+
+fn chosen(mut app: App, p: u64, a: u64, b: u64) { let _ = said(mut app, "{\"caret\":{\"id\":\"page\",\"anchor\":[$p,$a],\"caret\":[$p,$b]}}") }
+
+fn pressed(mut app: App, id: str) -> str { said(mut app, "{\"press\":{\"id\":\"$id\"}}") }
+
+fn texts(app: App) -> str {
+    let out = ""
+    for p in app.book.doc.paragraphs { out = "$out${p.style}:${p.text}|" }
+    out
+}
+
+test "the first answer holds the page that is typed in, the tools and the menus" {
+    let app = App.new()
+    let a: str = std.json.encode(app.answer())
+    for want in ["\"kind\":\"page\"", "\"edit\":true", "\"blocks\":[", "\"caret\":[0,0]", "\"menus\":[", "\"do\":\"edited\""] {
+        assert a.contains(want)
+    }
+    // nothing more is said of the page where nothing changed
+    let b: str = std.json.encode(app.answer())
+    assert !b.contains("\"blocks\"") && !b.contains("\"splice\"") && !b.contains("\"caret\"")
+}
+
+test "typing, Enter and Backspace change the text, and the answer says only what changed" {
+    let app = started()
+    let a = typed(mut app, 0, 0, 0, "One two")
+    assert a.contains("\"splice\":{\"from\":0,\"gone\":1,") && a.contains("\"caret\":[0,7]")
+    let _ = typed(mut app, 0, 7, 7, "\n")
+    let _ = typed(mut app, 1, 0, 0, "Three")
+    assert texts(app) == "Normal:One two|Normal:Three|"
+    // Backspace at the start joins
+    let _ = said(mut app, "{\"change\":{\"id\":\"page\",\"from\":[0,7],\"to\":[1,0],\"text\":\"\"}}")
+    assert texts(app) == "Normal:One twoThree|"
+    let _ = pressed(mut app, "undo")
+    assert texts(app) == "Normal:One two|Normal:Three|"
+    let _ = pressed(mut app, "redo")
+    assert texts(app) == "Normal:One twoThree|"
+    assert app.book.words == 2
+}
+
+test "a place that is not there, a huge paste and a change of a table are harmless" {
+    let app = started()
+    let _ = typed(mut app, 900, 900, 900, "x")
+    assert texts(app) == "Normal:x|"
+    let a = said(mut app, "{\"change\":{\"id\":\"page\",\"long\":true}}")
+    assert a.contains("too long to paste") && texts(app) == "Normal:x|"
+    let b = typed(mut app, 0, 1, 1, std.text.repeat("y", PARA_BYTES_MOST + 1))
+    assert texts(app) == "Normal:x|" && b.contains("\"id\":\"note\"")
+    let _ = said(mut app, "{\"nonsense\":1}")
+    let _ = said(mut app, "not json")
+    assert texts(app) == "Normal:x|"
+}
+
+test "bold, a heading, a list and a size go on what is chosen" {
+    let app = started()
+    let _ = typed(mut app, 0, 0, 0, "A bold word\nSecond line")
+    chosen(mut app, 0, 2, 6)
+    let a = said(mut app, "{\"key\":{\"name\":\"b\",\"mods\":[\"ctrl\"]}}")
+    assert a.contains("{\"t\":\"bold\",\"b\":true")
+    let _ = pressed(mut app, "st2")
+    assert app.book.doc.paragraphs[0].style == "Heading 1" && app.book.doc.paragraphs[1].style == "Normal"
+    chosen(mut app, 1, 0, 0)
+    let l = pressed(mut app, "num")
+    assert l.contains("\"mark\":\"1.\"")
+    // Enter on a list goes on with it, and an empty point ends it
+    let _ = typed(mut app, 1, 11, 11, "\n")
+    assert app.book.doc.paragraphs[2].list_kind == "number"
+    let _ = typed(mut app, 2, 0, 0, "\n")
+    assert app.book.doc.paragraphs[2].list_kind == "none" && app.book.paras() == 3
+    chosen(mut app, 1, 0, 6)
+    let _ = pressed(mut app, "size22")
+    assert app.book.fmt().size_pt == 22
+}
+
+test "find and replace" {
+    let app = started()
+    let _ = typed(mut app, 0, 0, 0, "cat and Cat\nno dog, a cat")
+    let _ = said(mut app, "{\"text\":{\"id\":\"find\",\"value\":\"cat\"}}")
+    let _ = said(mut app, "{\"text\":{\"id\":\"with\",\"value\":\"fox\"}}")
+    let a = pressed(mut app, "next")
+    assert a.contains("\"caret\":[0,3]")
+    let b = pressed(mut app, "all")
+    assert b.contains("Replaced 3.") && texts(app) == "Normal:fox and fox|Normal:no dog, a fox|"
+}
+
+// ---- files ----
+
+fn given(mut app: App, name: str, bytes: Vec<u8>) -> str {
+    app.incoming = bytes.clone()
+    said(mut app, "{\"file\":{\"opened\":{\"id\":\"f\",\"handle\":7,\"name\":\"$name\"}}}")
+}
+
+fn written(mut app: App, name: str) -> Vec<u8> {
+    let _ = said(mut app, "{\"file\":{\"write\":{\"handle\":7,\"name\":\"$name\"}}}")
+    let file = file_bytes(app.wrote_name, app.book.doc)
+    app.writing = app.book.rev
+    match file { .Some(b) => b.clone(), .None => [] }
+}
+
+test "a file Writer wrote is saved over; one made elsewhere is let go of" {
+    let app = started()
+    let _ = typed(mut app, 0, 0, 0, "Title here\nplain and bold")
+    chosen(mut app, 0, 0, 0)
+    let _ = pressed(mut app, "st1")
+    chosen(mut app, 1, 10, 14)
+    let _ = pressed(mut app, "b")
+    let s = pressed(mut app, "save")
+    assert s.contains("\"do\":\"save_as\"") && s.contains("Document.docx")
+    let file = written(mut app, "Mine.docx")
+    let t = said(mut app, "{\"file\":{\"saved\":{\"id\":\"f\",\"handle\":7,\"name\":\"Mine.docx\"}}}")
+    assert !app.unsaved() && t.contains("Saved.")
+    let again = started()
+    let o = given(mut again, "Mine.docx", file)
+    assert !o.contains("made elsewhere") && again.handle == 7
+    assert texts(again) == texts(app) && again.book.doc.paragraphs[1].spans.len() > 0
+    let o2 = pressed(mut again, "save")
+    assert o2.contains("\"do\":\"save\"") && o2.contains("\"handle\":7")
+
+    // the same bytes with one more made the file another program's
+    let other = started()
+    let md = given(mut other, "notes.md", std.bytes.of_str("#   Notes\n\n\n* one\n"))
+    assert md.contains("\"do\":\"drop\"") && md.contains("made elsewhere") && other.handle == 0
+    let sv = pressed(mut other, "save")
+    assert sv.contains("\"do\":\"save_as\"") && sv.contains("notes (Writer).md") && !sv.contains("\"handle\"")
+}
+
+test "markdown of Writer's own comes back the same, and plain text is never saved over" {
+    let app = started()
+    let _ = typed(mut app, 0, 0, 0, "A head\nsome words here\npoint\ncode * stays")
+    chosen(mut app, 0, 0, 0)
+    let _ = pressed(mut app, "st2")
+    chosen(mut app, 1, 5, 10)
+    let _ = pressed(mut app, "i")
+    chosen(mut app, 2, 0, 0)
+    let _ = pressed(mut app, "bul")
+    chosen(mut app, 3, 0, 0)
+    let _ = pressed(mut app, "st6")
+    let file = written(mut app, "a.md")
+    let again = started()
+    let o = given(mut again, "a.md", file.clone())
+    assert !o.contains("made elsewhere") && texts(again) == texts(app)
+    let plain = started()
+    let p = given(mut plain, "a.txt", std.bytes.of_str("x\ny\n"))
+    assert p.contains("\"do\":\"drop\"") && texts(plain).starts_with("Normal:x|Normal:y|")
+}
+
+test "a broken, empty or huge file is refused in words and what was there stays" {
+    let app = started()
+    let _ = typed(mut app, 0, 0, 0, "mine")
+    for name in ["a.docx", "a.pdf"] {
+        let a = given(mut app, name, std.bytes.of_str("not a zip"))
+        assert a.contains("is not opened") && a.contains("\"do\":\"drop\"") && texts(app) == "Normal:mine|"
+    }
+    let big: Vec<u8> = []
+    for _i in 0..FILE_MOST + 1 { big.push(97u8) }
+    let b = given(mut app, "a.txt", big)
+    assert b.contains("is not opened") && texts(app) == "Normal:mine|"
+    assert app.handle == 0
+}
+
+test "a save as PDF leaves the document's own file and says what letters it cannot write" {
+    let app = started()
+    let _ = typed(mut app, 0, 0, 0, "Ωmega")
+    let file = written(mut app, "x.pdf")
+    assert file.len() > 100 && file[0] == '%' && file[1] == 'P'
+    let a = said(mut app, "{\"file\":{\"saved\":{\"id\":\"f\",\"handle\":9,\"name\":\"x.pdf\"}}}")
+    assert a.contains("\"do\":\"drop\"") && a.contains("Latin letters only") && app.handle == 0 && app.unsaved()
+}
+
+test "what is typed or replaced over a bold word stays bold" {
+    let app = started()
+    let _ = typed(mut app, 0, 0, 0, "one two three")
+    chosen(mut app, 0, 4, 7)
+    let _ = pressed(mut app, "b")
+    let a = typed(mut app, 0, 4, 7, "TWO")
+    assert a.contains("{\"t\":\"TWO\",\"b\":true")
+    let _ = said(mut app, "{\"text\":{\"id\":\"find\",\"value\":\"two\"}}")
+    let _ = said(mut app, "{\"text\":{\"id\":\"with\",\"value\":\"2\"}}")
+    let b = pressed(mut app, "all")
+    assert b.contains("{\"t\":\"2\",\"b\":true")
+}

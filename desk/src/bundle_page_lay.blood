@@ -15,6 +15,8 @@ struct PageSizes {
     indent: f32 = 24.0
     /// The widest the text is set; a wider room has it in its middle.
     width: f32 = 760.0
+    /// A sheet of paper's room at each side of the text.
+    pad: f32 = 48.0
 }
 
 /// A word with the spaces after it, of one run: bytes `from..end` are the letters, `end..to` the spaces. `hard`: a
@@ -27,7 +29,8 @@ struct PWord { from: u64, end: u64, to: u64, run: u64, flags: u32, hard: bool = 
 struct PPiece { x: f32, w: f32, from: u64, to: u64, run: u64, flags: u32, size: f32 }
 
 /// A row: its top from the block's, its height, and what bytes it holds.
-struct PLine { y: f32, h: f32, from: u64, to: u64, pieces: Vec<PPiece> = [] }
+/// `x`: where its first letter stands, or would.
+struct PLine { y: f32, h: f32, from: u64, to: u64, x: f32 = 0.0, pieces: Vec<PPiece> = [] }
 
 /// A block laid out: its height with the room above it, and its rows. `left` is where its text starts from the
 /// column's left; `wide` how wide it may be. `rules`: a table's lines, as heights.
@@ -81,11 +84,20 @@ fn page_words_of(b: PBlock, from: u64, to: u64) -> Vec<PWord> {
     out
 }
 
-/// The letters' height of a word of `flags` in block `b`.
-fn page_size(set: PageSizes, b: PBlock, flags: u32) -> f32 {
+/// The letters' height of a word of `flags` in block `b`; `z`: the run's own (0: the block's, else the look's).
+fn page_size(set: PageSizes, b: PBlock, flags: u32, z: u32 = 0u32) -> f32 {
+    if z > 0 { return z.to_f32() }
+    if b.z > 0 { return b.z.to_f32() }
     if b.kind == P_CODE { return set.code }
     let size = if b.head > 0 { set.heads[(b.head - 1).to_u64()] } else { set.size }
     if (flags & R_CODE) != 0 { std.f32.round(size * set.code / set.size) } else { size }
+}
+
+/// The largest letters of a block: its rows are as high as those want, and stand on one base line.
+fn page_tallest(set: PageSizes, b: PBlock) -> f32 {
+    let most: f32 = 0.0
+    for r in b.runs { most = std.f32.max(most, page_size(set, b, 0u32, r.z)) }
+    if most > 0.0 { most } else { page_size(set, b, 0u32) }
 }
 
 /// A word's width and its spaces', as measured.
@@ -155,7 +167,7 @@ fn page_row(words: [PWord], wide: [PWide], sizes: [f32], line: [u64], room: f32,
     let total: f32 = 0.0
     for n in 0..line.len() { total += wide[line[n]].word + if n + 1 < line.len() { wide[line[n]].space } else { 0.0 } }
     let x = left + if align == 0 { 0.0 } else { std.f32.max(room - total, 0.0) / if align == 1 { 2.0 } else { 1.0 } }
-    let row = PLine { y, h: high, from: if line.is_empty() { at } else { words[line[0]].from }, to: at }
+    let row = PLine { y, h: high, from: if line.is_empty() { at } else { words[line[0]].from }, to: at, x }
     for n in 0..line.len() {
         let w = words[line[n]]
         let full = wide[line[n]].word + wide[line[n]].space
@@ -213,8 +225,8 @@ fn page_laid(set: PageSizes, b: PBlock, words: [PWord], wide: [PWide], column: f
         return out
     }
     let sizes: Vec<f32> = []
-    for w in words { sizes.push(page_size(set, b, w.flags)) }
-    let high = std.f32.round(page_size(set, b, 0u32) * if b.kind == P_CODE { 140.0 } else if b.head > 0 { 130.0 } else { set.line } / 100.0)
+    for w in words { sizes.push(page_size(set, b, w.flags, if w.run < b.runs.len() { b.runs[w.run].z } else { 0u32 })) }
+    let high = std.f32.round(page_tallest(set, b) * if b.kind == P_CODE { 140.0 } else if b.head > 0 { 130.0 } else { set.line } / 100.0)
     if b.kind == P_TABLE {
         let cols = b.cols.to_u64()
         let like: Vec<f32> = []
@@ -264,7 +276,13 @@ fn page_laid(set: PageSizes, b: PBlock, words: [PWord], wide: [PWide], column: f
         return out
     }
     let top = above + if b.kind == P_CODE { PAGE_CELL_PAD } else { 0.0 }
-    out.lines = page_wrap(words, wide, sizes.view_of(), room, left, top, high, 0u32)
+    out.lines = page_wrap(words, wide, sizes.view_of(), room, left, top, high, b.way)
+    // a row to stand in: an empty paragraph, and the one after a line's end that is the last
+    let ended = !b.text.is_empty() && b.text.byte(b.text.len() - 1) == '\n'
+    if out.lines.is_empty() || ended {
+        let x = left + if b.way == 0 { 0.0f32 } else { room / if b.way == 1 { 2.0f32 } else { 1.0f32 } }
+        out.lines.push(PLine { y: top + out.lines.len().to_f32() * high, h: high, from: b.text.len(), to: b.text.len(), x })
+    }
     let rows = std.num.max(out.lines.len(), 1u64).to_f32()
     out.h = top + rows * high + if b.kind == P_CODE { PAGE_CELL_PAD } else { 0.0 }
     out

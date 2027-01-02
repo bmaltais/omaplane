@@ -1,0 +1,155 @@
+namespace office
+
+@derive(std.Json, Eq)
+pub struct WFmt {
+    pub bold: bool = false
+    pub italic: bool = false
+    pub underline: bool = false
+    pub strike: bool = false
+    pub size_pt: u64 = 11
+    pub color: str = "1E1E28"
+    pub highlight: str = ""
+    pub font: str = ""
+    pub vert: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct WSpan {
+    pub from: u64 = 0
+    pub to: u64 = 0
+    pub fmt: WFmt = WFmt {}
+}
+
+@derive(Eq)
+pub enum FmtOp { Bold(bool), Italic(bool), Underline(bool), Strike(bool), Size(u64), Color(str), Highlight(str), Font(str), Vert(str), Clear(WFmt) }
+
+pub fn para_fmt(p: WPara) -> WFmt {
+    WFmt { bold: p.bold, italic: p.italic, underline: p.underline, strike: p.strike, size_pt: p.size_pt, color: p.color.clone(), highlight: p.highlight.clone(), font: p.font.clone(), vert: p.vert.clone() }
+}
+
+pub fn para_set_fmt(mut p: WPara, fmt: WFmt) {
+    p.bold = fmt.bold
+    p.italic = fmt.italic
+    p.underline = fmt.underline
+    p.strike = fmt.strike
+    p.size_pt = fmt.size_pt
+    p.color = fmt.color.clone()
+    p.highlight = fmt.highlight.clone()
+    p.font = fmt.font.clone()
+    p.vert = fmt.vert.clone()
+}
+
+pub fn para_segments(p: WPara, from: u64, to: u64) -> Vec<WSpan> {
+    let out: Vec<WSpan> = []
+    let base = para_fmt(p)
+    let at = from
+    for span in p.spans {
+        if span.to <= at { continue }
+        if span.from >= to { break }
+        if span.from > at { out.push(WSpan { from: at, to: span.from, fmt: base.clone() }) }
+        let start = if span.from > at { span.from } else { at }
+        let end = if span.to < to { span.to } else { to }
+        out.push(WSpan { from: start, to: end, fmt: span.fmt.clone() })
+        at = end
+    }
+    if at < to { out.push(WSpan { from: at, to, fmt: base }) }
+    out
+}
+
+pub fn para_set_segments(mut p: WPara, segs: Vec<WSpan>) {
+    let same = segs.len() > 0
+    for seg in segs { if seg.fmt != segs[0].fmt { same = false } }
+    if same {
+        para_set_fmt(mut p, segs[0].fmt)
+        p.spans = []
+        return
+    }
+    let base = para_fmt(p)
+    let out: Vec<WSpan> = []
+    for seg in segs {
+        if seg.from >= seg.to || seg.fmt == base { continue }
+        let n = out.len()
+        if n > 0 && out[n - 1].to == seg.from && out[n - 1].fmt == seg.fmt { out[n - 1].to = seg.to }
+        else { out.push(seg.clone()) }
+    }
+    p.spans = out
+}
+
+pub fn para_fmt_at(p: WPara, at: u64) -> WFmt {
+    for span in p.spans { if span.from < at && at <= span.to || at == 0 && span.from == 0 { return span.fmt.clone() } }
+    para_fmt(p)
+}
+
+pub fn para_splice(mut p: WPara, from: u64, to: u64, text: str) {
+    let n = text.len()
+    let spans: Vec<WSpan> = []
+    for span in p.spans {
+        let start = if span.from < from { span.from } else if span.from >= to && (span.from > from || from != 0) { span.from - (to - from) + n } else if from == 0 { 0u64 } else { from + n }
+        let end = if span.to < from { span.to } else if span.to > to { span.to - (to - from) + n } else if span.from < from || from == 0 { from + n } else { from }
+        if start < end { spans.push(WSpan { from: start, to: end, fmt: span.fmt.clone() }) }
+    }
+    p.text = "${p.text[0..from]}${text}${p.text[to..p.text.len()]}"
+    p.spans = spans
+}
+
+pub fn para_replace(mut p: WPara, needle: str, text: str, limit: u64) -> u64 {
+    let count: u64 = 0
+    let at: u64 = 0
+    while !needle.is_empty() && count < limit {
+        let Option.Some(hit) = (try p.text[at..p.text.len()].find(needle)).ok() else { break }
+        para_splice(mut p, at + hit, at + hit + needle.len(), text)
+        at = at + hit + text.len()
+        count += 1
+    }
+    count
+}
+
+fn fmt_with(fmt: WFmt, op: FmtOp) -> WFmt {
+    let next = fmt.clone()
+    match op {
+        .Bold(on) => { next.bold = on }
+        .Italic(on) => { next.italic = on }
+        .Underline(on) => { next.underline = on }
+        .Strike(on) => { next.strike = on }
+        .Size(pt) => { next.size_pt = pt }
+        .Color(hex) => { next.color = hex.clone() }
+        .Highlight(hex) => { next.highlight = hex.clone() }
+        .Font(name) => { next.font = name.clone() }
+        .Vert(kind) => { next.vert = kind.clone() }
+        .Clear(plain) => { next = plain.clone() }
+    }
+    next
+}
+
+pub fn para_format(mut p: WPara, from: u64, to: u64, op: FmtOp) {
+    if p.text.is_empty() {
+        para_set_fmt(mut p, fmt_with(para_fmt(p), op))
+        return
+    }
+    let segs = para_segments(p, 0, from)
+    for seg in para_segments(p, from, to) { segs.push(WSpan { from: seg.from, to: seg.to, fmt: fmt_with(seg.fmt, op) }) }
+    for seg in para_segments(p, to, p.text.len()) { segs.push(seg.clone()) }
+    para_set_segments(mut p, segs)
+}
+
+pub fn para_cut(p: WPara, from: u64, to: u64) -> WPara {
+    let out = p.clone()
+    out.text = p.text[from..to].clone()
+    let segs: Vec<WSpan> = []
+    for seg in para_segments(p, from, to) { segs.push(WSpan { from: seg.from - from, to: seg.to - from, fmt: seg.fmt.clone() }) }
+    out.spans = []
+    para_set_segments(mut out, segs)
+    if from > 0 || to < p.text.len() {
+        out.orig_xml = ""
+        out.orig_key = ""
+    }
+    out
+}
+
+pub fn para_join(mut p: WPara, next: WPara) {
+    let segs = para_segments(p, 0, p.text.len())
+    let shift = p.text.len()
+    for seg in para_segments(next, 0, next.text.len()) { segs.push(WSpan { from: seg.from + shift, to: seg.to + shift, fmt: seg.fmt.clone() }) }
+    p.text = "${p.text}${next.text}"
+    if segs.len() > 0 { para_set_segments(mut p, segs) }
+}

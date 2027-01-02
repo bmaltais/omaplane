@@ -1,0 +1,646 @@
+/// The document and everything that changes it. A paragraph is the engine's (`office.WPara`, ../office) and is one
+/// block of the page; a place is a paragraph and a byte of its letters, which is the desk's place too. Every change
+/// goes through `replace`, which keeps what undo needs and what of the page is to be said again.
+namespace writer
+
+/// The most a document holds: what the desk's page takes, with room to spare.
+const PARAS_MOST: u64 = 15000
+const PARA_BYTES_MOST: u64 = 60000
+const BYTES_MOST: u64 = 1200000
+const RUNS_MOST: u64 = 90000
+const UNDO_MOST: u64 = 300
+
+const INK: str = "1E1E28"
+const QUOTE_INK: str = "555566"
+
+@derive(Copy, Eq)
+pub struct Pos { pub p: u64 = 0, pub at: u64 = 0 }
+
+fn before(a: Pos, b: Pos) -> bool { a.p < b.p || a.p == b.p && a.at < b.at }
+
+fn ordered(a: Pos, b: Pos) -> (Pos, Pos) { if before(b, a) { (b, a) } else { (a, b) } }
+
+/// One change, both ways: at `from`, `old` gave way to `new`.
+struct Step {
+    from: u64
+    old: Vec<office.WPara> = []
+    new: Vec<office.WPara> = []
+    anchor0: Pos = Pos {}
+    caret0: Pos = Pos {}
+    anchor1: Pos = Pos {}
+    caret1: Pos = Pos {}
+    /// Of one letter typed, so that a word is undone at once.
+    typing: bool = false
+}
+
+pub struct Book {
+    /// The paragraphs, and what else the file had that is written back (header, margins, footnotes).
+    pub doc: office.WriterDoc
+    pub anchor: Pos = Pos {}
+    pub caret: Pos = Pos {}
+    /// The ways the next letters typed are written in, when bold or the like was pressed with nothing chosen.
+    pending: Option<office.WFmt> = .None
+    undo: Vec<Step> = []
+    redo: Vec<Step> = []
+    /// Words of each paragraph, and of all.
+    counts: Vec<u64> = []
+    pub words: u64 = 0
+    /// The number each numbered item shows (0: none).
+    marks: Vec<u64> = []
+    /// Of the page as it was last said: how many blocks, and of the ones since changed how many at the start and at
+    /// the end are as they were.
+    pub said: u64 = 0
+    head: u64 = 0
+    tail: u64 = 0
+    pub changed: bool = false
+    /// Goes up with every change; undo brings the old one back.
+    pub rev: u64 = 0
+    next_rev: u64 = 0
+    revs: Vec<u64> = []
+    redo_revs: Vec<u64> = []
+    /// Why the last change was not made ("": it was).
+    pub refused: str = ""
+}
+
+fn is_table(p: office.WPara) -> bool { p.style == "Table" }
+
+fn words_of(p: office.WPara) -> u64 {
+    let (n, within) = (0u64, false)
+    if is_table(p) {
+        for c in p.table.cells {
+            within = false
+            for b in 0..c.text.len() {
+                let space = c.text.byte(b) <= 32u8
+                if !space && !within { n += 1 }
+                within = !space
+            }
+        }
+        return n
+    }
+    for b in 0..p.text.len() {
+        let space = p.text.byte(b) <= 32u8
+        if !space && !within { n += 1 }
+        within = !space
+    }
+    n
+}
+
+/// A stranger's letters as the page takes them: a line's end and a tab stay; other control letters and those that
+/// turn a line go, so that what is drawn is what is kept.
+pub fn clean(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        let code: u32 = c
+        if code == 9 { out.push(" ") }
+        else if code != 10 && (code < 32 || (code >= 127 && code < 160) || (code >= 0x200e && code <= 0x200f) || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069) || code == 0x61c || code == 0x2028 || code == 0x2029 || code == 0xfeff) { continue }
+        else { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+fn para_copy(p: office.WPara) -> office.WPara { p.clone() }
+
+pub fn Book.new(move doc: office.WriterDoc) -> Book {
+    let b = Book { doc }
+    if b.doc.paragraphs.is_empty() { b.doc.paragraphs.push(office.para_default("Normal")) }
+    for p in b.doc.paragraphs {
+        let n = words_of(p)
+        b.counts.push(n)
+        b.words += n
+        b.marks.push(0u64)
+    }
+    b.renumber()
+    b
+}
+
+pub fn Book.paras(b: Book) -> u64 { b.doc.paragraphs.len() }
+
+/// `at` within the paragraphs there are and at a letter's edge.
+pub fn Book.clamp(b: Book, at: Pos) -> Pos {
+    let n = b.paras()
+    if at.p >= n { return Pos { p: n - 1, at: b.doc.paragraphs[n - 1].text.len() } }
+    let text: str = b.doc.paragraphs[at.p].text.clone()
+    // a table's places are the desk's letters of its cells, which this never edits
+    if is_table(b.doc.paragraphs[at.p]) { return at }
+    let i = std.num.min(at.at, text.len())
+    while i > 0 && i < text.len() && (text.byte(i) & 0xc0u8) == 0x80u8 { i -= 1 }
+    Pos { p: at.p, at: i }
+}
+
+// ---- the one change ----
+
+/// Numbers the numbered items; the blocks whose number changed are said again.
+fn Book.renumber(mut b: Book) {
+    let n: u64 = 0
+    for i in 0..b.paras() {
+        n = if b.doc.paragraphs[i].list_kind == "number" { n + 1 } else { 0u64 }
+        if b.marks[i] != n {
+            b.marks[i] = n
+            b.touch(i, b.paras() - i - 1)
+        }
+    }
+}
+
+/// Of the paragraphs, `head` at the start and `tail` at the end are as they were said.
+fn Book.touch(mut b: Book, head: u64, tail: u64) {
+    if !b.changed {
+        b.head = head
+        b.tail = tail
+        b.changed = true
+    } else {
+        b.head = std.num.min(b.head, head)
+        b.tail = std.num.min(b.tail, tail)
+    }
+}
+
+/// The page is to be said as the splice from `from`: `(from, gone, added)`.
+pub fn Book.splice(b: Book) -> (u64, u64, u64) {
+    let from = std.num.min(b.head, std.num.min(b.said, b.paras()))
+    let tail = std.num.min(b.tail, std.num.min(b.said, b.paras()) - from)
+    (from, b.said - from - tail, b.paras() - from - tail)
+}
+
+pub fn Book.told(mut b: Book) {
+    b.said = b.paras()
+    b.changed = false
+}
+
+/// `count` paragraphs at `from` give way to `new`.
+fn Book.put(mut b: Book, from: u64, count: u64, new: [office.WPara]) {
+    let n = b.paras()
+    b.touch(from, n - from - count)
+    let paras: Vec<office.WPara> = []
+    let counts: Vec<u64> = []
+    let marks: Vec<u64> = []
+    for i in 0..from {
+        paras.push(para_copy(b.doc.paragraphs[i]))
+        counts.push(b.counts[i])
+        marks.push(b.marks[i])
+    }
+    for i in from..from + count { b.words -= b.counts[i] }
+    for p in new {
+        let w = words_of(p)
+        b.words += w
+        paras.push(para_copy(p))
+        counts.push(w)
+        marks.push(0u64)
+    }
+    for i in from + count..n {
+        paras.push(para_copy(b.doc.paragraphs[i]))
+        counts.push(b.counts[i])
+        marks.push(b.marks[i])
+    }
+    if paras.is_empty() {
+        paras.push(office.para_default("Normal"))
+        counts.push(0u64)
+        marks.push(0u64)
+    }
+    b.doc.paragraphs = paras
+    b.counts = counts
+    b.marks = marks
+    b.renumber()
+}
+
+/// Whether the document would stay within what it holds.
+fn Book.fits(b: Book, from: u64, count: u64, new: [office.WPara]) -> bool {
+    if b.paras() - count + new.len() > PARAS_MOST { return false }
+    let (bytes, runs) = (0u64, 0u64)
+    for i in 0..b.paras() {
+        if i >= from && i < from + count { continue }
+        bytes += b.doc.paragraphs[i].text.len()
+        runs += b.doc.paragraphs[i].spans.len() + 1
+    }
+    for p in new {
+        if p.text.len() > PARA_BYTES_MOST { return false }
+        bytes += p.text.len()
+        runs += p.spans.len() * 2 + 1
+    }
+    bytes <= BYTES_MOST && runs <= RUNS_MOST
+}
+
+/// A change made by the person: kept for undo, the caret after it. False: it would be too much.
+fn Book.replace(mut b: Book, from: u64, count: u64, move new: Vec<office.WPara>, anchor: Pos, caret: Pos, typing: bool) -> bool {
+    if !b.fits(from, count, new.view_of()) {
+        b.refused = "The document is at the most it can hold; that was not added."
+        return false
+    }
+    let old: Vec<office.WPara> = []
+    for i in from..from + count { old.push(para_copy(b.doc.paragraphs[i])) }
+    let joins = typing && count == 1 && new.len() == 1 && !b.undo.is_empty()
+        && b.undo[b.undo.len() - 1].typing && b.undo[b.undo.len() - 1].from == from && b.undo[b.undo.len() - 1].caret1 == b.caret
+    b.put(from, count, new.view_of())
+    if joins {
+        let last = b.undo.len() - 1
+        b.undo[last].new = new
+        b.undo[last].caret1 = caret
+        b.undo[last].anchor1 = anchor
+    } else {
+        if b.undo.len() >= UNDO_MOST {
+            let _ = b.undo.remove(0) catch { std.NotFound { .. } => { return false } }
+            let _ = b.revs.remove(0) catch { std.NotFound { .. } => { return false } }
+        }
+        b.undo.push(Step { from, old, new, anchor0: b.anchor, caret0: b.caret, anchor1: anchor, caret1: caret, typing })
+        b.revs.push(b.rev)
+    }
+    b.next_rev += 1
+    b.rev = b.next_rev
+    b.redo = []
+    b.redo_revs = []
+    b.anchor = anchor
+    b.caret = caret
+    true
+}
+
+pub fn Book.can_undo(b: Book) -> bool { !b.undo.is_empty() }
+pub fn Book.can_redo(b: Book) -> bool { !b.redo.is_empty() }
+
+pub fn Book.unmake(mut b: Book) {
+    if b.undo.is_empty() { return }
+    let step = b.undo.pop() catch { std.NotFound { .. } => { return } }
+    b.put(step.from, step.new.len(), step.old.view_of())
+    b.anchor = step.anchor0
+    b.caret = step.caret0
+    b.redo_revs.push(b.rev)
+    b.rev = b.revs.pop() ?? 0
+    b.redo.push(move step)
+    b.pending = .None
+}
+
+pub fn Book.remake(mut b: Book) {
+    if b.redo.is_empty() { return }
+    let step = b.redo.pop() catch { std.NotFound { .. } => { return } }
+    b.put(step.from, step.old.len(), step.new.view_of())
+    b.anchor = step.anchor1
+    b.caret = step.caret1
+    b.revs.push(b.rev)
+    b.rev = b.redo_revs.pop() ?? 0
+    b.undo.push(move step)
+    b.pending = .None
+}
+
+// ---- typed ----
+
+/// The caret or what is chosen is where the person put it.
+pub fn Book.choose(mut b: Book, anchor: Pos, caret: Pos) {
+    b.anchor = b.clamp(anchor)
+    b.caret = b.clamp(caret)
+    b.pending = .None
+    // what is typed after a caret moved is its own step of undo
+    if !b.undo.is_empty() { b.undo[b.undo.len() - 1].typing = false }
+}
+
+/// The ways of the letters at the caret, or of the first chosen one.
+pub fn Book.fmt(b: Book) -> office.WFmt {
+    if b.pending is .Some(f) { return f.clone() }
+    let (a, z) = ordered(b.clamp(b.anchor), b.clamp(b.caret))
+    let p = b.doc.paragraphs[a.p]
+    if a == z || a.at >= p.text.len() { return office.para_fmt_at(p, a.at) }
+    let segs = office.para_segments(p, a.at, a.at + 1)
+    if segs.is_empty() { office.para_fmt(p) } else { segs[0].fmt.clone() }
+}
+
+/// The paragraph the caret stands in.
+pub fn Book.here(b: Book) -> u64 { std.num.min(b.caret.p, b.paras() - 1) }
+
+/// The ways of the letter at `at`.
+fn ways_at(p: office.WPara, at: u64) -> office.WFmt {
+    let segs = office.para_segments(p, at, at + 1)
+    if at >= p.text.len() || segs.is_empty() { office.para_fmt_at(p, at) } else { segs[0].fmt.clone() }
+}
+
+/// `[from, to)` becomes `words`, set in `fmt` (the engine's splice alone loses the ways of a part replaced whole).
+fn put_over(mut q: office.WPara, from: u64, to: u64, words: str, fmt: office.WFmt) {
+    office.para_splice(mut q, from, to, words)
+    if !words.is_empty() { office.para_format(mut q, from, from + words.len(), office.FmtOp.Clear(fmt.clone())) }
+}
+
+/// A paragraph of `style` with nothing in it, set as `like` is.
+fn fresh(style: str, align: str) -> office.WPara {
+    let p = office.para_default(style)
+    p.align = align.clone()
+    p
+}
+
+/// A paragraph like `like`, with no letters, written as `fmt`.
+fn emptied(like: office.WPara, fmt: office.WFmt) -> office.WPara {
+    let q = para_copy(like)
+    q.text = ""
+    q.spans = []
+    office.para_set_fmt(mut q, fmt.clone())
+    q
+}
+
+/// `text` put at the end of `p`, written as `fmt`.
+fn added(mut p: office.WPara, text: str, fmt: office.WFmt) {
+    if text.is_empty() { return }
+    if p.text.is_empty() {
+        office.para_set_fmt(mut p, fmt.clone())
+        p.text = text.clone()
+        return
+    }
+    let end = p.text.len()
+    office.para_splice(mut p, end, end, text)
+    office.para_format(mut p, end, p.text.len(), office.FmtOp.Clear(fmt.clone()))
+}
+
+fn Book.unlist(mut b: Book, i: u64) {
+    let q = para_copy(b.doc.paragraphs[i])
+    q.list_kind = "none"
+    let _ = b.replace(i, 1, [move q], Pos { p: i }, Pos { p: i }, false)
+}
+
+const TABLE_SAID: str = "Tables are shown, not edited yet."
+
+/// The desk's change: the letters from `a` to `c` are to be `text` (a line's end in it splits the paragraph).
+pub fn Book.change(mut b: Book, a: Pos, c: Pos, text: str) {
+    b.refused = ""
+    let (a, z) = ordered(b.clamp(a), b.clamp(c))
+    let joining = text.is_empty() && z.p == a.p + 1 && z.at == 0 && a.at == b.doc.paragraphs[a.p].text.len() && b.anchor == b.caret && b.caret == z
+    if is_table(b.doc.paragraphs[a.p]) || is_table(b.doc.paragraphs[z.p]) {
+        // Backspace after a table takes an empty line away
+        if joining && !is_table(b.doc.paragraphs[z.p]) && b.doc.paragraphs[z.p].text.is_empty() && z.p + 1 < b.paras() {
+            let _ = b.replace(z.p, 1, [], Pos { p: z.p }, Pos { p: z.p }, false)
+        } else { b.refused = TABLE_SAID }
+        return
+    }
+    // Backspace at a list item's start takes its mark first
+    if joining && b.doc.paragraphs[z.p].list_kind != "none" {
+        b.unlist(z.p)
+        return
+    }
+    if text.is_empty() && a == z {
+        if a.p == 0 && a.at == 0 && b.doc.paragraphs[0].list_kind != "none" { b.unlist(0) }
+        return
+    }
+    let first = para_copy(b.doc.paragraphs[a.p])
+    let last = para_copy(b.doc.paragraphs[z.p])
+    let fmt: office.WFmt = if b.pending is .Some(f) { f.clone() }
+        else if a == z { office.para_fmt_at(first, a.at) }
+        else if a.at < first.text.len() { office.para_segments(first, a.at, a.at + 1)[0].fmt.clone() }
+        else { office.para_fmt(first) }
+    let words: str = clean(text)
+    let code = first.style == "Code"
+    if words == "\n" && a == z {
+        if first.list_kind != "none" && first.text.is_empty() {
+            b.unlist(a.p)
+            return
+        }
+        // a second Enter at the end leaves a block of code
+        if code && a.at == first.text.len() && first.text.ends_with("\n") {
+            let kept = office.para_cut(first, 0, first.text.len() - 1)
+            let _ = b.replace(a.p, 1, [move kept, fresh("Normal", "left")], Pos { p: a.p + 1 }, Pos { p: a.p + 1 }, false)
+            return
+        }
+    }
+    let lines: Vec<str> = []
+    if code && a.p == z.p { lines.push(words.clone()) }
+    else { for l in std.text.split(words, "\n") { lines.push(l.clone()) } }
+    if lines.len() == 1 && a.p == z.p {
+        let q = para_copy(first)
+        let line: str = lines[0].clone()
+        if q.text.is_empty() { office.para_set_fmt(mut q, fmt.clone()) }
+        put_over(mut q, a.at, z.at, line, fmt)
+        let at = Pos { p: a.p, at: a.at + line.len() }
+        let typing = a == z && line.len() <= 4 && line != " "
+        if b.replace(a.p, 1, [move q], at, at, typing) { b.pending = .None }
+        return
+    }
+    let head = office.para_cut(first, 0, a.at)
+    let rest = office.para_cut(last, z.at, last.text.len())
+    let new: Vec<office.WPara> = []
+    let at = Pos {}
+    if lines.len() == 1 {
+        // joined: an emptied first paragraph gives the second its way
+        let q: office.WPara = if a.at == 0 && lines[0].is_empty() { para_copy(rest) } else {
+            let q = para_copy(head)
+            added(mut q, lines[0].clone(), fmt)
+            office.para_join(mut q, rest)
+            q
+        }
+        at = Pos { p: a.p, at: a.at + lines[0].len() }
+        new.push(move q)
+    } else {
+        added(mut head, lines[0].clone(), fmt)
+        new.push(head)
+        for i in 1..lines.len() - 1 {
+            let q = emptied(first, fmt)
+            added(mut q, lines[i].clone(), fmt)
+            new.push(move q)
+        }
+        let line: str = lines[lines.len() - 1].clone()
+        let heads = first.style == "Title" || first.style == "Subtitle" || first.style.starts_with("Heading") || first.style == "Quote" || code
+        let q: office.WPara = if rest.text.is_empty() {
+            // after a heading comes text
+            let q = if heads { fresh("Normal", first.align.clone()) } else { emptied(last, fmt) }
+            added(mut q, line, if heads { office.para_fmt(q) } else { fmt.clone() })
+            q
+        } else {
+            let q = para_copy(rest)
+            if !line.is_empty() {
+                put_over(mut q, 0, 0, line, fmt)
+            }
+            q
+        }
+        at = Pos { p: a.p + new.len(), at: line.len() }
+        new.push(move q)
+    }
+    if b.replace(a.p, z.p - a.p + 1, move new, at, at, false) { b.pending = .None }
+}
+
+// ---- the ways ----
+
+/// The chosen part of paragraph `i`.
+fn Book.part(b: Book, i: u64, a: Pos, z: Pos) -> (u64, u64) {
+    let len = b.doc.paragraphs[i].text.len()
+    (if i == a.p { a.at } else { 0u64 }, if i == z.p { z.at } else { len })
+}
+
+/// Whether every chosen letter passes `has`.
+fn Book.all(b: Book, has: fn(office.WFmt) -> bool) -> bool {
+    let (a, z) = ordered(b.anchor, b.caret)
+    if a == z { return has(b.fmt()) }
+    for i in a.p..z.p + 1 {
+        if is_table(b.doc.paragraphs[i]) { continue }
+        let (from, to) = b.part(i, a, z)
+        for seg in office.para_segments(b.doc.paragraphs[i], from, to) { if !has(seg.fmt) { return false } }
+    }
+    true
+}
+
+/// `op` on what is chosen; with nothing chosen, on what is typed next.
+pub fn Book.format(mut b: Book, op: office.FmtOp) {
+    b.refused = ""
+    let (a, z) = ordered(b.anchor, b.caret)
+    if a == z {
+        let p = office.WPara {}
+        office.para_set_fmt(mut p, b.fmt())
+        office.para_format(mut p, 0, 0, op)
+        b.pending = .Some(office.para_fmt(p))
+        return
+    }
+    let new: Vec<office.WPara> = []
+    for i in a.p..z.p + 1 {
+        let q = para_copy(b.doc.paragraphs[i])
+        if !is_table(q) {
+            let (from, to) = b.part(i, a, z)
+            if from < to || q.text.is_empty() { office.para_format(mut q, from, to, op.clone()) }
+        }
+        new.push(move q)
+    }
+    let (anchor, caret) = (b.anchor, b.caret)
+    let _ = b.replace(a.p, z.p - a.p + 1, move new, anchor, caret, false)
+}
+
+/// Bold, italic or underline: on unless all that is chosen is so already.
+pub fn Book.toggle(mut b: Book, what: str) {
+    if what == "b" { b.format(office.FmtOp.Bold(!b.all({ f => f.bold }))) }
+    else if what == "i" { b.format(office.FmtOp.Italic(!b.all({ f => f.italic }))) }
+    else if what == "u" { b.format(office.FmtOp.Underline(!b.all({ f => f.underline }))) }
+}
+
+/// What is done to a whole paragraph.
+enum Way { Styled { style: str }, Aligned { way: str }, Listed { kind: str } }
+
+fn paragraph(mut q: office.WPara, way: Way) {
+    match way {
+        .Styled { style } => {
+            let len = q.text.len()
+            let was: str = q.color.clone()
+            q.style = style.clone()
+            office.para_format(mut q, 0, len, office.FmtOp.Size(office.style_default_size(style)))
+            office.para_format(mut q, 0, len, office.FmtOp.Bold(office.style_default_bold(style)))
+            if style == "Quote" { office.para_format(mut q, 0, len, office.FmtOp.Color(QUOTE_INK)) }
+            else if was == QUOTE_INK { office.para_format(mut q, 0, len, office.FmtOp.Color(INK)) }
+        }
+        .Aligned { way } => { q.align = way.clone() }
+        .Listed { kind } => { q.list_kind = kind.clone() }
+    }
+}
+
+/// Every paragraph the choice reaches, changed.
+fn Book.each(mut b: Book, way: Way) {
+    b.refused = ""
+    let (a, z) = ordered(b.anchor, b.caret)
+    let new: Vec<office.WPara> = []
+    for i in a.p..z.p + 1 {
+        let q = para_copy(b.doc.paragraphs[i])
+        if !is_table(q) { paragraph(mut q, way) } else if a.p == z.p { b.refused = TABLE_SAID }
+        new.push(move q)
+    }
+    if !b.refused.is_empty() { return }
+    let (anchor, caret) = (b.anchor, b.caret)
+    let _ = b.replace(a.p, z.p - a.p + 1, move new, anchor, caret, false)
+}
+
+pub fn Book.style(mut b: Book, style: str) {
+    b.pending = .None
+    b.each(Way.Styled { style: style.clone() })
+}
+
+pub fn Book.align(mut b: Book, way: str) { b.each(Way.Aligned { way: way.clone() }) }
+
+/// Bullets or numbers: on unless all that is chosen has them already.
+pub fn Book.list(mut b: Book, kind: str) {
+    let (a, z) = ordered(b.anchor, b.caret)
+    let has = true
+    for i in a.p..z.p + 1 { if b.doc.paragraphs[i].list_kind != kind { has = false } }
+    let to: str = if has { "none" } else { kind.clone() }
+    b.each(Way.Listed { kind: to })
+}
+
+// ---- found ----
+
+/// The next place `what` stands after (or, `back`, before) what is chosen, capital or small letters alike, going
+/// round; it is chosen. False: nowhere.
+pub fn Book.find(mut b: Book, what: str, back: bool) -> bool {
+    if what.is_empty() { return false }
+    let needle: str = std.text.ascii_lower_str(what)
+    let (a, z) = ordered(b.anchor, b.caret)
+    let n = b.paras()
+    let from = if back { a } else { z }
+    for step in 0..n + 1 {
+        let i = if back { (from.p + n - step % n) % n } else { (from.p + step) % n }
+        if is_table(b.doc.paragraphs[i]) { continue }
+        let text: str = std.text.ascii_lower_str(b.doc.paragraphs[i].text)
+        let found: Option<u64> = .None
+        let at: u64 = 0
+        while at + needle.len() <= text.len() {
+            if text[at..at + needle.len()] != needle {
+                at += 1
+                continue
+            }
+            let fits = step > 0 || if back { at + needle.len() <= from.at } else { at >= from.at }
+            if fits {
+                found = .Some(at)
+                if !back { break }
+            }
+            at += needle.len()
+        }
+        if found is .Some(at) {
+            b.choose(Pos { p: i, at }, Pos { p: i, at: at + needle.len() })
+            return true
+        }
+    }
+    false
+}
+
+/// Whether what is chosen is a place of `what`.
+pub fn Book.chosen_is(b: Book, what: str) -> bool {
+    let (a, z) = ordered(b.anchor, b.caret)
+    a.p == z.p && z.at - a.at == what.len() && !what.is_empty() && std.text.ascii_lower_str(b.doc.paragraphs[a.p].text[a.at..z.at].clone()) == std.text.ascii_lower_str(what)
+}
+
+/// The chosen place becomes `with`.
+pub fn Book.swap(mut b: Book, with: str) {
+    let (a, z) = ordered(b.anchor, b.caret)
+    let q = para_copy(b.doc.paragraphs[a.p])
+    let words: str = clean(with).replace("\n", " ")
+    let fmt = ways_at(q, a.at)
+    put_over(mut q, a.at, z.at, words, fmt)
+    let at = Pos { p: a.p, at: a.at + words.len() }
+    let _ = b.replace(a.p, 1, [move q], at, at, false)
+}
+
+/// Every place of `what` becomes `with`, as one change. The count of them.
+pub fn Book.replace_all(mut b: Book, what: str, with: str) -> u64 {
+    b.refused = ""
+    if what.is_empty() { return 0 }
+    let needle: str = std.text.ascii_lower_str(what)
+    let words: str = clean(with).replace("\n", " ")
+    let count: u64 = 0
+    let first: Option<u64> = .None
+    let last: u64 = 0
+    let changed: Vec<office.WPara> = []
+    for i in 0..b.paras() {
+        if is_table(b.doc.paragraphs[i]) { continue }
+        let text: str = std.text.ascii_lower_str(b.doc.paragraphs[i].text)
+        let hits: Vec<u64> = []
+        let at: u64 = 0
+        while at + needle.len() <= text.len() {
+            if text[at..at + needle.len()] == needle {
+                hits.push(at)
+                at += needle.len()
+            } else { at += 1 }
+        }
+        if hits.is_empty() { continue }
+        let q = para_copy(b.doc.paragraphs[i])
+        for n in 0..hits.len() {
+            let h = hits[hits.len() - 1 - n]
+            let fmt = ways_at(q, h)
+            put_over(mut q, h, h + needle.len(), words, fmt)
+        }
+        count += hits.len()
+        if first is .None { first = .Some(i) }
+        // the ones between that are as they were
+        if first is .Some(f) {
+            for j in f + changed.len()..i { changed.push(para_copy(b.doc.paragraphs[j])) }
+        }
+        changed.push(move q)
+        last = i
+    }
+    if first is .Some(f) {
+        let at = Pos { p: f }
+        if !b.replace(f, last - f + 1, move changed, at, at, false) { return 0 }
+    }
+    count
+}
