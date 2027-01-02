@@ -197,6 +197,15 @@ if [ -n "$(at sort)" ]; then
   press sort; row Size; sleep 0.5; press view-icons; says "the first press after a menu is taken" ' view icons '; press view-list
 fi
 
+if [ -n "$(at group)" ]; then
+  shot toolbar
+  press group; row Kind; says "Group key: by kind" 'groups <Folder\|'
+  press group; row None; sleep 0.5
+  files | grep -q 'groups <' && fail "Group key: None leaves headings" || echo "  ok: Group key: None"
+  press group; subrow "Sort by" Size; sleep 0.5; press view-icons; says "Group key: a sort under it" ' view icons '; shot toolbar-icons
+  press group; subrow "Sort by" Name; press view-list
+fi
+
 press more; row "New Folder"; until_ "More: New Folder" sh -c "ls -d '$D'/untitled* >/dev/null"; says "its name is typed" 'renaming <untitled'; key Escape
 press more; row "$(w 'New Tab' 'Open new tab')"; says "More: new tab" 'tab 2/2'; ctrl w
 press more; row "Select All"; says "More: Select All" 'picked ([0-9]{2}|[5-9]) '
