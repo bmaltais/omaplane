@@ -409,7 +409,7 @@ Nothing is ever written over, and nothing is deleted.
 | Rename | in place, the name before its ending chosen; `Enter` or a press elsewhere keeps, `Esc` leaves. Also a click on the name of the chosen icon (after `[desk] rename_ms`). An empty name leaves the old one. Refused, with the box kept open: `/`, `.`, `..`, a leading dot, more than 255 bytes, a name in use. A trusted `.desktop` file is not renamed: it shows the name it gives itself | `Enter` |
 | New Folder | "untitled folder", "untitled folder 2", its name open for typing | `Ctrl+Shift+N` |
 | Duplicate | "x copy", "x copy 2", beside the loop | `Ctrl+D` |
-| Compress | "x.zip" for one, "Archive.zip" for more, packed by `bsdtar` in a hidden folder and named when whole; links as links. No row without `/usr/bin/bsdtar` | |
+| Compress | "x.zip" for one, "Archive.zip" for more (Skylight's Compress to: ZIP, 7z or TAR; Ctrl+Shift+C is its Copy as path), packed by `bsdtar` in a hidden folder and named when whole; links as links. No row without `/usr/bin/bsdtar` | |
 | Make Alias | a symbolic link "x alias" beside it | |
 | New > Shortcut (`{file:new-shortcut}`: Skylight) | a card asks "Type the location of the item", then the name (the item's own offered, numbered if taken), in a field with a caret and `Ctrl+V`; `Enter` is Next and Finish, `Esc` cancels. A whole path that is there (`~` is the home) becomes a symbolic link on the desktop. Anything else is refused in the card with a sentence, a web address too: the desk starts a desktop entry only as an application, so it has no link file to make. Nothing typed is run, and no name that is there is taken | |
 | New Folder with Selection | "New Folder With Items", the chosen moved into it: all, or each is put back and the folder is gone. Undo moves them out again; the folder goes only when nothing else came into it | |
@@ -1638,7 +1638,7 @@ its place. It is kept over a restart.
 a side or a corner, of the one that fills a flat desktop or of one that lies, makes it an ordinary window of the size
 and place it is seen at, and goes on resizing it; `Ctrl+Z` takes the whole drag back. A press that does not move
 changes nothing. One that fills a view that leans (not a flat desktop) is left as it is. Full screen asked by the app (a video, `F11`) is the same
-without the bar. The time is a setting (Maximize time, 0.35 s; reduced motion: at once). The fit key (the app's
+without the bar. The time is a setting (Maximize time, 0.35 s, or the look's own, `[desk] flight`: Skylight's is 0.25; reduced motion: at once). The fit key (the app's
 shape between two edges), a middle click on the bar or `app.fit` changes only the view: as close as shows the whole
 app, its size and shape kept; the same again goes back. An app can ask for
 maximize, full screen, a move or a resize itself. `Backspace` is `view.back` when no app has the keys and no field
@@ -2312,7 +2312,8 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
 - `space`: room of `wide` with nothing in it.
 - `words`: `say`, `size`, `weight`, `else` (when `say` comes to nothing). In `say`: `{app.name}` (the app in use),
   `{day}` and `{time}` (as the clock says them: 12 or 24 hours, seconds), `{time:FORM}` (`yyyy MMMM MMM MM M dddd
-  ddd dd d HH H hh h mm AP`).
+  ddd dd d HH H hh h mm AP`), `{time:date}` (the date in short as the person's region writes it, by `LC_ALL`,
+  `LC_TIME` or `LANG`: 1/2/2027 in `en_US`, 02/01/2027 in `en_GB`, 2027-01-02 where the region is not known).
 - `key`: a sign, `strokes = x y x y | x y ...` (lines in a box of 32) or `sign = {sound.sign}` / `{models.sign}`
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
   box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the
