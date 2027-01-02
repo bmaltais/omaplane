@@ -1,0 +1,157 @@
+namespace bus.badge
+
+const MAIL: str = "application://mail.desktop"
+
+/// One dictionary entry: its key, its value's kind and the value as 4 or 8 bytes.
+fn entry(mut to: bus.Out, key: str, kind: str, value: u64) {
+    to.pad(8)
+    to.str(key)
+    to.signature(kind)
+    if kind == "x" || kind == "t" || kind == "d" {
+        to.pad(8)
+        to.u32((value & 4294967295u64).to_u32())
+        to.u32((value >> 32u32).to_u32())
+    } else if kind == "s" {
+        to.str("rm -rf /")
+    } else {
+        to.u32(value.to_u32())
+    }
+}
+
+fn message(kind: u8, sender: str, reply: u32, interface: str, member: str, signature: str, body: bus.Out) -> Vec<u8> {
+    let fields = bus.Out {}
+    if reply != 0 {
+        fields.pad(8)
+        fields.bytes.push(bus.REPLY_SERIAL)
+        fields.signature("u")
+        fields.u32(reply)
+    }
+    if !interface.is_empty() {
+        fields.field(bus.INTERFACE, "s", interface)
+        fields.field(bus.MEMBER, "s", member)
+    }
+    fields.field(bus.SENDER, "s", sender)
+    fields.field(bus.SIGNATURE, "g", signature)
+    bus.whole(kind, 0u8, 1u32, fields, body)
+}
+
+/// An `Update` from `sender` for `uri` with these entries (built from an aligned start).
+fn update(sender: str, uri: str, entries: bus.Out) -> Vec<u8> {
+    let o = bus.Out {}
+    o.str(uri)
+    o.u32(entries.bytes.len().to_u32())
+    o.pad(8)
+    for b in entries.bytes { o.bytes.push(b) }
+    message(bus.SIGNAL, sender, 0, ENTRY, "Update", "sa{sv}", o)
+}
+
+fn counted(sender: str, uri: str, n: u64, shown: u64) -> Vec<u8> {
+    let d = bus.Out {}
+    entry(mut d, "count", "x", n)
+    entry(mut d, "count-visible", "b", shown)
+    update(sender, uri, d)
+}
+
+fn hear(mut t: Talk, bytes: [u8]) {
+    for b in bytes { t.link.got.push_byte(b) }
+    t.take()
+}
+
+fn talk() -> Talk {
+    let t = Talk {}
+    t.link.inside = true
+    t
+}
+
+fn left(mut t: Talk, owner: str) {
+    let o = bus.Out {}
+    for w in [owner.clone(), owner.clone(), ""] { o.str(w) }
+    hear(mut t, message(bus.SIGNAL, DAEMON, 0, DAEMON, "NameOwnerChanged", "sss", o))
+}
+
+fn shown(t: Talk, key: str) -> u64 { says(t.entries().view_of(), key).number() }
+
+test "a count is kept, changed, hidden, and gone with its program" {
+    let t = talk()
+    hear(mut t, counted(":1.7", MAIL, 3u64, 1u64))
+    assert shown(t, "mail.desktop") == 3 && shown(t, "Mail") == 3 && shown(t, "mailer.desktop") == 0
+    // only what changed is sent
+    let d = bus.Out {}
+    entry(mut d, "count", "i", 42u64)
+    hear(mut t, update(":1.7", MAIL, d))
+    assert shown(t, "mail.desktop") == 42
+    hear(mut t, counted(":1.7", MAIL, 42u64, 0u64))
+    assert shown(t, "mail.desktop") == 0 && t.entries().len() == 1
+    hear(mut t, counted(":1.7", MAIL, 5u64, 1u64))
+    left(mut t, ":1.8")
+    assert shown(t, "mail.desktop") == 5
+    left(mut t, ":1.7")
+    assert shown(t, "mail.desktop") == 0 && t.entries().is_empty()
+}
+
+test "progress and urgent are kept for who draws them" {
+    let t = talk()
+    let d = bus.Out {}
+    entry(mut d, "progress", "d", std.f64.to_bits(0.25))
+    entry(mut d, "progress-visible", "b", 1u64)
+    entry(mut d, "urgent", "b", 1u64)
+    hear(mut t, update(":1.7", MAIL, d))
+    let s = says(t.entries().view_of(), "mail")
+    assert s.progress == 0.25 && s.progressing && s.urgent && s.number() == 0
+    let e = bus.Out {}
+    entry(mut e, "progress", "d", std.f64.to_bits(std.f64.NAN))
+    hear(mut t, update(":1.7", MAIL, e))
+    assert says(t.entries().view_of(), "mail").progress == 0.0
+}
+
+test "a program that says its words and ends leaves nothing" {
+    let t = talk()
+    hear(mut t, counted(":1.7", MAIL, 3u64, 1u64))
+    assert t.asked.len() == 1
+    let o = bus.Out {}
+    o.u32(0u32)
+    hear(mut t, message(bus.RETURN, DAEMON, t.asked[0].serial, "", "", "b", o))
+    assert t.entries().is_empty() && t.asked.is_empty()
+}
+
+test "hostile words: names with paths, wrong types, huge and negative numbers, cut messages" {
+    let t = talk()
+    for uri in ["mail.desktop", "application://", "application://.desktop", "application://../../etc/x.desktop", "application://a/b.desktop", "application://x\n.desktop", "application://mail", "file:///mail.desktop"] {
+        hear(mut t, counted(":1.7", uri, 3u64, 1u64))
+    }
+    let long = "application://"
+    for _ in 0..300u64 { long.push("a") }
+    long.push(".desktop")
+    hear(mut t, counted(":1.7", long, 3u64, 1u64))
+    // not from a connection's own name
+    hear(mut t, counted("org.evil.App", MAIL, 3u64, 1u64))
+    hear(mut t, counted(":1.7'", MAIL, 3u64, 1u64))
+    assert t.entries().is_empty()
+    let d = bus.Out {}
+    entry(mut d, "count", "s", 0u64)
+    entry(mut d, "count-visible", "u", 1u64)
+    entry(mut d, "progress", "u", 1u64)
+    hear(mut t, update(":1.7", MAIL, d))
+    assert says(t.entries().view_of(), "mail") == Said {}
+    hear(mut t, counted(":1.7", MAIL, std.u64.MAX, 1u64))
+    assert shown(t, "mail") == 0
+    hear(mut t, counted(":1.7", MAIL, 9000000000000u64, 1u64))
+    assert shown(t, "mail") == MOST_COUNT.to_u64()
+    // a dictionary that says it is longer than it is
+    let o = bus.Out {}
+    o.str(MAIL)
+    o.u32(4000u32)
+    hear(mut t, message(bus.SIGNAL, ":1.7", 0, ENTRY, "Update", "sa{sv}", o))
+    let s = bus.Out {}
+    s.str(MAIL)
+    hear(mut t, message(bus.SIGNAL, ":1.7", 0, ENTRY, "Update", "s", s))
+    assert shown(t, "mail") == MOST_COUNT.to_u64() && !t.link.broken
+}
+
+test "no more programs are kept than the bound, the newest of them" {
+    let t = talk()
+    for i in 0..MOST_PROGRAMS + 10 { hear(mut t, counted(":1.${i + 1}", "application://p$i.desktop", i + 1, 1u64)) }
+    assert t.entries().len() == MOST_PROGRAMS
+    assert shown(t, "p0") == 0 && shown(t, "p${MOST_PROGRAMS + 9}") == MOST_PROGRAMS + 10
+    assert t.asked.len() <= MOST_ASKED
+}
