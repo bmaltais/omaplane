@@ -127,6 +127,13 @@ if [ "$screens" = 1 ]; then
   act "app.close slab.$ebb"
   goes || fail "it stops with the window closed"
   shot closed
+  # a restart in place leaves no box behind: the boxes of the desk before end, and the new one collects them
+  from=$(wc -l <"$log")
+  timeout 20 build/desk "do" restart >>"$out/act.log" 2>&1 || fail "do restart"
+  sleep 4
+  tail -n +"$from" "$log" | grep -q "wallpaper-app running" || fail "no wallpaper after a restart in place"
+  z=$(ps --ppid "$desk" -o stat= | grep -c '^Z')
+  [ "$z" = 0 ] || fail "$z ended programs left uncollected after a restart in place"
 else
   sleep 2
   goes || fail "it does not move"

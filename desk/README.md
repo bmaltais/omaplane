@@ -964,7 +964,13 @@ window. It is a first version.
   - An answer with no window may also say `"weather":{"kind":"rain"|"snow"|"none","amount":0..100}`: it falls over
     the picture while the app is the wallpaper (the desk draws it, as `OMAPLANE_SKY` does; `--stats` ends
     `sky KIND AMOUNT`). Ebb has it as a choice made by hand: nothing goes online.
-  - At most 12 pictures a second. None while no screen shows the wallpaper (a maximised or full-screen window over
+  - At most 12 pictures a second, and fewer the slower it moves: the next waits by how far the last was from the
+    one before (a step of about 4 levels of 255 is aimed at), 5 a second at the least. On a battery
+    (`wallpaper.battery`, "On battery": Slower, As plugged in, Rest) at most 8, with steps of about 6; Rest keeps it
+    still but for a change of what was chosen. Ebb's largest step at Medium is 10 levels at 12 a second, 15 at 8, 19 at
+    6 (Slow: 4, 6, 8; Fast: 24, 35, 45).
+  - A picture after the first rebuilds nothing: the views that show their ground are drawn again from what they kept
+    (the ground and the panes' blur anew on the card), and the card writes the picture over the one it has. None while no screen shows the wallpaper (a maximised or full-screen window over
     each, with other windows over it or not; another program over omaplane; screens asleep); with reduced motion only a still one.
   - It lies over the wallpaper as a picture that fills the screen, dithered at full size. One that ends, hangs or
     answers wrongly leaves its last picture, or the wallpaper there was if it had none.
@@ -972,19 +978,18 @@ window. It is a first version.
     chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
   - The check: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`.
 
-  What Ebb costs on an RTX 3090, a still desktop at 1920x1080 (`measure`; processor as a share of one core):
+  What Ebb costs on a fast desktop card (processor: the desk's `task-clock`, as a share of one core; the runner is about
+  1.5 % more at 12 a second). Before: every picture built every list and laid out every word.
 
-  | a still desktop | pictures/s | card, ms/s | desk | runner |
-  |---|---|---|---|---|
-  | Glass, the wash | 0 | 0 | 0.0 % | none |
-  | Glass, Ebb moving | 12 | 7.1, 10.4 | 7.0, 7.2 % | 1.5, 1.5 % |
-  | Skylight, Ebb moving | 12 | 8.4, 9.8 | 4.9, 5.0 % | 1.3, 1.3 % |
-  | Glass, two screens | 12 on each | 7.8, 7.3 on each | 7.0, 6.7 % | 1.3, 1.3 % |
-  | Skylight, two screens | 12 on each | 15.8, 6.1 on each | 6.7, 6.4 % | 1.3, 1.5 % |
-  | resting, or covered by a maximised window | 0 | 0 | 0.0 to 0.2 % | 0.0 % |
+  | Ebb moving, plugged in | desk before | desk now |
+  |---|---|---|
+  | Glass 1920x1080, nothing open | 5.8, 6.2, 7.6 % | 1.6, 2.2, 3.2 % |
+  | Glass 1920x1080, three windows | 5.4, 6.4, 6.7 % | 1.7, 1.9 % |
+  | Skylight 2880x1920 at 2, nothing open | 6.4 % | 1.8 % |
+  | Skylight 2880x1920 at 2, three windows | 5.9 % | 1.9 % |
+  | covered by a maximised window | 0.0 to 0.1 % | 0.0 % |
 
-  With two screens and one of them covered, both are still drawn (12 pictures/s each). The card's time a picture
-  went from 0.5 to 2.3 ms between runs, on a card other programs used meanwhile; with `--no-glass` it was the same.
+  The card takes 1.3 to 3 ms a picture: the ground, everything solid on it and the panes' blur are drawn anew.
 
 - **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
   opens that menu, the desk's rows in it; a window with such words has no menu sign.
@@ -2970,6 +2975,10 @@ pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by
 **Glass for panes** (`[see-through]` of a look) is a material file of its own kind, `materials/glass-pane.toml` or
 `materials/glass-NAME.toml`, six at the most: blur, tint by day and night (its share over a calm ground and over
 one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), `bend_end` (with `bend_reach`: over the rim's width, the bend ends this deep instead, where a tight corner makes the rim narrower than its tail; without `bend_reach`: the bend is a dome's, this deep), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
+a rim that takes the colour of what lies behind in place of the bright line (`line_gain`, `line_lift` and
+`line_sat`, each also `_night`: the pane's own colour there, stronger and lighter; `line_notch`: gone where the edge
+faces up to the right or down to the left; Glass's dock, menus, search, notices and Control Centre, fitted to a
+Mac's), the word
 inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
 plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), `colour_past` (1: the colour behind, made stronger, is cut only after the tint
 is over it), `night_add` (0 to 1: how far the rim's light adds at night instead of mixing toward white), `outline_day` and `outline_night` (a 1 px dark line just

@@ -17,6 +17,37 @@ pub layer Wallpaper.Vulkan: Wallpaper needs { Vk, Mem, std.sys.Stdio, std.Unsafe
     }
 }
 
+/// A picture of at most this many bytes keeps the memory it went up through.
+const WALL_KEPT: u64 = 1048576
+
+/// That memory, mapped, and the picture's size.
+@derive(Copy)
+struct WallStage { buffer: u64, memory: u64, at: u64, w: u32, h: u32 }
+
+fn Card.drop_wall_stage(mut c: Card) needs { Vk } {
+    if c.wall_stage is .Some(s) {
+        Vk.destroy_buffer(c.device, s.buffer, 0)
+        Vk.free_memory(c.device, s.memory, 0)
+    }
+    c.wall_stage = .None
+    c.wall_due = false
+}
+
+/// A picture written over the one there is goes into it, before anything of this picture reads it.
+fn Card.copy_wall(mut c: Card) needs { Vk, Mem, std.Unsafe } {
+    if !c.wall_due { return }
+    c.wall_due = false
+    let .Some(s) = c.wall_stage else { return }
+    reset(c.pad)
+    c.after_all()
+    let part = keep(c.pad, BufferImageCopy {
+        bufferOffset: 0, bufferRowLength: 0, bufferImageHeight: 0
+        imageSubresource: [COLOUR, 0, 0, 1], imageOffset: [0, 0, 0], imageExtent: [s.w, s.h, 1]
+    })
+    Vk.copy_buffer_to_image(c.t.cb, s.buffer, c.wall.image, GENERAL, 1, part)
+    c.after_all()
+}
+
 /// A picture of one empty pixel, for a card with no wallpaper.
 fn Card.no_wall(mut c: Card) -> Picture needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let none = Picture { image: 0, memory: 0, view: 0 }
@@ -27,6 +58,16 @@ fn Card.no_wall(mut c: Card) -> Picture needs { Vk, Mem, std.sys.Stdio, std.Unsa
 fn Card.set_wall(mut c: Card, w: u32, h: u32, rgba: [u8]) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let n = w.to_u64() * h.to_u64() * 4
     if w > 0 && rgba.len() != n { return false }
+    // a small picture of the size of the one there is (a moving wallpaper's) is written over it: nothing is made,
+    // nobody waits for the card, and the next picture drawn copies it in
+    if c.wall_stage is .Some(s) && s.w == w && s.h == h {
+        // no picture on its way reads the memory written here
+        c.idle_all()
+        let _ = Mem.from_bytes(s.at, rgba, n)
+        c.wall_due = true
+        c.wall_changed()
+        return true
+    }
     let next = Picture { image: 0, memory: 0, view: 0 }
     let from: u64 = 0
     let staging: u64 = 0
@@ -60,7 +101,10 @@ fn Card.set_wall(mut c: Card, w: u32, h: u32, rgba: [u8]) -> bool needs { Vk, Me
     c.after_all()
     let sent = c.submit(0, 0)
     c.idle()
-    if staging != 0 {
+    c.drop_wall_stage()
+    if ok && sent && staging != 0 && n <= WALL_KEPT {
+        c.wall_stage = .Some(WallStage { buffer: staging, memory: held, at: from, w, h })
+    } else if staging != 0 {
         Vk.destroy_buffer(c.device, staging, 0)
         Vk.free_memory(c.device, held, 0)
     }
