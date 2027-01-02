@@ -898,6 +898,8 @@ window. It is a first version.
   person's setting, else the region's); `week_starts`, `sunday` or `monday` (Settings). When any of it changes while
   the app runs (the clock's settings, summer time) it hears `{"locale":{…}}`, the same object. Fields are only ever
   added: an app takes what it knows and leaves the rest. (An app with an interface of its own, `ui = "own"`, is not told.)
+- **Keys over keys.** Where parts of an app's window that take a press lie one over another, the one listed last is
+  on top: it is drawn over the others, and it takes the press and the pointer. A canvas `under` the ink gives way.
 - **Limits an app meets.** What it keeps (`state` in an answer): 64 KB. A window: 256 parts. The app's own state
   struct (`oa_state_size`): 64 KB.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
