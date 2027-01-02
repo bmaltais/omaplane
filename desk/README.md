@@ -2409,8 +2409,8 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
   app's key. Keys touch: each has half the gap beside it. `group_edge` shows a second edge on the plate of an app
   with several windows, in place of their number; `press_icon` is the share a held key's picture shrinks to;
   `mark_wide_asks` is the mark under an app that asks, and `flash = 0` marks no app that asks (Skylight's taskbar
-  settings: Smaller taskbar buttons, `dock.small`, and Show flashing on taskbar apps, `dock.flash`; combining, badges
-  and another edge have nothing behind them and are not offered). `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
+  settings: Smaller taskbar buttons, `dock.small`, Show badges on taskbar apps, `dock.badges`, and Show flashing on
+  taskbar apps, `dock.flash`; combining and another edge have nothing behind them and are not offered). `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
   (each also `_night`) are colours of the bar's own, and so are `mark_colour_active` (the mark under the app in use,
   else the accent), `plate_line` (a line round the flat plate) and `plate_foot` (its darker foot); `keep` and `unkeep` are the words of the app menu's row.
 - `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
@@ -2682,9 +2682,20 @@ at the top right, a pill for two or three digits, `999+` above 999, growing with
 height as a share of the icon (0 or unsaid: none), with `badge_past`, `badge_up`, `badge_letter`, `badge_weight`,
 `badge_fill`, `badge_ink`; `badge_shown` is the person's switch, Notifications, "Badges on Dock icons". A key shows
 the count of the desktop file it stands for (`mail.desktop`, or a window's app id of that name); windows' thumbnails
-show none. A count goes when its program hides it or leaves the bus. Progress and urgency are read and kept
-(`bus.badge`) but nothing draws them yet. One said before the desk was started is not known until it is said again.
-We also queue for the name `com.canonical.Unity`, without which some programs say nothing.
+show none. A count goes when its program hides it or leaves the bus. One said before the desk was started is not
+known until it is said again. We also queue for the name `com.canonical.Unity`, without which some programs say
+nothing.
+
+Skylight's taskbar has the same disc at the icon's lower right (`badge_low = yes`, with `badge_up` then counted past
+the icon's foot), `99+` above 99 (`badge_most`), and the switch is the Taskbar page's "Show badges on taskbar apps".
+It also shows the other two things a program says:
+
+- **Progress** (`progress_wide`, the line's width; `progress_fill`, `_night`): a line in the running mark's place,
+  grey for the whole and filled from the left, on an open app's key while the program says progress.
+- **Urgent** (`urgent = yes`): when a program begins to say it, its first window is marked as one that asks
+  (`app.attention`), unless one of its windows has the keys. The mark goes when that window gets the keys or the
+  program says no more, and "Show flashing on taskbar apps" rules its key as for any window. A program with no window
+  has none to mark.
 
 ## Settings pages
 
