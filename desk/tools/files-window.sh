@@ -134,6 +134,19 @@ wtype -M ctrl -k Tab -m ctrl; sleep 0.2
 says "Ctrl+Tab goes on" "tab 2/2"
 ctrl w; says "Ctrl+W closes the tab, not the window" "folder <$H/Documents> size"
 if [ "$look" = Glass ]; then
+  # at its least width the side column is away, and the toolbar starts after the window's three lights
+  read -r ww wh wx wy <<<"$(files | sed -E 's/.* size ([0-9]+)x([0-9]+) at (-?[0-9]+),(-?[0-9]+).*/\1 \2 \3 \4/')"
+  corner() { point "to $1 $2"; point down; point "to $3 $2"; point "to $4 $2"; point up; sleep 0.8; }
+  corner $((wx + ww + 2)) $((wy + wh + 2)) $((wx + ww - 40)) $((wx + 200))
+  says "dragged to its least width" ' size 460x'
+  read -r x y <<<"$(at back)"
+  # (the third light is 70 from the window's left, and Back's press is 30 across)
+  if [ "${x:-0}" -ge $((wx + 95)) ]; then echo "  ok: Back stands clear of the lights ($((x - wx)) in)"; else fail "Back lies under the lights: $x in a window at $wx"; fi
+  shot day-narrow
+  press back; says "and Back goes back there" "folder <[^>]*> size 460x"
+  press forward
+  corner $((wx + 462)) $((wy + wh + 2)) $((wx + 500)) $((wx + ww + 2))
+  says "and wide again" " size ${ww}x"
   for n in $(seq 40); do : >"$H/zz $n.txt"; done
   ctrl 3; says "columns" ' view columns '
   read -r x y <<<"$(at "col:0:2")"
@@ -208,6 +221,10 @@ ctrl v
 there "copied here" "$H/Downloads/money.xlsx"
 says "and listed" 'items 2 '
 press "file:money.xlsx"
+ctrl i; sleep 0.8; ctrl w; sleep 0.8
+ctrl 1; says "Info closed by key gives the keys back" ' view icons '
+ctrl 2; says "and they are the list's" ' view list '
+press "file:money.xlsx"
 ctrl d
 there "duplicated" "$H/Downloads/money copy.xlsx"
 echo outside >"$H/Downloads/from-outside.txt"
@@ -280,6 +297,27 @@ drag() { # from window part, to window part
 copying=alt; [ "$look" = Glass ] || copying=ctrl
 press side:documents
 says "documents, snapped" "folder <$H/Documents>"
+# files held at the foot of a long list scroll it, and the wheel does too; nothing is dropped
+mkdir -p "$H/Documents/Many" && for n in $(seq -w 1 80); do : >"$H/Documents/Many/m$n"; done
+twice file:Many; says "a long folder" 'items 80 '
+ctrl 2
+# (the number of the first row in sight)
+first() { files | grep -oE 'file:m[0-9]+' | head -1 | sed 's/.*m0*//'; }
+read -r x y <<<"$(at "file:m02")"; # (the path stands at the foot in Glass, at the top in the others: there the foot is the window's)
+if [ "$look" = Glass ]; then read -r _ fy <<<"$(at crumb:0)"; else fy=$(files | sed -nE 's/.* size [0-9]+x([0-9]+) at -?[0-9]+,(-?[0-9]+).*/\1 \2/p' | { read -r h t; echo $((h + t - 26)); }); fi
+grab "$x" "$y" "$x" $((fy - 24)); sleep 0.8
+after=$(first)
+if [ "${after:-0}" -ge 5 ]; then echo "  ok: held at the foot it scrolls (to row $after)"; else fail "held at the foot the list stayed at row $after"; fi
+point "to $x $((y + 120))"; sleep 0.4; before=$(first); sleep 0.4
+if [ "$(first)" = "$before" ]; then echo "  ok: and rests away from the ends"; else fail "it went on scrolling away from the ends"; fi
+point "wheel 3"; sleep 0.6; after=$(first)
+if [ "${after:-0}" != "${before:-0}" ]; then echo "  ok: the wheel scrolls during a drag ($before to $after)"; else fail "the wheel did nothing during a drag: row $before"; fi
+before=$after; point "to $x $((y - 30))"; sleep 0.5; after=$(first)
+if [ "${after:-99}" -lt "${before:-0}" ]; then echo "  ok: held at the head it scrolls back ($before to $after)"; else fail "held at the head the list stayed: row $before, $after"; fi
+key Escape; point up; sleep 0.5
+if [ "$(find "$H/Documents/Many" -type f | wc -l)" = 80 ]; then echo "  ok: and nothing was moved"; else fail "a file was moved by the drag"; fi
+press back; says "documents again" "folder <$H/Documents>"
+rm -rf "$H/Documents/Many"
 drag 0 "file:Report 2.txt" 0 "file:Projects"; shot day-drag; point up
 there "dragged onto a folder" "$H/Documents/Projects/Report 2.txt"
 gone "and moved" "$H/Documents/Report 2.txt"
