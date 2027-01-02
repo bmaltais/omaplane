@@ -1,0 +1,122 @@
+/// An app's folder (bundle_folder_io.blood): no name leads out of it, no file is lost, and a listing comes in pages.
+namespace desk.app
+
+fn folder_put(path: str, text: str) needs { std.sys.Fs } { std.sys.write_text(path, text) catch { std.sys.IoError { .. } => { assert false } } }
+
+fn folder_held(path: str) -> str needs { std.sys.Fs } { said_in(path) ?? "(gone)" }
+
+fn folder_text(top: i32, name: str) -> str needs { desk.ffi.Proc, std.sys.Fs } {
+    let data: Vec<u8> = []
+    let told: str = folder_piece(top, name, 0, 4096, mut data)
+    if told.contains("failed") { return "(refused)" }
+    std.text.from_utf8_lossy(data)
+}
+
+fn folder_was(path: str) -> Option<(u64, i64)> needs { std.sys.Fs } {
+    match folder_lstat(path) { .Some(s) => .Some((s.1, s.2)), .None => .None }
+}
+
+fn folder_wrote(top: i32, name: str, text: str, was: Option<(u64, i64)>) -> str needs { desk.ffi.Proc, std.sys.Fs, std.os.Libc, DeskWatch } {
+    folder_write(top, name, std.bytes.of_str(text).view_of(), was).why
+}
+
+test "folder: a name that leads out, through a link or to a special file is refused" {
+    assert folder_steps("..").is_none() && folder_steps("a/../b").is_none() && folder_steps("/etc/passwd").is_none() && folder_steps("a//b").is_none() && folder_steps("a/./b").is_none() && folder_steps("a/").is_none()
+    assert (folder_steps("") ?? ["x"]).is_empty() && (folder_steps("a b/c.mp3") ?? []).len() == 2
+    assert !folder_writable("") && !folder_writable(".config/x") && !folder_writable("a/.b") && folder_writable("a/b.md")
+    provide { std.Unsafe } {
+        provide { std.sys.Host, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+            try {
+                let dir = std.r#test.TempDir.with_prefix("omaplane-folder")?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let base: str = std.r#test.TempDir.path(dir).clone()
+                let root: str = "$base/in"
+                let out: str = "$base/out"
+                assert desk.ffi.Proc.mkdir(c_path(root), 448u32) == 0 && desk.ffi.Proc.mkdir(c_path(out), 448u32) == 0
+                assert desk.ffi.Proc.mkdir(c_path("$root/sub"), 448u32) == 0
+                folder_put("$out/secret", "theirs")
+                folder_put("$root/sub/song", "mine")
+                std.sys.Fs.symlink(out, "$root/away")?
+                std.sys.Fs.symlink("$out/secret", "$root/link")?
+                std.sys.Fs.symlink("sub/song", "$root/near")?
+                assert desk.ffi.Proc.mkfifo(c_path("$root/pipe"), 384u32) == 0
+                let top = folder_root(file_real(root))
+                assert top >= 0
+                assert folder_text(top, "sub/song") == "mine"
+                for name in ["../out/secret", "away/secret", "link", "near", "pipe", "/etc/hostname", "sub/../../out/secret"] {
+                    assert folder_text(top, name) == "(refused)"
+                    assert !folder_wrote(top, name, "spoilt", .None).is_empty()
+                }
+                assert !folder_wrote(top, "away/new", "x", .None).is_empty() && !there("$out/new")
+                assert folder_held("$out/secret") == "theirs"
+                // links and pipes are not listed, nor gone into
+                let found = match folder_entries(top, "", true, false) { .Ok(f) => f.0.clone(), .Err(_) => [] }
+                assert found.len() == 2 && found[0].name == "sub" && found[1].name == "sub/song"
+                assert match folder_entries(top, "away", false, false) { .Ok(_) => false, .Err(_) => true }
+                assert !folder_rename(top, "sub/song", "away/song").why.is_empty() && there("$root/sub/song")
+                assert !folder_trash(top, root, "link", "$base/trash", 0).why.is_empty() && folder_held("$out/secret") == "theirs"
+                let _ = desk.ffi.Proc.close(top)
+            } catch { std.sys.IoError { .. } => { assert false } }
+        }
+    }
+}
+
+test "folder: a changed file is not written over, nothing takes a taken name, and a removed one is in the trash" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+            try {
+                let dir = std.r#test.TempDir.with_prefix("omaplane-folder")?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let base: str = std.r#test.TempDir.path(dir).clone()
+                let root: str = "$base/notes"
+                assert desk.ffi.Proc.mkdir(c_path(root), 448u32) == 0
+                let top = folder_root(file_real(root))
+                assert folder_wrote(top, "a.md", "one", .None) == ""
+                let seen = folder_was("$root/a.md")
+                assert folder_wrote(top, "a.md", "new", .None) == FOLDER_TAKEN && folder_held("$root/a.md") == "one"
+                folder_put("$root/a.md", "theirs, longer")
+                assert folder_wrote(top, "a.md", "mine", seen) == FOLDER_CHANGED && folder_held("$root/a.md") == "theirs, longer"
+                assert folder_wrote(top, "a.md", "mine", folder_was("$root/a.md")) == "" && folder_held("$root/a.md") == "mine"
+                assert desk.ffi.Proc.chmod(c_path("$root/a.md"), 292u32) == 0
+                assert folder_wrote(top, "a.md", "x", folder_was("$root/a.md")) == "it is read-only"
+                assert folder_make(top, "kept").why == "" && folder_wrote(top, "kept/b.md", "two", .None) == ""
+                assert folder_rename(top, "kept/b.md", "a.md").why == FOLDER_TAKEN && folder_held("$root/kept/b.md") == "two"
+                assert folder_rename(top, "kept/b.md", "c.md").why == "" && folder_held("$root/c.md") == "two"
+                assert folder_trash(top, file_real(root), "c.md", "$base/Trash", 0).why == ""
+                assert !there("$root/c.md") && folder_held("$base/Trash/files/c.md") == "two"
+                // nothing of the writing is left lying about
+                let found = match folder_entries(top, "", true, true) { .Ok(f) => f.0.clone(), .Err(_) => [] }
+                assert found.len() == 2
+                let _ = desk.ffi.Proc.close(top)
+            } catch { std.sys.IoError { .. } => { assert false } }
+        }
+    }
+}
+
+test "folder: a long listing comes in pages of one reading" {
+    let all: Vec<FolderEntry> = []
+    for i in 0..(FOLDER_PAGE + 10) { all.push(FolderEntry { name: "s$i.mp3", dir: false, size: 1, changed: 2 }) }
+    let first: str = folder_page(all.view_of(), false, "x", 1, "", 0)
+    assert first.contains("\"from\":0,\"next\":$FOLDER_PAGE,") && first.contains("\"total\":${all.len()}")
+    let rest: str = folder_page(all.view_of(), false, "x", 2, "", FOLDER_PAGE)
+    assert rest.contains("\"next\":null") && rest.contains("[\"s$FOLDER_PAGE.mp3\",0,1,2]") && !rest.contains("\"s0.mp3\"")
+    assert folder_page(all.view_of(), false, "x", 3, "", 900000).contains("\"entries\":[]")
+}
+
+test "folder: the whole computer is never given, and the home or its settings never to be changed" {
+    assert !folder_refused("/", "/home/x", false).is_empty()
+    assert folder_refused("/home/x", "/home/x", false) == ""
+    for at in ["/home/x", "/home", "/home/x/.config", "/home/x/.ssh/keys", "/home/x/Applications", "/home/x/.local/share"] { assert !folder_refused(at, "/home/x", true).is_empty() }
+    for at in ["/home/x/Documents", "/home/x/Notes/.vault", "/mnt/disk/notes", "/home/xy"] { assert folder_refused(at, "/home/x", true) == "" }
+}
+
+test "folder: an app asks for it by name, and only by names an older desk would refuse" {
+    let m = bundle_manifest("/a/X.omaplane", "id = \"a.b\"\nname = \"X\"\nabi = 1\nasks = [\"folder\", \"sound\"]\n")
+    assert m.why == "" && m.folder && !m.folder_write && m.sound
+    let w = bundle_manifest("/a/X.omaplane", "id = \"a.b\"\nname = \"X\"\nabi = 1\nasks = [\"folder_write\"]\n")
+    assert w.folder && w.folder_write
+    let asked: Vec<FolderAsk> = []
+    let v: std.json.Value = std.json.decode<std.json.Value>(r#"{"folder":{"do":"write","id":3,"name":"a","text":"b"}}"#) catch { std.json.Bad { .. } => { .Null } }
+    folder_asked(v, mut asked)
+    assert asked.len() == 1 && asked[0].writes && asked[0].id == 3 && asked[0].request.contains("\"text\":\"b\"")
+}
