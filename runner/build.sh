@@ -15,7 +15,7 @@ cp -r "$here/../launch/package.blood" "$stage/launch/"
 cp "$here"/../launch/src/*.blood "$stage/launch/src/"
 cp -r "$engine/include" "$stage/runner/vendor/"
 ln -f "$engine/lib/libwasmtime.a" "$stage/runner/vendor/lib/libwasmtime.a"
-printf 'Workspace {\n    members: ["runner", "launch"]\n    toolchain: "0.0.28"\n}\n' > "$stage/workspace.blood"
+printf 'Workspace {\n    members: ["runner", "launch"]\n    toolchain: "0.0.30"\n}\n' > "$stage/workspace.blood"
 cd "$stage/runner"
 if [ "$#" -gt 1 ]; then exec "$blood" "${@:2}"; fi
 nice "$blood" build runner.main -o "$out"

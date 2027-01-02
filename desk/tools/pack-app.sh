@@ -17,7 +17,7 @@ trap 'rm -r "${new:?}"' EXIT
 mkdir -p "$new/in" "$new/ws/apps"
 cp -R "$app" "$new/ws/apps/$base"
 members=$(cd "$new/ws" && find apps -name package.blood -printf '"%h", ' | sed 's/, $//')
-printf 'Workspace {\n    members: [%s]\n    toolchain: "0.0.28"\n}\n' "$members" >"$new/ws/workspace.blood"
+printf 'Workspace {\n    members: [%s]\n    toolchain: "0.0.30"\n}\n' "$members" >"$new/ws/workspace.blood"
 # the pinned versions of the packages an app takes from Blood's own; without a list of them they are locked now, at the
 # toolchain's tag
 if [ -f "$app/package.lock" ]; then cp "$app/package.lock" "$new/ws/"
