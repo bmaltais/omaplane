@@ -72,6 +72,8 @@ struct BundleWin {
     flashed: u64 = 0
     /// Whether it was told that it is the wallpaper, or is not (bundle_wall.blood); none yet.
     told_wall: Option<bool> = .None
+    /// The `locale` it was last told, to tell it a changed one; "": none (an interface of its own hears none).
+    told_locale: str = ""
     /// What it says for the bar (bundle_bar.blood).
     bar: BarSaid = BarSaid {}
     /// The size last asked for, by the boxes that show.
@@ -254,6 +256,19 @@ fn bundle_locale() -> (str, str) needs { std.sys.Env } {
     if ["fr", "ru", "sv", "nb", "fi", "pl", "cs"].any({ l => lang.starts_with(l) }) { (",", " ") }
     else if ["de", "es", "it", "nl", "pt", "da", "id", "tr"].any({ l => lang.starts_with(l) }) { (",", ".") }
     else { (".", ",") }
+}
+
+/// The `locale` an app is told: its numbers' marks, the minutes its clock is ahead of UTC, and how the person's dates
+/// and times are written (their region's, and their own settings over it). Added to, never changed.
+fn locale_json(h: desk.editor.Habit, decimal: str, group: str, offset: i64) -> str {
+    let hours: u32 = if h.clock_twelve { 12 } else { 24 }
+    let first: str = if h.clock_sunday { "sunday" } else { "monday" }
+    "{\"decimal\":${quoted_json(decimal)},\"group\":${quoted_json(group)},\"offset\":$offset,\"region\":${quoted_json(h.region_name)},\"short_date\":${quoted_json(h.short_date)},\"month_first\":${h.month_first},\"hours\":$hours,\"week_starts\":\"$first\"}"
+}
+
+fn Page.locale_told(p: Page) -> str needs { std.sys.Env, std.sys.Clock } {
+    let (decimal, group) = bundle_locale()
+    locale_json(p.settings.habit, decimal, group, bundle_offset())
 }
 
 /// A text as JSON writes it.
@@ -488,6 +503,7 @@ fn Page.bundle_start(mut p: Page, k: u64) needs { std.sys.Stdio, desk.ffi.Proc, 
     p.plane.bundles.wins[k].why = ""
     p.plane.bundles.wins[k].answered = false
     p.plane.bundles.wins[k].told_wall = .None
+    p.plane.bundles.wins[k].told_locale = ""
     p.plane.bundles.wins[k].bar = BarSaid {}
     p.plane.bundles.wins[k].unsaved = false
     p.plane.bundles.wins[k].focus = ""
@@ -531,11 +547,12 @@ fn Page.bundle_start(mut p: Page, k: u64) needs { std.sys.Stdio, desk.ffi.Proc, 
     if bundle_state_file(p.plane.bundles.wins[k].kept) is .Some(file) {
         state = bundle_state_read(file)
     }
-    let (decimal, group) = bundle_locale()
+    let locale = p.locale_told()
+    p.plane.bundles.wins[k].told_locale = locale.clone()
     let view = p.plane.bundles.wins[k].view
     let values: str = if p.plane.bundles.wins[k].values.is_empty() { "{}" } else { p.plane.bundles.wins[k].values.clone() }
     let rights: str = if right_asks(p.plane.bundles.wins[k].info) { ",\"rights\":${p.net_rights(k)}" } else { "" }
-    p.bundle_send(k, "{\"start\":{\"abi\":1,\"state\":${quoted_json(state)},\"view\":{\"w\":${view[0]},\"h\":${view[1]}}$rights,\"locale\":{\"decimal\":${quoted_json(decimal)},\"group\":${quoted_json(group)},\"offset\":${bundle_offset()}},\"now_ms\":${wall_now_ms()},\"still\":${p.appwall_still()},\"values\":$values}}", false)
+    p.bundle_send(k, "{\"start\":{\"abi\":1,\"state\":${quoted_json(state)},\"view\":{\"w\":${view[0]},\"h\":${view[1]}}$rights,\"locale\":$locale,\"now_ms\":${wall_now_ms()},\"still\":${p.appwall_still()},\"values\":$values}}", false)
     p.bundle_files_started(k)
     p.folder_start(k)
 }
@@ -733,6 +750,8 @@ fn Page.bundle_turn(mut p: Page) needs { DeskWatch, host.wire.Wire, host.wire.Se
     }
     p.plane.bundles.scans.retain { s => s.run.from >= 0 }
     for h in heard { p.bundle_listed(h.0, h.1) }
+    // what a running app is told when the clock's settings or the offset change
+    let locale: str = if p.plane.bundles.wins.any({ w => !w.told_locale.is_empty() }) { p.locale_told() } else { "" }
     for k in 0..p.plane.bundles.wins.len() {
         p.bundle_relook(k)
         p.bundle_edit_turn(k)
@@ -775,6 +794,11 @@ fn Page.bundle_turn(mut p: Page) needs { DeskWatch, host.wire.Wire, host.wire.Se
         else if p.plane.bundles.wins[k].timer != 0 && now >= p.plane.bundles.wins[k].timer {
             p.plane.bundles.wins[k].timer = 0
             p.bundle_send(k, "{\"tick\":{\"now_ms\":${wall_now_ms()}}}", false)
+        }
+        let told: str = p.plane.bundles.wins[k].told_locale.clone()
+        if !told.is_empty() && !locale.is_empty() && told != locale && p.plane.bundles.wins[k].why.is_empty() {
+            p.plane.bundles.wins[k].told_locale = locale.clone()
+            p.bundle_send(k, "{\"locale\":$locale}", false)
         }
         if p.plane.bundles.wins[k].flashed != 0 && now >= p.plane.bundles.wins[k].flashed {
             p.plane.bundles.wins[k].flashed = 0
