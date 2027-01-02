@@ -109,17 +109,17 @@ fn kind_of(row: u32) -> Falling {
         // petals off a blossoming tree: light, so they turn over and over and go where the wind does
         Falling(vec2f(4.5, 8.0), vec2f(0.5, 0.2), 2.2, 0.75, 1.4, 3.0, vec3f(1.0, 0.76, 0.84), vec3f(0.72, 0.52, 0.66), vec3f(0.0), 0.22),
         // maple: wide and lobed, glides far and now and then spins; green, orange, red
-        Falling(vec2f(9.0, 13.0), vec2f(0.72, 0.1), 2.0, 0.6, 1.2, 4.0, vec3f(0.42, 0.58, 0.2), vec3f(0.95, 0.52, 0.12), vec3f(0.74, 0.16, 0.1), 0.18),
+        Falling(vec2f(12.0, 18.0), vec2f(0.68, 0.1), 2.0, 0.6, 1.2, 4.0, vec3f(0.42, 0.58, 0.2), vec3f(0.95, 0.52, 0.12), vec3f(0.74, 0.16, 0.1), 0.18),
         // oak: long with round lobes, stiff and slow to turn; green, ochre, bronze
-        Falling(vec2f(9.0, 12.0), vec2f(0.8, 0.1), 1.7, 0.6, 1.0, 5.0, vec3f(0.34, 0.48, 0.18), vec3f(0.72, 0.52, 0.16), vec3f(0.52, 0.3, 0.12), 0.12),
+        Falling(vec2f(12.0, 17.0), vec2f(0.75, 0.1), 1.7, 0.6, 1.0, 5.0, vec3f(0.34, 0.48, 0.18), vec3f(0.72, 0.52, 0.16), vec3f(0.52, 0.3, 0.12), 0.12),
         // birch: small and pointed, light, turns over often; green to clear yellow
-        Falling(vec2f(6.0, 8.5), vec2f(0.6, 0.1), 2.4, 0.7, 1.45, 6.0, vec3f(0.46, 0.62, 0.22), vec3f(0.84, 0.76, 0.2), vec3f(0.94, 0.7, 0.1), 0.45),
+        Falling(vec2f(8.5, 12.0), vec2f(0.57, 0.1), 2.4, 0.7, 1.45, 6.0, vec3f(0.46, 0.62, 0.22), vec3f(0.84, 0.76, 0.2), vec3f(0.94, 0.7, 0.1), 0.45),
         // ginkgo: a broad fan that rocks widely as it comes down; green to gold
-        Falling(vec2f(8.0, 11.0), vec2f(0.68, 0.1), 2.6, 0.65, 1.15, 7.0, vec3f(0.55, 0.68, 0.26), vec3f(0.9, 0.82, 0.22), vec3f(0.98, 0.78, 0.08), 0.06),
+        Falling(vec2f(11.0, 15.0), vec2f(0.64, 0.1), 2.6, 0.65, 1.15, 7.0, vec3f(0.55, 0.68, 0.26), vec3f(0.9, 0.82, 0.22), vec3f(0.98, 0.78, 0.08), 0.06),
         // willow: a narrow blade that mostly spins about its length; pale green to straw
-        Falling(vec2f(9.0, 13.0), vec2f(0.7, 0.1), 1.6, 0.8, 1.3, 8.0, vec3f(0.54, 0.66, 0.34), vec3f(0.78, 0.74, 0.3), vec3f(0.82, 0.66, 0.26), 0.62),
+        Falling(vec2f(12.0, 18.0), vec2f(0.66, 0.1), 1.6, 0.8, 1.3, 8.0, vec3f(0.54, 0.66, 0.34), vec3f(0.78, 0.74, 0.3), vec3f(0.82, 0.66, 0.26), 0.62),
         // motes of dust and pollen: they hardly fall, but float and drift, and catch the light
-        Falling(vec2f(0.7, 1.7), vec2f(0.07, 0.3), 3.2, 0.0, 1.5, 9.0, vec3f(1.0, 0.9, 0.62), vec3f(0.62, 0.62, 0.6), vec3f(0.0), 0.0),
+        Falling(vec2f(1.1, 2.8), vec2f(0.06, 0.3), 3.2, 0.0, 1.5, 9.0, vec3f(1.0, 0.8, 0.4), vec3f(0.6, 0.55, 0.45), vec3f(0.0), 0.0),
     );
     return kinds[min(row, 9u)];
 }
@@ -211,7 +211,7 @@ fn grain_over(c: vec3f, px: vec2f, n: u32, much: f32) -> vec4f {
         if leafy { far = max(far, 1.25 + 0.5 * hash(i, 16u, 7u)); }
         let size = mix(kind.size.x, kind.size.y, pow(hash(i, 2u, 7u), 1.7));
         var r = size * 3.0 / far * unit;
-        if mote { r = max(r, 1.7 * unit); }
+        if mote { r = max(r, 2.6 * unit); }
         // px a second of a window 1080 high for a metre a second, at arm's length
         let speed = kind.speed.x * pow(size, kind.speed.y) * 78.0 / far * (0.82 + 0.36 * hash(i, 4u, 7u));
         let room = m.a.zw + 80.0 * unit;
@@ -317,8 +317,8 @@ fn leaf(p: vec2f, shape: u32) -> f32 {
         let v = vec2f(p.x, y + 0.7);
         let rr = length(v);
         let th = atan2(v.x, v.y);
-        let reach = 1.62 + 0.05 * sin(th * 12.0) - 0.4 * exp(-th * th * 90.0) - 0.16 * th * th;
-        d = max(rr - reach, (abs(th) - 1.08) * max(rr, 0.15));
+        let reach = 1.55 + 0.07 * sin(th * 13.0) - 0.62 * exp(-th * th * 60.0) + 0.06 * th * th;
+        d = max(rr - reach, (abs(th) - 1.16) * max(rr, 0.15));
     } else {
         // willow: a narrow blade, pointed at both ends, a little bent
         d = max(abs(p.x - leaf_bend(y, shape)) - 0.22 * pow(inside, 0.75), abs(y) - 1.15);
@@ -415,11 +415,13 @@ fn shape_of(f: Out, at: vec2f) -> vec3f {
         if f.more.w > 8.5 {
             // a mote: a soft speck of light that comes and goes
             let glint = 0.62 + 0.38 * sin(m.head.y * (0.5 + 1.6 * fract(f.seed * 13.0)) + 40.0 * f.seed);
-            let d = saturate(1.0 - length(f.q / 1.7));
-            let a = d * d * glint * f.look.w;
+            // a bright grain in a faint halo
+            let out = length(f.q / 1.7);
+            let halo = saturate(1.0 - out);
+            let a = (0.35 * halo * halo + 0.75 * (1.0 - smoothstep(0.12, 0.42, out))) * glint * f.look.w;
             if a <= 0.004 { discard; }
             // more added than covered: it glows on the dark and is still seen on the light
-            return vec4f(mix(kind.colour, kind.night, night) * tone * a, 0.35 * a);
+            return vec4f(mix(kind.colour, kind.night, night) * a, 0.6 * a);
         }
         if f.more.w > 3.5 {
             let soft = max(f.look.z * 0.25, min(step / f.look.y, 0.5));
@@ -459,7 +461,9 @@ fn shape_of(f: Out, at: vec2f) -> vec3f {
             let rib = abs(q.x - leaf_bend(up, u32(f.more.w + 0.5)));
             let line = max(0.022, 0.6 * step / f.look.y);
             let vein = abs(fract((up - 1.1 * rib) * 3.2) - 0.5);
-            let marked = max(1.0 - smoothstep(line, 2.0 * line, rib), 0.5 * (1.0 - smoothstep(0.03, 0.14, vein)) * smoothstep(0.02, 0.1, rib));
+            var marked = max(1.0 - smoothstep(line, 2.0 * line, rib), 0.5 * (1.0 - smoothstep(0.03, 0.14, vein)) * smoothstep(0.02, 0.1, rib));
+            // a ginkgo has no midrib: its veins spread from the stalk
+            if u32(f.more.w + 0.5) == 7u { marked = 0.45 * (1.0 - smoothstep(0.06, 0.2, abs(fract(atan2(q.x, up + 0.7) * 5.5) - 0.5))) * smoothstep(0.25, 0.7, length(vec2f(q.x, up + 0.7))); }
             // lighter on the side the light comes from, and darker as it turns its edge to it
             c = own * tone * (0.82 + 0.24 * saturate(dot(n, l))) * (0.8 + 0.2 * f.more.z) * (1.0 - 0.2 * marked) * (1.0 + 0.07 * sign(q.x) * sign(l.x));
         } else if f.more.w > 2.5 { c *= mix(vec3f(1.0, 1.0, 1.0), vec3f(0.96, 0.86, 0.9), saturate(q.y * 0.5 + 0.5)) * (0.94 + 0.08 * fract(f.seed * 9.0)); }
