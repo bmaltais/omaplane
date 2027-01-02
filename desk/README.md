@@ -2510,7 +2510,7 @@ open. The wheel moves it a row at a time. Forgetting a saved network is on the s
 A file may give the pane another shape (`looks/bars/skylight-quick.toml`, Skylight's quick settings):
 
 - `radius`: all lies on one plate with this corner, `padding` in from its edges. `foot` is a strip at its foot; a
-  `piece = key` stands in it (`strokes`, `click`). One called `edit` is the pencil: on, a press on a tile leaves it
+  `piece = key` stands in it (`strokes`, `click`). One with `say` is a capsule of those words under the last tile. One called `edit` is the pencil: on, a press on a tile leaves it
   out (a line at its corner) or takes it back (a cross), which is the setting `quick.wifi`, `quick.bluetooth`,
   `quick.power`, `quick.nightlight`, `quick.dnd` or `quick.night`; kept, and heeded by every look's pane.
 - `tall` a tile's height where it is not `cell`, `under` the room under it for its name (a `round`, `wide` or `list`
