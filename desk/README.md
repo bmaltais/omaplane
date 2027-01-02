@@ -594,7 +594,7 @@ widest screen again and 200; when a screen comes or goes, everything moves by th
   a step that undo takes back; closing a desktop is none.
 - The look's `[desktops]` says the strip: `high` (0: none), `rest` (its height with names only until pointed at; 0:
   always grown), `pad` (the pictures' top below the strip's), `tile` (the pictures' height), `gap`, `inset`,
-  `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
+  `ground` (how much of what is under it the strip covers; 0: 0.72), `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
   at the end), `mark` (a bar under the one in use, else a ring), `shut_left`. `bar_here = 1`: the bar's apps are the
   windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac). `peek = 1` (Skylight): while
   the strip points at another desktop, the windows spread below are that one's; off the strip, the one in use again.
@@ -2525,6 +2525,8 @@ A file may give the pane another shape (`looks/bars/skylight-quick.toml`, Skylig
   `piece = key` stands in it (`strokes`, `click`). One with `say` is a capsule of those words under the last tile. One called `edit` is the pencil: on, a press on a tile leaves it
   out (a line at its corner) or takes it back (a cross), which is the setting `quick.wifi`, `quick.bluetooth`,
   `quick.power`, `quick.nightlight`, `quick.dnd` or `quick.night`; kept, and heeded by every look's pane.
+  One called `battery` is the computer's charge at the foot's left, its picture filled as `fill` says (as the top
+  bar's) with the percent beside it; left out on a computer with none.
 - `tall` a tile's height where it is not `cell`, `under` the room under it for its name (a `round`, `wide` or `list`
   tile is then one cell and switches by a press anywhere on it), `corner` the tile's corner.
 - `slider_tall`: each slider has a row of this height, without name and state; `knob` is its knob.
@@ -3114,6 +3116,7 @@ quitting).
 | `radius` | 0 | the corner; 0: the floating things' |
 | `inset`, `title`, `title_y`, `text`, `text_y` | 22, 17, 36, 13, 62 | the words' distance from the sides, the title's size and baseline from the top, the words' size and first baseline |
 | `line` | 0 | from one line of those words to the next; 0: by their size |
+| `app_y` | 0 | `[notices]` only: the baseline of a line over the title that names the desk; 0: none (`title_y`, `text_y` leave it room) |
 | `muted` | 1 | 0: the words under the title in ink |
 | `space`, `key_high`, `bottom` | 24, 32, 20 | above the keys, their height, under them |
 | `key_wide`, `key_gap`, `side` | 0, 16, 24 | a key's width (0: 82, 110 on a wider card, 154 before a quit), between the two, and from the card's sides |
