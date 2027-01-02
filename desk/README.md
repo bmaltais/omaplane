@@ -1001,6 +1001,21 @@ window. It is a first version.
   - It comes back after a restart. Only an app in `~/Applications` can be one. Turned off, or with another wallpaper
     chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
   - The check: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`.
+- **An app's sign in the bar** (`apps/ebb`). Any app may say one; none has to. An answer may carry
+  `"bar":{"sign":[…],"parts":[…]}`: the sign drawn as a key's, and the parts of a small panel.
+  - Off at first. The person turns it on in the app's menu ("Show in Menu Bar", in the words of the look), and off
+    there or by the sign's right button. Settings has "Signs of apps" with the other things on the HUD: Never takes
+    all of them away. The choice is kept in `~/.local/state/omaplane/apps/bar`.
+  - It stands where the bar's `signs` piece says (Glass: the top bar, the panel under it; Skylight: by the clock,
+    the panel over it; a look without that piece shows none). The piece's `panel_wide` and `panel_pad` size the panel.
+  - It is there while the app has a window or is the wallpaper. The desk adds the panel's last key, "Open NAME".
+  - Parts: `box`, `key` (a `sign`, a `swatch`), `words`, `switch`, `slider`, `tabs` and `row`, 48 at most, drawn with
+    the app's look, at most 480 high; what does not fit is left out. Anything else wrong and there is no sign.
+  - What is pressed comes back as `press`, `choose` or `slide` with `"bar":true`, to the window's run, or with no
+    window to the wallpaper's, whose answer is read for `bar` and `state` alone. Such an answer counts as no press:
+    it can copy nothing, ask for no file and set no wallpaper. A run says `bar` again, whole, when it changes (also
+    in its answer to a `wallpaper` line that told it a new `state`).
+  - A sign is drawn again only when it changes, never with the wallpaper's pictures.
 
   What Ebb costs on a fast desktop card (processor: the desk's `task-clock`, as a share of one core; the runner is about
   1.5 % more at 12 a second). Before: every picture built every list and laid out every word.

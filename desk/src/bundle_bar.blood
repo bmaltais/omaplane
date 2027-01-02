@@ -1,0 +1,476 @@
+/// An app's sign in the bar (../README.md, An app's sign in the bar): an answer of an app of one file may say
+/// `"bar":{"sign":[…],"parts":[…]}`. The person turns it on for that app; it then stands with the other signs of the
+/// look's bar, and a press opens a small panel of those parts. It is drawn and pressed here alone, inside the panel;
+/// what is pressed goes back to the app as a line with `"bar":true`, and nothing else comes of it.
+namespace desk.app
+
+const BAR_PARTS: u64 = 48
+const BAR_APPS: u64 = 16
+/// The panel's room, points.
+const BAR_PANEL_TALL: f32 = 480.0
+/// The call of a row of a sign's menu and of an app's menu: no action of the table's, so only `by_hand` knows it.
+const BAR_ROW: str = "appbar.row"
+/// The desk's own key under the app's parts (`~` is in no app's id).
+const BAR_OPEN: str = "~open"
+
+/// What an app says of itself for the bar. `sign` empty: nothing.
+struct BarSaid { sign: Vec<thing.kind.Stroke> = [], parts: Vec<BPart> = [] }
+
+/// A thing of the open panel that is pressed, and where.
+struct BarSpot { r: engine.geom.Rect, id: str, of: str, kind: u32 }
+
+struct AppBar {
+    /// The apps whose sign the person turned on, by path; kept in `apps/bar`.
+    on: Vec<str> = []
+    read: bool = false
+    /// The app whose panel is open, or was last.
+    shown: str = ""
+    spots: Vec<BarSpot> = []
+    /// The slider held, and its value not yet said.
+    held: str = ""
+    slid: Option<i32> = .None
+    /// The look of the shown app while it has no window, and what that was read for.
+    theme: BundleTheme = BundleTheme {}
+    theme_of: str = ""
+    /// Lines for the wallpaper's run, which hears one at a time.
+    pending: Vec<str> = []
+    /// Asked by the hand, done in the loop's turn: a sign's menu to show, and the rows chosen.
+    menu_for: str = ""
+    calls: Vec<desk.act.Call> = []
+    /// Grows with each thing said, so the open panel is drawn anew; and what it was drawn at.
+    rev: u64 = 0
+    drawn: u64 = 0
+}
+
+/// `"bar"` of an answer: none said, or what is shown from now on. Anything wrong in it, and there is no sign: a
+/// sign as a key's (bundle_strokes.blood) and at most `BAR_PARTS` plain parts.
+fn bar_said(v: std.json.Value) -> Option<BarSaid> {
+    let bar = json_member(v, "bar")
+    if !(bar is .Object { .. }) { return .None }
+    let sign = bundle_strokes(json_member(bar, "sign"))
+    let list = json_list(bar, "parts")
+    if sign.is_empty() || list.len() > BAR_PARTS { return .Some(BarSaid {}) }
+    let parts: Vec<BPart> = []
+    for item in list {
+        let .Some(part) = bundle_part(item) else { return .Some(BarSaid {}) }
+        // nothing that takes keys, paints, or holds much
+        let plain = part.kind == B_BOX || part.kind == B_KEY || part.kind == B_WORDS || part.kind == B_SWITCH || part.kind == B_SLIDER || part.kind == B_TABS || part.kind == B_ROW
+        if !plain || parts.any({ x => x.id == part.id }) { return .Some(BarSaid {}) }
+        parts.push(move part)
+    }
+    .Some(BarSaid { sign, parts })
+}
+
+fn bar_pressed(kind: u32) -> bool { kind == B_KEY || kind == B_SWITCH || kind == B_SLIDER || kind == B_ROW }
+
+/// The kept choice: a whole path a line.
+fn bar_kept(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") { if line.starts_with("/") && out.len() < BAR_APPS { out.push(line.clone()) } }
+    out
+}
+
+fn Page.appbar_read(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
+    if p.plane.bundles.bar.read { return }
+    p.plane.bundles.bar.read = true
+    if state_file("apps/bar") is .Some(file) { p.plane.bundles.bar.on = bar_kept(said_in(file) ?? "") }
+}
+
+/// Turns the sign of the app at `path` on or off.
+fn Page.appbar_set(mut p: Page, path: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    if p.plane.bundles.bar.on.contains(path) {
+        p.plane.bundles.bar.on.retain { x => x != path }
+        if p.plane.bundles.bar.shown == path && p.v.hud.open == .Some(desk.hud.APP_BAR) { p.fold() }
+    } else {
+        p.plane.bundles.bar.on.push(path.clone())
+    }
+    if state_file("apps/bar") is .Some(file) {
+        let why = write_whole(file, std.text.join(p.plane.bundles.bar.on, "\n"))
+        if !why.is_empty() { std.sys.Stdio.eprintln("desk: not kept: $why") }
+    }
+    p.settings_redraw()
+}
+
+/// The open window of the app at `path` that runs.
+fn Page.appbar_window(p: Page, path: str) -> Option<u64> {
+    for k in 0..p.plane.bundles.wins.len() {
+        let w = p.plane.bundles.wins[k]
+        if w.info.path == path && w.run.pid != 0 && w.answered && w.why.is_empty() { return .Some(k) }
+    }
+    .None
+}
+
+/// Whether the app at `path` runs with no window, as the wallpaper.
+fn Page.appbar_walled(p: Page, path: str) -> bool {
+    let wall = p.plane.bundles.wall
+    wall.path == path && wall.run.pid != 0 && !wall.failed
+}
+
+/// What the app at `path` says for the bar now: its window's while it has one, else its wallpaper run's. An app
+/// that has ended says nothing.
+fn Page.appbar_said(p: Page, path: str) -> Option<BarSaid> {
+    let said = if p.appbar_window(path) is .Some(k) { p.plane.bundles.wins[k].bar } else if p.appbar_walled(path) { p.plane.bundles.wall.bar } else { return .None }
+    if said.sign.is_empty() { return .None }
+    let parts: Vec<BPart> = []
+    for part in said.parts { parts.push(bundle_copy(part)) }
+    .Some(BarSaid { sign: said.sign.clone(), parts })
+}
+
+fn Page.appbar_name(p: Page, path: str) -> str {
+    for w in p.plane.bundles.wins { if w.info.path == path { return w.info.name.clone() } }
+    for a in p.plane.bundles.apps { if a.path == path { return a.name.clone() } }
+    "the app"
+}
+
+/// The app's sign alone, for the bar's keys, which are gathered often.
+fn Page.appbar_sign(p: Page, path: str) -> Vec<thing.kind.Stroke> {
+    if p.appbar_window(path) is .Some(k) { p.plane.bundles.wins[k].bar.sign.clone() } else if p.appbar_walled(path) { p.plane.bundles.wall.bar.sign.clone() } else { [] }
+}
+
+/// A key for each app whose sign is on and that runs, where and as large as the bar's `signs` piece says.
+fn Page.appbar_keys(p: Page, b: kit.bars.Bar, piece: kit.bars.Piece, around: kit.bars.Around, of: str, theirs: Map<str, f32>) -> Vec<BarKey> {
+    let out: Vec<BarKey> = []
+    if p.plane.bundles.bar.on.is_empty() || p.hud_value(desk.hud.APP_BAR, desk.hud.SHOW) == desk.hud.NEVER { return out }
+    let at = std.num.min(set_number(b, piece, "at", of, theirs, around, 0.0).to_u32(), 2u32)
+    let icon = std.f32.clamp(piece_number(b, piece, "icon", around, 16.0), 8.0, BAR_SIGN_MOST)
+    let wide = std.f32.clamp(piece_number(b, piece, "wide", around, icon), icon, BAR_SIGN_MOST)
+    let gap = set_number(b, piece, "gap", of, theirs, around, 0.0)
+    for path in p.plane.bundles.bar.on {
+        let sign = p.appbar_sign(path)
+        if sign.is_empty() { continue }
+        let pane: Option<u64> = if p.plane.bundles.bar.shown == path { .Some(desk.hud.APP_BAR) } else { .None }
+        out.push(BarKey { name: "app-$path", at, gap, wide, icon, stroke: 1.5, sign: move sign, pane, of_app: path.clone() })
+    }
+    out
+}
+
+/// A press on an app's sign: its panel comes, or goes.
+fn Page.appbar_press(mut p: Page, path: str) needs { host.wire.Wire, host.wire.Server } {
+    if p.v.hud.open == .Some(desk.hud.APP_BAR) && p.plane.bundles.bar.shown == path {
+        p.fold_now()
+        return
+    }
+    p.fold()
+    p.plane.bundles.bar.shown = path.clone()
+    p.plane.bundles.bar.rev += 1
+    // its key is now the one the pane hangs from
+    p.bar_gather()
+    p.full_gather()
+    p.unfold(desk.hud.APP_BAR)
+}
+
+/// The rows a sign's right button has, and the row of the app's menu that turns the sign on.
+fn Page.appbar_row(p: Page, group: u32, words: str, what: str, path: str, on: bool) -> desk.scene.MenuRow {
+    let row = desk.scene.row(group, words, desk.act.call(BAR_ROW).word("do", what).word("app", path))
+    row.mark = on
+    row
+}
+
+/// The row of window `id`'s own menu, when its app has a sign; in the look's words.
+fn Page.appbar_menu_row(p: Page, id: u32, group: u32) -> Option<desk.scene.MenuRow> {
+    let k = p.bundle_index(id)?
+    let w = p.plane.bundles.wins[k]
+    if w.bar.sign.is_empty() { return .None }
+    let (bar, piece) = p.others_piece()?
+    let words: str = piece.text("app_words") ?? "Show in the bar"
+    .Some(p.appbar_row(group, words, "show", w.info.path, p.plane.bundles.bar.on.contains(w.info.path)))
+}
+
+fn Page.appbar_menu(mut p: Page, path: str) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let name = p.appbar_name(path)
+    let rows: Vec<desk.scene.MenuRow> = [p.appbar_row(0, "Open $name", "open", path, false), p.appbar_row(1, "Remove from the bar", "show", path, false)]
+    p.menu_show("sign", name, move rows, p.v.at[0], p.v.at[1])
+}
+
+/// Once a turn of the loop: what the hand asked of the signs, and the look of a panel whose app has no window.
+fn Page.appbar_turn(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    p.appbar_read()
+    for call in std.mem.take(mut p.plane.bundles.bar.calls) {
+        let path: str = call.text("app") ?? ""
+        if path.is_empty() { continue }
+        if call.text("do") == .Some("open") { p.bundle_asked(path) } else { p.appbar_set(path) }
+    }
+    let path: str = std.mem.take(mut p.plane.bundles.bar.menu_for)
+    if !path.is_empty() { p.appbar_menu(path) }
+    let shown: str = p.plane.bundles.bar.shown.clone()
+    if !shown.is_empty() && p.appbar_window(shown) is .None { p.appbar_look(shown) }
+}
+
+// ---- the panel ----
+
+/// The look the panel is drawn with: the app's, as its window has it.
+fn Page.appbar_look(mut p: Page, path: str) needs { std.sys.Fs, std.sys.Env } {
+    let named: str = p.settings.kept.head.settings.clone()
+    let look: str = if named.is_empty() { "plain" } else { named }
+    let of = "$path $look"
+    if of == p.plane.bundles.bar.theme_of { return }
+    p.plane.bundles.bar.theme_of = of.clone()
+    let theme = BundleTheme {}
+    let said: Vec<str> = []
+    let config: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? "${bundle_home()}/.config"
+    for a in p.plane.bundles.apps {
+        if a.path != path { continue }
+        if said_in("$config/omaplane/looks/apps/${a.id}/$look.toml") is .Some(text) { theme.read(0, text, mut said) }
+        for l in a.looks { if l.name == look { theme.read(2, l.text, mut said) } }
+    }
+    p.plane.bundles.bar.theme = move theme
+}
+
+fn Page.appbar_theme(p: Page) -> BundleTheme {
+    let path: str = p.plane.bundles.bar.shown.clone()
+    let from: Vec<ThemeValue> = []
+    let values = if p.appbar_window(path) is .Some(k) { p.plane.bundles.wins[k].theme.values.view_of() } else { p.plane.bundles.bar.theme.values.view_of() }
+    for v in values { from.push(ThemeValue { level: v.level, section: v.section.clone(), key: v.key.clone(), value: v.value.clone() }) }
+    BundleTheme { values: move from }
+}
+
+/// The app's parts and the desk's own key to its window, laid in a panel `wide` across: with its height.
+fn Page.appbar_laid(p: Page, wide: f32, pad: f32) -> (Vec<BPart>, Vec<Placed>, f32) {
+    let path: str = p.plane.bundles.bar.shown.clone()
+    let .Some(said) = p.appbar_said(path) else { return ([], [], 0.0) }
+    let parts: Vec<BPart> = []
+    for part in said.parts { parts.push(bundle_copy(part)) }
+    let theme = p.appbar_theme()
+    let inner = std.f32.max(wide - 2.0 * pad, 40.0)
+    let most = std.f32.clamp(p.v.h.to_f32() - 96.0, 120.0, BAR_PANEL_TALL)
+    // the app's parts leave room for the desk's key
+    let (placed, _) = bundle_lay(parts.view_of(), theme, inner, inner, most - 2.0 * pad - 40.0, .None, [])
+    let seen: Vec<Placed> = []
+    let low: f32 = 0.0
+    for s in placed {
+        if s.x < -1.0 || s.y < -1.0 || s.x + s.w > inner + 1.0 || s.y + s.h > most - 2.0 * pad - 40.0 { continue }
+        if parts[s.at].kind != B_BOX { low = std.f32.max(low, s.y + s.h) }
+        seen.push(Placed { at: s.at, x: s.x + pad, y: s.y + pad, w: s.w, h: s.h })
+    }
+    let at = parts.len()
+    parts.push(BPart { id: BAR_OPEN.clone(), kind: B_KEY, words: "Open ${p.appbar_name(path)}", role: "plain" })
+    seen.push(Placed { at, x: pad, y: pad + low + 10.0, w: inner, h: 30.0 })
+    (move parts, move seen, low + 40.0 + 2.0 * pad)
+}
+
+/// The panel's width, room round its parts, room to the bar and corner: by the bar's `signs` piece.
+fn Page.appbar_shape(p: Page) -> [f32; 4] {
+    let .Some(of) = p.others_piece() else { return [300.0, 12.0, 12.0, 8.0] }
+    let around = kit.bars.Around.of(p.look, p.v.w.to_f32(), p.v.h.to_f32())
+    [shape_number(of, "panel_wide", around, (200.0, 420.0), 300.0), shape_number(of, "panel_pad", around, (0.0, 32.0), 12.0), shape_number(of, "over", around, (0.0, 64.0), 12.0), shape_number(of, "round", around, (0.0, 32.0), 8.0)]
+}
+
+/// Where the panel lies: centred on the sign, under a top bar and over a taskbar, inside the window.
+fn Page.appbar_rect(p: Page) -> engine.geom.Rect {
+    let shape = p.appbar_shape()
+    let (wide, pad, over) = (shape[0], shape[1], shape[2])
+    let tall = std.f32.ceil(p.appbar_laid(wide, pad).2)
+    let i = desk.hud.APP_BAR
+    let top = p.top_has(i)
+    let anchor = if top {
+        let bar = p.v.hud.bar
+        let cx: f32 = p.v.w.to_f32()
+        for k in 0..std.num.min(bar.keys.len(), bar.spots.len()) { if bar.keys[k].pane == .Some(i) { cx = bar.spots[k].ink.cx() } }
+        engine.geom.rect(cx, bar.tall + bar.drop, 0.0, 0.0)
+    } else {
+        p.over_anchor(i)
+    }
+    let x = std.f32.floor(std.f32.clamp(anchor.cx() - 0.5 * wide, 8.0, std.f32.max(p.v.w.to_f32() - wide - 8.0, 8.0)))
+    let y = if top { anchor.y } else { std.f32.max(anchor.y - over - tall, 0.0) }
+    engine.geom.rect(x, std.f32.floor(y), wide, tall)
+}
+
+fn Page.appbar_size(p: Page) -> Option<[f32; 2]> {
+    if p.appbar_said(p.plane.bundles.bar.shown) is .None { return .None }
+    let r = p.appbar_rect()
+    .Some([r.w, r.h])
+}
+
+fn Page.appbar_spots(p: Page) -> Vec<engine.geom.Rect> {
+    let out: Vec<engine.geom.Rect> = []
+    for s in p.plane.bundles.bar.spots { out.push(s.r) }
+    out
+}
+
+/// Keeps the open panel where it belongs; one whose app has ended closes.
+fn Page.appbar_pane_mind(mut p: Page, i: u64) {
+    let u = p.v.hud.trays[i].unfold
+    if !u.there() {
+        p.v.hud.trays[i].grown = .None
+        p.v.hud.trays[i].lift = 0.0
+        p.v.hud.trays[i].floor = 0.0
+        return
+    }
+    if p.appbar_said(p.plane.bundles.bar.shown) is .None {
+        if p.v.hud.open == .Some(i) { p.fold() }
+        return
+    }
+    let pane = p.appbar_rect()
+    if [pane.w, pane.h] != p.v.hud.trays[i].unfold.size || p.plane.bundles.bar.rev != p.plane.bundles.bar.drawn {
+        p.plane.bundles.bar.drawn = p.plane.bundles.bar.rev
+        p.v.hud.trays[i].unfold.size = [pane.w, pane.h]
+        p.v.hud.trays[i].old = true
+        p.v.hud.trays[i].moved = true
+    }
+    p.panel_at(i, pane)
+    p.pane_move(i, pane, u, true)
+}
+
+fn Page.appbar_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let parts: Vec<desk.scene.Part> = []
+    let spots: Vec<BarSpot> = []
+    let shape = p.appbar_shape()
+    let (wide, pad, round) = (shape[0], shape[1], shape[3])
+    if p.v.hud.trays[i].unfold.there() {
+        let r = p.appbar_rect()
+        let (said, placed, _) = p.appbar_laid(wide, pad)
+        let theme = p.appbar_theme()
+        let l = Laid { mark: "ab", parts: [], x: r.x, y: r.y, id: 0 }
+        // solid, as a menu of the app's own: its words are to be read over any wallpaper
+        p.bundle_over(mut l, theme, "pop", [0.0, 0.0, r.w, r.h], round)
+        let hover = p.v.hud.trays[i].hover
+        let own = l.parts.len()
+        for s in placed {
+            let part = said[s.at]
+            let pointed = bar_pressed(part.kind) && part.enabled && hover == .Some(spots.len())
+            p.bundle_draw(mut l, theme, part, s.x, s.y, s.w, s.h, Marks { live: true, focused: false, flashed: false, hovered: pointed })
+            if bar_pressed(part.kind) && part.enabled { spots.push(BarSpot { r: engine.geom.rect(r.x + s.x, r.y + s.y, s.w, s.h), id: part.id.clone(), of: part.of.clone(), kind: part.kind }) }
+        }
+        bundle_lines(mut l, said.view_of(), theme, placed.view_of(), 0.0, 0.0, r.h)
+        // a panel's parts are the layer's, not a window's
+        // nothing of the app's lies outside the panel, whatever its look says
+        for n in 0..l.parts.len() {
+            let q = l.parts[n]
+            let within = q.r.x >= r.x && q.r.y >= r.y && q.r.x + q.r.w <= r.x + r.w && q.r.y + q.r.h <= r.y + r.h
+            if n >= own && !within { continue }
+            let part = q.clone()
+            part.face = 0
+            parts.push(move part)
+        }
+    }
+    p.plane.bundles.bar.spots = move spots
+    p.v.hud.trays[i].icons = []
+    p.v.hud.trays[i].corner = round
+    let how = p.tray_look()
+    if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, 0, 1000000, .None, .None, .None) { p.atlas_old() }
+}
+
+// ---- the hand ----
+
+/// A line about the panel to the app: to its window's run, else to the wallpaper's. An answer to it can set no
+/// wallpaper, copy nothing and ask for no file (`by_hand` false).
+fn Page.appbar_send(mut p: Page, line: str) {
+    let path: str = p.plane.bundles.bar.shown.clone()
+    if p.appbar_window(path) is .Some(k) {
+        p.bundle_send(k, line, false)
+    } else if p.appbar_walled(path) {
+        // of a slider's values only the last is still wanted
+        if line.starts_with("{\"slide\"") { p.plane.bundles.bar.pending.retain { x => !x.starts_with("{\"slide\"") } }
+        if p.plane.bundles.bar.pending.len() < 16 { p.plane.bundles.bar.pending.push(line.clone()) }
+    }
+}
+
+/// The held slider goes where the pointer is.
+fn Page.appbar_slide(mut p: Page, x: f32) {
+    let held: str = p.plane.bundles.bar.held.clone()
+    if held.is_empty() { return }
+    let i = desk.hud.APP_BAR
+    // the track as it was drawn
+    let name = "ab:0:p~$held"
+    let .Some(said) = p.appbar_said(p.plane.bundles.bar.shown) else { return }
+    for q in p.v.hud.trays[i].parts {
+        if q.name != name { continue }
+        let (from, along) = desk.scene.travel(q.r, p.look.parts.knob_w)
+        for part in said.parts {
+            if part.id != held { continue }
+            let value = slider_value(part.slider, (x - from) / std.f32.max(along, 1.0))
+            if p.plane.bundles.bar.slid == .Some(value) { return }
+            p.plane.bundles.bar.slid = .Some(value)
+            p.appbar_send("{\"slide\":{\"id\":\"$held\",\"value\":$value},\"bar\":true}")
+        }
+    }
+}
+
+/// The button went down on the `k`th thing of the panel.
+fn Page.appbar_down(mut p: Page, k: u64, x: f32) {
+    if k >= p.plane.bundles.bar.spots.len() { return }
+    let s = p.plane.bundles.bar.spots[k]
+    if s.kind != B_SLIDER { return }
+    p.plane.bundles.bar.held = s.id.clone()
+    p.plane.bundles.bar.slid = .None
+    p.appbar_slide(x)
+}
+
+/// A press on the `k`th thing of the panel.
+fn Page.appbar_take(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server } {
+    if k >= p.plane.bundles.bar.spots.len() { return }
+    let id: str = p.plane.bundles.bar.spots[k].id.clone()
+    let of: str = p.plane.bundles.bar.spots[k].of.clone()
+    let kind = p.plane.bundles.bar.spots[k].kind
+    if id == BAR_OPEN {
+        let path: str = p.plane.bundles.bar.shown.clone()
+        p.fold_now()
+        p.bundle_asked(path)
+    } else if kind == B_ROW {
+        p.appbar_send("{\"choose\":{\"id\":\"$of\",\"item\":\"$id\"},\"bar\":true}")
+    } else if kind != B_SLIDER {
+        p.appbar_send("{\"press\":{\"id\":\"$id\"},\"bar\":true}")
+    }
+}
+
+// ---- the wallpaper's run ----
+
+/// The next line about the panel goes to the wallpaper's run. True: one went.
+fn Page.appbar_wall_send(mut p: Page) -> bool needs { desk.ffi.Proc } {
+    if p.plane.bundles.bar.pending.is_empty() || !p.appbar_walled(p.plane.bundles.bar.shown) { return false }
+    // first what was chosen in the window meanwhile (a covered wallpaper is not asked), or the press would undo it
+    if p.plane.bundles.wall.changed {
+        p.plane.bundles.wall.changed = false
+        p.plane.bundles.wall.last = std.perf.now_ns()
+        p.appwall_send("{\"wallpaper\":{\"w\":$APPWALL_W,\"h\":$APPWALL_H,\"ms\":0,\"state\":${quoted_json(p.plane.bundles.wall.state)}}}")
+        p.plane.bundles.wall.run.flush()
+        return true
+    }
+    let line: str = p.plane.bundles.bar.pending[0].clone()
+    p.plane.bundles.bar.pending = p.plane.bundles.bar.pending.view_of()[1..p.plane.bundles.bar.pending.len()].to_vec()
+    p.plane.bundles.wall.bar_asked = true
+    p.appwall_send(line)
+    p.plane.bundles.wall.run.flush()
+    true
+}
+
+/// Its answer: what it says for the bar and what it keeps, which the next picture is drawn by. The rest is dropped.
+fn Page.appbar_wall_heard(mut p: Page, line: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let said = bundle_said(line)
+    if !said.why.is_empty() {
+        p.appwall_stop(said.why)
+        return
+    }
+    if said.bar is .Some(bar) { p.appbar_new(.None, bar) }
+    let .Some(state) = said.state else { return }
+    p.plane.bundles.wall.state = state.clone()
+    p.plane.bundles.wall.changed = true
+    p.plane.bundles.wall.due = 0
+    let path: str = p.plane.bundles.wall.path.clone()
+    for a in p.plane.bundles.apps {
+        if a.path != path { continue }
+        if bundle_state_file(bundle_kept_stem(a.id, path)) is .Some(file) {
+            let why = write_whole(file, state)
+            if !why.is_empty() { std.sys.Stdio.eprintln("desk: not kept: $why") }
+        }
+    }
+}
+
+/// A run (window `k`, or the wallpaper's) said what is in the bar.
+fn Page.appbar_new(mut p: Page, k: Option<u64>, move said: BarSaid) {
+    if k is .Some(n) { p.plane.bundles.wins[n].bar = move said } else { p.plane.bundles.wall.bar = move said }
+    p.plane.bundles.bar.rev += 1
+    p.settings_redraw()
+}
+
+/// For the checks (--stats): the signs that are on, and the open panel's things with their middles.
+fn Page.appbar_line(p: Page) -> str {
+    let bar = p.plane.bundles.bar
+    let out: str = ""
+    for path in bar.on { out.push(" appbar-on ${p.appbar_name(path)}${if p.appbar_said(path) is .Some(_) { "" } else { " (not running)" }}") }
+    if p.v.hud.open != .Some(desk.hud.APP_BAR) { return out }
+    let r = p.v.hud.trays[desk.hud.APP_BAR].panel
+    out.push(" appbar panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()}")
+    for s in bar.spots { out.push(" [${s.id} ${s.r.cx().to_i32()},${s.r.cy().to_i32()}]") }
+    out
+}
