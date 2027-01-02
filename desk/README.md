@@ -790,7 +790,7 @@ folder). The dock's file key and the person's default file manager are as they w
   in the system's own window: omaplane neither sees nor keeps it. Left out: swap, EFI, boot and recovery partitions,
   members of a raid or of LVM, what udisks is told to ignore, and encrypted containers (they cannot be unlocked
   here yet). They are listed (`lsblk`) when a window opens or reads a folder, so one just plugged in shows at the
-  next of those (`F5`). There is no unmount or eject yet. Hidden sessions list none (`OMAPLANE_FILES_DRIVES`). The
+  next of those (`F5`). There is no unmount or eject yet. Hidden sessions list none and show no mounted one (`OMAPLANE_FILES_DRIVES`, `OMAPLANE_FILES_MOUNTS`). The
   check: `tools/files-drives.sh [OUT [glass|sky|plain]]`, with made-up drives.
 - **A slow drive.** Folders are read on three threads of the window's own, and rename, new folder, move and the
   Trash run on one more, so a folder that does not answer says "Still loading…" and can be left. Copies, undo, Get

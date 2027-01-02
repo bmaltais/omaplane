@@ -56,6 +56,9 @@ export OMAPLANE_SYSTEM="${OMAPLANE_SYSTEM:-0}"
 export OMAPLANE_WEATHER="${OMAPLANE_WEATHER:-0}"
 # nor does a desk here list or mount this computer's drives: the check of that brings a stand-in
 export OMAPLANE_FILES_DRIVES="${OMAPLANE_FILES_DRIVES:-0}"
+# nor does its column show the drives that are mounted here: an empty table, unless a check hands in a made-up one
+: >"$dir/mounts"
+export OMAPLANE_FILES_MOUNTS="${OMAPLANE_FILES_MOUNTS:-$dir/mounts}"
 # no desk here asks the person's AI model tools: the check of that tab brings its own
 export OMAPLANE_MODELS="${OMAPLANE_MODELS:-0}"
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$dir/sway.config" >"$dir/sway.log" 2>&1 &
