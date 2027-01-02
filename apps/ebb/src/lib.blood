@@ -26,8 +26,9 @@ const PALETTES: [[u32; 8]; 9] = [
     [0xeaa27au32, 0xd86c74u32, 0xf2c28cu32, 0xb85a86u32, 0xf08c68u32, 0x8c5a8cu32, 0xe47a5cu32, 0xf4d0a4u32]
     [0x6a2458u32, 0x34204eu32, 0x96325cu32, 0x22183au32, 0x7c3a7au32, 0x4a1838u32, 0xa84a66u32, 0x2c2a5cu32]
 ]
-/// The palette made by a press on the spark, after the nine.
+/// Palettes of one's own, made by the spark, stand after the nine: numbers `OWN` on, `OWNS` at the most.
 const OWN: u32 = 9
+const OWNS: u32 = 12
 const WEATHER: [str; 3] = ["None", "Rain", "Snow"]
 /// Going from one palette to the next takes this long, seconds.
 const BLEND: f32 = 40.0
@@ -41,14 +42,17 @@ pub struct Chosen {
     /// 3 to 100.
     speed: u32
     paused: u32, rest: u32, jump: u32, weather: u32, amount: u32, blend: u32, grain: u32
-    /// Which of the palettes of its own was made last (0: none yet).
+    /// The number of the last palette made (0: none yet); a number is not given twice.
     mix: u32
+    /// The palettes of one's own there are, each by its number.
+    mine: u32, own: [u32; 12]
 }
 
 /// All zero at first. `time` is the drift's own, `cycle` the seconds into Rest & drift, `mixing` the seconds of
-/// going from palette to palette, `wide` the window's width as it was last said. `before` what was chosen before a reset (`undo`: there is one).
+/// going from palette to palette, `wide` the window's width as it was last said. `gone` is the palette deleted last
+/// (0: none) and `gone_at` its place, `before` what was chosen before a reset (`undo`: there is one).
 @repr(C) @derive(Copy)
-pub struct State { chosen: Chosen, on: u32, time: f32, cycle: f32, mixing: f32, wide: u32, undo: u32, before: Chosen }
+pub struct State { chosen: Chosen, on: u32, time: f32, cycle: f32, mixing: f32, wide: u32, gone: u32, gone_at: u32, undo: u32, before: Chosen }
 
 @derive(std.Json)
 pub struct Part {
@@ -115,14 +119,17 @@ pub struct Answer {
     @std.Json(omit_empty) bar: Option<Bar> = .None
 }
 
-fn fresh() -> Chosen { Chosen { palette: 1, blobs: 6, speed: 50, paused: 0, rest: 0, jump: 0, weather: 0, amount: 60, blend: 0, grain: 0, mix: 0 } }
+fn fresh() -> Chosen { Chosen { palette: 1, blobs: 6, speed: 50, paused: 0, rest: 0, jump: 0, weather: 0, amount: 60, blend: 0, grain: 0, mix: 0, mine: 0, own: [0; 12] } }
 
-/// The kept words: eleven numbers; one that is none or out of range leaves its own as it is.
+/// The kept words: eleven numbers, then how many palettes of one's own and the number of each; one that is none or
+/// out of range leaves its own as it is. Eleven and no more is what was kept while there was one such palette.
 fn read(text: str, mut c: Chosen) {
-    let top: [u32; 11] = [OWN, 8, 100, 1, 1, 1000000, 2, 100, 1, 100, 1000000]
+    let top: [u32; 11] = [OWN + OWNS - 1, 8, 100, 1, 1, 1000000, 2, 100, 1, 100, 1000000]
+    let before = c.palette
     let n: u64 = 0
     let v: u32 = 0
     let some = false
+    let coming: u64 = 0
     for i in 0..=text.len() {
         let b = if i < text.len() { text.byte(i) } else { ' ' }
         if b >= '0' && b <= '9' && v <= 1000000 {
@@ -144,13 +151,33 @@ fn read(text: str, mut c: Chosen) {
             if n == 9 { c.grain = v }
             if n == 10 { c.mix = v }
         }
+        if some && n == 11 && v <= OWNS {
+            coming = v.to_u64()
+            c.mine = 0
+        }
+        if some && n > 11 && n <= 11 + coming && v >= 1 && v <= 1000000 {
+            c.own[c.mine.to_u64()] = v
+            c.mine += 1
+        }
         if some { n += 1 }
         v = 0
         some = false
     }
+    if n == 11 && c.mix != 0 {
+        c.mine = 1
+        c.own[0] = c.mix
+    }
+    if c.palette >= OWN + c.mine { c.palette = if before < OWN + c.mine { before } else { fresh().palette } }
 }
 
-fn kept(c: Chosen) -> str { "${c.palette} ${c.blobs} ${c.speed} ${c.paused} ${c.rest} ${c.jump} ${c.weather} ${c.amount} ${c.blend} ${c.grain} ${c.mix}" }
+fn kept(c: Chosen) -> str {
+    let out: str = "${c.palette} ${c.blobs} ${c.speed} ${c.paused} ${c.rest} ${c.jump} ${c.weather} ${c.amount} ${c.blend} ${c.grain} ${c.mix} ${c.mine}"
+    for i in 0..c.mine.to_u64() {
+        let n = c.own[i]
+        out.push(" $n")
+    }
+    out
+}
 
 /// How far the drift's own time goes in a second.
 fn rate(speed: u32) -> f32 {
@@ -174,11 +201,19 @@ fn channel(n: f32, turn: f32, light: f32, reach: f32) -> u32 {
     ((light - reach * m) * 255.0 + 0.5).to_u32()
 }
 
-/// A palette's eight colours: one of the nine, or the one made from `mix`: colours near one hue, with one or two far
+/// What a palette is called: one of the nine by its name, one of one's own by its number.
+fn name_of(c: Chosen, which: u32) -> str {
+    if which < OWN { return NAMES[which.to_u64()].clone() }
+    let n = c.own[(which - OWN).to_u64()]
+    "Own mix $n"
+}
+
+/// A palette's eight colours: one of the nine, or one made from its number: colours near one hue, with one or two far
 /// from it.
 fn colours(c: Chosen, which: u32) -> [u32; 8] {
     if which < OWN { return PALETTES[which.to_u64()] }
-    let hue = ((c.mix.to_u64() * 137508u64 + 41000u64) % 360000u64).to_u32().to_f32() * 0.001
+    let number = c.own[(which - OWN).to_u64()]
+    let hue = ((number.to_u64() * 137508u64 + 41000u64) % 360000u64).to_u32().to_f32() * 0.001
     let off: [f32; 8] = [0.0, 28.0, 336.0, 52.0, 14.0, 320.0, 160.0, 36.0]
     let light: [f32; 8] = [0.46, 0.30, 0.58, 0.38, 0.66, 0.24, 0.52, 0.42]
     let out: [u32; 8] = [0; 8]
@@ -186,18 +221,61 @@ fn colours(c: Chosen, which: u32) -> [u32; 8] {
     out
 }
 
-/// `from`'s settings with `keep`'s palette of its own.
+/// The spark: one more palette of one's own, and it is the one in use. False: there are `OWNS` already.
+fn make(mut c: Chosen) -> bool {
+    if c.mine >= OWNS { return false }
+    c.mix = c.mix % 1000000 + 1
+    c.own[c.mine.to_u64()] = c.mix
+    c.palette = OWN + c.mine
+    c.mine += 1
+    true
+}
+
+/// Deletes the palette of one's own that is in use; a shipped one takes its place. False: a shipped one is in use.
+fn delete(mut s: State) -> bool {
+    let c = s.chosen
+    if c.palette < OWN { return false }
+    let at = c.palette - OWN
+    s.gone = c.own[at.to_u64()]
+    s.gone_at = at
+    for i in at.to_u64()..(c.mine - 1).to_u64() { s.chosen.own[i] = s.chosen.own[i + 1] }
+    s.chosen.mine -= 1
+    s.chosen.palette = fresh().palette
+    s.mixing = 0.0
+    true
+}
+
+/// Puts the palette deleted last back where it was, and into use. False: there is none, or no room for it.
+fn put_back(mut s: State) -> bool {
+    if s.gone == 0 || s.chosen.mine >= OWNS { return false }
+    let at = if s.gone_at < s.chosen.mine { s.gone_at } else { s.chosen.mine }
+    let i = s.chosen.mine.to_u64()
+    while i > at.to_u64() {
+        s.chosen.own[i] = s.chosen.own[i - 1]
+        i -= 1
+    }
+    s.chosen.own[at.to_u64()] = s.gone
+    s.chosen.mine += 1
+    s.chosen.palette = OWN + at
+    s.mixing = 0.0
+    s.gone = 0
+    true
+}
+
+/// `from`'s settings with `keep`'s palettes of its own.
 fn settings_of(from: Chosen, keep: Chosen) -> Chosen {
     let c = from
     c.mix = keep.mix
-    if c.palette == OWN && c.mix == 0 { c.palette = fresh().palette }
+    c.mine = keep.mine
+    c.own = keep.own
+    if c.palette >= OWN + c.mine { c.palette = fresh().palette }
     c
 }
 
 /// Whether a reset would change anything.
 fn changed(c: Chosen) -> bool { kept(c) != kept(settings_of(fresh(), c)) }
 
-/// Every setting as at first; its own palette stays.
+/// Every setting as at first; one's own palettes stay.
 fn reset(mut s: State) -> bool {
     if !changed(s.chosen) { return false }
     s.before = s.chosen
@@ -454,14 +532,22 @@ fn window(s: State) -> Vec<Part> {
     parts.push(boxed("mid", "column"))
     group("look", "Colour", mut parts)
     let at = row("colour", "Palette", .None, "look", mut parts)
-    let name: str = if c.palette < OWN { NAMES[c.palette.to_u64()].clone() } else { "Own mix" }
-    parts.push(named(words("palette", name, at), "value"))
+    parts.push(named(words("palette", name_of(c, c.palette), at), "value"))
     parts.push(Part { id: "atmosphere", kind: "menu", words: "Choose a palette", role: "round", sign: sign("more"), within: at.clone() })
     for i in 0..OWN {
         parts.push(Part { id: "palette-$i", kind: "row", words: NAMES[i.to_u64()].clone(), within: "atmosphere", chosen: c.palette == i })
     }
-    if c.mix != 0 { parts.push(Part { id: "palette-$OWN", kind: "row", words: "Own mix", within: "atmosphere", chosen: c.palette == OWN }) }
-    parts.push(Part { id: "spark", words: "Make a new palette", role: "round", sign: sign("spark"), within: at })
+    let full = c.mine >= OWNS
+    parts.push(Part { id: "spark", words: if full { "Twelve of your own: delete one first" } else { "Make a new palette" }, role: "round", sign: sign("spark"), within: at, enabled: !full })
+    // one's own have a list of their own: a list of the desk's shows twelve rows, which is as many as there can be
+    if c.mine != 0 {
+        let at = row("mine", "My palettes", .None, "look", mut parts)
+        let n = c.mine
+        let held: str = if c.palette >= OWN { name_of(c, c.palette) } else { "$n kept" }
+        parts.push(named(words("mine-value", held, at), "value"))
+        parts.push(Part { id: "mine", kind: "menu", words: "Choose one of yours", role: "round", sign: sign("more"), within: at })
+        for i in OWN..OWN + c.mine { parts.push(Part { id: "palette-$i", kind: "row", words: name_of(c, i), within: "mine", chosen: c.palette == i }) }
+    }
     let at = row("blend", "Blend", .Some("Go slowly from one palette to the next"), "look", mut parts)
     parts.push(Part { id: "blend", kind: "switch", on: c.blend != 0, within: at })
     let at = row("weather", "Weather", .Some("Chosen by hand"), "look", mut parts)
@@ -516,7 +602,7 @@ fn hex(rgb: u32) -> str {
 /// The desk adds its own key to the window.
 fn bar(s: State) -> Bar {
     let c = s.chosen
-    let parts: Vec<Part> = [words("bar-name", "Ebb", ""), words("bar-doing", if c.palette < OWN { NAMES[c.palette.to_u64()] } else { "Own mix" }, "")]
+    let parts: Vec<Part> = [words("bar-name", "Ebb", ""), words("bar-doing", name_of(c, c.palette), "")]
     parts[0].role = "name"
     parts[1].role = "under"
     parts.push(boxed("wells", "row"))
@@ -536,12 +622,23 @@ fn bar(s: State) -> Bar {
     Bar { sign: sign("waves"), parts }
 }
 
-/// What the window does not show: reset and about (the credit is
+/// What the window does not show: deleting a palette of one's own, reset, and about (the credit is
 /// there alone).
 fn menus(s: State) -> Vec<Menu> {
     let c = s.chosen
-    let edit: Vec<MenuRow> = [MenuRow { id: "reset", words: "Reset Settings", on: changed(c) }]
-    if s.undo != 0 { edit.push(MenuRow { id: "unreset", words: "Undo Reset" }) }
+    let own = c.palette >= OWN
+    let delete_words: str = "Delete My Palette"
+    if own {
+        let name = name_of(c, c.palette)
+        delete_words = "Delete “$name”"
+    }
+    let edit: Vec<MenuRow> = [MenuRow { id: "delete", words: delete_words, on: own }]
+    if s.gone != 0 {
+        let n = s.gone
+        edit.push(MenuRow { id: "put-back", words: "Put Back “Own mix $n”", on: c.mine < OWNS })
+    }
+    edit.push(MenuRow { id: "reset", words: "Reset Settings", on: changed(c), group: 1 })
+    if s.undo != 0 { edit.push(MenuRow { id: "unreset", words: "Undo Reset", group: 1 }) }
     let about = MenuRow { id: "about", words: "About Ebb" }
     about.rows = [MenuRow { id: "about-what", words: "Slow colour behind your work." }, MenuRow { id: "about-idea", words: "The idea is from Drift (driftwallpaper.com)." }]
     [Menu { id: "edit", rows: move edit }, Menu { id: "view", rows: [move about] }]
@@ -565,19 +662,20 @@ fn slid(mut s: State, id: str, value: f64) -> bool {
 
 /// What a press chooses. False: not one of ours.
 fn press(mut s: State, id: str) -> bool {
-    for i in 0..=OWN {
-        if id == "palette-$i" && (i < OWN || s.chosen.mix != 0) {
+    for i in 0..OWN + s.chosen.mine {
+        if id == "palette-$i" {
             s.chosen.palette = i
             s.mixing = 0.0
             return true
         }
     }
     for i in 0..3u64 { if id == "weather-$i" { s.chosen.weather = i.to_u32(); return true } }
+    if id == "delete" { return delete(mut s) }
+    if id == "put-back" { return put_back(mut s) }
     if id == "reset" { return reset(mut s) }
     if id == "unreset" { return unreset(mut s) }
     if id == "spark" {
-        s.chosen.mix = s.chosen.mix % 1000000 + 1
-        s.chosen.palette = OWN
+        if !make(mut s.chosen) { return false }
         s.mixing = 0.0
     } else if id == "rest" {
         s.chosen.rest = 1 - s.chosen.rest
@@ -689,19 +787,39 @@ pub fn paint(mut s: State, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) {
 }
 
 fn untouched() -> State {
-    State { chosen: fresh(), on: 0, time: 0.0, cycle: 0.0, mixing: 0.0, wide: 0, undo: 0, before: fresh() }
+    State { chosen: fresh(), on: 0, time: 0.0, cycle: 0.0, mixing: 0.0, wide: 0, gone: 0, gone_at: 0, undo: 0, before: fresh() }
 }
 
 test "what was kept comes back, and a wrong number leaves its own" {
     let c = fresh()
     read("3 8 70 1 1 7 2 40 1 20 4", mut c)
-    assert kept(c) == "3 8 70 1 1 7 2 40 1 20 4"
+    assert kept(c) == "3 8 70 1 1 7 2 40 1 20 4 1 4"
     read("10 1 101 3 2 9000000 3 101 2 101 9000000", mut c)
-    assert kept(c) == "3 8 70 1 1 7 2 40 1 20 4"
+    assert kept(c) == "3 8 70 1 1 7 2 40 1 20 4 1 4"
     // what was kept before: a speed of three, and no more
     let old = fresh()
     read("1 6 2 0 0 0", mut old)
-    assert old.speed == 84 && old.grain == 0
+    assert old.speed == 84 && old.grain == 0 && old.mine == 0
+}
+
+test "the one palette of before is still there, and several are kept" {
+    // eleven numbers, the chosen one the made one
+    let c = fresh()
+    read("9 6 50 0 0 0 0 60 0 0 3", mut c)
+    assert c.mine == 1 && c.own[0] == 3 && c.palette == 9 && name_of(c, 9) == "Own mix 3"
+    let none = fresh()
+    read("2 6 50 0 0 0 0 60 0 0 0", mut none)
+    assert none.mine == 0 && none.palette == 2
+    let several = fresh()
+    read("11 6 50 0 0 0 0 60 0 0 7 3 2 5 7", mut several)
+    let again = fresh()
+    read(kept(several), mut again)
+    assert kept(again) == "11 6 50 0 0 0 0 60 0 0 7 3 2 5 7" && again.own[2] == 7
+    // a run that has palettes hears that all are deleted; one that is not there leaves the chosen one
+    read("1 6 50 0 0 0 0 60 0 0 7 0", mut again)
+    assert again.mine == 0 && again.palette == 1
+    read("12 6 50 0 0 0 0 60 0 0 7 1 7", mut again)
+    assert again.mine == 1 && again.palette == 1
 }
 
 test "rest and drift holds still, then drifts; a pause asks for nothing soon" {
@@ -727,11 +845,12 @@ test "the sine is near enough" {
     assert std.f32.abs(wave(0.5235988) - 0.5) < 0.01 && std.f32.abs(wave(100.0) - std.f32.sin(100.0)) < 0.02
 }
 
-test "the spark makes a palette of its own, and blending goes from one to the next" {
+test "the spark makes palettes of one's own, and blending goes from one to the next" {
     let s = untouched()
     assert !press(mut s, "palette-9") && press(mut s, "spark") && s.chosen.palette == OWN
-    let first = now(s.chosen, s.mixing)
-    assert press(mut s, "spark") && now(s.chosen, s.mixing)[0] != first[0]
+    let first = now(s.chosen, 0.0)
+    assert press(mut s, "spark") && s.chosen.palette == OWN + 1 && now(s.chosen, 0.0)[0] != first[0]
+    assert press(mut s, "palette-9") && now(s.chosen, 0.0)[0] == first[0]
     assert press(mut s, "palette-0") && press(mut s, "blend") && now(s.chosen, s.mixing)[0] == PALETTES[0][0]
     drift(mut s, BLEND)
     assert now(s.chosen, s.mixing)[0] == PALETTES[1][0]
@@ -739,12 +858,33 @@ test "the spark makes a palette of its own, and blending goes from one to the ne
     assert now(s.chosen, s.mixing)[0] != PALETTES[1][0] && now(s.chosen, s.mixing)[0] != PALETTES[2][0]
 }
 
-test "a reset keeps its own palette, and can be undone" {
+test "a palette of one's own is deleted and put back, twelve at the most" {
+    let s = untouched()
+    assert !press(mut s, "delete")
+    for _ in 0..12 { assert press(mut s, "spark") }
+    // each list is one the desk shows whole (12 rows)
+    let (shipped, own) = (0u32, 0u32)
+    for p in window(s) {
+        if p.within == "atmosphere" { shipped += 1 }
+        if p.within == "mine" { own += 1 }
+    }
+    assert shipped == OWN && own == OWNS
+    assert !press(mut s, "spark") && s.chosen.mine == OWNS && window(s).len() < 120 && bar(s).parts.len() < 48
+    assert press(mut s, "palette-11") && name_of(s.chosen, 11) == "Own mix 3"
+    // a shipped one takes its place; the rest move up
+    assert press(mut s, "delete") && s.chosen.palette == fresh().palette && s.chosen.mine == 11 && s.chosen.own[2] == 4
+    assert press(mut s, "put-back") && s.chosen.palette == 11 && s.chosen.own[2] == 3 && s.chosen.own[11] == 12
+    assert !press(mut s, "put-back")
+    // the last one of all, and the place filled meanwhile
+    assert press(mut s, "delete") && press(mut s, "spark") && !press(mut s, "put-back")
+}
+
+test "a reset keeps one's own palettes, and can be undone" {
     let s = untouched()
     assert !press(mut s, "reset") && !press(mut s, "unreset")
     assert press(mut s, "spark") && press(mut s, "pause") && press(mut s, "weather-2") && slid(mut s, "speed", 80.0)
     let before: str = kept(s.chosen)
-    assert press(mut s, "reset") && s.chosen.speed == 50 && s.chosen.paused == 0 && s.chosen.weather == 0 && s.chosen.mix == 1
+    assert press(mut s, "reset") && s.chosen.speed == 50 && s.chosen.paused == 0 && s.chosen.weather == 0 && s.chosen.mine == 1
     assert press(mut s, "unreset") && kept(s.chosen) == before
 }
 
