@@ -1234,7 +1234,11 @@ person's yes. `apps/radio` is the sample.
 - **Sound.** `{"sound":{"play":url}}`, `pause`, `resume`, `stop`, `volume` 0 to 100; the app hears `playing`, `time`,
   `title` (a stream's own), `ended` or `failed`. MP3, AAC, Ogg, FLAC or WAV, not lists of pieces (HLS). One sound a
   window. It goes on with the window minimised, and stops when the window closes or the app or the desk ends. In the
-  sound settings it has the app's name. Needs `ffmpeg`.
+  sound settings it has the app's name. Needs `ffmpeg`. An Ogg stream's title is read from its own comments.
+- **Bars.** A part `{"id":…,"kind":"bars"}` shows how loud what the window plays is, in 32 bands (16 or 8 where it is
+  narrow), in the `fill` of its role (`rest`: at rest). The desk draws it; the app hears nothing of it. The process
+  that plays works the bands out, about 25 times a second, only while the window is seen (not minimised, not on
+  another desktop, not behind a large window) and never with reduced motion.
 - **Sound of a file.** `{"sound":{"file":name,"seek":seconds}}` plays a file of the app's folder (below), and
   `{"sound":{"handle":n}}` one the person chose (`files`). It needs `sound` only, never the net. The app also hears
   `length` in seconds. M4A with AAC or ALAC plays too.
