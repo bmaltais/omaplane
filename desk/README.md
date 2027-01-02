@@ -634,12 +634,16 @@ picture, median / 95th; `--times`):
 | the desk by day | 2.1 / 2.5 ms | 3.6 / 4.7 ms |
 | close to the console, at night | 2.5 / 4.0 ms | 5.5 / 6.8 ms |
 
-## Highlight colour and scroll bars
+## Highlight colour, sidebar size and scroll bars
 
 **Text highlight colour** (Settings, Appearance; held per look): the ground of chosen text in search and other one-line
 fields, names being renamed, the text editor, page boxes and the PDF viewer. The terminal keeps its own. Automatic
 goes by the accent; eight more as the Mac's. A look states the colours (`[day] NAME_mark` in its colours file); one
 that states none paints as before while nothing is chosen.
+
+**Sidebar icon size** (Settings): Small, Medium (the look's own), Large, for the side columns of Settings and Files:
+a row, its sign and its letters together. A look may say the steps (`side_grow`, `side_grow_text` for Settings,
+`column_grow`, `column_grow_text` for Files; 4 and 2 px where it says none).
 
 **Show scroll bars** (Settings; holds in every look): Always, or When scrolling: a bar comes with a scroll, stays a
 second and fades (`src/scroll_bars.blood`, for apps' boxes, Settings, Files and the search; the search's goes without
