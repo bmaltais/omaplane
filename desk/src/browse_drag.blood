@@ -1,5 +1,6 @@
 /// Files dragged: from a files window onto a folder, a place of its column, another window or the desktop, and the
-/// desktop's icons onto a window. A drag moves, or copies with the look's key (`drag_copy`) and to another drive;
+/// desktop's icons onto a window. A drag moves, or copies with the look's key (`drag_copy`) and to another drive; an
+/// app dragged out of Applications stays there, and a link to it is made, as on a Mac (`drag_links`).
 /// `Esc` ends it with nothing done. What is done is done by the window's own moves and copies, so nothing is written
 /// over and Undo takes it back.
 namespace desk.app
@@ -24,7 +25,7 @@ const CLICK_LETS_GO: u32 = 2
 /// `from`: the window they are dragged from (0: the desktop) and `folder`, where they are. `file` and `click`: the one pressed and what that
 /// was. Under the
 /// pointer: `into`, the folder, of window `on` (0: the desktop's), and what it does (`kind`).
-struct FilesDrag { from: u32, folder: str, at: str = "", paths: Vec<str>, start: [f32; 2] = [0.0, 0.0], file: str = "", click: u32 = 0, moved: bool = false, into: str = "", on: u32 = 0, kind: u32 = 0, copy: bool = false, band: bool = false, edge: str = "", now: [f32; 2] = [0.0, 0.0], picked: Vec<str> = [], widths: Vec<(str, f32)> = [], spring: str = "", since: u64 = 0, dim: bool = false, sprung: bool = false, view: u64 = 0, rolled: u64 = 0, rolling: bool = false, hand: InHand = InHand {} }
+struct FilesDrag { from: u32, folder: str, at: str = "", paths: Vec<str>, start: [f32; 2] = [0.0, 0.0], file: str = "", click: u32 = 0, moved: bool = false, into: str = "", on: u32 = 0, kind: u32 = 0, copy: bool = false, link: bool = false, band: bool = false, edge: str = "", now: [f32; 2] = [0.0, 0.0], picked: Vec<str> = [], widths: Vec<(str, f32)> = [], spring: str = "", since: u64 = 0, dim: bool = false, sprung: bool = false, view: u64 = 0, rolled: u64 = 0, rolling: bool = false, hand: InHand = InHand {} }
 
 /// Files held within `EDGE_NEAR` of a list's head or foot scroll it, up to `EDGE_RATE` notches a second at the end
 /// itself and as far as `EDGE_PAST` beyond it (on the headings, on the line below).
@@ -58,6 +59,21 @@ fn drag_copies(mods: u32, key: str, drive: str, into: str) -> bool {
     let ctrl = key == "ctrl"
     if mods & (if ctrl { outside.CTRL } else { outside.ALT }) != 0 { return true }
     !(ctrl && mods & outside.SHIFT != 0) && drive != into
+}
+
+/// The folder of the person's apps, as the column lists it ("": there is none).
+fn apps_folder(places: [SidePlace]) -> str {
+    for s in places { if s.what == "apps" { return s.path.clone() } }
+    ""
+}
+
+/// Whether a drag makes links: where the look's copy key is `Ctrl`, with `Alt` or `Ctrl+Shift`, as on Windows; and
+/// with no key for apps out of their folder `apps`, which looks for them there.
+fn drag_links(paths: [str], apps: str, into: str, mods: u32, key: str) -> bool {
+    let both = outside.CTRL | outside.SHIFT
+    if key == "ctrl" && (mods & outside.ALT != 0 || mods & both == both) { return true }
+    if apps.is_empty() || mods & (both | outside.ALT | outside.SUPER) != 0 || into == apps || into.starts_with("$apps/") { return false }
+    !paths.is_empty() && paths.all({ path => folder_of(path) == apps && one_file_app(path) })
 }
 
 /// The drive `path` is on, by those the column lists ("": none of them).
@@ -210,7 +226,9 @@ fn Page.browse_drag_over(mut p: Page, move from: FilesDrag, x: f32, y: f32, mods
     }
     let places: Vec<SidePlace> = p.plane.browse.places.clone()
     d.copy = kind != DROP_TRASH && !into.is_empty() && drag_copies(mods, p.plane.browse.look.drag_copy, drive_of(if d.paths.is_empty() { "" } else { folder_of(d.paths[0]) }, places.view_of()), drive_of(into, places.view_of()))
-    d.kind = drop_kind(d.paths.view_of(), d.folder, into, kind, d.copy, p.plane.browse.trash)
+    d.link = kind != DROP_TRASH && !into.is_empty() && drag_links(d.paths.view_of(), apps_folder(places.view_of()), into, mods, p.plane.browse.look.drag_copy)
+    if d.link { d.copy = false }
+    d.kind = drop_kind(d.paths.view_of(), d.folder, into, kind, d.copy || d.link, p.plane.browse.trash)
     d.into = into
     d.on = on
     d.moved = true
@@ -218,6 +236,7 @@ fn Page.browse_drag_over(mut p: Page, move from: FilesDrag, x: f32, y: f32, mods
         d.kind = DROP_APP
         d.on = app
         d.copy = false
+        d.link = false
     }
     d.now = [x, y]
     d.view = p.at
@@ -418,11 +437,27 @@ fn Page.browse_drop(mut p: Page, d: FilesDrag) needs { desk.ffi.Proc, std.sys.Fs
     if d.into == p.desktop.listing.folder { p.desktop_folder_made() }
     if d.kind == DROP_TRASH {
         p.plane.browse.acts.push(BrowseAct { what: ACT_TRASH, win: d.from, folder: d.folder.clone(), paths: d.paths.clone(), trash: p.plane.browse.trash.clone(), zone: p.plane.browse.zone.now })
+    } else if d.link {
+        p.browse_links(d)
     } else if d.copy {
         for path in d.paths { p.desktop.files.queue.push(CopyAsked { from: path.clone(), into: d.into.clone(), name: last_name(path) }) }
     } else {
         p.plane.browse.acts.push(BrowseAct { what: ACT_MOVE, win: d.on, folder: d.into.clone(), paths: d.paths.clone() })
     }
+}
+
+/// A link to each of what was dragged, in the folder it was let go on; Undo takes them away.
+fn Page.browse_links(mut p: Page, d: FilesDrag) needs { std.sys.Fs } {
+    let items: Vec<DeskDone> = []
+    for path in d.paths {
+        match link_make(path, d.into) {
+            .Ok(to) => { items.push(DeskDone { to }) }
+            .Err(why) => { p.looks_show(["no link to ${shown_name(last_name(path))}: $why"]) }
+        }
+    }
+    p.desktop_record(true, move items)
+    if p.browse_index(d.on) is .Some(k) { p.browse_read(k) }
+    if d.into == p.desktop.listing.folder { p.desktop_reread() }
 }
 
 /// The desktop's chosen icons are dragged, at window position `x y`: over a files window it shows what it takes.
@@ -452,5 +487,5 @@ fn Page.browse_drag_shape(p: Page) -> Option<u32> {
     let .Some(d) = p.plane.browse.drag else { return .None }
     if !d.moved || d.band || !d.edge.is_empty() { return .None }
     let takes = d.kind != DROP_NONE && d.kind != DROP_HOME
-    .Some(if takes && d.copy { COPY_POINTER } else if takes || d.kind == DROP_HOME || d.from == 0 { GRABBING } else { NO_DROP })
+    .Some(if takes && d.link { LINK_POINTER } else if takes && d.copy { COPY_POINTER } else if takes || d.kind == DROP_HOME || d.from == 0 { GRABBING } else { NO_DROP })
 }
