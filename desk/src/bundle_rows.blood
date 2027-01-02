@@ -1,0 +1,79 @@
+/// A long list in an app's window: a `list` that says `count`, the rows there are in all, and gives only the ones
+/// about what is seen, each with `n`, its place among them. The desk scrolls through all of them, and says
+/// `{"view":{"id","from","rows"}}` when what is seen is not all given. `{"show":{"id","row":n}}` puts row `n` at the
+/// top.
+namespace desk.app
+
+/// The most rows a list may say it has.
+const ROWS_MOST: i64 = 200000
+
+/// How far each row lies under the one before, and how high it is.
+fn rows_pitch(theme: BundleTheme, list: str) -> (f32, f32) {
+    let own = bundle_row(theme, list)
+    let high: f32 = if own > 0.0 { std.f32.clamp(own, 16.0, 120.0) } else { 34.0 }
+    (high + 2.0, high)
+}
+
+fn rows_count(parts: [BPart], list: str) -> u32 {
+    for part in parts { if part.id == list && part.kind == B_LIST { return part.count } }
+    0
+}
+
+/// How far a long list can be scrolled in a room `h` high.
+fn rows_most(count: u32, pitch: f32, h: f32) -> f32 { std.f32.max(count.to_f32() * pitch - 2.0 - h, 0.0) }
+
+/// The first row seen and how many are, scrolled by `off`.
+fn rows_seen(count: u32, pitch: f32, h: f32, off: f32) -> (u32, u32) {
+    let first = std.f32.floor(off / pitch).to_u32()
+    let last = std.num.min(std.f32.floor((off + h) / pitch).to_u32() + 1, count)
+    (first, if last > first { last - first } else { 0u32 })
+}
+
+/// The rows of a long list that show, in the room `x y w h`.
+fn rows_lay(parts: [BPart], theme: BundleTheme, mut l: Laying, list: str, count: u32, inside: [u64], x: f32, y: f32, w: f32, h: f32, deep: u32) {
+    let (pitch, high) = rows_pitch(theme, list)
+    let off = std.f32.clamp(bundle_scrolled(l.scrolls.view_of(), list), 0.0, rows_most(count, pitch, h))
+    for i in inside {
+        if parts[i].n >= count { continue }
+        let at = y + parts[i].n.to_f32() * pitch - off
+        if at + high > y && at < y + h { bundle_put(parts, theme, mut l, i, x, std.f32.round(at), w, high, deep, y, y + h) }
+    }
+}
+
+/// Whether every row that is seen is among those given.
+fn rows_given(parts: [BPart], list: str, first: u32, many: u32) -> bool {
+    let found: u32 = 0
+    for part in parts { if part.of == list && part.n >= first && part.n < first + many { found += 1 } }
+    found >= many
+}
+
+/// After a long list is laid: the app is told what is seen, once for each view it has not given.
+fn Page.rows_tell(mut p: Page, k: u64, list: str, h: f32) {
+    let count = rows_count(p.plane.bundles.wins[k].parts.view_of(), list)
+    let (pitch, _) = rows_pitch(p.plane.bundles.wins[k].theme, list)
+    let off = std.f32.clamp(bundle_scrolled(p.plane.bundles.wins[k].scrolls.view_of(), list), 0.0, rows_most(count, pitch, h))
+    let (first, many) = rows_seen(count, pitch, h, off)
+    if many == 0 || rows_given(p.plane.bundles.wins[k].parts.view_of(), list, first, many) { return }
+    let asked: str = "$list $first $many $count"
+    if p.plane.bundles.wins[k].viewed == asked { return }
+    p.plane.bundles.wins[k].viewed = asked
+    p.bundle_send(k, "{\"view\":{\"id\":\"$list\",\"from\":$first,\"rows\":$many}}", false)
+}
+
+/// `{"show":{"id":…,"row":n}}`, among an answer's `asks`.
+fn rows_asked(ask: std.json.Value, mut out: Vec<(str, u32)>) {
+    let show = json_member(ask, "show")
+    if !(show is .Object { .. }) { return }
+    let .Some(row) = json_member(show, "row").as_i64() else { return }
+    let id: str = json_text(show, "id")
+    if bundle_id(id) { out.push((id, std.num.clamp(row, 0i64, ROWS_MOST).to_u32())) }
+}
+
+fn Page.rows_show(mut p: Page, k: u64, shows: [(str, u32)]) {
+    for s in shows {
+        let (pitch, _) = rows_pitch(p.plane.bundles.wins[k].theme, s.0)
+        p.plane.bundles.wins[k].scrolls = p.bundle_scrolls_to(k, s.0, s.1.to_f32() * pitch)
+        p.plane.bundles.wins[k].viewed = ""
+        p.settings_redraw()
+    }
+}

@@ -1,0 +1,1367 @@
+/// Music, an app of one file: the songs of a folder the person picks, by songs, albums, artists and folders, with
+/// search, a queue, shuffle and repeat. It has no files and no sound of its own: it asks the desk to list and read
+/// the folder (which it may only read) and to play a file of it, and the desk decodes the sound and the cover.
+namespace songs
+
+// ---- what goes out ----
+
+@derive(std.Json)
+pub struct Stroke { @std.Json(omit_empty) line: Option<Vec<u32>>, @std.Json(omit_empty) fill: Option<Vec<u32>> }
+
+@derive(std.Json)
+pub struct Part {
+    id: str,
+    kind: str,
+    @std.Json(omit_empty) words: str,
+    @std.Json(omit_empty) hint: str,
+    @std.Json(omit_empty) role: str,
+    @std.Json(omit_empty) r#in: str,
+    @std.Json(omit_empty) lay: str,
+    chosen: bool,
+    enabled: bool,
+    @std.Json(omit_empty) sign: Vec<Stroke>,
+    @std.Json(omit_empty) value: Option<u64>,
+    @std.Json(omit_empty) min: Option<u64>,
+    @std.Json(omit_empty) max: Option<u64>,
+    @std.Json(omit_empty) w: Option<u32>,
+    @std.Json(omit_empty) h: Option<u32>,
+    @std.Json(omit_empty) zoom: Option<f64>,
+    @std.Json(omit_empty) count: Option<u64>,
+    @std.Json(omit_empty) n: Option<u64>,
+}
+
+@derive(std.Json)
+pub struct Row { id: str, words: str, key: str, group: u32, on: bool, tick: bool, @std.Json(omit_empty) rows: Vec<Row> }
+
+@derive(std.Json)
+pub struct Menu { id: str, title: str, rows: Vec<Row> }
+
+/// A request of the folder. `do`: `pick`, `list`, `stamp`, `read` (`parts`: name, from, how many) or `picture`.
+@derive(std.Json)
+pub struct Folder {
+    r#do: str,
+    @std.Json(omit_empty) id: Option<u64>,
+    @std.Json(omit_empty) deep: Option<bool>,
+    @std.Json(omit_empty) from: Option<u64>,
+    @std.Json(omit_empty) parts: Vec<(str, u64, u64)>,
+    @std.Json(omit_empty) name: Option<str>,
+    @std.Json(omit_empty) size: Option<u64>,
+}
+
+@derive(std.Json)
+pub struct Sound {
+    @std.Json(omit_empty) volume: Option<u32>,
+    @std.Json(omit_empty) file: Option<str>,
+    @std.Json(omit_empty) seek: Option<u64>,
+    @std.Json(omit_empty) pause: Option<bool>,
+    @std.Json(omit_empty) resume: Option<bool>,
+    @std.Json(omit_empty) stop: Option<bool>,
+}
+
+@derive(std.Json)
+pub struct Show { id: str, row: u64 }
+
+@derive(std.Json, Copy)
+pub struct Timer { ms: u64 }
+
+@derive(std.Json)
+pub struct Focus { id: str }
+
+@derive(std.Json)
+pub struct Ask {
+    @std.Json(omit_empty) folder: Option<Folder>,
+    @std.Json(omit_empty) sound: Option<Sound>,
+    @std.Json(omit_empty) show: Option<Show>,
+    @std.Json(omit_empty) timer: Option<Timer>,
+    @std.Json(omit_empty) focus: Option<Focus>,
+}
+
+@derive(std.Json)
+pub struct Paint { id: str, w: u32, h: u32, rect: Vec<u32> }
+
+@derive(std.Json)
+pub struct Answer {
+    @std.Json(omit_empty) parts: Vec<Part>,
+    @std.Json(omit_empty) gone: Vec<str>,
+    @std.Json(omit_empty) order: Vec<str>,
+    @std.Json(omit_empty) state: Option<str>,
+    @std.Json(omit_empty) menus: Vec<Menu>,
+    @std.Json(omit_empty) asks: Vec<Ask>,
+    @std.Json(omit_empty) paint: Option<Paint>,
+}
+
+fn answer() -> Answer { Answer { parts: [], gone: [], order: [], state: .None, menus: [], asks: [], paint: .None } }
+
+fn no_folder() -> Folder { Folder { r#do: "", id: .None, deep: .None, from: .None, parts: [], name: .None, size: .None } }
+
+fn no_sound() -> Sound { Sound { volume: .None, file: .None, seek: .None, pause: .None, resume: .None, stop: .None } }
+
+fn no_ask() -> Ask { Ask { folder: .None, sound: .None, show: .None, timer: .None, focus: .None } }
+
+fn ask_folder(mut out: Answer, move f: Folder) {
+    let a = no_ask()
+    a.folder = .Some(f)
+    out.asks.push(move a)
+}
+
+fn ask_sound(mut out: Answer, move s: Sound) {
+    let a = no_ask()
+    a.sound = .Some(s)
+    out.asks.push(move a)
+}
+
+// ---- what it holds ----
+
+/// A cover's side in pixels; it is shown half as large.
+pub const COVER: u32 = 112
+/// The rows given of a long list, and how many of them stand before the first seen.
+const WINDOW: u64 = 70
+const BEFORE: u64 = 20
+/// Songs whose first bytes are asked at once, and how many of those bytes.
+const BATCH: u64 = 48
+const HEAD: u64 = 8192
+/// Reads of one song's tags at the most.
+const TRIES: u32 = 4
+const QUEUE_MOST: u64 = 100000
+
+pub const SONGS: u32 = 0
+pub const ALBUMS: u32 = 1
+pub const ARTISTS: u32 = 2
+pub const FOLDERS: u32 = 3
+pub const QUEUE: u32 = 4
+const VIEWS: [str; 5] = ["Songs", "Albums", "Artists", "Folders", "Queue"]
+
+const STOPPED: u32 = 0
+const STARTING: u32 = 1
+const PLAYING: u32 = 2
+const PAUSED: u32 = 3
+
+const R_OFF: u32 = 0
+const R_ALL: u32 = 1
+const R_ONE: u32 = 2
+
+const ENDINGS: [str; 8] = [".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wav"]
+
+pub struct Song { path: str, title: str, artist: str, album: str, track: u32, key: str, size: u64 }
+
+/// An album: its songs, in their order.
+pub struct Album { name: str, artist: str, songs: Vec<u64> }
+
+pub struct Artist { name: str, albums: u64, songs: Vec<u64> }
+
+/// A row of the list: a song, an album or an artist by its place, or a folder by its path.
+pub enum Item { Track { at: u64 }, Disc { at: u64 }, By { at: u64 }, Under { path: str } }
+
+/// A song whose tags are still to be read: its place, where, and what an earlier piece said.
+@derive(Copy)
+struct Want { at: u64, from: u64, kind: u32, id3: Id3, tries: u32 }
+
+/// What was played last, shown at the next start before the folder is read.
+@derive(std.Json)
+pub struct Last { path: str, title: str, artist: str, album: str, at: u64, long: u64 }
+
+@derive(std.Json)
+pub struct Kept { view: u32, volume: u32, shuffle: bool, repeat: u32, queue_of: u32, queue_key: str, last: Option<Last> }
+
+pub struct App {
+    sound: bool = false,
+    bar_low: bool = false,
+    folder: str = "",
+    songs: Vec<Song> = [],
+    albums: Vec<Album> = [],
+    artists: Vec<Artist> = [],
+    /// Pictures that lie in folders, as `(folder, path)`.
+    pictures: Vec<(str, str)> = [],
+    listing: Vec<(str, u64)> = [],
+    /// The number of the listing, and of the reading, still awaited (0: none).
+    listing_id: u64 = 0,
+    reading_id: u64 = 0,
+    asked: u64 = 0,
+    wants: Vec<Want> = [],
+    batch: Vec<Want> = [],
+    batches: u64 = 0,
+    scanned: bool = false,
+    stamp: str = "",
+    view: u32 = SONGS,
+    /// The album, artist (place) or folder (path) gone into.
+    inside: str = "",
+    query: str = "",
+    items: Vec<Item> = [],
+    first: u64 = 0,
+    /// The first row seen, as the desk last said.
+    top: u64 = 0,
+    /// Where the list of albums or artists stood before one was gone into.
+    back_row: u64 = 0,
+    sent: Vec<str> = [],
+    /// The songs to be played, by their places, and where in them; the order they are gone through in.
+    queue: Vec<u64> = [],
+    at: u64 = 0,
+    queue_of: u32 = SONGS,
+    queue_key: str = "",
+    shuffle: bool = false,
+    repeat: u32 = R_OFF,
+    seed: u64 = 88172645463325252,
+    volume: u32 = 80,
+    playing: u32 = STOPPED,
+    now: Option<Last> = .None,
+    seek_to: Option<u64> = .None,
+    trouble: str = "",
+    cover: Vec<u8> = [],
+    /// The number of the picture asked for, and whether the folder's own is still to be tried.
+    cover_id: u64 = 0,
+    cover_other: str = "",
+    inbox: Vec<u8> = [],
+    save_at: u64 = 0,
+}
+
+// ---- reading ----
+
+fn member(v: std.json.Value, name: str) -> std.json.Value { v.get(name) catch { std.NotFound { .. } => .Null } }
+
+fn text_of(v: std.json.Value, name: str) -> str { member(v, name).as_str() ?? "" }
+
+fn number_of(v: std.json.Value, name: str) -> u64 { std.num.clamp(member(v, name).as_i64() ?? 0i64, 0i64, 9000000000000000i64).to_u64() }
+
+fn list_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let .List { items } = v else { return [] }
+    let out: Vec<std.json.Value> = []
+    for i in 0..items.len() { out.push(items[i].clone()) }
+    out
+}
+
+fn parse(text: str) -> u64 { std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow => 1000000000u64 } }
+
+/// The part of a path before its last `/` ("" at the top), and the part after it.
+fn folder_of(path: str) -> str {
+    let end: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { end = i } }
+    path[0..end].clone()
+}
+
+fn name_of(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { from = i + 1 } }
+    path[from..path.len()].clone()
+}
+
+fn stem(file: str) -> str {
+    let end = file.len()
+    for i in 0..file.len() { if file.byte(i) == '.' && i > 0 { end = i } }
+    file[0..end].clone()
+}
+
+fn low(text: str) -> str { std.text.ascii_lower_str(text) }
+
+fn is_song(path: str) -> bool {
+    let l = low(path)
+    ENDINGS.any({ e => l.ends_with(e) })
+}
+
+/// A picture that is a folder's cover by its name.
+fn is_cover(path: str) -> bool {
+    let l = low(name_of(path))
+    ["cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png", "album.jpg"].any({ n => n == l })
+}
+
+/// A song by its place, before its tags are read: `Artist/Album/01 Title.mp3` says much.
+fn song(path: str, size: u64) -> Song {
+    let file: str = stem(name_of(path))
+    // a track number before the name
+    let from: u64 = 0
+    while from < file.len() && from < 3 && file.byte(from) >= '0' && file.byte(from) <= '9' { from += 1 }
+    let track: u32 = if from > 0 { parse(file[0..from].clone()).to_u32() } else { 0u32 }
+    let title: str = file.clone()
+    if from > 0 && from < file.len() {
+        let rest: str = file[from..file.len()].clone()
+        let at: u64 = 0
+        while at < rest.len() && (rest.byte(at) == ' ' || rest.byte(at) == '-' || rest.byte(at) == '.' || rest.byte(at) == '_') { at += 1 }
+        if at > 0 && at < rest.len() { title = rest[at..rest.len()].clone() }
+    }
+    let dir = folder_of(path)
+    let above = folder_of(dir)
+    Song { path: path.clone(), title, artist: name_of(above), album: name_of(dir), track, key: "", size }
+}
+
+fn song_key(s: Song) -> str { low("${s.title}\n${s.artist}\n${s.album}") }
+
+// ---- the library ----
+
+fn App.by_title(a: App) -> Vec<u64> {
+    let all: Vec<(str, u64)> = []
+    for i in 0..a.songs.len() { all.push((low(a.songs[i].title), i)) }
+    all.sort_by({ x, y => x.0.cmp(y.0) })
+    let out: Vec<u64> = []
+    for p in all { out.push(p.1) }
+    out
+}
+
+/// The albums and artists of the songs. An album is its name in one folder, so that a disc of many singers stays
+/// one and two called the same stay two.
+fn App.group(mut a: App) {
+    let order: Vec<(str, u64)> = []
+    for i in 0..a.songs.len() {
+        a.songs[i].key = song_key(a.songs[i])
+        let s = a.songs[i]
+        let n: str = "00000${s.track}"
+        order.push(("${low(s.album)}\u{1}${folder_of(s.path)}\u{1}${n[n.len() - 5..n.len()]}\u{1}${low(s.title)}", i))
+    }
+    order.sort_by({ x, y => x.0.cmp(y.0) })
+    a.albums = []
+    let last: str = ""
+    for p in order {
+        let s = a.songs[p.1]
+        let which: str = "${low(s.album)}\u{1}${folder_of(s.path)}"
+        if a.albums.is_empty() || which != last {
+            a.albums.push(Album { name: s.album.clone(), artist: s.artist.clone(), songs: [] })
+            last = which
+        }
+        let n = a.albums.len() - 1
+        if a.albums[n].artist != s.artist { a.albums[n].artist = "Various artists" }
+        a.albums[n].songs.push(p.1)
+    }
+    let by: Vec<(str, u64)> = []
+    for n in 0..a.albums.len() { for i in a.albums[n].songs { by.push(("${low(a.songs[i].artist)}\u{1}${std.num.min(n, 999999u64) + 1000000}", i)) } }
+    // (each album's songs are already in their order, and the sort keeps it)
+    by.sort_by({ x, y => x.0.cmp(y.0) })
+    a.artists = []
+    let name: str = ""
+    let album: str = ""
+    for p in by {
+        let s = a.songs[p.1]
+        if a.artists.is_empty() || low(s.artist) != name {
+            a.artists.push(Artist { name: s.artist.clone(), albums: 0, songs: [] })
+            name = low(s.artist)
+            album = ""
+        }
+        let n = a.artists.len() - 1
+        if p.0 != album {
+            a.artists[n].albums += 1
+            album = p.0.clone()
+        }
+        a.artists[n].songs.push(p.1)
+    }
+}
+
+/// The folders right in `dir` that hold songs, by name.
+fn App.folders_in(a: App, dir: str) -> Vec<str> {
+    let head: str = if dir.is_empty() { "" } else { "$dir/" }
+    let out: Vec<str> = []
+    for s in a.songs {
+        if !s.path.starts_with(head) { continue }
+        let rest: str = s.path[head.len()..s.path.len()].clone()
+        let cut = rest.find("/") ?? rest.len()
+        if cut == rest.len() { continue }
+        let sub: str = "$head${rest[0..cut]}"
+        if !out.contains(sub) { out.push(sub) }
+    }
+    out.sort()
+    out
+}
+
+/// The rows the view and the search give.
+fn App.fill(mut a: App) {
+    let q = low(a.query.trim())
+    a.items = []
+    let inner = a.inside.clone()
+    if a.view == SONGS {
+        for i in a.by_title() { if q.is_empty() || a.songs[i].key.contains(q) { a.items.push(.Track { at: i }) } }
+    } else if a.view == ALBUMS || a.view == ARTISTS {
+        if inner.is_empty() {
+            if a.view == ALBUMS {
+                for n in 0..a.albums.len() { if q.is_empty() || low("${a.albums[n].name}\n${a.albums[n].artist}").contains(q) { a.items.push(.Disc { at: n }) } }
+            } else {
+                for n in 0..a.artists.len() { if q.is_empty() || low(a.artists[n].name).contains(q) { a.items.push(.By { at: n }) } }
+            }
+        } else {
+            let n = parse(inner)
+            let all: Vec<u64> = []
+            if a.view == ALBUMS && n < a.albums.len() { for i in a.albums[n].songs { all.push(i) } }
+            if a.view == ARTISTS && n < a.artists.len() { for i in a.artists[n].songs { all.push(i) } }
+            for i in all { if q.is_empty() || a.songs[i].key.contains(q) { a.items.push(.Track { at: i }) } }
+        }
+    } else if a.view == FOLDERS {
+        // a search looks in all that lies below
+        if q.is_empty() {
+            for f in a.folders_in(inner) { a.items.push(.Under { path: f.clone() }) }
+            for i in 0..a.songs.len() { if folder_of(a.songs[i].path) == inner { a.items.push(.Track { at: i }) } }
+        } else {
+            let head: str = if inner.is_empty() { "" } else { "$inner/" }
+            for i in 0..a.songs.len() { if a.songs[i].path.starts_with(head) && a.songs[i].key.contains(q) { a.items.push(.Track { at: i }) } }
+        }
+    } else {
+        for i in a.queue { if i < a.songs.len() && (q.is_empty() || a.songs[i].key.contains(q)) { a.items.push(.Track { at: i }) } }
+    }
+}
+
+/// The view is another: the list is filled and put at `row`.
+fn App.turn_to(mut a: App, row: u64, mut out: Answer) {
+    a.fill()
+    a.first = if row > BEFORE { row - BEFORE } else { 0 }
+    a.top = row
+    let ask = no_ask()
+    ask.show = .Some(Show { id: "list", row })
+    out.asks.push(move ask)
+}
+
+// ---- keeping ----
+
+fn copy_last(l: Last) -> Last { Last { path: l.path.clone(), title: l.title.clone(), artist: l.artist.clone(), album: l.album.clone(), at: l.at, long: l.long } }
+
+fn kept(a: App) -> str {
+    let last: Option<Last> = match a.now { .Some(l) => .Some(copy_last(l)), .None => .None }
+    let out: str = std.json.encode(Kept { view: a.view, volume: a.volume, shuffle: a.shuffle, repeat: a.repeat, queue_of: a.queue_of, queue_key: a.queue_key.clone(), last })
+    out
+}
+
+fn App.restore(mut a: App, text: str) {
+    let k: Kept = std.json.decode<Kept>(text) catch { std.json.Bad { .. } => { return } }
+    a.view = std.num.min(k.view, QUEUE)
+    a.volume = std.num.min(k.volume, 100u32)
+    a.shuffle = k.shuffle
+    a.repeat = std.num.min(k.repeat, R_ONE)
+    a.queue_of = std.num.min(k.queue_of, QUEUE)
+    a.queue_key = k.queue_key.clone()
+    a.now = match k.last { .Some(l) => .Some(copy_last(l)), .None => .None }
+}
+
+// ---- scanning ----
+
+fn App.number(mut a: App) -> u64 {
+    a.asked += 1
+    a.asked
+}
+
+fn App.list(mut a: App, from: u64, mut out: Answer) {
+    a.listing_id = a.number()
+    if from == 0 { a.listing = [] }
+    let f = no_folder()
+    f.r#do = "list"
+    f.id = .Some(a.listing_id)
+    f.deep = .Some(true)
+    f.from = .Some(from)
+    ask_folder(mut out, move f)
+}
+
+/// The listing is all there: the songs by their names, and their tags to be read.
+fn App.listed(mut a: App, mut out: Answer) {
+    // what plays and what is queued is found again by name
+    let queued: Vec<str> = []
+    for i in a.queue { if i < a.songs.len() { queued.push(a.songs[i].path.clone()) } }
+    let on: str = if a.at < a.queue.len() && a.queue[a.at] < a.songs.len() { a.songs[a.queue[a.at]].path.clone() } else { "" }
+    a.songs = []
+    a.pictures = []
+    a.wants = []
+    a.batch = []
+    let listing = std.mem.take(mut a.listing)
+    for e in listing {
+        if is_song(e.0) {
+            a.wants.push(Want { at: a.songs.len(), from: 0, kind: AT_START, id3: Id3 {}, tries: 0 })
+            a.songs.push(song(e.0, e.1))
+        } else if is_cover(e.0) {
+            a.pictures.push((folder_of(e.0), e.0.clone()))
+        }
+    }
+    a.wants.reverse()
+    a.scanned = true
+    a.group()
+    a.queue = []
+    a.at = 0
+    let place: Map<str, u64> = Map.new()
+    for i in 0..a.songs.len() { let _ = place.insert(a.songs[i].path.clone(), i) }
+    for q in queued {
+        let i: u64 = place.get(q) ?? a.songs.len()
+        if i < a.songs.len() {
+            if q == on { a.at = a.queue.len() }
+            a.queue.push(i)
+        }
+    }
+    a.turn_to(0, mut out)
+    a.read(mut out)
+}
+
+/// The next songs' first bytes are asked for.
+fn App.read(mut a: App, mut out: Answer) {
+    a.batch = []
+    let parts: Vec<(str, u64, u64)> = []
+    while parts.len() < BATCH {
+        let w: Want = a.wants.pop() catch { std.NotFound { .. } => { break } }
+        if w.at >= a.songs.len() { continue }
+        parts.push((a.songs[w.at].path.clone(), w.from, HEAD))
+        a.batch.push(w)
+    }
+    if parts.is_empty() {
+        a.reading_id = 0
+        return
+    }
+    a.reading_id = a.number()
+    let f = no_folder()
+    f.r#do = "read"
+    f.id = .Some(a.reading_id)
+    f.parts = move parts
+    ask_folder(mut out, move f)
+}
+
+fn App.tagged(mut a: App, at: u64, t: Tags) {
+    if !t.title.is_empty() { a.songs[at].title = t.title.clone() }
+    if !t.artist.is_empty() { a.songs[at].artist = t.artist.clone() }
+    if !t.album.is_empty() { a.songs[at].album = t.album.clone() }
+    if t.track > 0 { a.songs[at].track = t.track }
+}
+
+/// The pieces asked for are in the inbox, one after another.
+fn App.read_back(mut a: App, said: std.json.Value, mut out: Answer) {
+    let bytes = std.mem.take(mut a.inbox)
+    let parts = list_of(member(said, "parts"))
+    let batch = std.mem.take(mut a.batch)
+    let from: u64 = 0
+    for i in 0..std.num.min(parts.len(), batch.len()) {
+        let len = std.num.min(number_of(parts[i], "len"), bytes.len() - from)
+        let w = batch[i]
+        if w.at >= a.songs.len() { continue }
+        let id3 = Id3 { end: w.id3.end, ver: w.id3.ver }
+        let t = tags_of(bytes.view_of()[from..from + len], w.from, w.kind, mut id3)
+        from += len
+        a.tagged(w.at, t)
+        if t.need > w.from && w.tries + 1 < TRIES && t.need < a.songs[w.at].size {
+            let kind: u32 = if w.kind != AT_START { w.kind } else if id3.end > 0 { AT_ID3 } else { AT_FLAC }
+            a.wants.push(Want { at: w.at, from: t.need, kind, id3, tries: w.tries + 1 })
+        }
+    }
+    a.batches += 1
+    a.read(mut out)
+    // the list is put in order again now and then, and when all is read
+    if a.reading_id == 0 || a.batches % a.between() == 0 {
+        a.group()
+        a.fill()
+        a.show_now()
+    }
+}
+
+/// Pieces read between two drawings of a list that is still being named: a large library is put in order at most
+/// four times on the way, not at every twentieth piece.
+fn App.between(a: App) -> u64 { std.num.max(20, a.songs.len() / BATCH / 4 + 1) }
+
+/// What plays takes the words its tags turned out to have.
+fn App.show_now(mut a: App) {
+    let .Some(now) = a.now else { return }
+    for s in a.songs {
+        if s.path != now.path { continue }
+        a.now = .Some(Last { path: now.path.clone(), title: s.title.clone(), artist: s.artist.clone(), album: s.album.clone(), at: now.at, long: now.long })
+        return
+    }
+}
+
+// ---- playing ----
+
+fn App.random(mut a: App, under: u64) -> u64 {
+    a.seed = a.seed ^ (a.seed << 13)
+    a.seed = a.seed ^ (a.seed >> 7)
+    a.seed = a.seed ^ (a.seed << 17)
+    if under == 0 { 0 } else { a.seed % under }
+}
+
+fn App.picture(mut a: App, name: str, mut out: Answer) {
+    a.cover_id = a.number()
+    let f = no_folder()
+    f.r#do = "picture"
+    f.id = .Some(a.cover_id)
+    f.name = .Some(name.clone())
+    f.size = .Some(COVER.to_u64())
+    ask_folder(mut out, move f)
+}
+
+/// The cover of the song at `path`: its own, else its folder's picture.
+fn App.cover_of(mut a: App, path: str, mut out: Answer) {
+    a.cover = []
+    a.cover_other = ""
+    let dir = folder_of(path)
+    for p in a.pictures {
+        if p.0 == dir {
+            a.cover_other = p.1.clone()
+            break
+        }
+    }
+    a.picture(path, mut out)
+    paint(mut out)
+}
+
+fn paint(mut out: Answer) { out.paint = .Some(Paint { id: "cover", w: COVER, h: COVER, rect: [0u32, 0, COVER, COVER] }) }
+
+/// Plays the song of the queue at `a.at`, from second `from`.
+fn App.start_playing(mut a: App, from: u64, mut out: Answer) {
+    if a.at >= a.queue.len() || a.queue[a.at] >= a.songs.len() { return }
+    let s = a.songs[a.queue[a.at]]
+    let same = if a.now is .Some(n) { n.path == s.path } else { false }
+    let long: u64 = if same { if a.now is .Some(n) { n.long } else { 0 } } else { 0 }
+    let path: str = s.path.clone()
+    a.now = .Some(Last { path: path.clone(), title: s.title.clone(), artist: s.artist.clone(), album: s.album.clone(), at: from, long })
+    a.playing = STARTING
+    a.trouble = ""
+    let sound = no_sound()
+    sound.volume = .Some(a.volume)
+    sound.file = .Some(path.clone())
+    sound.seek = .Some(from)
+    ask_sound(mut out, move sound)
+    if !same || a.cover.is_empty() { a.cover_of(path, mut out) }
+}
+
+/// The queue becomes the songs of the list, and the one at row `row` plays.
+fn App.play_row(mut a: App, row: u64, mut out: Answer) {
+    if row >= a.items.len() { return }
+    let .Track { at: which } = a.items[row] else { return }
+    if a.view == QUEUE {
+        for i in 0..a.queue.len() { if a.queue[i] == which { a.at = i } }
+    } else {
+        a.queue = []
+        a.at = 0
+        for item in a.items {
+            let .Track { at } = item else { continue }
+            if a.queue.len() >= QUEUE_MOST { break }
+            if at == which { a.at = a.queue.len() }
+            a.queue.push(at)
+        }
+        a.queue_of = a.view
+        a.queue_key = a.inside.clone()
+        if a.shuffle { a.mix() }
+    }
+    a.start_playing(0, mut out)
+}
+
+/// The rest of the queue in a random order, what plays first.
+fn App.mix(mut a: App) {
+    if a.at >= a.queue.len() { return }
+    let on = a.queue[a.at]
+    a.queue[a.at] = a.queue[0]
+    a.queue[0] = on
+    a.at = 0
+    let i: u64 = 1
+    while i < a.queue.len() {
+        let j = i + a.random(a.queue.len() - i)
+        let t = a.queue[i]
+        a.queue[i] = a.queue[j]
+        a.queue[j] = t
+        i += 1
+    }
+}
+
+/// Back in the order of the songs, when shuffle goes off.
+fn App.unmix(mut a: App) {
+    if a.at >= a.queue.len() { return }
+    let on = a.queue[a.at]
+    let held: Vec<bool> = []
+    for _ in 0..a.songs.len() { held.push(false) }
+    for i in a.queue { if i < held.len() { held[i] = true } }
+    let order: Vec<u64> = []
+    if a.queue_of == ALBUMS || a.queue_of == ARTISTS { for al in a.albums { for i in al.songs { order.push(i) } } }
+    else { for i in a.by_title() { order.push(i) } }
+    a.queue = []
+    for i in order {
+        if !held[i] { continue }
+        if i == on { a.at = a.queue.len() }
+        a.queue.push(i)
+    }
+}
+
+/// A queue for the song that was played last: the songs it was played among.
+fn App.queue_again(mut a: App) {
+    let .Some(now) = a.now else { return }
+    let (view, inside, query) = (a.view, a.inside.clone(), a.query.clone())
+    a.view = if a.queue_of == QUEUE { SONGS } else { a.queue_of }
+    a.inside = a.queue_key.clone()
+    a.query = ""
+    a.fill()
+    a.queue = []
+    for item in a.items {
+        let .Track { at } = item else { continue }
+        if a.songs[at].path == now.path { a.at = a.queue.len() }
+        a.queue.push(at)
+    }
+    // it is not there any more: among all the songs
+    if !a.queue.any({ i => a.songs[i].path == now.path }) {
+        a.queue = []
+        for i in a.by_title() {
+            if a.songs[i].path == now.path { a.at = a.queue.len() }
+            a.queue.push(i)
+        }
+    }
+    a.view = view
+    a.inside = inside
+    a.query = query
+    a.fill()
+}
+
+fn App.toggle(mut a: App, mut out: Answer) {
+    let sound = no_sound()
+    if a.playing == PLAYING || a.playing == STARTING {
+        a.playing = PAUSED
+        sound.pause = .Some(true)
+        ask_sound(mut out, move sound)
+    } else if a.playing == PAUSED {
+        a.playing = PLAYING
+        sound.resume = .Some(true)
+        ask_sound(mut out, move sound)
+    } else {
+        if a.queue.is_empty() { a.queue_again() }
+        let from: u64 = if a.now is .Some(n) { if a.at < a.queue.len() && a.songs[a.queue[a.at]].path == n.path { n.at } else { 0 } } else { 0 }
+        if a.queue.is_empty() {
+            for row in 0..a.items.len() {
+                if a.items[row] is .Track { .. } {
+                    a.play_row(row, mut out)
+                    break
+                }
+            }
+        } else {
+            a.start_playing(from, mut out)
+        }
+    }
+}
+
+/// The next song, or with `auto` what follows one that ended.
+fn App.next(mut a: App, auto: bool, mut out: Answer) {
+    if a.queue.is_empty() { return }
+    if auto && a.repeat == R_ONE {
+        a.start_playing(0, mut out)
+        return
+    }
+    if a.at + 1 < a.queue.len() { a.at += 1 }
+    else if a.repeat == R_ALL || !auto {
+        a.at = 0
+    } else {
+        a.playing = STOPPED
+        if a.now is .Some(n) { a.now = .Some(Last { path: n.path.clone(), title: n.title.clone(), artist: n.artist.clone(), album: n.album.clone(), at: 0, long: n.long }) }
+        return
+    }
+    a.start_playing(0, mut out)
+}
+
+fn App.previous(mut a: App, mut out: Answer) {
+    if a.queue.is_empty() { return }
+    let gone: u64 = if a.now is .Some(n) { n.at } else { 0 }
+    if gone <= 3 {
+        if a.at > 0 { a.at -= 1 } else if a.repeat == R_ALL { a.at = a.queue.len() - 1 }
+    }
+    a.start_playing(0, mut out)
+}
+
+fn App.stop(mut a: App, mut out: Answer) {
+    a.playing = STOPPED
+    let sound = no_sound()
+    sound.stop = .Some(true)
+    ask_sound(mut out, move sound)
+}
+
+// ---- drawing ----
+
+fn part(id: str, kind: str, of: str) -> Part { Part { id: id.clone(), kind: kind.clone(), words: "", hint: "", role: "", r#in: of.clone(), lay: "", chosen: false, enabled: true, sign: [], value: .None, min: .None, max: .None, w: .None, h: .None, zoom: .None, count: .None, n: .None } }
+
+fn line(a: u32, b: u32, c: u32, d: u32) -> Stroke { Stroke { line: .Some([a, b, c, d]), fill: .None } }
+
+fn block(x: u32, y: u32, w: u32, h: u32) -> Stroke { Stroke { line: .None, fill: .Some([x, y, w, h]) } }
+
+/// A solid triangle from `x`, `wide` across, pointing right, or left with `back`.
+fn triangle(mut out: Vec<Stroke>, x: u32, wide: u32, back: bool) {
+    for i in 0..wide {
+        let cut = if back { wide - 1 - i } else { i }
+        let half = (wide - cut) * 9 / wide
+        out.push(line(x + i, 16 - half, x + i, 16 + half))
+    }
+}
+
+fn sign(which: str) -> Vec<Stroke> {
+    let out: Vec<Stroke> = []
+    if which == "play" { triangle(mut out, 11, 13, false) }
+    else if which == "pause" {
+        out.push(block(10, 8, 4, 16))
+        out.push(block(18, 8, 4, 16))
+    } else if which == "next" {
+        triangle(mut out, 8, 13, false)
+        out.push(block(22, 8, 3, 16))
+    } else if which == "previous" {
+        out.push(block(7, 8, 3, 16))
+        triangle(mut out, 11, 13, true)
+    } else if which == "shuffle" {
+        for s in [line(5, 10, 11, 10), line(11, 10, 19, 22), line(19, 22, 26, 22), line(5, 22, 11, 22), line(11, 22, 19, 10), line(19, 10, 26, 10), line(23, 7, 26, 10), line(23, 13, 26, 10), line(23, 19, 26, 22), line(23, 25, 26, 22)] { out.push(s.clone()) }
+    } else {
+        for s in [line(6, 16, 6, 10), line(6, 10, 24, 10), line(21, 7, 24, 10), line(21, 13, 24, 10), line(26, 16, 26, 22), line(26, 22, 8, 22), line(11, 19, 8, 22), line(11, 25, 8, 22)] { out.push(s.clone()) }
+        if which == "repeat-one" {
+            out.push(line(16, 13, 16, 19))
+            out.push(line(14, 15, 16, 13))
+        }
+    }
+    out
+}
+
+fn clock(seconds: u64) -> str {
+    let s = seconds % 60
+    "${seconds / 60}:${if s < 10 { "0" } else { "" }}$s"
+}
+
+fn count(n: u64, one: str) -> str { "$n $one${if n == 1 { "" } else { "s" }}" }
+
+fn App.note(a: App) -> str {
+    if !a.sound { return "Music may not play sound. It asks when it opens; its menu has “Allow Sound”." }
+    if !a.trouble.is_empty() { return a.trouble.clone() }
+    if a.folder.is_empty() { return "Choose the folder your music is in. Music may read it, and change nothing." }
+    if !a.scanned { return "Looking for songs…" }
+    if a.songs.is_empty() { return "No songs were found in “${a.folder}”." }
+    if a.reading_id != 0 { return "Reading the songs’ names…" }
+    ""
+}
+
+fn App.heading(a: App) -> str {
+    if a.view == ALBUMS && !a.inside.is_empty() {
+        let n = parse(a.inside)
+        return if n < a.albums.len() { "${a.albums[n].name} · ${a.albums[n].artist}" } else { "Albums" }
+    }
+    if a.view == ARTISTS && !a.inside.is_empty() {
+        let n = parse(a.inside)
+        return if n < a.artists.len() { a.artists[n].name.clone() } else { "Artists" }
+    }
+    if a.view == FOLDERS && !a.inside.is_empty() { return a.inside.clone() }
+    "${VIEWS[a.view.to_u64()]} · ${a.items.len()}"
+}
+
+/// Row `n` of the list.
+fn App.row(a: App, n: u64) -> Part {
+    let row = part("r$n", "row", "list")
+    row.n = .Some(n)
+    row.role = "song"
+    match a.items[n] {
+        .Track { at } => {
+            let s = a.songs[at]
+            row.words = s.title.clone()
+            row.hint = if s.artist.is_empty() { s.album.clone() } else if s.album.is_empty() { s.artist.clone() } else { "${s.artist} · ${s.album}" }
+            row.chosen = if a.now is .Some(now) { now.path == s.path } else { false }
+        }
+        .Disc { at } => {
+            let al = a.albums[at]
+            row.words = if al.name.is_empty() { "No album" } else { al.name.clone() }
+            row.hint = "${al.artist} · ${count(al.songs.len(), "song")}"
+        }
+        .By { at } => {
+            let ar = a.artists[at]
+            row.words = if ar.name.is_empty() { "Unknown artist" } else { ar.name.clone() }
+            row.hint = "${count(ar.albums, "album")} · ${count(ar.songs.len(), "song")}"
+        }
+        .Under { path } => {
+            row.words = "${name_of(path)}  ›"
+            row.hint = "Folder"
+        }
+    }
+    row
+}
+
+/// A row of a menu that can be pressed.
+fn row(id: str, words: str, key: str, group: u32) -> Row { Row { id: id.clone(), words: words.clone(), key: key.clone(), group, on: true, tick: false, rows: [] } }
+
+fn menus(a: App) -> Vec<Menu> {
+    let has = !a.queue.is_empty() || a.now is .Some(_)
+    let controls: Vec<Row> = [row("play", if a.playing == PLAYING || a.playing == STARTING { "Pause" } else { "Play" }, "Space", 0), row("next", "Next", "Ctrl+Right", 0), row("previous", "Previous", "Ctrl+Left", 0), row("shuffle", "Shuffle", "", 1)]
+    controls[0].on = has || !a.songs.is_empty()
+    controls[1].on = has
+    controls[2].on = has
+    controls[3].tick = a.shuffle
+    let names: [(str, str); 3] = [("repeat-off", "Repeat Off"), ("repeat-all", "Repeat All"), ("repeat-one", "Repeat One")]
+    for r in 0..3u32 {
+        let one = row(names[r.to_u64()].0, names[r.to_u64()].1, "", 2)
+        one.tick = a.repeat == r
+        controls.push(move one)
+    }
+    let file: Vec<Row> = [row("choose", "Choose Folder…", "", 0), row("again", "Look for Songs Again", "F5", 0)]
+    file[1].on = !a.folder.is_empty()
+    [Menu { id: "file", title: "File", rows: file }, Menu { id: "controls", title: "Controls", rows: controls }]
+}
+
+/// What plays and how far it is: the parts that change each second.
+fn App.times(a: App, mut parts: Vec<Part>) {
+    let (at, long) = match a.now { .Some(n) => (n.at, n.long), .None => (0u64, 0u64) }
+    let gone = part("gone", "words", "seekrow")
+    gone.words = if a.now is .Some(_) { clock(at) } else { "" }
+    gone.role = "time"
+    parts.push(move gone)
+    let seek = part("seek", "slider", "seekrow")
+    seek.min = .Some(0)
+    seek.max = .Some(std.num.max(long, 1u64))
+    seek.value = .Some(std.num.min(at, std.num.max(long, 1u64)))
+    seek.role = "seek"
+    seek.enabled = long > 0 && a.sound
+    parts.push(move seek)
+    let all = part("long", "words", "seekrow")
+    all.words = if long > 0 { clock(long) } else { "" }
+    all.role = "time"
+    parts.push(move all)
+}
+
+fn App.bar(a: App, mut parts: Vec<Part>) {
+    let bar = part("bar", "box", "")
+    bar.lay = "row"
+    bar.role = "bar"
+    parts.push(move bar)
+    let cover = part("cover", "canvas", "bar")
+    cover.w = .Some(COVER)
+    cover.h = .Some(COVER)
+    cover.zoom = .Some(0.5)
+    parts.push(move cover)
+    let now = part("now", "box", "bar")
+    now.lay = "column"
+    now.role = "now"
+    parts.push(move now)
+    let title = part("title", "words", "now")
+    title.words = if a.now is .Some(n) { n.title.clone() } else { "Music" }
+    title.role = "now-title"
+    parts.push(move title)
+    let by = part("by", "words", "now")
+    by.words = if a.now is .Some(n) { if n.album.is_empty() { n.artist.clone() } else if n.artist.is_empty() { n.album.clone() } else { "${n.artist} · ${n.album}" } } else { "Nothing is playing" }
+    by.role = "now-by"
+    parts.push(move by)
+    let on = a.playing == PLAYING || a.playing == STARTING
+    let can = a.sound && (!a.songs.is_empty())
+    let keys: [(str, str, str, bool, bool); 5] = [
+        ("shuffle", "Shuffle", "shuffle", a.shuffle, can)
+        ("previous", "Previous", "previous", false, can)
+        ("play", if on { "Pause" } else { "Play" }, if on { "pause" } else { "play" }, false, can)
+        ("next", "Next", "next", false, can)
+        ("repeat", if a.repeat == R_ONE { "Repeat one" } else if a.repeat == R_ALL { "Repeat all" } else { "Repeat off" }, if a.repeat == R_ONE { "repeat-one" } else { "repeat" }, a.repeat != R_OFF, can)
+    ]
+    for k in keys {
+        let key = part(k.0, "key", "bar")
+        key.words = k.1.clone()
+        key.sign = sign(k.2)
+        key.role = if k.0 == "play" { "play" } else { "control" }
+        key.chosen = k.3
+        key.enabled = k.4
+        parts.push(move key)
+    }
+    let volume = part("volume", "slider", "bar")
+    volume.value = .Some(a.volume.to_u64())
+    volume.role = "volume"
+    parts.push(move volume)
+}
+
+fn App.body(a: App, mut parts: Vec<Part>) {
+    let body = part("body", "box", "")
+    body.lay = "row"
+    body.role = "body"
+    parts.push(move body)
+    let side = part("side", "box", "body")
+    side.lay = "column"
+    side.role = "side"
+    parts.push(move side)
+    for v in 0..5u32 {
+        let key = part("v$v", "key", "side")
+        key.words = VIEWS[v.to_u64()].clone()
+        key.role = "view"
+        key.chosen = a.view == v
+        parts.push(move key)
+    }
+    let choose = part("choose", "key", "side")
+    choose.words = if a.folder.is_empty() { "Choose Folder" } else { "Folder…" }
+    choose.role = "choose"
+    parts.push(move choose)
+    let main = part("main", "box", "body")
+    main.lay = "column"
+    parts.push(move main)
+    let head = part("head", "box", "main")
+    head.lay = "row"
+    head.role = "head"
+    parts.push(move head)
+    if !a.inside.is_empty() {
+        let back = part("back", "key", "head")
+        back.words = "‹ Back"
+        back.role = "back"
+        parts.push(move back)
+    }
+    let heading = part("heading", "words", "head")
+    heading.words = a.heading()
+    heading.role = "heading"
+    parts.push(move heading)
+    let note: str = a.note()
+    if !note.is_empty() {
+        let said = part("note", "words", "main")
+        said.words = note
+        said.role = "note"
+        parts.push(move said)
+    }
+    let list = part("list", "list", "main")
+    list.role = "songs"
+    list.count = .Some(a.items.len())
+    parts.push(move list)
+}
+
+fn field(words: str) -> Part {
+    let q = part("q", "field", "head")
+    q.words = words.clone()
+    q.hint = "Search"
+    q.role = "search"
+    q
+}
+
+/// The window as it is now; `typed`: the search field's words are given too (not while they are typed in).
+fn App.show(mut a: App, mut out: Answer, typed: bool) {
+    let parts: Vec<Part> = []
+    if a.bar_low {
+        a.body(mut parts)
+        let seek = part("seekrow", "box", "")
+        seek.lay = "row"
+        parts.push(move seek)
+        a.times(mut parts)
+        a.bar(mut parts)
+    } else {
+        a.bar(mut parts)
+        let seek = part("seekrow", "box", "")
+        seek.lay = "row"
+        parts.push(move seek)
+        a.times(mut parts)
+        a.body(mut parts)
+    }
+    let order: Vec<str> = []
+    for p in parts {
+        order.push(p.id.clone())
+        // the field stands after the heading
+        if p.id == "heading" { order.push("q") }
+    }
+    if typed { parts.push(field(a.query)) }
+    a.first = std.num.min(a.first, if a.items.len() > WINDOW { a.items.len() - WINDOW } else { 0 })
+    for n in a.first..std.num.min(a.first + WINDOW, a.items.len()) {
+        let r = a.row(n)
+        order.push(r.id.clone())
+        parts.push(move r)
+    }
+    let now: Vec<str> = []
+    for p in parts { now.push(p.id.clone()) }
+    now.push("q")
+    for id in a.sent { if !now.contains(id) { out.gone.push(id.clone()) } }
+    a.sent = move now
+    out.parts = move parts
+    out.order = move order
+    out.menus = menus(a)
+}
+
+// ---- events ----
+
+fn App.sounded(mut a: App, v: std.json.Value, mut out: Answer) -> bool {
+    if !(member(v, "playing") is .Null) {
+        if a.playing == STARTING { a.playing = PLAYING }
+    } else if !(member(v, "length") is .Null) {
+        if a.now is .Some(n) { a.now = .Some(Last { path: n.path.clone(), title: n.title.clone(), artist: n.artist.clone(), album: n.album.clone(), at: n.at, long: number_of(v, "length") }) }
+    } else if !(member(v, "time") is .Null) {
+        let at = number_of(v, "time")
+        if a.now is .Some(n) { a.now = .Some(Last { path: n.path.clone(), title: n.title.clone(), artist: n.artist.clone(), album: n.album.clone(), at, long: n.long }) }
+        // the times alone are drawn anew, and now and then the place is kept
+        if a.seek_to is .None { a.times(mut out.parts) }
+        if at >= a.save_at + 5 || at < a.save_at {
+            a.save_at = at
+            out.state = .Some(kept(a))
+        }
+        return false
+    } else if !(member(v, "ended") is .Null) {
+        a.next(true, mut out)
+    } else if member(v, "failed").as_str() is .Some(why) {
+        a.playing = STOPPED
+        a.trouble = "It cannot be played: $why."
+    } else { return false }
+    true
+}
+
+fn App.forget(mut a: App, mut out: Answer) {
+    a.folder = ""
+    // what played is the folder's: its words and its times go with it
+    a.now = .None
+    a.songs = []
+    a.albums = []
+    a.artists = []
+    a.queue = []
+    a.items = []
+    a.listing_id = 0
+    a.reading_id = 0
+    a.wants = []
+    a.scanned = false
+    a.inside = ""
+    a.cover = []
+    paint(mut out)
+    if a.playing != STOPPED { a.stop(mut out) }
+}
+
+fn App.folder_said(mut a: App, v: std.json.Value, mut out: Answer) -> bool {
+    let given = member(v, "given")
+    let listed = member(v, "listed")
+    let read = member(v, "read")
+    let picture = member(v, "picture")
+    let failed = member(v, "failed")
+    if !(given is .Null) {
+        let name: str = text_of(given, "name")
+        if !a.folder.is_empty() && name != a.folder { a.forget(mut out) }
+        a.folder = name
+        a.scanned = false
+        a.trouble = ""
+        a.list(0, mut out)
+    } else if !(listed is .Null) {
+        if number_of(listed, "id") != a.listing_id { return false }
+        for e in list_of(member(listed, "entries")) {
+            let row = list_of(e)
+            if row.len() < 4 || (row[1].as_i64() ?? 0i64) != 0i64 { continue }
+            a.listing.push((row[0].as_str() ?? "", std.num.max(row[2].as_i64() ?? 0i64, 0i64).to_u64()))
+        }
+        a.stamp = text_of(listed, "stamp")
+        if member(listed, "next") is .Null {
+            a.listing_id = 0
+            a.listed(mut out)
+        } else {
+            a.list(number_of(listed, "next"), mut out)
+            return false
+        }
+    } else if !(read is .Null) {
+        if number_of(read, "id") != a.reading_id { return false }
+        a.read_back(read, mut out)
+        // while the names are read the window is not drawn for each piece
+        if a.reading_id != 0 && a.batches % a.between() != 0 { return false }
+    } else if !(picture is .Null) {
+        let bytes = std.mem.take(mut a.inbox)
+        if number_of(picture, "id") != a.cover_id || bytes.len() != (COVER * COVER * 4).to_u64() { return false }
+        a.cover = move bytes
+        paint(mut out)
+        return false
+    } else if !(failed is .Null) {
+        let id = number_of(failed, "id")
+        if id != 0 && id == a.cover_id {
+            let other: str = std.mem.take(mut a.cover_other)
+            if !other.is_empty() { a.picture(other, mut out) }
+            return false
+        }
+        if id != 0 && id != a.listing_id && id != a.reading_id { return false }
+        a.listing_id = 0
+        a.reading_id = 0
+        a.scanned = true
+        a.trouble = "The folder cannot be read: ${text_of(failed, "why")}."
+    } else if !(member(v, "gone") is .Null) {
+        a.forget(mut out)
+    } else if !(member(v, "front") is .Null) {
+        if !a.folder.is_empty() && a.scanned && a.listing_id == 0 && a.reading_id == 0 {
+            let f = no_folder()
+            f.r#do = "stamp"
+            f.id = .Some(a.number())
+            ask_folder(mut out, move f)
+        }
+        return false
+    } else if !(member(v, "stamp") is .Null) {
+        if text_of(member(v, "stamp"), "stamp") != a.stamp && a.listing_id == 0 && a.reading_id == 0 { a.list(0, mut out) }
+        return false
+    } else { return false }
+    true
+}
+
+fn choose_folder(mut out: Answer) {
+    let f = no_folder()
+    f.r#do = "pick"
+    ask_folder(mut out, move f)
+}
+
+/// What a key or a row of a menu does, by its id. False: nothing of that name.
+fn App.command(mut a: App, id: str, mut out: Answer) -> bool {
+    if id == "play" { a.toggle(mut out) }
+    else if id == "next" { a.next(false, mut out) }
+    else if id == "previous" { a.previous(mut out) }
+    else if id == "shuffle" {
+        a.shuffle = !a.shuffle
+        if a.shuffle { a.mix() } else { a.unmix() }
+        if a.view == QUEUE { a.fill() }
+    } else if id == "repeat" { a.repeat = (a.repeat + 1) % 3 }
+    else if id == "repeat-off" { a.repeat = R_OFF }
+    else if id == "repeat-all" { a.repeat = R_ALL }
+    else if id == "repeat-one" { a.repeat = R_ONE }
+    else if id == "choose" { choose_folder(mut out) }
+    else if id == "again" { if !a.folder.is_empty() { a.list(0, mut out) } }
+    else if id == "back" {
+        a.inside = if a.view == FOLDERS { folder_of(a.inside) } else { "" }
+        a.query = ""
+        a.turn_to(if a.inside.is_empty() { a.back_row } else { 0 }, mut out)
+        out.parts.push(field(""))
+    } else if id.len() == 2 && id.starts_with("v") {
+        a.view = std.num.min(parse(id[1..2].clone()), QUEUE.to_u64()).to_u32()
+        a.inside = ""
+        a.query = ""
+        a.turn_to(0, mut out)
+        out.parts.push(field(""))
+    } else { return false }
+    true
+}
+
+fn App.chosen(mut a: App, n: u64, mut out: Answer) {
+    if n >= a.items.len() { return }
+    match a.items[n] {
+        .Track { .. } => { a.play_row(n, mut out) }
+        .Disc { at } => { a.go_into("$at", mut out) }
+        .By { at } => { a.go_into("$at", mut out) }
+        .Under { path } => { a.go_into(path.clone(), mut out) }
+    }
+}
+
+fn App.go_into(mut a: App, what: str, mut out: Answer) {
+    if a.inside.is_empty() { a.back_row = a.top }
+    a.inside = what.clone()
+    a.query = ""
+    a.turn_to(0, mut out)
+    out.parts.push(field(""))
+}
+
+/// One event: what changes, and the window drawn again when it does.
+pub fn App.hear(mut a: App, v: std.json.Value) -> Answer {
+    let out = answer()
+    let start = member(v, "start")
+    let rights = member(v, "rights")
+    let key: str = text_of(member(v, "key"), "name")
+    let ctrl = list_of(member(member(v, "key"), "mods")).any({ m => (m.as_str() ?? "") == "ctrl" })
+    let typed = false
+    if !(start is .Null) {
+        a.restore(text_of(start, "state"))
+        a.sound = member(member(start, "rights"), "sound").as_bool() ?? false
+        a.bar_low = text_of(member(start, "values"), "bar") == "bottom"
+        a.fill()
+        paint(mut out)
+        typed = true
+    } else if !(member(v, "values") is .Null) {
+        a.bar_low = text_of(member(v, "values"), "bar") == "bottom"
+    } else if !(rights is .Null) {
+        a.sound = member(rights, "sound").as_bool() ?? false
+        if !a.sound { a.playing = STOPPED }
+    } else if member(v, "folder") is .Object { .. } {
+        if !a.folder_said(member(v, "folder"), mut out) { return out }
+    } else if member(v, "sound") is .Object { .. } {
+        if !a.sounded(member(v, "sound"), mut out) { return out }
+    } else if member(v, "view") is .Object { .. } {
+        let from = number_of(member(v, "view"), "from")
+        a.top = from
+        a.first = if from > BEFORE { from - BEFORE } else { 0 }
+    } else if member(v, "text") is .Object { .. } {
+        if text_of(member(v, "text"), "id") != "q" { return out }
+        a.query = text_of(member(v, "text"), "value")
+        a.turn_to(0, mut out)
+    } else if !(member(v, "press") is .Null) {
+        a.seed ^= a.asked * 2654435761 + a.batches + 1
+        if !a.command(text_of(member(v, "press"), "id"), mut out) { return out }
+    } else if !(member(v, "menu_row") is .Null) {
+        if !a.command(text_of(member(v, "menu_row"), "id"), mut out) { return out }
+    } else if !(member(v, "choose") is .Null) {
+        let item: str = text_of(member(v, "choose"), "item")
+        if !item.starts_with("r") { return out }
+        a.seed ^= parse(item[1..item.len()].clone()) * 2654435761 + a.asked + 1
+        a.chosen(parse(item[1..item.len()].clone()), mut out)
+    } else if !(member(v, "slide") is .Null) {
+        let id: str = text_of(member(v, "slide"), "id")
+        let value = number_of(member(v, "slide"), "value")
+        if id == "volume" {
+            a.volume = std.num.min(value, 100u64).to_u32()
+            let sound = no_sound()
+            sound.volume = .Some(a.volume)
+            ask_sound(mut out, move sound)
+        } else {
+            // the sound starts where the slider is left, not at every step of the drag
+            a.seek_to = .Some(value)
+            if a.now is .Some(n) { a.now = .Some(Last { path: n.path.clone(), title: n.title.clone(), artist: n.artist.clone(), album: n.album.clone(), at: value, long: n.long }) }
+            let ask = no_ask()
+            ask.timer = .Some(Timer { ms: 300 })
+            out.asks.push(move ask)
+        }
+    } else if !(member(v, "tick") is .Null) {
+        let .Some(to) = a.seek_to else { return out }
+        a.seek_to = .None
+        if a.queue.is_empty() { a.queue_again() }
+        a.start_playing(to, mut out)
+    } else if key == " " || key == "space" {
+        a.toggle(mut out)
+    } else if ctrl && key == "Right" {
+        a.next(false, mut out)
+    } else if ctrl && key == "Left" {
+        a.previous(mut out)
+    } else if ctrl && (key == "f" || key == "F") {
+        let ask = no_ask()
+        ask.focus = .Some(Focus { id: "q" })
+        out.asks.push(move ask)
+    } else if key == "F5" {
+        let _ = a.command("again", mut out)
+    } else {
+        return out
+    }
+    // (a part a command set by itself is kept: the field it cleared)
+    let cleared = !out.parts.is_empty()
+    a.show(mut out, typed || cleared)
+    out.state = .Some(kept(a))
+    out
+}
+
+// ---- in and out ----
+
+@repr(C) @derive(Copy)
+pub struct State { at: u64 = 0 }
+
+/// The answer did not fit the host's buffer.
+const TOO_SMALL: u32 = 0xffffffff
+
+fn put(answer: Answer, mut out: [u8]) -> u32 {
+    let text: str = std.json.encode(answer)
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() > out.len() { return TOO_SMALL }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+fn heard(ev: [u8]) -> std.json.Value {
+    let text: str = std.text.from_utf8_slice(ev) catch { std.Malformed { .. } => { return .Null } }
+    std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => { .Null } }
+}
+
+@export("oa_state_size")
+pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
+
+@export("oa_start")
+pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let app = App {}
+    let answer = app.hear(heard(ev))
+    s.at = std.hot.box_new(move app)
+    put(answer, mut out)
+}
+
+@export("oa_event")
+pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let app: App = std.hot.box_take(s.at)
+    let answer = app.hear(heard(ev))
+    std.hot.box_put(s.at, move app)
+    put(answer, mut out)
+}
+
+/// The bytes of the read or the picture whose event comes next.
+@export("oa_data_in")
+pub fn data_in(mut s: State, bytes: [u8]) -> u32 {
+    let app: App = std.hot.box_take(s.at)
+    app.inbox = bytes.to_vec()
+    std.hot.box_put(s.at, move app)
+    0
+}
+
+/// A pixel of the cover: the picture, else a pale square with a note drawn on it.
+fn cover_pixel(cover: [u8], x: u32, y: u32) -> [u8; 4] {
+    if cover.len() == (COVER * COVER * 4).to_u64() {
+        let at = ((y * COVER + x) * 4).to_u64()
+        return [cover[at], cover[at + 1], cover[at + 2], 255u8]
+    }
+    let (dx, dy): (i32, i32) = (x.to_i32() - 46, y.to_i32() - 76)
+    let (ex, ey): (i32, i32) = (x.to_i32() - 74, y.to_i32() - 68)
+    let head = dx * dx + dy * dy * 2 <= 150 || ex * ex + ey * ey * 2 <= 150
+    let stems = (x >= 55 && x < 59 && y >= 36 && y <= 76) || (x >= 83 && x < 87 && y >= 28 && y <= 68)
+    let beam = x >= 55 && x < 87 && y + x / 4 >= 48 && y + x / 4 < 57
+    if head || stems || beam { [255u8, 255, 255, 255] } else { [139u8, 128, 201, 255] }
+}
+
+@export("oa_paint")
+pub fn paint_cover(mut s: State, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) {
+    let app: App = std.hot.box_take(s.at)
+    for row in 0..h {
+        for col in 0..w {
+            let at = ((row * w + col) * 4).to_u64()
+            if at + 4 > out.len() || x + col >= COVER || y + row >= COVER { continue }
+            let c = cover_pixel(app.cover.view_of(), x + col, y + row)
+            for i in 0..4u64 { out[at + i] = c[i] }
+        }
+    }
+    std.hot.box_put(s.at, move app)
+}
