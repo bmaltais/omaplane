@@ -1,0 +1,109 @@
+/// The bar of a box of an app's window that scrolls (`scroll = true` in its look's file): shown when what the box holds
+/// is taller than its room, in the box's margin at the right, and held and drawn along with the button.
+namespace desk.app
+
+const SCROLL_BAR: f32 = 6.0
+/// How wide the strip is that takes the press.
+const SCROLL_GRIP: f32 = 12.0
+const SCROLL_LEAST: f32 = 24.0
+
+/// The bar held: its box, and where on the thumb it was taken, from the thumb's top.
+struct ScrollHeld { id: str = "", grab: f32 = 0.0 }
+
+/// How far a box can be scrolled, as last drawn, and how wide it is.
+struct ScrollReach { id: str, most: f32, wide: f32 }
+
+fn scroll_reach(all: [ScrollReach], id: str) -> Option<ScrollReach> {
+    for r in all { if r.id == id { return .Some(ScrollReach { id: id.clone(), most: r.most, wide: r.wide }) } }
+    .None
+}
+
+/// The thumb's top and height in a room `h` high, scrolled by `off` of `most`; 0 high: all is seen, no bar.
+fn scroll_thumb(h: f32, off: f32, most: f32) -> (f32, f32) {
+    let room = h - 4.0
+    if most < 1.0 || room <= SCROLL_LEAST { return (0.0, 0.0) }
+    let tall = std.f32.max(room * h / (h + most), SCROLL_LEAST)
+    (2.0 + (room - tall) * std.f32.clamp(off / most, 0.0, 1.0), tall)
+}
+
+/// How far the box is scrolled with the thumb's top at `top`.
+fn scroll_to(h: f32, top: f32, most: f32) -> f32 {
+    let (_, tall) = scroll_thumb(h, 0.0, most)
+    std.f32.clamp((top - 2.0) / std.f32.max(h - 4.0 - tall, 1.0), 0.0, 1.0) * most
+}
+
+/// The bar of the box `id`, whose room is `at` (x, y, w, h); `lit`: the pointer is on it or holds it.
+fn bundle_bar_draw(mut l: Laid, id: str, at: [f32; 4], off: f32, most: f32, lit: bool) {
+    let (top, tall) = scroll_thumb(at[3], off, most)
+    if tall <= 0.0 { return }
+    let n = l.put(desk.scene.SET_FILL, "sb~$id", at[0] + at[2] - SCROLL_BAR - 3.0, std.f32.round(at[1] + top), SCROLL_BAR, std.f32.round(tall), "")
+    l.parts[n].colour = engine.palette.INK
+    l.parts[n].fixed = if lit { 0.5 } else { 0.25 }
+    l.parts[n].extra = SCROLL_BAR * 0.5
+    let _ = l.hit("p~~bar.$id", at[0] + at[2] - SCROLL_GRIP, at[1], SCROLL_GRIP, at[3], 2u32)
+}
+
+/// The box of window `k` whose bar is under the pointer; "" for none.
+fn Page.bundle_bar_under(p: Page, k: u64, x: f32, y: f32) -> str {
+    let name: str = p.name_of(p.hit(x, y))
+    let head = "ab:${p.plane.bundles.wins[k].id}:p~~bar."
+    if name.starts_with(head) { name[head.len()..name.len()].clone() } else { "" }
+}
+
+/// The box with a bar that the pointer is over, on a part that takes a press or beside one; "" for none.
+fn Page.bundle_box_at(p: Page, k: u64, x: f32, y: f32) -> str {
+    for r in p.plane.bundles.wins[k].reach {
+        let part = p.id_of("ab:${p.plane.bundles.wins[k].id}:p~~bar.${r.id}")
+        if part == 0 { continue }
+        let .Some(at) = p.across(part, x, y) else { continue }
+        let bar = p.v.parts[part.to_u64() - 1].r
+        if at.0 <= bar.x + bar.w && at.0 >= bar.x + bar.w - r.wide && at.1 >= bar.y && at.1 <= bar.y + bar.h { return r.id.clone() }
+    }
+    ""
+}
+
+/// Where the pointer is on the bar of `id`, from its top, and how high the bar's room is.
+fn Page.bundle_bar_spot(p: Page, k: u64, id: str, x: f32, y: f32) -> Option<(f32, f32)> {
+    let part = p.id_of("ab:${p.plane.bundles.wins[k].id}:p~~bar.$id")
+    if part == 0 { return .None }
+    let .Some(at) = p.across(part, x, y) else { return .None }
+    let r = p.v.parts[part.to_u64() - 1].r
+    .Some((at.1 - r.y, r.h))
+}
+
+fn Page.bundle_bar_most(p: Page, k: u64, id: str) -> f32 {
+    if scroll_reach(p.plane.bundles.wins[k].reach.view_of(), id) is .Some(r) { r.most } else { 0.0 }
+}
+
+/// A press on the bar of `id`: the thumb is taken where it is pressed; beside it, it comes with its middle.
+fn Page.bundle_bar_press(mut p: Page, k: u64, id: str, x: f32, y: f32) {
+    let .Some(spot) = p.bundle_bar_spot(k, id, x, y) else { return }
+    let (top, tall) = scroll_thumb(spot.1, bundle_scrolled(p.plane.bundles.wins[k].scrolls.view_of(), id), p.bundle_bar_most(k, id))
+    let on = spot.0 >= top && spot.0 <= top + tall
+    p.plane.bundles.wins[k].bar_held = ScrollHeld { id: id.clone(), grab: if on { spot.0 - top } else { tall * 0.5 } }
+    let _ = p.bundle_bar_drag(x, y)
+}
+
+/// The pointer moved. True: a bar has it.
+fn Page.bundle_bar_drag(mut p: Page, x: f32, y: f32) -> bool {
+    for k in 0..p.plane.bundles.wins.len() {
+        let id: str = p.plane.bundles.wins[k].bar_held.id.clone()
+        if id.is_empty() { continue }
+        if p.bundle_bar_spot(k, id, x, y) is .Some(spot) {
+            let to = scroll_to(spot.1, spot.0 - p.plane.bundles.wins[k].bar_held.grab, p.bundle_bar_most(k, id))
+            p.plane.bundles.wins[k].scrolls = p.bundle_scrolls_to(k, id, to)
+            p.settings_redraw()
+        }
+        return true
+    }
+    false
+}
+
+/// The button came up.
+fn Page.bundle_bar_let_go(mut p: Page) {
+    for k in 0..p.plane.bundles.wins.len() {
+        if p.plane.bundles.wins[k].bar_held.id.is_empty() { continue }
+        p.plane.bundles.wins[k].bar_held = ScrollHeld {}
+        p.settings_redraw()
+    }
+}
