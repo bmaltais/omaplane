@@ -810,10 +810,10 @@ An app of omaplane's own is one file, `Name.omaplane`, in `~/Applications`. It i
 and icon (other files there are left alone), and opens with `omaplane.app file=…` or a double click in the Files
 window. It is a first version.
 
-- **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `["files"]` or rights (below), `opens`, `page = true` for an app that shows a page, `[window]`, `[window.BOX]`,
+- **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `["files"]`, `["folder"]` or rights (below), `opens`, `page = true` for an app that shows a page, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
-  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/paint` a larger one on it, `apps/markdown` one with a page, `apps/writer` one typed in; `apps/calculator` and `apps/text-editor` larger ones.
+  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/paint` a larger one on it, `apps/markdown` one with a page, `apps/writer` one typed in, `apps/songs` one that reads a folder; `apps/calculator` and `apps/text-editor` larger ones.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
   `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`, `link`, `slide`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
@@ -938,6 +938,10 @@ window. It is a first version.
   - The checks: `tools/files-app.sh [OUT [glass|sky|plain]]`. The full disk is tried by a unit test that needs a
     small file system of its own:
     `bwrap --dev-bind / / --size 65536 --tmpfs DIR --setenv OMAPLANE_FULL_DISK DIR BLOOD test --release -k "full disk"`.
+- **A long list** (`"count"` on a `list`; `apps/songs`). The app says how many rows there are and gives only those
+  about what is seen, each with `n`, its place. The desk scrolls through all of them and, when what is seen is not
+  given, says `{"view":{"id","from","rows"}}`, once for each view. `{"show":{"id","row"}}` among the asks puts a row
+  at the top. At most 200 000 rows, and 256 parts in the window as ever.
 - **A canvas** (`"kind":"canvas"`, one in a window; `apps/scribble`): pixels the app drew itself, and the pointer in
   them.
   - The part: `id`, `w` and `h` (1 to 4096 each), `zoom` (screen pixels to one of the canvas, 1), `x`, `y` (the canvas
@@ -1163,6 +1167,9 @@ person's yes. `apps/radio` is the sample.
   `title` (a stream's own), `ended` or `failed`. MP3, AAC, Ogg, FLAC or WAV, not lists of pieces (HLS). One sound a
   window. It goes on with the window minimised, and stops when the window closes or the app or the desk ends. In the
   sound settings it has the app's name. Needs `ffmpeg`.
+- **Sound of a file.** `{"sound":{"file":name,"seek":seconds}}` plays a file of the app's folder (below), and
+  `{"sound":{"handle":n}}` one the person chose (`files`). It needs `sound` only, never the net. The app also hears
+  `length` in seconds. M4A with AAC or ALAC plays too.
 - **Where it may go.** Each address is public, of the home network, of this computer, or never (a cloud's key server,
   multicast, broadcast, IPv4 written as IPv6). `net` reaches public ones only, `local` the home network and this
   computer only, by a name too and after every redirect, and the connection goes to the address that was checked.
@@ -1174,6 +1181,34 @@ person's yes. `apps/radio` is the sample.
 The checks: `blood test -k "net "`, and `tools/radio-app.sh [OUT [glass|sky|plain]]`: a
 made-up station on this computer and a sound server of its own with no speakers. The desk takes the stand-in with
 `--net-test host=address:port`, in a hidden session only.
+
+## A folder, for an app of one file
+
+`asks = ["folder"]` in `app.toml` lets an app work with one folder the person picks; with `"folder_write"` too, it may
+also change what is in it. `apps/songs` (Music) is the sample, read only.
+
+- **The yes is the pick.** The app asks (`{"folder":{"do":"pick"}}`, on a press or a key); the desk's chooser opens and
+  says in words what the app may do there. The pick holds for the app's file (by its SHA-256, so a changed file asks
+  again) and is there at the next start. The app's menu has **Stop Using the Folder**.
+- **Names, never paths.** The app is told the folder's own name, and names files by their way in it (`a/b.txt`). No
+  `..`, no name from `/`, no link is followed (not even one that stays inside), and nothing but files and folders is
+  opened. Hidden names are listed only if the app asks, and are never written, renamed or trashed.
+- **Refused folders:** `/`; and for writing the home folder, a folder that holds it, its hidden folders and
+  `~/Applications`.
+- **Reading.** `list` (`dir`, `deep`, `hidden`, `from`: pages of name, folder or file, size, changed; 100 000 entries
+  at most), `read` (`parts`: name, from, how many; the bytes come by `oa_data_in`), `picture` (a picture or a song's
+  cover as a square of pixels), `stamp` (a word that is another when the listing is). A `front` event says the window
+  got the keys, the time to ask for the stamp.
+- **Writing.** `write` (`name`, `text`, and `was`: the size and time it was read at, or none for a new file),
+  `make_folder`, `rename`, `trash`. A file changed by another since is **not written over**: the app hears `failed`
+  with `changed`. A file is written beside and then renamed into place; a name in use is never taken by a new file, a
+  folder or a rename. Delete is only to the Trash, and fails where that cannot be (another drive). Text only, at most
+  1 MB; no bytes yet.
+- **Who does it.** A process of its own for each window (`desk --app-folder`), so the desk never waits on a slow or hung
+  drive; one that does not answer in 30 s is ended. It is not in a box: its limits are the checks above.
+
+The checks: `blood test -k "folder:"`, and `tools/music-app.sh [OUT [glass|sky|plain]]`: made-up songs in a scratch
+home and a sound server of its own with no speakers.
 
 ## Undo
 

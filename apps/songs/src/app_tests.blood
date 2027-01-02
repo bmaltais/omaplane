@@ -1,0 +1,123 @@
+namespace songs
+
+priv fn hear(mut a: App, text: str) -> str {
+    let v: std.json.Value = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => { .Null } }
+    let out: str = std.json.encode(a.hear(v))
+    out
+}
+
+/// A window with a folder of four files listed: three songs and a folder's picture.
+priv fn listed(mut a: App) -> str {
+    let _ = hear(mut a, r#"{"start":{"state":"","rights":{"sound":true}}}"#)
+    let _ = hear(mut a, r#"{"folder":{"given":{"name":"Tunes","write":false}}}"#)
+    let id = a.listing_id
+    hear(mut a, "{\"folder\":{\"listed\":{\"id\":$id,\"next\":null,\"stamp\":\"s\",\"entries\":[[\"Band/Record/02 Second.mp3\",0,900,1],[\"Band/Record/01 - First.flac\",0,900,1],[\"Band/Record/cover.jpg\",0,50,1],[\"Lone.ogg\",0,900,1]]}}}")
+}
+
+test "songs: a song's words come from its path before its tags, and the tags are asked for" {
+    let a = App {}
+    let out = listed(mut a)
+    assert a.songs.len() == 3 && a.pictures.len() == 1
+    assert out.contains("\"words\":\"First\"") && out.contains("Band · Record") && out.contains("\"count\":3")
+    assert out.contains("\"do\":\"read\"")
+    assert a.albums.len() == 2
+}
+
+test "songs: shuffle keeps every song once and what plays first, and off puts them back in order" {
+    let a = App {}
+    let _ = listed(mut a)
+    let _ = hear(mut a, r#"{"choose":{"id":"list","item":"r0"}}"#)
+    assert a.queue.len() == 3 && a.at == 0
+    let on = a.queue[0]
+    let _ = hear(mut a, r#"{"press":{"id":"shuffle"}}"#)
+    assert a.queue.len() == 3 && a.queue[a.at] == on && a.queue.contains(0) && a.queue.contains(1) && a.queue.contains(2)
+    let _ = hear(mut a, r#"{"press":{"id":"shuffle"}}"#)
+    assert a.queue[a.at] == on && a.queue.len() == 3
+}
+
+test "songs: the end of a song gives the next, the end of the last stops unless all repeats" {
+    let a = App {}
+    let _ = listed(mut a)
+    let first = hear(mut a, r#"{"choose":{"id":"list","item":"r2"}}"#)
+    assert first.contains("\"seek\":0") && a.at == 2
+    let _ = hear(mut a, r#"{"sound":{"ended":true}}"#)
+    assert a.playing == STOPPED
+    let _ = hear(mut a, r#"{"press":{"id":"repeat-all"}}"#)
+    let _ = hear(mut a, r#"{"choose":{"id":"list","item":"r2"}}"#)
+    let _ = hear(mut a, r#"{"sound":{"ended":true}}"#)
+    assert a.at == 0 && a.playing == STARTING
+}
+
+test "songs: what played last is there at the next start, and the folder gone forgets the songs" {
+    let a = App {}
+    let _ = listed(mut a)
+    let _ = hear(mut a, r#"{"choose":{"id":"list","item":"r1"}}"#)
+    let _ = hear(mut a, r#"{"sound":{"time":42}}"#)
+    let state: str = std.json.encode(kept(a))
+    let b = App {}
+    let out = hear(mut b, "{\"start\":{\"state\":$state,\"rights\":{\"sound\":true}}}")
+    assert out.contains(a.now_title())
+    let _ = hear(mut a, r#"{"folder":{"gone":{}}}"#)
+    assert a.songs.is_empty() && a.queue.is_empty() && a.folder.is_empty()
+}
+
+priv fn App.now_title(a: App) -> str { match a.now { .Some(n) => n.title.clone(), .None => "" } }
+
+priv fn frame(mut out: Vec<u8>, name: str, body: [u8]) {
+    out.push_bytes(std.bytes.of_str(name).view_of())
+    for i in 0..4u32 { out.push(((body.len() >> (24 - 8 * i)) & 255).to_u8()) }
+    out.push(0u8)
+    out.push(0u8)
+    out.push_bytes(body)
+}
+
+priv fn bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str(text).view_of())
+    out
+}
+
+test "songs: an ID3 tag is read, UTF-16 too, and one cut short says where to read on" {
+    let frames: Vec<u8> = []
+    let title: Vec<u8> = [1u8, 255u8, 254u8, 201u8, 0u8, 'c', 0u8]
+    frame(mut frames, "TIT2", title.view_of())
+    let picture: Vec<u8> = []
+    for _ in 0..200 { picture.push(7u8) }
+    frame(mut frames, "APIC", picture.view_of())
+    let artist: Vec<u8> = [0u8, 'B', 'a', 'n', 'd']
+    frame(mut frames, "TPE1", artist.view_of())
+    let file: Vec<u8> = bytes("ID3")
+    for b in [3u8, 0u8, 0u8, 0u8, 0u8, (frames.len() / 128).to_u8(), (frames.len() % 128).to_u8()] { file.push(b) }
+    file.push_bytes(frames.view_of())
+    let id3 = Id3 {}
+    let all = tags_of(file.view_of(), 0, AT_START, mut id3)
+    assert all.title == "Éc" && all.artist == "Band" && all.need == 0
+    let id3 = Id3 {}
+    let head = tags_of(file.view_of()[0..60], 0, AT_START, mut id3)
+    assert head.title == "Éc" && head.artist == "" && head.need > 60 && id3.end > 0
+    let on = tags_of(file.view_of()[head.need..file.len()], head.need, AT_ID3, mut id3)
+    assert on.artist == "Band"
+}
+
+test "songs: Vorbis comments of a FLAC file are read, and lengths that lie read nothing past the end" {
+    let file: Vec<u8> = bytes("fLaC")
+    let block: Vec<u8> = [0u8, 0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8]
+    for line in ["TITLE=Copper", "tracknumber=3/9"] {
+        for i in 0..4u32 { block.push(((line.len() >> (8 * i)) & 255).to_u8()) }
+        block.push_bytes(std.bytes.of_str(line).view_of())
+    }
+    for b in [132u8, 0u8, 0u8, block.len().to_u8()] { file.push(b) }
+    file.push_bytes(block.view_of())
+    let id3 = Id3 {}
+    let t = tags_of(file.view_of(), 0, AT_START, mut id3)
+    assert t.title == "Copper" && t.track == 3
+    // a comment longer than the block, and junk
+    let bad: Vec<u8> = bytes("fLaC")
+    for b in [132u8, 0u8, 0u8, 16u8, 255u8, 255u8, 255u8, 255u8, 1u8, 0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 1u8, 2u8, 3u8, 4u8] { bad.push(b) }
+    let t = tags_of(bad.view_of(), 0, AT_START, mut id3)
+    assert t.title == ""
+    let junk: Vec<u8> = bytes("ID3")
+    for b in [4u8, 0u8, 64u8, 127u8, 127u8, 127u8, 127u8, 255u8, 255u8, 255u8, 255u8, 'T', 'I', 'T', '2', 127u8, 127u8, 127u8, 127u8, 0u8, 0u8] { junk.push(b) }
+    let t = tags_of(junk.view_of(), 0, AT_START, mut id3)
+    assert t.title == ""
+}

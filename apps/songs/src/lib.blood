@@ -61,7 +61,7 @@ pub struct Sound {
 @derive(std.Json)
 pub struct Show { id: str, row: u64 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub struct Timer { ms: u64 }
 
 @derive(std.Json)
@@ -153,6 +153,7 @@ pub struct Artist { name: str, albums: u64, songs: Vec<u64> }
 pub enum Item { Track { at: u64 }, Disc { at: u64 }, By { at: u64 }, Under { path: str } }
 
 /// A song whose tags are still to be read: its place, where, and what an earlier piece said.
+@derive(Copy)
 struct Want { at: u64, from: u64, kind: u32, id3: Id3, tries: u32 }
 
 /// What was played last, shown at the next start before the folder is read.
@@ -228,7 +229,7 @@ fn list_of(v: std.json.Value) -> Vec<std.json.Value> {
     out
 }
 
-fn parse(text: str) -> u64 { std.num.parse_u64(text.clone()) catch { std.Malformed { .. } | std.Overflow => 1000000000u64 } }
+fn parse(text: str) -> u64 { std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow => 1000000000u64 } }
 
 /// The part of a path before its last `/` ("" at the top), and the part after it.
 fn folder_of(path: str) -> str {
@@ -529,12 +530,16 @@ fn App.read_back(mut a: App, said: std.json.Value, mut out: Answer) {
     a.batches += 1
     a.read(mut out)
     // the list is put in order again now and then, and when all is read
-    if a.reading_id == 0 || a.batches % 20 == 0 {
+    if a.reading_id == 0 || a.batches % a.between() == 0 {
         a.group()
         a.fill()
         a.show_now()
     }
 }
+
+/// Pieces read between two drawings of a list that is still being named: a large library is put in order at most
+/// four times on the way, not at every twentieth piece.
+fn App.between(a: App) -> u64 { std.num.max(20, a.songs.len() / BATCH / 4 + 1) }
 
 /// What plays takes the words its tags turned out to have.
 fn App.show_now(mut a: App) {
@@ -846,23 +851,24 @@ fn App.row(a: App, n: u64) -> Part {
     row
 }
 
-fn row(id: str, words: str, key: str, group: u32, on: bool, tick: bool) -> Row { Row { id: id.clone(), words: words.clone(), key: key.clone(), group, on, tick, rows: [] } }
+/// A row of a menu that can be pressed.
+fn row(id: str, words: str, key: str, group: u32) -> Row { Row { id: id.clone(), words: words.clone(), key: key.clone(), group, on: true, tick: false, rows: [] } }
 
 fn menus(a: App) -> Vec<Menu> {
     let has = !a.queue.is_empty() || a.now is .Some(_)
-    let controls: Vec<Row> = [
-        row("play", if a.playing == PLAYING || a.playing == STARTING { "Pause" } else { "Play" }, "Space", 0, has || !a.songs.is_empty(), false)
-        row("next", "Next", "Ctrl+Right", 0, has, false)
-        row("previous", "Previous", "Ctrl+Left", 0, has, false)
-        row("shuffle", "Shuffle", "", 1, true, a.shuffle)
-        row("repeat-off", "Repeat Off", "", 2, true, a.repeat == R_OFF)
-        row("repeat-all", "Repeat All", "", 2, true, a.repeat == R_ALL)
-        row("repeat-one", "Repeat One", "", 2, true, a.repeat == R_ONE)
-    ]
-    let file: Vec<Row> = [
-        row("choose", "Choose Folder…", "", 0, true, false)
-        row("again", "Look for Songs Again", "F5", 0, !a.folder.is_empty(), false)
-    ]
+    let controls: Vec<Row> = [row("play", if a.playing == PLAYING || a.playing == STARTING { "Pause" } else { "Play" }, "Space", 0), row("next", "Next", "Ctrl+Right", 0), row("previous", "Previous", "Ctrl+Left", 0), row("shuffle", "Shuffle", "", 1)]
+    controls[0].on = has || !a.songs.is_empty()
+    controls[1].on = has
+    controls[2].on = has
+    controls[3].tick = a.shuffle
+    let names: [(str, str); 3] = [("repeat-off", "Repeat Off"), ("repeat-all", "Repeat All"), ("repeat-one", "Repeat One")]
+    for r in 0..3u32 {
+        let one = row(names[r.to_u64()].0, names[r.to_u64()].1, "", 2)
+        one.tick = a.repeat == r
+        controls.push(move one)
+    }
+    let file: Vec<Row> = [row("choose", "Choose Folder…", "", 0), row("again", "Look for Songs Again", "F5", 0)]
+    file[1].on = !a.folder.is_empty()
     [Menu { id: "file", title: "File", rows: file }, Menu { id: "controls", title: "Controls", rows: controls }]
 }
 
@@ -1106,7 +1112,7 @@ fn App.folder_said(mut a: App, v: std.json.Value, mut out: Answer) -> bool {
         if number_of(read, "id") != a.reading_id { return false }
         a.read_back(read, mut out)
         // while the names are read the window is not drawn for each piece
-        if a.reading_id != 0 && a.batches % 20 != 0 { return false }
+        if a.reading_id != 0 && a.batches % a.between() != 0 { return false }
     } else if !(picture is .Null) {
         let bytes = std.mem.take(mut a.inbox)
         if number_of(picture, "id") != a.cover_id || bytes.len() != (COVER * COVER * 4).to_u64() { return false }
