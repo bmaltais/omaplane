@@ -10,6 +10,8 @@ const CREDIT: str = "Weather data by Open-Meteo.com"
 /// real weather takes, seconds.
 const EVERY: i64 = 1800000
 const GOOD_FOR: i64 = 10800000
+/// After a request that failed the next is made this much later, ms.
+const AGAIN: i64 = 300000
 const SLOW_RAMP: f32 = 180.0
 /// The longest answer read; one for a place is some hundred letters, a search's a few thousand.
 const ANSWER_MOST: u64 = 24000
@@ -123,11 +125,19 @@ fn report_air(r: Report) -> Air {
     Air { kind, amount, sky: 1, cloud, haze: if fog { 100u32 } else { 0u32 }, wind: r.wind, left: r.left, thunder: if r.code >= 95 && r.code <= 99 { 1u32 } else { 0u32 } }
 }
 
+/// Petals, leaves and dust are no weather of a forecast: chosen by hand, they also fall on the dry days of a real one.
+const FIRST_DRY: u32 = 5
+
 /// The air now: the real one, calm while there is none to use, else the one chosen by hand.
 fn air_of(s: State) -> Air {
     if !real(s) { return by_hand(s.chosen) }
     if !fresh_report(s) { return Air { kind: 0, amount: 0, sky: 0, cloud: 0, haze: 0, wind: 0, left: 0, thunder: 0 } }
-    report_air(s.live.report)
+    let air = report_air(s.live.report)
+    if air.kind == 0 && s.chosen.weather >= FIRST_DRY {
+        air.kind = s.chosen.weather
+        air.amount = s.chosen.amount
+    }
+    air
 }
 
 // ---- the answers ----
@@ -268,8 +278,13 @@ fn fetched(mut s: State, v: std.json.Value) -> bool {
         return false
     }
     // one that comes after real was turned off is not used
-    if id != ASK_NOW.to_i64() || !ok || !real(s) { return false }
-    let .Some(report) = read_report(text, s.now) else { return false }
+    if id != ASK_NOW.to_i64() || !real(s) { return false }
+    let report = if ok { read_report(text, s.now) } else { .None }
+    let .Some(report) = report else {
+        // none came: again sooner than after one that did
+        s.live.tried = s.now - EVERY + AGAIN
+        return false
+    }
     take(mut s, report)
     true
 }
@@ -623,4 +638,26 @@ test "what is kept of real weather comes back, and another run's newer answer is
     read_all("1 6 50 0 0 0 0 60 0 0 0\n{", mut again)
     assert again.live.placed == 1
     assert !kept_all(untouched()).contains("\n")
+}
+
+test "leaves chosen by hand fall on a dry day of the real weather, in its wind, and rain takes their place" {
+    let s = outdoors()
+    assert press(mut s, "weather-6")
+    let _ = weather_due(mut s)
+    assert fetched(mut s, answered(ASK_NOW, made_up(2, 50, "0", "30", "270")))
+    assert air_of(s).kind == 6 && air_of(s).amount == s.chosen.amount && air_of(s).wind == 50
+    s.now += EVERY
+    let _ = weather_due(mut s)
+    assert fetched(mut s, answered(ASK_NOW, made_up(63, 100, "0.5", "30", "270"))) && air_of(s).kind == 1
+    // rain chosen by hand is no matter of a dry day
+    assert press(mut s, "weather-1")
+    s.now += EVERY
+    let _ = weather_due(mut s)
+    assert fetched(mut s, answered(ASK_NOW, made_up(0, 0, "0", "0", "0"))) && air_of(s).kind == 0
+    // one that failed is asked for again after five minutes, not at once
+    s.now += EVERY
+    let _ = weather_due(mut s)
+    assert !fetched(mut s, answered(ASK_NOW, "broken")) && weather_due(mut s).is_none()
+    s.now += AGAIN
+    assert weather_due(mut s).is_some()
 }

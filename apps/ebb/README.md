@@ -30,7 +30,8 @@ Turning **Weather** to **Real** asks first whether Ebb may use the internet (nev
 leaves it by hand and says so, and **Take Back Network** in the app's menu ends it. Type a place's name, press `Enter`
 or **Find**, and choose one of the places found. Cloud, fog, rain, snow, thunder, and the wind and its side then follow
 that place, and with **Follow the day** so does the sun. The first answer shows at once, later changes come over
-minutes; what was chosen by hand is kept for when Real is turned off. The degrees are °C or °F.
+minutes; what was chosen by hand is kept for when Real is turned off. Leaves, petals and dust, which no forecast speaks
+of, are still chosen by hand (**On dry days**) and fall in the real wind while it is dry. The degrees are °C or °F.
 
 - **Source**: [Weather data by Open-Meteo.com](https://open-meteo.com/) (forecast and geocoding, no key), licensed
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); Ebb makes a sky of the values. Their free service is for
