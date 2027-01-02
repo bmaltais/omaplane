@@ -1,0 +1,73 @@
+/// How visible a scroll bar is (Show scroll bars, `app.scrollbars`): always, or only when its content scrolls: then it
+/// stays a second and fades. The one place for every bar of the desk; the loop wakes at `ScrollBars.due` and at no
+/// other time.
+namespace desk.app
+
+const SBAR_STAYS: u64 = 1000000000
+const SBAR_FADES: u64 = 300000000
+const SBAR_STEP: u64 = 16000000
+
+/// A bar as it was last drawn: how far its content was scrolled, and when that last changed (0: it is gone).
+struct BarSeen { key: str, off: f32, at: u64 = 0 }
+
+/// `due`: when the bars are next drawn again (0: nothing waits).
+struct ScrollBars { seen: Vec<BarSeen> = [], due: u64 = 0 }
+
+/// 1 shown, 0 gone, `age` ns after the last scroll.
+fn bar_alpha(age: u64) -> f32 {
+    if age < SBAR_STAYS { return 1.0 }
+    if age >= SBAR_STAYS + SBAR_FADES { return 0.0 }
+    1.0 - (age - SBAR_STAYS).to_f32() / SBAR_FADES.to_f32()
+}
+
+fn Page.bars_come_and_go(p: Page) -> bool { p.settings.habit.scrollbars_fade }
+
+/// How visible the bar `key` is, without drawing it: what a press asks.
+fn Page.bar_seen(p: Page, key: str) -> f32 {
+    if !p.bars_come_and_go() { return 1.0 }
+    let now = std.perf.now_ns()
+    for b in p.scrolled_bars.seen { if b.key == key { return if b.at == 0 { 0.0 } else { bar_alpha(now - b.at) } } }
+    0.0
+}
+
+/// The bar `key` is drawn, its content scrolled by `off`: how visible it is. `held`: it is in the hand or the content
+/// is still gliding.
+fn Page.bar_shown(mut p: Page, key: str, off: f32, held: bool) -> f32 {
+    if !p.bars_come_and_go() { return 1.0 }
+    let now = std.perf.now_ns()
+    let i: u64 = 0
+    while i < p.scrolled_bars.seen.len() && p.scrolled_bars.seen[i].key != key { i += 1 }
+    // new: nothing of it has scrolled yet
+    if i == p.scrolled_bars.seen.len() { p.scrolled_bars.seen.push(BarSeen { key: key.clone(), off }) }
+    if held || p.scrolled_bars.seen[i].off != off {
+        p.scrolled_bars.seen[i].off = off
+        p.scrolled_bars.seen[i].at = now
+        if p.scrolled_bars.due == 0 || p.scrolled_bars.due > now + SBAR_STAYS { p.scrolled_bars.due = now + SBAR_STAYS }
+    }
+    let at = p.scrolled_bars.seen[i].at
+    if at == 0 { 0.0 } else { bar_alpha(now - at) }
+}
+
+/// The loop's turn: bars that are fading are drawn again.
+fn Page.bars_due(mut p: Page) {
+    let now = std.perf.now_ns()
+    if p.scrolled_bars.due == 0 || now < p.scrolled_bars.due { return }
+    let next: u64 = 0
+    for i in 0..p.scrolled_bars.seen.len() {
+        let at = p.scrolled_bars.seen[i].at
+        if at == 0 { continue }
+        if now >= at + SBAR_STAYS + SBAR_FADES { p.scrolled_bars.seen[i].at = 0 }
+        else {
+            let then = std.num.max(at + SBAR_STAYS, now + SBAR_STEP)
+            if next == 0 || then < next { next = then }
+        }
+    }
+    p.scrolled_bars.due = next
+    let here = p.at
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        p.settings_redraw()
+        if p.v.front.there() { p.v.front.old = true }
+    }
+    p.turn_to(here)
+}
