@@ -22,6 +22,20 @@ struct Held {
     changed: bool = true
     told_at: u64 = 0
     over: bool = false
+    /// The words looked for ("": none) and the match shown.
+    needle: str = ""
+    hit: Option<Hit> = .None
+    /// The program inside chose a cursor shape.
+    shaped: bool = false
+    /// The end of what was read last, where a code for that may be cut in two.
+    tail: Vec<u8> = []
+}
+
+/// What the desk is told of a copy: the text, or for one too long to hand over only how long it is.
+fn copied(move text: str) -> Option<termwire.From> {
+    if text.is_empty() { .None }
+    else if text.len() > termwire.MOST_TEXT { .Some(termwire.From { k: "copy", n: text.len() }) }
+    else { .Some(termwire.From { k: "copy", text }) }
 }
 
 fn Held.write(mut h: Held, bytes: [u8]) {
@@ -68,8 +82,29 @@ fn Held.asked(mut h: Held, mut link: Link, p: pty.Pty, line: str) needs { Libc, 
         if said.yes { choose(mut h.t, (said.row, said.col), (said.row2, said.col2), said.n) } else { h.t.clear_selection() }
         h.changed = true
     } else if k == "copy" {
-        let text: str = h.t.selected_text()
-        if !text.is_empty() && text.len() <= termwire.MOST_TEXT { link.say(termwire.From { k: "copy", text }) }
+        if copied(h.t.selected_text()) is .Some(told) { link.say(told) }
+    } else if k == "select_all" {
+        let (total, cols) = (h.t.total_rows(), h.t.cols())
+        h.t.set_selection(vt.Selection { anchor: vt.AbsPoint { abs_row: 0, col: 0 }, focus: vt.AbsPoint { abs_row: total - 1, col: cols - 1 }, kind: .Line })
+        h.changed = true
+    } else if k == "at" {
+        h.t.scroll(.Bottom)
+        if said.n > 0 { h.t.scroll(.Delta(std.num.min(said.n, h.t.scrollback_len().to_i64()))) }
+        h.changed = true
+    } else if k == "clear" {
+        clear_kept(mut h.t)
+        h.shown.all = true
+        h.changed = true
+    } else if k == "find" {
+        h.find(mut link, said.text, said.n)
+    } else if k == "unfind" {
+        h.needle = ""
+        h.hit = .None
+        h.t.clear_selection()
+        h.shown.all = true
+        h.changed = true
+    } else if k == "link" {
+        link.say(termwire.From { k: "link", text: link_under(mut h.t, said.row.to_u64(), said.col.to_u64()) })
     } else if k == "close" {
         let runs = if said.yes { "" } else { running_under(h.shell) }
         if runs.is_empty() { h.over = true }
@@ -80,6 +115,28 @@ fn Held.asked(mut h: Held, mut link: Link, p: pty.Pty, line: str) needs { Libc, 
     }
 }
 
+/// The words looked for: the match to show is chosen and brought into the view, and the count is told.
+fn Held.find(mut h: Held, mut link: Link, text: str, step: i64) needs { Libc } {
+    if text.len() > 512 { return }
+    let was: Option<Hit> = if text == h.needle { h.hit } else { .None }
+    h.needle = text.clone()
+    let all = hits(mut h.t, h.needle)
+    let foot = h.t.total_rows() - h.t.viewport_offset() - 1
+    let at = hit_next(all.view_of(), was, step, foot)
+    if all.is_empty() {
+        h.hit = .None
+        h.t.clear_selection()
+    } else {
+        let hit = all[at]
+        h.hit = .Some(hit)
+        show_line(mut h.t, hit.line)
+        h.t.set_selection(vt.Selection { anchor: vt.AbsPoint { abs_row: hit.line, col: hit.from }, focus: vt.AbsPoint { abs_row: hit.line, col: std.num.min(hit.to, h.t.cols()).saturating_sub(1) }, kind: .Char })
+    }
+    link.say(termwire.From { k: "found", n: all.len(), at: if all.is_empty() { 0 } else { at + 1 } })
+    h.shown.all = true
+    h.changed = true
+}
+
 /// What the shell printed, into the screen; the screen's own answers go back to the shell, and nothing else the
 /// program asks for is done. False: the shell's side is closed.
 fn Held.read(mut h: Held, fd: i32) -> bool needs { Libc } {
@@ -87,6 +144,7 @@ fn Held.read(mut h: Held, fd: i32) -> bool needs { Libc } {
     for i in 0..4 {
         let got = Libc.read(fd, mut room, 65536u64)
         if got <= 0 { return i > 0 }
+        h.shaped = shaped_on(mut h.tail, h.shaped, room[0..got.to_u64()])
         h.t.feed(room[0..got.to_u64()])
         h.changed = true
         let events: Vec<vt.Event> = []
@@ -99,7 +157,31 @@ fn Held.read(mut h: Held, fd: i32) -> bool needs { Libc } {
 /// A line of `struct pollfd`: the file and what is waited for.
 fn watched(fd: i32, what: u64) -> u64 { fd.to_u32().to_u64() | (what << 32) }
 
-fn serve(path: str, app: str, id: str, cols: u64, rows: u64) -> u8 needs { Libc, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+/// The name of process `pid`: none when it has ended.
+fn program_name(pid: i32) -> Option<str> needs { std.sys.Fs } {
+    .Some(std.sys.Fs.read_text("/proc/$pid/comm") catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .None } })
+}
+
+/// The last name of the folder process `pid` is in: none when it has ended or the name is no text.
+fn folder_of(pid: i32) -> Option<str> needs { Libc } {
+    let room: Vec<u8> = Vec.filled(4096u64, 0u8)
+    let got = Libc.readlink(c_text("/proc/$pid/cwd"), mut room, 4096u64)
+    if got <= 0 { return .None }
+    let path: str = try { std.text.from_utf8_slice(room.view_of()[0..got.to_u64()])?.clone() } catch { std.Malformed { .. } => { return .None } }
+    if path == "/" { return .Some("/") }
+    let parts = std.text.split(path, "/")
+    if parts.is_empty() { .None } else { .Some(parts[parts.len() - 1].clone()) }
+}
+
+/// The name of the program in front and of the folder it is in, as a window's title may say them.
+fn front(fd: i32) -> (str, str) needs { Libc, std.sys.Fs } {
+    let group = Libc.tcgetpgrp(fd)
+    if group <= 0 { return ("", "") }
+    let name: str = program_name(group) ?? ""
+    (plain_words(name.trim(), 40), plain_words(folder_of(group) ?? "", 40))
+}
+
+fn serve(path: str, app: str, id: str, cols: u64, rows: u64, history: u64) -> u8 needs { Libc, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     // a desk that goes, or a terminal of the session's that hangs up, does not end the shell
     let _ = Libc.signal(13, 1u64)
     let _ = Libc.signal(1, 1u64)
@@ -111,8 +193,9 @@ fn serve(path: str, app: str, id: str, cols: u64, rows: u64) -> u8 needs { Libc,
     let shell: str = std.sys.Env.var("SHELL") ?? ""
     if !shell.starts_with("/") { shell = "/bin/sh" }
     let size = pty.WinSize.new(rows.to_u16(), cols.to_u16())
+    let home: str = std.sys.Env.var("HOME") ?? "/"
     let env = pty.EnvPolicy.Overlay { set: [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "omaplane")] }
-    let options = pty.SpawnOptions { cwd: std.sys.Env.var("HOME") ?? "/", env, size }
+    let options = pty.SpawnOptions { cwd: home.clone(), env, size }
     let p: pty.Pty = pty.Pty.spawn(shell, ["-l"], options) catch { std.sys.IoError { .. } => {
         std.sys.Stdio.eprintln("terminal: the shell cannot be started")
         let _ = Libc.unlink(c_text(path))
@@ -121,10 +204,13 @@ fn serve(path: str, app: str, id: str, cols: u64, rows: u64) -> u8 needs { Libc,
     let fd = p.wait_handle().as_raw_fd() ?? -1i32
     // F_SETFL, O_NONBLOCK: neither side is waited on
     let _ = Libc.fcntl(fd, 4, 2048u64)
-    let h = Held { t: vt.Terminal.with_config(vt.Config { size: vt.GridSize.new(rows, cols), scrollback: .Bytes(BACK_BYTES) }), app: app.clone(), id: id.clone(), shell: p.process_id().raw().to_u64() }
+    let h = Held { t: vt.Terminal.with_config(vt.Config { size: vt.GridSize.new(rows, cols), scrollback: if history == 0 { .Bytes(BACK_BYTES) } else { .Lines(history) } }), app: app.clone(), id: id.clone(), shell: p.process_id().raw().to_u64() }
     let ends = Libc.pidfd(p.process_id().raw().to_i32(), 0u32)
     let alone_since = std.perf.now_ns()
     let wired = true
+    // a program that starts and says nothing is still to be named
+    let look_at: u64 = 0
+    let named = ("", "")
     while !h.over {
         // POLLIN 1, POLLOUT 4
         let fds: Vec<u64> = [
@@ -134,7 +220,7 @@ fn serve(path: str, app: str, id: str, cols: u64, rows: u64) -> u8 needs { Libc,
             watched(ends, 1u64)
         ]
         let now = std.perf.now_ns()
-        let due: u64 = if link.fd < 0 { alone_since + ALONE_NS } else if h.changed && !link.waiting() { h.told_at + FRAME_NS } else { 0 }
+        let due: u64 = if link.fd < 0 { alone_since + ALONE_NS } else if h.changed && !link.waiting() { h.told_at + FRAME_NS } else { look_at }
         let ms: i32 = if due == 0 { -1i32 } else if due <= now { 0i32 } else { std.num.min((due - now) / 1000000 + 1, 3600000u64).to_i32() }
         let _ = Libc.poll(mut fds, 4u64, ms)
         if (fds[0] >> 48) & 25 != 0 && !h.read(fd) { wired = false }
@@ -164,8 +250,18 @@ fn serve(path: str, app: str, id: str, cols: u64, rows: u64) -> u8 needs { Libc,
             if link.fd >= 0 { link.say(termwire.From { k: "end" }) }
         }
         let now = std.perf.now_ns()
+        if look_at != 0 && now >= look_at {
+            look_at = 0
+            if front(fd) != named { h.changed = true }
+        }
         if link.fd >= 0 && h.changed && !link.waiting() && now - h.told_at >= FRAME_NS && !h.over {
-            link.say(screen_of(h.t, mut h.shown))
+            let said = screen_of(h.t, mut h.shown, h.needle)
+            named = front(fd)
+            said.runs = named.0.clone()
+            said.folder = named.1.clone()
+            if said.cursor == 1 && !h.shaped { said.cursor = 4u32 }
+            link.say(said)
+            look_at = now + 500000000
             h.changed = false
             h.told_at = now
         }
@@ -183,15 +279,17 @@ fn serve(path: str, app: str, id: str, cols: u64, rows: u64) -> u8 needs { Libc,
 pub fn main() -> u8 needs { std.sys.Host } {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() != 5 {
-            std.sys.Stdio.eprintln("usage: omaplane-terminal SOCKET APP ID COLS ROWS")
+        if args.len() != 5 && args.len() != 6 {
+            std.sys.Stdio.eprintln("usage: omaplane-terminal SOCKET APP ID COLS ROWS [ROWS_KEPT]")
             return 2
         }
         let cols = std.num.parse_u64(args[3].clone()) catch { std.Malformed { .. } | std.Overflow => 80u64 }
         let rows = std.num.parse_u64(args[4].clone()) catch { std.Malformed { .. } | std.Overflow => 24u64 }
+        // 0: as much as `BACK_BYTES` holds
+        let history: u64 = if args.len() < 6 { 0 } else { std.num.parse_u64(args[5].clone()) catch { std.Malformed { .. } | std.Overflow => 0 } }
         provide { std.Unsafe } {
             provide { Libc, pty.PtySys, std.os.Libc } {
-                return serve(args[0], args[1], args[2], std.num.clamp(cols, 2u64, termwire.MOST_COLS), std.num.clamp(rows, 1u64, termwire.MOST_ROWS))
+                return serve(args[0], args[1], args[2], std.num.clamp(cols, 2u64, termwire.MOST_COLS), std.num.clamp(rows, 1u64, termwire.MOST_ROWS), std.num.min(history, 1000000u64))
             }
         }
     }

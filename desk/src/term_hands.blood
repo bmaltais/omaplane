@@ -24,12 +24,35 @@ fn Page.term_event(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.Proc
     if ctrl && ev.key == outside.XK_ESCAPE || !alt_act(ev.key, ev.mods).is_empty() { return false }
     let letter: u32 = if ev.key >= 65 && ev.key <= 90 { ev.key + 32 } else { ev.key }
     let insert = ev.key == outside.XK_INSERT
-    if ctrl && shift && letter == code_of("w") {
+    let seeking = p.plane.bundles.wins[k].term[0].finding && p.plane.bundles.wins[k].term[0].find_typing
+    p.plane.bundles.wins[k].term[0].stirred = std.perf.now_ns()
+    p.plane.bundles.wins[k].term[0].dark = false
+    let size: str = if !ctrl || alt { "" } else { term_size_key(ev.key) }
+    if !size.is_empty() && p.term_sized(k, size) { return true }
+    let far: i64 = 1000000000
+    if ctrl && shift && letter == code_of("f") {
+        p.term_find_open(k)
+    } else if ctrl && shift && letter == code_of("a") {
+        p.plane.bundles.wins[k].term[0].say(termwire.To { k: "select_all" })
+    } else if ctrl && shift && letter == code_of("k") {
+        p.plane.bundles.wins[k].term[0].say(termwire.To { k: "clear" })
+    } else if ctrl && shift && (ev.key == outside.XK_UP || ev.key == outside.XK_DOWN) {
+        p.plane.bundles.wins[k].term[0].say(termwire.To { k: "wheel", n: if ev.key == outside.XK_UP { 1 } else { -1 } })
+    } else if ctrl && shift && (ev.key == outside.XK_HOME || ev.key == outside.XK_END) {
+        p.plane.bundles.wins[k].term[0].say(termwire.To { k: "at", n: if ev.key == outside.XK_HOME { far } else { 0 } })
+    } else if ctrl && shift && letter == code_of("w") {
         p.do_(desk.act.call("app.close").word("app", space.slab_name(id)))
     } else if ctrl && (shift && letter == code_of("c") || insert) {
         p.term_copy(k)
     } else if ctrl && shift && letter == code_of("v") || shift && !ctrl && insert {
         p.plane.bundles.paste_asked = true
+    } else if seeking {
+        // nothing typed into the box of what is looked for reaches the shell
+        let name: str = bundle_key_name(ev.key, ev.ch)
+        if name == "Escape" { p.term_find_close(k) }
+        else if name == "Return" { p.term_find_step(k, if shift { -1 } else { 1 }) }
+        else if name == "BackSpace" { p.term_find_words(k, "", true) }
+        else if !ctrl && !alt && bundle_one(name) { p.term_find_words(k, name, false) }
     } else if shift && !ctrl && (ev.key == KEY_PAGE_UP || ev.key == KEY_PAGE_DOWN) {
         let page = std.num.max(p.plane.bundles.wins[k].term[0].rows, 2u64).to_i64() - 1
         p.plane.bundles.wins[k].term[0].say(termwire.To { k: "wheel", n: if ev.key == KEY_PAGE_UP { page } else { -page } })
@@ -49,8 +72,71 @@ fn Page.term_copy(mut p: Page, k: u64) needs { desk.ffi.Proc } {
     p.plane.bundles.wins[k].term[0].say(termwire.To { k: "copy" })
 }
 
+/// The desk's key for the letters' size that `key` is, as Ctrl holds it: "" for none.
+fn term_size_key(key: u32) -> str {
+    // `+`, `=`, `-`, `0`, and the number pad's
+    if key == 43 || key == 61 || key == 65451 { "terminal.bigger" }
+    else if key == 45 || key == 95 || key == 65453 { "terminal.smaller" }
+    else if key == 48 || key == 65456 { "terminal.actual" }
+    else { "" }
+}
+
+/// Chooses the app's row that says it is `what` of its terminal's size. False: it has none.
+fn Page.term_sized(mut p: Page, k: u64, what: str) -> bool needs { desk.ffi.Proc, launch.Posix, host.wire.Wire, host.wire.Server } {
+    let row: str = ""
+    for m in p.plane.bundles.wins[k].menus { for r in m.rows { if r.desk == what { row = r.id.clone() } } }
+    if row.is_empty() { return false }
+    let _ = p.bundle_menu_row(p.plane.bundles.wins[k].id, row)
+    true
+}
+
+fn Page.term_find_open(mut p: Page, k: u64) needs { desk.ffi.Proc } {
+    p.plane.bundles.wins[k].term[0].finding = true
+    p.plane.bundles.wins[k].term[0].find_typing = true
+    p.term_find_step(k, 0)
+    p.settings_redraw()
+}
+
+fn Page.term_find_close(mut p: Page, k: u64) needs { desk.ffi.Proc } {
+    p.plane.bundles.wins[k].term[0].finding = false
+    p.plane.bundles.wins[k].term[0].find_typing = false
+    p.plane.bundles.wins[k].term[0].say(termwire.To { k: "unfind" })
+    p.settings_redraw()
+}
+
+/// The next match: `step` 1 the one before, -1 the one after, 0 for the words as they are now.
+fn Page.term_find_step(mut p: Page, k: u64, step: i64) needs { desk.ffi.Proc } {
+    let query: str = p.plane.bundles.wins[k].term[0].query.clone()
+    p.plane.bundles.wins[k].term[0].say(termwire.To { k: "find", text: query, n: step })
+}
+
+/// Letters typed or pasted into the box of what is looked for, or one taken back.
+fn Page.term_find_words(mut p: Page, k: u64, more: str, back: bool) needs { desk.ffi.Proc } {
+    let words: str = p.plane.bundles.wins[k].term[0].query.clone()
+    if back {
+        let kept: str = ""
+        let n: u64 = 0
+        for _ in words.chars() { n += 1 }
+        let at: u64 = 0
+        for c in words.chars() {
+            if at + 1 < n { std.text.push_char(mut kept, c) }
+            at += 1
+        }
+        words = kept
+    } else {
+        words = bundle_words("$words$more", 200)
+    }
+    p.plane.bundles.wins[k].term[0].query = words
+    p.term_find_step(k, 0)
+    p.settings_redraw()
+}
+
 fn Page.term_paste(mut p: Page, k: u64, text: str) needs { desk.ffi.Proc } {
     if p.plane.bundles.wins[k].term.is_empty() || text.len() > termwire.MOST_TEXT { return }
+    if p.plane.bundles.wins[k].term[0].finding && p.plane.bundles.wins[k].term[0].find_typing {
+        p.term_find_words(k, std.text.split(text, "\n")[0].clone(), false)
+        return
+    }
     p.plane.bundles.wins[k].term[0].say(termwire.To { k: "paste", text: text.clone() })
 }
 
@@ -64,18 +150,26 @@ fn Page.term_spot(p: Page, k: u64, x: f32, y: f32) -> Option<(u32, u32)> {
     let .Some(at) = p.across(id, x, y) else { return .None }
     let r = p.v.parts[id.to_u64() - 1].r
     let cell = (if t.cell > 0.0 { t.cell } else { 0.6 }) * t.size
-    let row = std.f32.clamp(std.f32.floor((at.1 - r.y - TERM_PAD) / std.f32.round(t.size * TERM_HIGH)), 0.0, (t.rows - 1).to_f32())
-    let col = std.f32.clamp(std.f32.floor((at.0 - r.x - TERM_PAD) / cell), 0.0, (t.cols - 1).to_f32())
+    let row = std.f32.clamp(std.f32.floor((at.1 - r.y - t.pad) / t.high), 0.0, (t.rows - 1).to_f32())
+    let col = std.f32.clamp(std.f32.floor((at.0 - r.x - t.pad) / cell), 0.0, (t.cols - 1).to_f32())
     .Some((row.to_u32(), col.to_u32()))
 }
 
 /// A press: letters are chosen by dragging, a word by the second press and a line by the third.
 fn Page.term_press(mut p: Page, k: u64, x: f32, y: f32) needs { desk.ffi.Proc } {
     let .Some(spot) = p.term_spot(k, x, y) else { return }
+    p.plane.bundles.wins[k].term[0].find_typing = false
+    // Ctrl: the address there, if there is one, is asked about
+    if p.v.hands.mods & outside.CTRL != 0 {
+        p.plane.bundles.wins[k].term[0].linking = true
+        p.plane.bundles.wins[k].term[0].say(termwire.To { k: "link", row: spot.0, col: spot.1 })
+        return
+    }
     let now = std.perf.now_ns()
-    let t = p.plane.bundles.wins[k].term[0]
-    let again = now - t.pressed_at < TERM_AGAIN_NS && [spot.0, spot.1] == t.pressed_on
-    let presses: u32 = if again { t.presses % 3 + 1 } else { 1u32 }
+    let last = p.plane.bundles.wins[k].term[0].presses
+    let again = now - p.plane.bundles.wins[k].term[0].pressed_at < TERM_AGAIN_NS && [spot.0, spot.1] == p.plane.bundles.wins[k].term[0].pressed_on
+    let presses: u32 = if again { last % 3 + 1 } else { 1u32 }
+    p.plane.bundles.wins[k].term[0].picked = presses > 1
     p.plane.bundles.wins[k].term[0].pressed_at = now
     p.plane.bundles.wins[k].term[0].pressed_on = [spot.0, spot.1]
     p.plane.bundles.wins[k].term[0].presses = presses
@@ -87,7 +181,12 @@ fn Page.term_press(mut p: Page, k: u64, x: f32, y: f32) needs { desk.ffi.Proc } 
 fn Page.term_drag(mut p: Page, x: f32, y: f32) -> bool needs { desk.ffi.Proc } {
     if !(p.v.hands.hold is .Spent) { return false }
     for k in 0..p.plane.bundles.wins.len() {
-        if p.plane.bundles.wins[k].term.is_empty() || !p.plane.bundles.wins[k].term[0].dragging { continue }
+        if p.plane.bundles.wins[k].term.is_empty() { continue }
+        if p.plane.bundles.wins[k].term[0].rolling {
+            p.term_roll(k, x, y)
+            return true
+        }
+        if !p.plane.bundles.wins[k].term[0].dragging { continue }
         if p.term_spot(k, x, y) is .Some(spot) {
             let from = p.plane.bundles.wins[k].term[0].pressed_on
             p.plane.bundles.wins[k].term[0].say(termwire.To { k: "choose", yes: [spot.0, spot.1] != from, row: from[0], col: from[1], row2: spot.0, col2: spot.1 })
@@ -97,20 +196,75 @@ fn Page.term_drag(mut p: Page, x: f32, y: f32) -> bool needs { desk.ffi.Proc } {
     false
 }
 
-fn Page.term_let_go(mut p: Page) {
-    for k in 0..p.plane.bundles.wins.len() { if !p.plane.bundles.wins[k].term.is_empty() { p.plane.bundles.wins[k].term[0].dragging = false } }
+/// The button is up: a drag over letters is done, and where the person asked for it what it chose is copied.
+fn Page.term_let_go(mut p: Page) needs { desk.ffi.Proc } {
+    for k in 0..p.plane.bundles.wins.len() {
+        if p.plane.bundles.wins[k].term.is_empty() { continue }
+        // a drag, or a second or third press that has not been let go of yet
+        let chose = p.plane.bundles.wins[k].term[0].dragging || std.mem.take(mut p.plane.bundles.wins[k].term[0].picked)
+        p.plane.bundles.wins[k].term[0].dragging = false
+        p.plane.bundles.wins[k].term[0].rolling = false
+        if chose && p.settings.habit.copy_chosen { p.term_copy(k) }
+    }
 }
 
-fn Page.term_wheel(mut p: Page, k: u64, down: f32) needs { desk.ffi.Proc } {
+/// The scroll bar under the pointer shows the rows that stand there.
+fn Page.term_roll(mut p: Page, k: u64, x: f32, y: f32) needs { desk.ffi.Proc } {
+    let id = p.id_of("ab:${p.plane.bundles.wins[k].id}:~sbar")
+    let (rows, back) = (p.plane.bundles.wins[k].term[0].rows, p.plane.bundles.wins[k].term[0].back)
+    if id == 0 || back == 0 { return }
+    let .Some(at) = p.across(id, x, y) else { return }
+    let r = p.v.parts[id.to_u64() - 1].r
+    p.plane.bundles.wins[k].term[0].say(termwire.To { k: "at", n: term_rolled(r.h, rows, back, at.1 - r.y).to_i64() })
+}
+
+/// Whether a press at `x`, `y` is on a terminal's screen: a Ctrl+press there is the terminal's, for an address.
+fn Page.term_under(p: Page, x: f32, y: f32) -> bool {
+    let words = std.text.split(p.name_of(p.pointed(x, y)), ":")
+    words.len() == 3 && words[0] == "ab" && words[2].starts_with("p~") && p.plane.bundles.wins.any({ w => !w.term.is_empty() && "${w.id}" == words[1] && "p~${w.term[0].part}" == words[2] })
+}
+
+fn Page.term_wheel(mut p: Page, k: u64, down: f32) needs { desk.ffi.Proc, launch.Posix, host.wire.Wire, host.wire.Server } {
+    // Ctrl and the wheel: the letters' size
+    if p.v.hands.mods & outside.CTRL != 0 && down != 0.0 {
+        let _ = p.term_sized(k, if down < 0.0 { "terminal.bigger" } else { "terminal.smaller" })
+        return
+    }
     let by = std.f32.round(down * 3.0).to_i64()
     if by != 0 { p.plane.bundles.wins[k].term[0].say(termwire.To { k: "wheel", n: -by }) }
 }
 
 /// The right button's menu.
 fn Page.term_rows(p: Page, id: u32) -> Vec<desk.scene.MenuRow> {
+    let out = p.term_edit_rows(id)
+    let on = p.settings.habit.copy_chosen
+    let turn = desk.act.call("setting.set").word("id", "terminal.copy_chosen").num("value", if on { 0.0 } else { 1.0 })
+    out.push(menu_row(2, "Copy on Select", turn, "", true, on))
+    out
+}
+
+/// The desk's rows for a terminal, the same in its own menu, the Edit menu and the sign's list.
+fn Page.term_edit_rows(p: Page, id: u32) -> Vec<desk.scene.MenuRow> {
     let name: str = p.plane.space.card(id).name.clone()
     [
         menu_row(0, "Copy", edit_call(name, "copy"), "Ctrl+Shift+C", true)
         menu_row(0, "Paste", edit_call(name, "paste"), "Ctrl+Shift+V", true)
+        menu_row(0, "Select All", edit_call(name, "select-all"), "Ctrl+Shift+A", true)
+        menu_row(1, "Find…", edit_call(name, "find"), "Ctrl+Shift+F", true)
+        menu_row(1, "Clear", edit_call(name, "clear"), "Ctrl+Shift+K", true)
     ]
+}
+
+/// A row of those, done.
+fn Page.term_do(mut p: Page, k: u64, what: str) needs { desk.ffi.Proc } {
+    if what == "copy" { p.term_copy(k) }
+    else if what == "paste" { p.plane.bundles.paste_asked = true }
+    else if what == "select-all" { p.plane.bundles.wins[k].term[0].say(termwire.To { k: "select_all" }) }
+    else if what == "clear" { p.plane.bundles.wins[k].term[0].say(termwire.To { k: "clear" }) }
+    else if what == "find" { p.term_find_open(k) }
+    else if what == "find-next" || what == "find-previous" {
+        p.plane.bundles.wins[k].term[0].finding = true
+        p.term_find_step(k, if what == "find-next" { 1 } else { -1 })
+        p.settings_redraw()
+    }
 }
