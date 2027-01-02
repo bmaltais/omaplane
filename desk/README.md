@@ -767,6 +767,12 @@ folder). The dock's file key and the person's default file manager are as they w
   widens it, and that folder's column stays so (`files-column-view-finder`, the last 64 folders); a tab is dragged to another place among the tabs.
 - **New** (`src/browse_new.blood`; the look's `new_menu`, Skylight): the key asks Folder or Text Document. An empty
   `New Text Document.txt` is made under a name that is free, named at once, and taken back by Undo.
+- **A narrow window** without a title bar (Glass under 600 wide) has no side column, and its toolbar starts after the
+  window's three keys; what does not fit is left out (`bar_drop`), the folder's name cut short first.
+- **Lists that scroll by themselves.** Files held near the head or foot of a list, the icons or the side column scroll
+  it, faster the nearer the end, and the wheel scrolls during a drag. A button whose release is not heard (the pointer
+  left with it held) ends what it began, so the wheel is not kept from the lists (`buttons_heard`, `src/hands.blood`).
+- **Get Info closed** gives the keys back to the window that had them.
 - **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
   Trash too), a crumb of the path, another Files window or the desktop, and the desktop's icons onto a window. A drag
   moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
