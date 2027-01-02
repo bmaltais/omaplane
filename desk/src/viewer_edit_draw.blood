@@ -1,0 +1,129 @@
+/// The edit's side panel: the sliders, or the shapes of a cut, and under them the keys that end the edit. Its sizes
+/// and colours are the look's file's (viewer_look.blood).
+namespace desk.app
+
+/// A slider's words.
+fn edit_named(name: str) -> str {
+    if name == "light" { "Light" }
+    else if name == "contrast" { "Contrast" }
+    else if name == "saturation" { "Saturation" }
+    else if name == "warmth" { "Warmth" }
+    else { "Straighten" }
+}
+
+/// What a slider's value says: "+12", "−2.5°".
+fn edit_said(r: Recipe, name: str) -> str {
+    let v = edit_value(r, name)
+    let sign: str = if v > 0.0 { "+" } else if v < 0.0 { "−" } else { "" }
+    let a: f32 = std.f32.abs(v)
+    let half = a - std.f32.floor(a) > 0.25
+    let n = std.f32.floor(a).to_u32()
+    let number: str = if half { "$n.5" } else { "$n" }
+    if name == "straighten" { "$sign$number°" } else { "$sign$number" }
+}
+
+/// A shape's words.
+fn shape_named(shape: u32) -> str {
+    if shape == SHAPE_OWN { "Original" } else if shape == SHAPE_ONE { "1:1" } else if shape == SHAPE_FOUR { "4:3" } else if shape == SHAPE_WIDE { "16:9" } else { "Free" }
+}
+
+/// The keys that can be pressed now, and the one in use.
+fn Page.viewer_edit_state(p: Page, what: str) -> (bool, bool) {
+    let e = p.plane.viewer.edit
+    let ready = e.loaded && !e.saving
+    let on = if what == "cancel" { !e.saving }
+        else if what == "save" || what == "replace" { ready && !recipe_plain(e.r) }
+        else if what == "undo-edit" { ready && !p.plane.viewer.edit.past.is_empty() }
+        else if what == "redo-edit" { ready && !p.plane.viewer.edit.ahead.is_empty() }
+        else if what == "reset" { ready && !recipe_same(e.r, p.plane.viewer.edit.start) }
+        else { ready }
+    let chosen = what == "crop" && e.framing || what == "adjust" && !e.framing || what == "compare" && e.comparing != 0
+    (on, chosen)
+}
+
+/// One slider with its words over it, from `x` over `wide` at `y`.
+fn Page.viewer_slider(p: Page, mut l: Laid, name: str, x: f32, y: f32, wide: f32) {
+    let look = p.plane.viewer.look.clone()
+    let r = p.plane.viewer.edit.r
+    let _ = l.said("n-$name", x, y + 8.0, wide - 56.0, edit_named(name), look.text, engine.palette.INK, 500u32, 0.0)
+    let _ = l.said("v-$name", x + wide - 56.0, y + 8.0, 56.0, edit_said(r, name), look.text - 1.0, engine.palette.MUTE, 400u32, 2.0)
+    let high = look.edit_slider
+    let room = engine.geom.rect(l.x + x, l.y + std.f32.round(y + 18.0), wide, high)
+    let live = p.plane.viewer.edit.loaded && !p.plane.viewer.edit.saving
+    let part = desk.scene.part(desk.scene.SLIDER, "${l.mark}:${l.id}:${if live { "sl-" } else { "x-" }}$name", room, desk.scene.ON_WINDOW)
+    part.role = l.id
+    part.fixed = (edit_value(r, name) + edit_far(name)) * 50.0 / edit_far(name)
+    if !live { part.held = desk.scene.HELD_DISABLED }
+    l.parts.push(move part)
+}
+
+/// The keys that end the edit, one under another, from the panel's foot up. `names`: as they are listed.
+fn Page.viewer_foot_keys(p: Page, mut l: Laid, names: [str], x: f32, bottom: f32, wide: f32) -> f32 {
+    let look = p.plane.viewer.look.clone()
+    let y = bottom
+    let n = names.len()
+    for i in 0..n {
+        let what: str = names[n - 1 - i].clone()
+        let words = viewer_words(what)
+        if words.is_empty() { continue }
+        let (on, _) = p.viewer_edit_state(what)
+        y -= 30.0
+        l.key(what, x, y, wide, 30.0, words, look.text, on, if what == "save" { 0.16 } else { 0.06 }, look.radius)
+        y -= 8.0
+    }
+    y
+}
+
+/// The panel over the window's right side, from `x` to its end and from `y` down; `over`: the toolbar's keys that had
+/// no room.
+fn Page.viewer_edit_panel(mut p: Page, mut l: Laid, x: f32, y: f32, wide: f32, tall: f32, over: [str]) {
+    let look = p.plane.viewer.look.clone()
+    let e = p.plane.viewer.edit
+    let ground = if p.night { look.edit_ground_night } else { look.edit_ground }
+    let corner = if look.bare { desk.scene.window_corner(p.look) } else { std.f32.min(desk.scene.window_corner(p.look), 8.0) }
+    l.ground("panel", x, y, wide, tall - y, ground, corner)
+    l.ground("panel-top", x, y, wide, corner, ground, 0.0)
+    l.ground("panel-left", x, y, corner, tall - y, ground, 0.0)
+    let edge = l.put(desk.scene.SET_HAIR, "panel-edge", x, y, 1.0, tall - y, "")
+    l.parts[edge].fixed = 0.1
+
+    let pad: f32 = 16.0
+    let (left, across) = (x + pad, wide - 2.0 * pad)
+    let foot: Vec<str> = []
+    for what in look.edit_foot { foot.push(what.clone()) }
+    for what in over { if !foot.contains(what) && !viewer_words(what).is_empty() { foot.push(what.clone()) } }
+    let bottom = p.viewer_foot_keys(mut l, foot.view_of(), left, tall - pad, across)
+    if e.saving || !e.loaded {
+        let _ = l.said("busy", left, bottom - 10.0, across, if e.saving { "Saving…" } else { "Reading…" }, look.text, engine.palette.MUTE, 400u32, 1.0)
+    }
+
+    let at = y + pad
+    let _ = l.said("heading", left, at + 7.0, across, if e.framing { "Crop" } else { "Adjust" }, look.text + 2.0, engine.palette.INK, 700u32, 0.0)
+    at += 28.0
+    let rows: f32 = if e.framing { 3.0 } else { 4.0 }
+    // the rows close up where the window is low
+    let room = bottom - at - (if e.framing { 124.0 } else { 44.0 })
+    let row = std.f32.clamp(room / (if e.framing { 1.0 } else { rows }), 40.0, look.edit_row)
+    if e.framing {
+        let half = (across - 8.0) * 0.5
+        for shape in 0..5u32 {
+            let column = (shape % 2).to_f32()
+            let line = (shape / 2).to_f32()
+            let i = l.put(desk.scene.SET_KEY, "shape-$shape", left + column * (half + 8.0), at + line * 34.0, half, 28.0, shape_named(shape))
+            l.parts[i].size = look.text
+            l.parts[i].extra = look.radius
+            l.parts[i].at = [if e.loaded && !e.saving { 0.0 } else { 1.0 }, if e.shape == shape { 0.18 } else { 0.05 }]
+            l.parts[i].rank = 0
+        }
+        at += 3.0 * 34.0 + 10.0
+        p.viewer_slider(mut l, "straighten", left, at, across)
+        at += row
+    } else {
+        for name in ["light", "contrast", "saturation", "warmth"] {
+            p.viewer_slider(mut l, name, left, at, across)
+            at += row
+        }
+    }
+    let (on, _) = p.viewer_edit_state("reset")
+    l.key("reset", left, at + 4.0, across, 28.0, "Reset", look.text, on, 0.05, look.radius)
+}
