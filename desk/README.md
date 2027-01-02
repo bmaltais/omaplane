@@ -795,7 +795,7 @@ folder). The dock's file key and the person's default file manager are as they w
   in the system's own window: omaplane neither sees nor keeps it. Left out: swap, EFI, boot and recovery partitions,
   members of a raid or of LVM, what udisks is told to ignore, and encrypted containers (they cannot be unlocked
   here yet). They are listed (`lsblk`) when a window opens or reads a folder, so one just plugged in shows at the
-  next of those (`F5`). There is no unmount or eject yet. Hidden sessions list none (`OMAPLANE_FILES_DRIVES`). The
+  next of those (`F5`). There is no unmount or eject yet. Hidden sessions list none and show no mounted one (`OMAPLANE_FILES_DRIVES`, `OMAPLANE_FILES_MOUNTS`). The
   check: `tools/files-drives.sh [OUT [glass|sky|plain]]`, with made-up drives.
 - **A slow drive.** Folders are read on three threads of the window's own, and rename, new folder, move and the
   Trash run on one more, so a folder that does not answer says "Still loading…" and can be left. Copies, undo, Get
@@ -1961,6 +1961,11 @@ settings file, their words `[search_words] apps`, `files`, `actions`. A fourth k
 is there where Omarchy's menu has its row `trigger.clipboard-history`, and does what that row does: the desk keeps no
 clipboard history of its own. Where a look's app rows are of one line (`app_second = 0`), an open window's says no more either,
 unless two have one name.
+
+**Tab into a row** (with those keys, where `[search_words] tab` has a word; Glass): the chosen row of a found folder,
+or of Files, says "Search NAME" and a `tab` cap at its right, and Tab does that: the folder's own files, folders first
+(hidden ones left out; typing searches under it; Backspace in the empty field leaves), or the files. Once Tab is
+walking down the rows it goes on doing that, and Right still completes the name.
 
 ## The glowing cube
 
@@ -3485,7 +3490,8 @@ after that has moved, turn it off and on. Check: `tools/login.sh`, with a system
   file the bars show until omaplane leaves full screen and comes back (`F` twice).
 - **From a text console** (Ctrl+Alt+F3, log in): `systemctl --user disable --now omaplane`.
 - **A desk that runs already** is left to run: the unit's start ends at once. Started by hand beside the unit's, a
-  second desk opens, as two started by hand do.
+  second desk opens, as two started by hand do. A checkout's own `build/desk` does not: over a desk that runs it
+  says so and ends, as it would write that one's files. Try it in a hidden session (`tools/headless.sh`).
 - **The apps** are kept by their host in a scope of its own, as for a desk started by hand: a crash, *Restart
   omaplane* and *Quit* with "Keep them running" leave them. Logout ends them, with user lingering on or off.
 
