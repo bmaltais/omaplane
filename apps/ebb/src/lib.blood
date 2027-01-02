@@ -571,7 +571,7 @@ fn fall(z: f32) -> f32 {
 /// What a picture of any size is made of: where the pools stand, how wide, their colours, the ground under them and
 /// how far a grain of the film may go from the colour, of 255.
 @derive(Copy)
-struct Field { n: u64, across: [f32; 8], tall: [f32; 8], rr: [f32; 8], rgb: [[f32; 3]; 8], ground: [f32; 3], grain: f32, cover: f32, cloud: [f32; 3], blown: f32 }
+struct Field { n: u64, across: [f32; 8], tall: [f32; 8], rr: [f32; 8], rgb: [[f32; 3]; 8], ground: [f32; 3], grain: f32 }
 
 fn mix(a: f32, b: f32, far: f32) -> f32 { a + (b - a) * far }
 
@@ -612,15 +612,33 @@ fn lit(c: [f32; 3], m: Mood, mean: f32) -> [f32; 3] {
 
 fn parts_of(c: u32) -> [f32; 3] { [(c >> 16).to_f32(), ((c >> 8) & 255u32).to_f32(), (c & 255u32).to_f32()] }
 
-fn field(chosen: Chosen, time: f32, mixing: f32, m: Mood, blown: f32) -> Field {
-    let f = Field { n: chosen.blobs.to_u64(), across: [0.0; 8], tall: [0.0; 8], rr: [1.0; 8], rgb: [[0.0; 3]; 8], ground: [0.0; 3], grain: chosen.grain.to_f32() * 0.39, cover: m.sky * m.cloud, cloud: [0.0; 3], blown }
-    let t = time + chosen.jump.to_f32() * 97.31
-    let hues = now(chosen, mixing)
+/// How light a palette is on the whole, 0 to 255.
+fn mean_of(hues: [u32; 8]) -> f32 {
     let mean = 0.0f32
     for i in 0..8u64 {
         let c = parts_of(hues[i])
         mean += (c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11) * 0.125
     }
+    mean
+}
+
+/// The banks of cloud of a picture: how much of the sky they cover, their colour, and how far the wind has taken them.
+/// (Apart from `Field`, which the loop over the pixels copies: what is in it costs at every pixel.)
+@derive(Copy)
+struct Clouds { cover: f32, colour: [f32; 3], blown: f32 }
+
+fn clouds(chosen: Chosen, mixing: f32, m: Mood, blown: f32) -> Clouds {
+    let mean = mean_of(now(chosen, mixing))
+    // white in fair weather, grey when the sky is covered, a little of the palette in it
+    let c = m.sky * m.cloud
+    Clouds { cover: c, colour: hour([mix(236.0, 168.0, c) + mean * 0.08, mix(238.0, 174.0, c) + mean * 0.08, mix(242.0, 186.0, c) + mean * 0.08], m), blown }
+}
+
+fn field(chosen: Chosen, time: f32, mixing: f32, m: Mood) -> Field {
+    let f = Field { n: chosen.blobs.to_u64(), across: [0.0; 8], tall: [0.0; 8], rr: [1.0; 8], rgb: [[0.0; 3]; 8], ground: [0.0; 3], grain: chosen.grain.to_f32() * 0.39 }
+    let t = time + chosen.jump.to_f32() * 97.31
+    let hues = now(chosen, mixing)
+    let mean = mean_of(hues)
     for i in 0..f.n {
         let k = i.to_f32()
         f.across[i] = (0.5 + 0.46 * wave(t * 0.31 * (1.0 + 0.17 * k) + k * 2.1)) * ASPECT
@@ -631,9 +649,6 @@ fn field(chosen: Chosen, time: f32, mixing: f32, m: Mood, blown: f32) -> Field {
     }
     let base = lit(parts_of(hues[0]), m, mean)
     f.ground = [base[0] * 0.12, base[1] * 0.12, base[2] * 0.12]
-    // white in fair weather, grey when the sky is covered, a little of the palette in it
-    let c = f.cover
-    f.cloud = hour([mix(236.0, 168.0, c) + mean * 0.08, mix(238.0, 174.0, c) + mean * 0.08, mix(242.0, 186.0, c) + mean * 0.08], m)
     f
 }
 
@@ -650,15 +665,15 @@ fn noise(x: f32, y: f32) -> f32 {
 
 /// How thick the banks of cloud are, 0 to 1, at `BANKS_ACROSS` by `BANKS_DOWN` places over the picture. They are
 /// wider than tall, and their shape changes as they go: the finer ones go a little faster.
-fn banks(f: Field, mut out: [f32]) {
-    if f.cover <= 0.0 { return }
-    let from = 0.60 - 0.25 * f.cover
-    let most = (0.54 - 0.06 * f.cover) * std.f32.min(f.cover * 4.0, 1.0)
+fn banks(c: Clouds, mut out: [f32]) {
+    if c.cover <= 0.0 { return }
+    let from = 0.60 - 0.25 * c.cover
+    let most = (0.54 - 0.06 * c.cover) * std.f32.min(c.cover * 4.0, 1.0)
     for j in 0..BANKS_DOWN {
         let v = j.to_f32() / (BANKS_DOWN - 1).to_f32()
         for i in 0..BANKS_ACROSS {
             let u = i.to_f32() / (BANKS_ACROSS - 1).to_f32() * ASPECT
-            let n = 0.6 * noise(u * 1.9 + f.blown, v * 4.2 + 3.0) + 0.3 * noise(u * 4.0 + 3.0 * f.blown + 31.0, v * 8.5 + 11.0) + 0.1 * noise(u * 9.0 + 5.0 * f.blown + 77.0, v * 17.0 + 5.0)
+            let n = 0.6 * noise(u * 1.9 + c.blown, v * 4.2 + 3.0) + 0.3 * noise(u * 4.0 + 3.0 * c.blown + 31.0, v * 8.5 + 11.0) + 0.1 * noise(u * 9.0 + 5.0 * c.blown + 77.0, v * 17.0 + 5.0)
             out[j * BANKS_ACROSS + i] = ease((n - from) * 3.4) * most
         }
     }
@@ -718,7 +733,7 @@ fn line_of(f: Field, g: Grid, v: f32, cols: [f32], mut out: [f32]) {
 }
 
 /// The banks of cloud over one row of colours.
-fn cloud_over(f: Field, g: Grid, v: f32, thick: [f32], mut out: [f32]) {
+fn cloud_over(c: Clouds, g: Grid, v: f32, thick: [f32], mut out: [f32]) {
     let down = std.f32.clamp(v * (BANKS_DOWN - 1).to_f32(), 0.0, (BANKS_DOWN - 1).to_f32() - 0.001)
     let j = down.to_u64()
     let t = down - j.to_f32()
@@ -730,7 +745,7 @@ fn cloud_over(f: Field, g: Grid, v: f32, thick: [f32], mut out: [f32]) {
         let at = std.f32.clamp((g.from + g.step * x.to_f32()) * to, 0.0, last)
         let i = at.to_u64()
         let d = mix(row[i], row[i + 1], at - i.to_f32())
-        for k in 0..3u64 { out[x * 3 + k] += (f.cloud[k] - out[x * 3 + k]) * d }
+        for k in 0..3u64 { out[x * 3 + k] += (c.colour[k] - out[x * 3 + k]) * d }
     }
 }
 
@@ -741,9 +756,10 @@ fn byte(c: f32, d: f32) -> u8 { std.f32.clamp(c + d, 0.0, 255.0).to_u8() }
 /// The desk dithers it as it lays it over the screen. `grained`: the window's, where a pixel is about one of the
 /// screen; the wallpaper is stretched over all of it, so the desk lays its grain (`Answer.grain`).
 fn small(s: State, grained: bool, y0: u32, rows: u32, mut out: [u8]) {
-    let f = field(s.chosen, s.time, s.mixing, s.mood, s.blown)
+    let f = field(s.chosen, s.time, s.mixing, s.mood)
+    let sky = clouds(s.chosen, s.mixing, s.mood, s.blown)
     let thick: [f32; 984] = [0.0; 984]
-    banks(f, mut thick)
+    banks(sky, mut thick)
     let g = Grid { from: ASPECT / 480.0, step: ASPECT / 240.0, wide: 240 }
     let cols: [f32; 1920] = [0.0; 1920]
     let line: [f32; 720] = [0.0; 720]
@@ -752,7 +768,7 @@ fn small(s: State, grained: bool, y0: u32, rows: u32, mut out: [u8]) {
         let y = y0.to_u64() + row
         let v = (y.to_f32() + 0.5) / 135.0
         line_of(f, g, v, cols, mut line)
-        if f.cover > 0.0 { cloud_over(f, g, v, thick, mut line) }
+        if sky.cover > 0.0 { cloud_over(sky, g, v, thick, mut line) }
         for x in 0..240u64 {
             let at = (row * 240 + x) * 4
             let d: f32 = 0.5
@@ -777,9 +793,10 @@ const LONG: u64 = 1 + SAVED * 3
 /// places the sums are in whole numbers (65536 to a step). Each pixel is rounded up or down by chance, so that the
 /// picture has no bands.
 fn still(p: Still, from: u64, to: u64, mut bytes: [u8]) {
-    let f = field(p.chosen, p.time, p.mixing, p.mood, p.blown)
+    let f = field(p.chosen, p.time, p.mixing, p.mood)
+    let sky = clouds(p.chosen, p.mixing, p.mood, p.blown)
     let thick: [f32; 984] = [0.0; 984]
-    banks(f, mut thick)
+    banks(sky, mut thick)
     let high = SHAPES[p.shape.to_u64()]
     let span = SAVED.to_f32() / high.to_f32()
     let g = Grid { from: (ASPECT - span) * 0.5, step: span / (KNOTS - 1).to_f32(), wide: KNOTS }
@@ -797,9 +814,9 @@ fn still(p: Still, from: u64, to: u64, mut bytes: [u8]) {
         let t = along - k.to_f32()
         if k != had {
             line_of(f, g, k.to_f32() / (KNOTS_DOWN - 1).to_f32(), cols, mut above)
-            if f.cover > 0.0 { cloud_over(f, g, k.to_f32() / (KNOTS_DOWN - 1).to_f32(), thick, mut above) }
+            if sky.cover > 0.0 { cloud_over(sky, g, k.to_f32() / (KNOTS_DOWN - 1).to_f32(), thick, mut above) }
             line_of(f, g, (k + 1).to_f32() / (KNOTS_DOWN - 1).to_f32(), cols, mut below)
-            if f.cover > 0.0 { cloud_over(f, g, (k + 1).to_f32() / (KNOTS_DOWN - 1).to_f32(), thick, mut below) }
+            if sky.cover > 0.0 { cloud_over(sky, g, (k + 1).to_f32() / (KNOTS_DOWN - 1).to_f32(), thick, mut below) }
             had = k
         }
         for i in 0..KNOTS * 3 { line[i] = ((above[i] * (1.0 - t) + below[i] * t) * 256.0).to_i32() }
