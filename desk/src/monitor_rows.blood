@@ -5,7 +5,7 @@ namespace desk.app
 /// A window of the desk's and the process behind it (`start`: the one the desk started for it).
 struct MonApp { win: u32, pid: i32, start: i32, name: str, icon: str }
 
-/// A line of the list. `key` stays with what the line is of while the list moves: `a:NAME` an app, `p:PID:START` a
+/// A line of the list. `key` stays with what the line is of while the list moves: `a:PID` an app, `p:PID:START` a
 /// process, `h:...` a heading. `wins`: the app's windows.
 struct MonRow {
     key: str
@@ -30,24 +30,72 @@ struct MonRow {
 
 fn monitor_key(p: monwire.Proc) -> str { "p:${p.pid}:${p.start}" }
 
-/// The app each process belongs to: the first of it and its ancestors that has a window or was started for one
-/// (`""`: none). The desk's other children are its own.
-fn monitor_owners(procs: [monwire.Proc], apps: [MonApp], desk: u32) -> Vec<str> {
+/// The windows that share a process, as one line: ending that process takes them all.
+struct MonGroup { key: str, name: str, icon: str = "", wins: Vec<u32> = [], names: Vec<str> = [] }
+
+/// Whether two windows are of one process, their own or the one that was started for both (`held`: the processes
+/// that have a window themselves, which are no such common one).
+fn monitor_shares(a: MonApp, b: MonApp, held: [u32]) -> bool {
+    if a.pid > 0 && a.pid == b.pid { return true }
+    a.start > 0 && a.start == b.start && !held.any({ h => h.to_i64() == a.start.to_i64() })
+}
+
+/// The groups of `apps`, and the group of each process: that of the first of it and its ancestors that has a window
+/// or was started for one (-1: none). The desk's other children are its own, the last group.
+fn monitor_owners(procs: [monwire.Proc], apps: [MonApp], desk: u32) -> (Vec<MonGroup>, Vec<i64>) {
     let parent: Map<u32, u32> = Map.new()
     for p in procs { parent.insert(p.pid, p.parent) }
-    let of: Map<u32, str> = Map.new()
-    for a in apps {
-        if a.pid > 0 { of.insert(a.pid.to_u64().to_u32(), a.name.clone()) }
-        if a.start > 0 { of.insert(a.start.to_u64().to_u32(), a.name.clone()) }
+    let held: Vec<u32> = []
+    for a in apps { if a.pid > 0 { held.push(a.pid.to_u64().to_u32()) } }
+    let label: Vec<u64> = []
+    for i in 0..apps.len() { label.push(i) }
+    let moved = true
+    while moved {
+        moved = false
+        for i in 0..apps.len() {
+            for j in 0..apps.len() {
+                if label[j] < label[i] && monitor_shares(apps[i], apps[j], held.view_of()) {
+                    label[i] = label[j]
+                    moved = true
+                }
+            }
+        }
     }
-    of.insert(desk, "omaplane")
-    let out: Vec<str> = []
+    let groups: Vec<MonGroup> = []
+    let lowest: Vec<i32> = []
+    let group: Vec<u64> = []
+    for i in 0..apps.len() {
+        let a: MonApp = apps[i].clone()
+        let g: u64 = if label[i] < i { group[label[i]] } else {
+            groups.push(MonGroup { key: "", name: "", icon: a.icon.clone() })
+            lowest.push(std.i32.MAX)
+            groups.len() - 1
+        }
+        group.push(g)
+        groups[g].wins.push(a.win)
+        if !groups[g].names.contains(a.name) { groups[g].names.push(a.name.clone()) }
+        let number = if a.pid > 0 { a.pid } else { a.start }
+        lowest[g] = std.num.min(lowest[g], number)
+    }
+    for g in 0..groups.len() {
+        groups[g].key = "a:${lowest[g]}"
+        groups[g].name = std.text.join(groups[g].names, ", ")
+    }
+    let of: Map<u32, u64> = Map.new()
+    for i in 0..apps.len() {
+        let a: MonApp = apps[i].clone()
+        if a.start > 0 && !held.contains(a.start.to_u64().to_u32()) { of.insert(a.start.to_u64().to_u32(), group[i]) }
+        if a.pid > 0 { of.insert(a.pid.to_u64().to_u32(), group[i]) }
+    }
+    of.insert(desk, groups.len())
+    groups.push(MonGroup { key: "a:omaplane", name: "omaplane", names: ["omaplane"] })
+    let out: Vec<i64> = []
     for p in procs {
         let at = p.pid
-        let found: str = ""
+        let found: i64 = -1
         for _ in 0..64 {
-            if of.lookup(at) is .Some(name) {
-                found = name
+            if of.lookup(at) is .Some(g) {
+                found = g.to_i64()
                 break
             }
             at = parent.lookup(at) ?? 0u32
@@ -55,7 +103,7 @@ fn monitor_owners(procs: [monwire.Proc], apps: [MonApp], desk: u32) -> Vec<str> 
         }
         out.push(found)
     }
-    out
+    (groups, out)
 }
 
 /// Whether a process is among what is looked for (`q` in small letters): by its name or its number.
@@ -92,31 +140,26 @@ fn monitor_rows(procs: [monwire.Proc], apps: [MonApp], desk: u32, asked: MonAske
         loose.sort_by({ a, b => monitor_order(a, b, by, turned) })
         return loose
     }
-    let owners = monitor_owners(procs, apps, desk)
+    let (found, owners) = monitor_owners(procs, apps, desk)
     let groups: Vec<MonRow> = []
     let members: Vec<Vec<MonRow>> = []
-    let at: Map<str, u64> = Map.new()
-    let mine: Map<u32, str> = Map.new()
-    for i in 0..procs.len() { mine.insert(procs[i].pid, owners[i].clone()) }
+    let at: Map<i64, u64> = Map.new()
+    let mine: Map<u32, i64> = Map.new()
+    for i in 0..procs.len() { mine.insert(procs[i].pid, owners[i]) }
     for i in 0..procs.len() {
         let p = procs[i].clone()
-        let name: str = owners[i].clone()
-        if name.is_empty() {
+        let of = owners[i]
+        if of < 0 {
             if monitor_fits(q, p.name, p.pid) { loose.push(monitor_line(p, 1)) }
             continue
         }
-        let g: u64 = match at.lookup(name) {
+        let g: u64 = match at.lookup(of) {
             .Some(g) => g
             .None => {
-                let row = MonRow { key: "a:$name", name: name.clone(), group: true }
-                for a in apps {
-                    if a.name != name { continue }
-                    row.icon = a.icon.clone()
-                    row.wins.push(a.win)
-                }
-                groups.push(row)
+                let from: MonGroup = found[of.to_u64()].clone()
+                groups.push(MonRow { key: from.key.clone(), name: from.name.clone(), icon: from.icon.clone(), wins: from.wins.clone(), group: true })
                 members.push([])
-                at.insert(name.clone(), groups.len() - 1)
+                at.insert(of, groups.len() - 1)
                 groups.len() - 1
             }
         }
@@ -124,7 +167,7 @@ fn monitor_rows(procs: [monwire.Proc], apps: [MonApp], desk: u32, asked: MonAske
         groups[g].mem += p.mem
         groups[g].threads += p.threads
         // the app's own number: of the processes no other of its processes started
-        if (mine.lookup(p.parent) ?? "") != name {
+        if (mine.lookup(p.parent) ?? -1i64) != of {
             groups[g].roots.push((p.pid, p.start))
             if groups[g].pid == 0 || p.pid < groups[g].pid {
                 groups[g].pid = p.pid
@@ -157,6 +200,56 @@ fn monitor_rows(procs: [monwire.Proc], apps: [MonApp], desk: u32, asked: MonAske
         for r in loose { out.push(r.clone()) }
     }
     out
+}
+
+/// What ending the processes `targets` touches: the windows of the line and of those processes (`wins`), their
+/// names, and the names of windows that what they started has, which may end with them.
+fn monitor_hit(procs: [monwire.Proc], apps: [MonApp], targets: [(u32, u64)], wins: [u32]) -> (Vec<u32>, Vec<str>, Vec<str>) {
+    let parent: Map<u32, u32> = Map.new()
+    for p in procs { parent.insert(p.pid, p.parent) }
+    let aimed: Vec<u32> = []
+    for t in targets { aimed.push(t.0) }
+    let hit: Vec<u32> = []
+    let names: Vec<str> = []
+    for a in apps {
+        if !wins.any({ w => w == a.win }) && !(a.pid > 0 && aimed.contains(a.pid.to_u64().to_u32())) { continue }
+        hit.push(a.win)
+        if !names.contains(a.name) { names.push(a.name.clone()) }
+    }
+    let under: Vec<str> = []
+    for a in apps {
+        if hit.contains(a.win) || a.pid <= 0 { continue }
+        let at: u32 = a.pid.to_u64().to_u32()
+        for _ in 0..64 {
+            at = parent.lookup(at) ?? 0u32
+            if at <= 1 { break }
+            if aimed.contains(at) {
+                if !under.contains(a.name) && !names.contains(a.name) { under.push(a.name.clone()) }
+                break
+            }
+        }
+    }
+    (hit, names, under)
+}
+
+/// "A", "A and B", "A, B and C".
+fn monitor_all(names: [str]) -> str {
+    let out: str = ""
+    for i in 0..names.len() {
+        if i > 0 { out.push(if i + 1 == names.len() { " and " } else { ", " }) }
+        out.push(names[i].clone())
+    }
+    out
+}
+
+/// The card's words: what it asks, and under it what happens. `asks`: the windows are asked to close first;
+/// `again`: they already were.
+fn monitor_card(subject: str, targets: [(u32, u64)], under: [str], force: bool, asks: bool, again: bool) -> (str, str) {
+    let more: str = if targets.len() > 1 { " and ${targets.len() - 1} more" } else { "" }
+    let first: str = if force { "It is stopped at once. " } else if again { "It did not close when asked. " } else if asks { "Its windows are asked to close first. " } else { "" }
+    let also: str = if under.is_empty() { "" } else { " ${monitor_all(under)}, started by it, may end too." }
+    let question: str = if force { "Force $subject to quit?" } else { "End $subject?" }
+    (question, "Process ${targets[0].0}$more. ${first}Unsaved work in it is lost.$also")
 }
 
 /// Why a process is never ended, "" where it may be. `exe`: its program's file ("" unread); `above`: the desk's

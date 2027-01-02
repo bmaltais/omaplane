@@ -825,7 +825,8 @@ Every row of its menus: `tools/files-menus.sh [OUT [glass|sky|plain [1|2|3|4]]]`
 ## System Monitor
 
 A window of the desk's own, found in the search as System Monitor, Activity Monitor or Task Manager (`monitor.open`).
-It lists processes by app (icon, name, windows, sums; unfold for the processes), the rest under Background, and draws
+It lists processes by app (icon, name, windows, sums; unfold for the processes; windows that share a process are one
+line, which names them all), the rest under Background, and draws
 processor, memory, disk, network and the graphics card over the last minute. Type to search (name or number), press a
 heading to sort, arrows move the choice and unfold, `Enter` or a double press goes to the window.
 

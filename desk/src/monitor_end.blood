@@ -68,6 +68,8 @@ fn monitor_send(pid: u32, start: u64, signal: i32) -> str needs { std.sys.Fs, de
 fn Page.monitor_ask(mut p: Page, force: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
     // an agent's hand asks for nothing to be ended
     if p.agent_link.handing { return }
+    // the windows as they are now, not as at the last sample
+    p.monitor_again()
     let row: Option<MonRow> = for r in p.plane.monitor.rows { if r.key == p.plane.monitor.selected && !r.heading { break .Some(r.clone()) } } else { .None }
     let .Some(r) = row else { return }
     let targets: Vec<(u32, u64)> = []
@@ -81,11 +83,12 @@ fn Page.monitor_ask(mut p: Page, force: bool) needs { host.wire.Wire, host.wire.
         p.settings_redraw()
         return
     }
-    let more: str = if targets.len() > 1 { " and ${targets.len() - 1} more" } else { "" }
-    let which = "Process ${targets[0].0}$more."
-    let question: str = if force { "Force ${r.name} to quit?" } else { "End ${r.name}?" }
-    let means: str = if force { "$which It is stopped at once. Unsaved work in it is lost." } else { "$which Unsaved work in it is lost." }
-    p.plane.monitor.ask = .Some(MonAsk { key: r.key.clone(), name: r.name.clone(), targets, wins: r.wins.clone(), force })
+    let apps = p.monitor_apps()
+    let (wins, names, under) = monitor_hit(p.plane.monitor.sample.procs.view_of(), apps.view_of(), targets.view_of(), r.wins.view_of())
+    let subject: str = if names.is_empty() { r.name.clone() } else { monitor_all(names.view_of()) }
+    let again = p.plane.monitor.closed.contains(r.key)
+    let (question, means) = monitor_card(subject, targets.view_of(), under.view_of(), force, !wins.is_empty(), again)
+    p.plane.monitor.ask = .Some(MonAsk { key: r.key.clone(), name: subject, targets, wins, force })
     let id = p.plane.monitor.id
     p.leave()
     p.point_nowhere()
@@ -98,6 +101,15 @@ fn Page.monitor_ask(mut p: Page, force: bool) needs { host.wire.Wire, host.wire.
 /// what has none, the processes are told to end.
 fn Page.monitor_agreed(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, desk.ffi.Proc, launch.Posix, std.os.Libc } {
     let .Some(a) = std.mem.replace(mut p.plane.monitor.ask, .None) else { return }
+    // a window opened since the card came was not named: it asks again
+    let apps = p.monitor_apps()
+    let (now, _, _) = monitor_hit(p.plane.monitor.sample.procs.view_of(), apps.view_of(), a.targets.view_of(), a.wins.view_of())
+    if now.any({ w => !a.wins.contains(w) }) {
+        p.plane.monitor.selected = a.key.clone()
+        p.monitor_again()
+        p.monitor_ask(a.force)
+        return
+    }
     if !a.force && !a.wins.is_empty() && !p.plane.monitor.closed.contains(a.key) {
         p.plane.monitor.closed.push(a.key.clone())
         for win in a.wins { if p.plane.slab_index(win) is .Some(_) { p.do_(desk.act.call("app.close").word("app", space.slab_name(win))) } }
