@@ -21,9 +21,11 @@ const NET_PAUSE: u32 = 2
 const NET_RESUME: u32 = 3
 const NET_STOP: u32 = 4
 const NET_VOLUME: u32 = 5
+/// A sound of a file: of the app's folder (`url` is the name in it) or of a handle; `number` is where to start.
+const NET_FILE: u32 = 6
 
 /// One thing an app asks.
-struct NetAsk { what: u32, id: u64 = 0, url: str = "", accept: str = "", plain: bool = true, number: u64 = 0 }
+struct NetAsk { what: u32, id: u64 = 0, url: str = "", accept: str = "", plain: bool = true, number: u64 = 0, handle: u64 = 0 }
 
 struct NetFetch { id: u64, run: Piped }
 
@@ -67,6 +69,9 @@ fn net_asked(ask: std.json.Value, mut out: Vec<NetAsk>) {
         if !(json_member(sound, key) is .Null) && out.len() < NET_ASKS_MOST { out.push(NetAsk { what }) }
     }
     if json_member(sound, "play").as_str() is .Some(url) && out.len() < NET_ASKS_MOST { out.push(NetAsk { what: NET_PLAY, url: net_asked_url(url) }) }
+    let file: str = json_text(sound, "file")
+    let handle = json_count(sound, "handle")
+    if (!file.is_empty() || handle > 0) && out.len() < NET_ASKS_MOST { out.push(NetAsk { what: NET_FILE, url: file, handle, number: std.num.min(json_count(sound, "seek"), 360000u64) }) }
 }
 
 /// The rights as the app is told them.
@@ -84,8 +89,8 @@ fn Page.net_no_sound(mut p: Page, k: u64, why: str) { p.bundle_send(k, "{\"sound
 /// `fetching`: how many of its fetches are under way.
 fn net_why_not(info: BundleInfo, allowed: bool, fetching: u64, ask: NetAsk) -> str {
     let far = info.net || info.local
-    if ask.what == NET_PLAY && !info.sound { "the app does not ask to play sound" }
-    else if !far { "the app does not ask for the internet" }
+    if (ask.what == NET_PLAY || ask.what == NET_FILE) && !info.sound { "the app does not ask to play sound" }
+    else if !far && ask.what != NET_FILE { "the app does not ask for the internet" }
     else if ask.what == NET_FETCH && !ask.plain { "only a plain GET can be asked for now" }
     else if ask.what == NET_FETCH && fetching >= NET_AT_ONCE { "too many at once" }
     else if !allowed { "you have not allowed it" }
@@ -107,21 +112,22 @@ fn Page.net_refused(mut p: Page, k: u64, ask: NetAsk) -> str {
 }
 
 /// The process for one thing asked: `--app-net` and what it is to do, with the rights the person gave and no more.
-fn Page.net_start(mut p: Page, k: u64, mode: str, ask: NetAsk) -> Piped needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+fn Page.net_start(mut p: Page, k: u64, mode: str, ask: NetAsk, folder: str = "", file: str = "") -> Piped needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
     let info = p.plane.bundles.wins[k].info
     let job = NetJob {
         mode: mode.clone(), id: ask.id, url: ask.url.clone(), accept: ask.accept.clone(), name: info.name.clone(), volume: p.plane.bundles.wins[k].net.volume
         net: info.net, local: info.local, hosts: info.net_hosts.clone(), local_hosts: info.local_hosts.clone(), stands: p.plane.bundles.net_test.clone()
+        folder: folder.clone(), file: file.clone(), seek: ask.number
     }
     let run = Piped {}
     // where the sound server is, and nothing else of our environment
-    if mode == "play" {
+    if mode != "get" {
         for name in ["XDG_RUNTIME_DIR", "HOME", "PULSE_SERVER", "PULSE_RUNTIME_PATH", "PULSE_COOKIE"] {
             if std.sys.Env.var(name) is .Some(value) { run.env.push("$name=$value") }
         }
     }
     let why: str = ""
-    run.start(["/proc/self/exe", "--app-net", std.json.encode(job)], mode == "play", mut why)
+    run.start(["/proc/self/exe", "--app-net", std.json.encode(job)], mode != "get", mut why)
     if !why.is_empty() { std.sys.Stdio.eprintln("desk: an app's connection: $why") }
     run
 }
@@ -138,6 +144,20 @@ fn Page.net_heard(mut p: Page, k: u64, asks: [NetAsk]) needs { desk.ffi.Proc, la
             let run = p.net_start(k, "get", ask)
             if run.pid == 0 { p.bundle_send(k, net_fetch_failed(ask.id, "it cannot be fetched here"), false) }
             else { p.plane.bundles.wins[k].net.fetches.push(NetFetch { id: ask.id, run: move run }) }
+        } else if ask.what == NET_FILE {
+            p.net_quiet(k)
+            let why = p.net_refused(k, ask)
+            if !why.is_empty() {
+                p.net_no_sound(k, why)
+                continue
+            }
+            let (folder, file) = p.net_file(k, ask)
+            if folder.is_empty() || file.is_empty() {
+                p.net_no_sound(k, "no such file was given")
+                continue
+            }
+            let run = p.net_start(k, "file", ask, folder, file)
+            p.net_playing(k, move run)
         } else if ask.what == NET_PLAY {
             p.net_quiet(k)
             let why = p.net_refused(k, ask)
@@ -146,11 +166,7 @@ fn Page.net_heard(mut p: Page, k: u64, asks: [NetAsk]) needs { desk.ffi.Proc, la
                 continue
             }
             let run = p.net_start(k, "play", ask)
-            if run.pid == 0 { p.net_no_sound(k, "it cannot be played here") }
-            else {
-                p.plane.bundles.wins[k].net.told_end = false
-                p.plane.bundles.wins[k].net.sound.push(move run)
-            }
+            p.net_playing(k, move run)
         } else if ask.what == NET_STOP {
             p.net_quiet(k)
         } else {
@@ -161,6 +177,23 @@ fn Page.net_heard(mut p: Page, k: u64, asks: [NetAsk]) needs { desk.ffi.Proc, la
             p.plane.bundles.wins[k].net.sound[0].flush()
         }
     }
+}
+
+/// The window has this sound going, if its process started.
+fn Page.net_playing(mut p: Page, k: u64, move run: Piped) {
+    if run.pid == 0 { p.net_no_sound(k, "it cannot be played here") }
+    else {
+        p.plane.bundles.wins[k].net.told_end = false
+        p.plane.bundles.wins[k].net.sound.push(move run)
+    }
+}
+
+/// The folder and the name in it of the file an app asks to hear: one of its folder, or one it holds by a handle.
+fn Page.net_file(p: Page, k: u64, ask: NetAsk) -> (str, str) {
+    if ask.handle == 0 { return (p.plane.bundles.wins[k].folder.path.clone(), ask.url.clone()) }
+    let .Some(i) = p.file_hold(p.plane.bundles.wins[k].id, ask.handle) else { return ("", "") }
+    let real: str = p.plane.bundles.files.holds[i].spot.real.clone()
+    (folder_of(real), last_name(real))
 }
 
 /// The window's sound ends, if it has one.

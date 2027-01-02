@@ -31,6 +31,10 @@ struct NetJob {
     hosts: Vec<str>
     local_hosts: Vec<str>
     stands: Vec<str>
+    /// Of `file`: the folder, the name in it, and the second to start at.
+    folder: str = ""
+    file: str = ""
+    seek: u64 = 0
 }
 
 fn net_pipe(mut ends: Vec<i32>) -> bool needs { desk.ffi.Proc } {
@@ -341,6 +345,77 @@ fn net_loud(volume: u64) -> f32 {
 
 fn net_pollfd(fd: i32, events: u64) -> u64 { fd.to_u32().to_u64() | (events << 32) }
 
+/// Where the sound comes from: a stream on its way (`open`), which is fed to the decoder through `into`, or a file
+/// the decoder reads itself (`into` -1). Its samples come from `from`.
+struct NetSource { open: NetOpen = NetOpen {}, decoder: i32 = 0, into: i32 = -1, from: i32 = -1 }
+
+/// The decoder: `ffmpeg` with no net and no file but what it is handed as its input, and only these kinds of sound.
+fn net_decoder(protocol: str, before: [str], input: str, out: i32, data: i32) -> i32 needs { launch.Posix } {
+    let argv = net_box(false)
+    for a in [NET_FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "quiet", "-threads", "1", "-protocol_whitelist", protocol.clone(), "-format_whitelist", "mp3,aac,ogg,flac,wav,mov", "-codec_whitelist", "mp3,mp3float,aac,aac_fixed,alac,vorbis,opus,flac,pcm_s16le,pcm_u8,pcm_s24le,pcm_f32le", "-probesize", "65536", "-analyzeduration", "1000000"] { argv.push(a.clone()) }
+    for a in before { argv.push(a.clone()) }
+    let input: str = input.clone()
+    for a in ["-i", input, "-map", "0:a:0", "-vn", "-sn", "-dn", "-f", "f32le", "-ar", "$NET_RATE", "-ac", "2", "pipe:1"] { argv.push(a.clone()) }
+    net_spawn(move argv, out, data)
+}
+
+fn net_from_stream(job: NetJob, leave: NetLeave) -> Option<NetSource> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    let open = net_open(job, leave, true)
+    if !open.why.is_empty() {
+        net_sound_failed(open.why)
+        return .None
+    }
+    if open.status != 200 {
+        net_sound_failed("the server answered ${open.status}")
+        net_shut(mut open)
+        return .None
+    }
+    let down: Vec<i32> = [-1i32, -1]
+    let up: Vec<i32> = [-1i32, -1]
+    if !net_pipe(mut down) || !net_pipe(mut up) {
+        net_sound_failed("no pipe")
+        net_shut(mut open)
+        return .None
+    }
+    let decoder = net_decoder("pipe", [], "pipe:0", up[1], down[0])
+    let _ = launch.Posix.close(up[1])
+    let _ = launch.Posix.close(down[0])
+    if decoder == 0 {
+        net_sound_failed("ffmpeg cannot be started")
+        net_shut(mut open)
+        return .None
+    }
+    .Some(NetSource { open: move open, decoder, into: down[1], from: up[0] })
+}
+
+/// A file of the app's folder: opened here, by its name in it, and handed to the decoder open.
+fn net_from_file(job: NetJob) -> Option<NetSource> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    let top = folder_root(job.folder)
+    let fd = if top < 0 || file_real(job.folder) != job.folder { -1i32 } else { folder_open(top, job.file) }
+    let again = if fd < 0 { -1i32 } else { folder_open(top, job.file) }
+    if again < 0 {
+        net_sound_failed("the file cannot be read")
+        return .None
+    }
+    let long = folder_length(again)
+    let _ = desk.ffi.Proc.close(again)
+    let _ = desk.ffi.Proc.close(top)
+    if long > 0 { net_sound_said("length", "$long") }
+    let up: Vec<i32> = [-1i32, -1]
+    if !net_pipe(mut up) {
+        net_sound_failed("no pipe")
+        return .None
+    }
+    let decoder = net_decoder("fd,pipe", ["-ss", "${job.seek}"], "fd:", up[1], fd)
+    let _ = launch.Posix.close(up[1])
+    let _ = desk.ffi.Proc.close(fd)
+    if decoder == 0 {
+        net_sound_failed("ffmpeg cannot be started")
+        return .None
+    }
+    .Some(NetSource { decoder, from: up[0] })
+}
+
 fn net_play(job: NetJob, leave: NetLeave, at: console.sound.Server) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.sys.Unix, std.sys.Net, std.os.Libc } {
     if !there(NET_FFMPEG) {
         net_sound_failed("ffmpeg is not installed, and it is what plays sound here")
@@ -351,45 +426,19 @@ fn net_play(job: NetJob, leave: NetLeave, at: console.sound.Server) needs { desk
         net_sound_failed("there is no sound server to play to")
         return
     }
-    let open = net_open(job, leave, true)
-    if !open.why.is_empty() {
-        net_sound_failed(open.why)
-        return
-    }
-    if open.status != 200 {
-        net_sound_failed("the server answered ${open.status}")
-        net_shut(mut open)
-        return
-    }
-    let down: Vec<i32> = [-1i32, -1]
-    let up: Vec<i32> = [-1i32, -1]
-    if !net_pipe(mut down) || !net_pipe(mut up) {
-        net_sound_failed("no pipe")
-        net_shut(mut open)
-        return
-    }
-    let argv = net_box(false)
-    // it reads the pipe and nothing else, and only these kinds of sound
-    for a in [NET_FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "quiet", "-threads", "1", "-protocol_whitelist", "pipe", "-format_whitelist", "mp3,aac,ogg,flac,wav", "-codec_whitelist", "mp3,mp3float,aac,aac_fixed,vorbis,opus,flac,pcm_s16le,pcm_u8,pcm_s24le,pcm_f32le", "-probesize", "65536", "-analyzeduration", "1000000", "-i", "pipe:0", "-map", "0:a:0", "-vn", "-sn", "-dn", "-f", "f32le", "-ar", "$NET_RATE", "-ac", "2", "pipe:1"] { argv.push(a.clone()) }
-    let decoder = net_spawn(move argv, up[1], down[0])
-    let _ = launch.Posix.close(up[1])
-    let _ = launch.Posix.close(down[0])
-    let into = down[1]
-    let from = up[0]
-    if decoder == 0 {
-        net_sound_failed("ffmpeg cannot be started")
-        net_shut(mut open)
-        return
-    }
-    for fd in [0i32, open.fd, into, from] { net_no_wait(fd) }
+    let found = if job.mode == "file" { net_from_file(job) } else { net_from_stream(job, leave) }
+    let .Some(source) = found else { return }
+    let open = std.mem.replace(mut source.open, NetOpen {})
+    let (decoder, into, from) = (source.decoder, source.into, source.from)
+    for fd in [0i32, open.fd, into, from] { if fd >= 0 { net_no_wait(fd) } }
     let icy = NetIcy { every: (net_digits(net_header(open.head, "icy-metaint"), 65535) ?? 0) }
     icy.left = icy.every
     let volume = job.volume
     let paused = false
     let pending: Vec<u8> = []
     let put: u64 = 0
-    let more = true
-    let closed = false
+    let more = open.fd >= 0
+    let closed = into < 0
     let said_title: str = ""
     let pcm: Vec<u8> = []
     let frames: u64 = 0
@@ -470,7 +519,7 @@ fn net_play(job: NetJob, leave: NetLeave, at: console.sound.Server) needs { desk
                 pcm = pcm.view_of()[whole..pcm.len()].to_vec()
                 if frames == 0 { net_sound_said("playing", "{}") }
                 frames += whole / 8
-                let second = frames / NET_RATE.to_u64()
+                let second = job.seek + frames / NET_RATE.to_u64()
                 if second > told {
                     told = second
                     net_sound_said("time", "$told")
@@ -514,7 +563,7 @@ fn net_child(text: str) -> u8 needs { desk.ffi.Proc, launch.Posix, std.sys.Env, 
     let job: NetJob = std.json.decode<NetJob>(text) catch { std.json.Bad { .. } => { return 2u8 } }
     let leave = NetLeave { net: job.net, local: job.local, hosts: job.hosts.clone(), local_hosts: job.local_hosts.clone(), stands: job.stands.clone() }
     if job.mode == "get" { net_get(job, leave) }
-    else if job.mode == "play" { net_play(job, leave, console.sound.server()) }
+    else if job.mode == "play" || job.mode == "file" { net_play(job, leave, console.sound.server()) }
     else { return 2u8 }
     0u8
 }
