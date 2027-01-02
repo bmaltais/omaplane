@@ -717,6 +717,8 @@ folder). The dock's file key and the person's default file manager are as they w
 - **Widths and places by dragging.** The list's column widths are kept for the windows to come
   (`$XDG_STATE_HOME/omaplane/files-columns-finder`, `-explorer`); in the column view the line at a column's right
   widens it, in that window; a tab is dragged to another place among the tabs.
+- **New** (`src/browse_new.blood`; the look's `new_menu`, Skylight): the key asks Folder or Text Document. An empty
+  `New Text Document.txt` is made under a name that is free, named at once, and taken back by Undo.
 - **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
   Trash too), a crumb of the path, another Files window or the desktop, and the desktop's icons onto a window. A drag
   moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
