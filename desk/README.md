@@ -775,12 +775,15 @@ folder). The dock's file key and the person's default file manager are as they w
 - **A slow drive.** Folders are read on three threads of the window's own, and rename, new folder, move and the
   Trash run on one more, so a folder that does not answer says "Still loading…" and can be left. Copies, undo, Get
   Info and Quick Look still ask a little of the drive on the desk's own loop, as the desktop's icons do.
-- **Not yet:** a gallery view, a preview pane in the list, folders opened in place in the list, Recents in the
-  column, grouping, other icon sizes, full screen, more than one window from the search, and Open and Save dialogs for
-  other programs (the apps of one file have theirs, under "An app's files").
+- **Preview pane** (`src/browse_pane.blood`): View > Show Preview (`Ctrl+Shift+P`, Glass) or Details pane
+  (`Alt+Shift+P`, Skylight) shows what is chosen at the right of the icons or the list: picture, name, kind, size,
+  date and tags; several by their number and size. Off at first, kept, and left out of a window too narrow for it. Its
+  sizes, words and key are `pane_*` of the look's file (`pane = 0`: none).
+- **Not yet:** a gallery view, full screen, more than one window from the search, and Open and Save dialogs for other
+  programs (the apps of one file have theirs, under "An app's files").
 
 The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.
-Every row of its menus: `tools/files-menus.sh [OUT [glass|sky|plain [1|2]]]`.
+Every row of its menus: `tools/files-menus.sh [OUT [glass|sky|plain [1|2|3|4]]]`.
 
 ## Viewer
 

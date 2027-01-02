@@ -306,6 +306,20 @@ ground file:sunset.png; subrow "Group by" None; ctrl 2; sleep 0.5
 files | grep -q 'groups <' && fail "None leaves headings" || echo "  ok: None"
 
 else
+echo "the preview pane"
+turn() { wtype -M "$(w ctrl alt)" -M shift -k p -m shift -m "$(w ctrl alt)"; sleep 0.3; }
+if [ -n "$mac" ]; then turn; else press view-menu; row "Details pane"; fi
+says "the pane says the folder" 'pane <Documents\|[0-9]+ items\|'
+press file:alpha.txt; says "and the chosen file" "pane <alpha\.txt\|Plain Text Document . 6 bytes|pane <alpha\.txt\|Plain Text Document . 1 KB"
+says "its rows" "pane <alpha.*\|$(w Information Details)\|Modified\|.*\|Where\|Documents"
+spot file:bravo.txt && { wtype -M ctrl -s 100; click "$X" "$Y"; wtype -m ctrl; }
+says "two, and their size together" 'pane <2 items\|(12 bytes|1 KB)>'
+ctrl 1; says "in the icons too" ' view icons .* pane <2 items'; shot pane-icons
+ctrl 2; press file:sunset.png; says "a picture" 'pane <sunset\.png\|Image . '; shot pane
+turn; says "taken away again" ' view list '
+files | grep -q 'pane <' && fail "the pane stays" || echo "  ok: gone"
+press side:documents; says "documents" "folder <$D>"
+
 echo "the column's bookmarks"
 marks=$XDG_CONFIG_HOME/gtk-3.0/bookmarks
 mkdir -p "${marks%/*}"
