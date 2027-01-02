@@ -26,6 +26,8 @@ for app in calculator characters ebb markdown paint radio terminal text-editor; 
 install -Dm644 ../runner/LICENSE-wasmtime -t "$notices/wasmtime"
 install -Dm755 -t "$lib/omarchy-ask" build/omarchy-ask/omarchy-menu-select build/omarchy-ask/omarchy-menu-input
 install -m644 build/omarchy-ask/.omaplane-ask "$lib/omarchy-ask/"
+# System Monitor's reader
+install -m755 build/omaplane-monitor "$lib/"
 # the reader of PDFs, its engine taken from sanguina, and the notices of the fonts and names in it
 install -m755 build/omaplane-pdf "$lib/"
 install -Dm644 ../pdf/LICENSE ../pdf/THIRD-PARTY-NOTICES.md -t "$notices/sanguina"

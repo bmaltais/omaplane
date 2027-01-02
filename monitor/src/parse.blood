@@ -1,0 +1,170 @@
+/// The text of `/proc` and `/sys` taken apart: plain functions on plain text, so that a test can make it up.
+namespace monitor.reader
+
+/// The longest name kept, in characters.
+const NAME_MOST: u64 = 64
+
+/// `text` without what is not seen or turns words about (controls, direction marks), and not too long: a process's
+/// name is anybody's words.
+fn clean_name(text: str) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    let from: u64 = 0
+    while from < text.len() && n < NAME_MOST {
+        let at = std.text.decode_char(text, from)
+        let u: u32 = at.c
+        let next = from + at.len
+        let odd = u < 32 || (u >= 127 && u < 160) || (u >= 0x200B && u <= 0x200F) || (u >= 0x2028 && u <= 0x202E) || (u >= 0x2060 && u <= 0x2069) || u == 0xFEFF || u == 0xFFFD
+        out.push(if odd { "?" } else { text[from..next] })
+        from = next
+        n += 1
+    }
+    out
+}
+
+fn num(word: str) -> u64 { std.num.parse_u64(word) catch { std.Malformed { .. } | std.Overflow { .. } => 0u64 } }
+
+fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in std.text.split(line.replace("\t", " "), " ") { if !w.is_empty() { out.push(w.clone()) } }
+    out
+}
+
+/// `/proc/PID/stat`. The name stands in brackets and may itself hold brackets, spaces and newlines, so it ends at the
+/// last `)`.
+struct Stat { name: str, state: str, parent: u32, ticks: u64, threads: u32, start: u64, pages: u64 }
+
+fn stat_read(text: str) -> Option<Stat> {
+    let open: u64 = 0
+    while open < text.len() && text.byte(open) != 40u8 { open += 1 }
+    let close = text.len()
+    while close > 0 && text.byte(close - 1) != 41u8 { close -= 1 }
+    if close == 0 || open + 1 > close - 1 { return .None }
+    let rest = words(text[close..text.len()].trim().clone())
+    if rest.len() < 22 { return .None }
+    .Some(Stat { name: clean_name(text[open + 1..close - 1].clone()), state: clean_name(rest[0]), parent: num(rest[1]).to_u32(), ticks: num(rest[11]) + num(rest[12]), threads: num(rest[17]).to_u32(), start: num(rest[19]), pages: num(rest[21]) })
+}
+
+/// The user of `/proc/PID/status` (the real one).
+fn status_uid(text: str) -> Option<u32> {
+    for line in text.lines() {
+        if !line.starts_with("Uid:") { continue }
+        let w = words(line.clone())
+        if w.len() > 1 { return .Some(num(w[1]).to_u32()) }
+    }
+    .None
+}
+
+/// `/etc/passwd`: names by number.
+fn passwd_read(text: str) -> Map<u32, str> {
+    let out: Map<u32, str> = Map.new()
+    for line in text.lines() {
+        let f = std.text.split(line.clone(), ":")
+        if f.len() > 2 { out.insert(num(f[2]).to_u32(), clean_name(f[0])) }
+    }
+    out
+}
+
+/// Ticks spent and ticks not idle, of all (`/proc/stat`'s `cpu`) and of each core.
+@derive(Copy)
+struct Ticks { all: u64, busy: u64 }
+
+fn ticks_read(text: str) -> (Ticks, Vec<Ticks>) {
+    let total = Ticks { all: 0, busy: 0 }
+    let cores: Vec<Ticks> = []
+    for line in text.lines() {
+        if !line.starts_with("cpu") { continue }
+        let w = words(line.clone())
+        if w.len() < 6 { continue }
+        let all: u64 = 0
+        // the guest's time is counted in the user's already
+        for i in 1..std.num.min(w.len(), 9u64) { all += num(w[i]) }
+        let idle = num(w[4]) + num(w[5])
+        let t = Ticks { all, busy: if all > idle { all - idle } else { 0u64 } }
+        if w[0] == "cpu" { total = t } else { cores.push(t) }
+    }
+    (total, cores)
+}
+
+/// `part` of `whole` in percent, 0 to 100.
+fn share(part: u64, whole: u64) -> f32 {
+    if whole == 0 { return 0.0 }
+    std.f32.min(part.to_f32() * 100.0 / whole.to_f32(), 100.0)
+}
+
+fn less(now: u64, was: u64) -> u64 { if now > was { now - was } else { 0u64 } }
+
+/// `/proc/meminfo`: memory all and in use, swap all and in use, in bytes.
+fn mem_read(text: str) -> (u64, u64, u64, u64) {
+    let total: u64 = 0
+    let free: u64 = 0
+    let swap: u64 = 0
+    let swap_free: u64 = 0
+    for line in text.lines() {
+        let w = words(line.clone())
+        if w.len() < 2 { continue }
+        let v = num(w[1]) * 1024
+        if w[0] == "MemTotal:" { total = v }
+        else if w[0] == "MemAvailable:" { free = v }
+        else if w[0] == "SwapTotal:" { swap = v }
+        else if w[0] == "SwapFree:" { swap_free = v }
+    }
+    (total, less(total, free), swap, less(swap, swap_free))
+}
+
+/// Whether a block device of this name is a real disk: not a loop, memory, mapped or joined one.
+fn disk_counts(name: str) -> bool {
+    !["loop", "ram", "zram", "dm-", "md", "sr", "fd", "nbd"].any({ h => name.starts_with(h) })
+}
+
+/// Bytes read and written so far by the disks named in `disks` (`/proc/diskstats`, whose sectors are 512 bytes).
+fn disk_read_of(text: str, disks: [str]) -> (u64, u64) {
+    let read: u64 = 0
+    let written: u64 = 0
+    for line in text.lines() {
+        let w = words(line.clone())
+        if w.len() < 10 || !disk_counts(w[2]) || !disks.any({ d => d == w[2] }) { continue }
+        read += num(w[5]) * 512
+        written += num(w[9]) * 512
+    }
+    (read, written)
+}
+
+/// Bytes in and out so far by the interfaces that are no loop, tunnel or bridge to a guest (`/proc/net/dev`).
+fn net_read(text: str) -> (u64, u64) {
+    let into: u64 = 0
+    let out: u64 = 0
+    for line in text.lines() {
+        let parts = std.text.split(line.clone(), ":")
+        if parts.len() != 2 { continue }
+        let name: str = parts[0].trim().clone()
+        if name == "lo" || ["veth", "docker", "br-", "virbr", "tun", "tap", "wg", "tailscale"].any({ h => name.starts_with(h) }) { continue }
+        let w = words(parts[1])
+        if w.len() < 9 { continue }
+        into += num(w[0])
+        out += num(w[8])
+    }
+    (into, out)
+}
+
+/// A line of `nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits`: load in
+/// percent, memory in bytes. The first card only.
+fn smi_read(text: str) -> Option<(f32, u64, u64)> {
+    let lines = text.lines()
+    for line in lines {
+        let f = std.text.split(line.clone(), ",")
+        if f.len() < 3 { return .None }
+        return .Some((std.f32.min(num(f[0].trim().clone()).to_f32(), 100.0), num(f[1].trim().clone()) * 1048576, num(f[2].trim().clone()) * 1048576))
+    }
+    .None
+}
+
+/// `/proc/loadavg`'s three.
+fn load_read(text: str) -> Vec<f32> {
+    let w = words(text.trim().clone())
+    let out: Vec<f32> = []
+    for i in 0..std.num.min(w.len(), 3u64) {
+        out.push((std.num.parse_f64(w[i]) catch { std.Malformed { .. } => 0.0 }).to_f32())
+    }
+    out
+}

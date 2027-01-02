@@ -1,0 +1,153 @@
+/// For each line of input, one `monwire.Sample` of the machine as it is now; shares and rates are since the sample
+/// before (0 in the first). Reads `/proc` and `/sys`, and asks `nvidia-smi` at most every 5 s where there is one.
+/// Nothing of a process's command line or environment is read.
+namespace monitor.reader
+
+/// How long the card's answer is kept, ns, and how long it is waited for.
+const CARD_NS: u64 = 5000000000
+const CARD_WAIT_NS: u64 = 2000000000
+
+struct Seen { start: u64, ticks: u64, uid: u32 }
+
+struct Reader {
+    at: u64 = 0
+    total: Ticks = Ticks { all: 0, busy: 0 }
+    cores: Vec<Ticks> = []
+    procs: Map<u32, Seen> = Map.new()
+    disk: [u64; 2] = [0, 0]
+    net: [u64; 2] = [0, 0]
+    users: Map<u32, str> = Map.new()
+    page: u64 = 4096
+    card_at: u64 = 0
+    card: Option<(f32, u64, u64)> = .None
+    smi: bool = true
+}
+
+/// A file's text, whatever its bytes; "" where it cannot be read.
+fn said(path: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { return "" } }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+fn names(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let found = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => { return out } }
+    for e in found { out.push(e.name.clone()) }
+    out
+}
+
+/// A card of the kernel's own counting (amdgpu and others), else what `nvidia-smi` last said.
+fn Reader.card_now(mut r: Reader, now: u64) -> Option<(f32, u64, u64)> needs { std.sys.Fs, std.sys.Process } {
+    for name in names("/sys/class/drm") {
+        if !name.starts_with("card") || name.contains("-") { continue }
+        let dir = "/sys/class/drm/$name/device"
+        let busy: str = said("$dir/gpu_busy_percent").trim().clone()
+        if busy.is_empty() { continue }
+        return .Some((std.f32.min(num(busy).to_f32(), 100.0), num(said("$dir/mem_info_vram_used").trim().clone()), num(said("$dir/mem_info_vram_total").trim().clone())))
+    }
+    if !r.smi || (r.card_at != 0 && now - r.card_at < CARD_NS) { return r.card }
+    r.card_at = now
+    let ask = std.sys.command("nvidia-smi")
+    ask.args.push("--query-gpu=utilization.gpu,memory.used,memory.total")
+    ask.args.push("--format=csv,noheader,nounits")
+    ask.timeout_ns = CARD_WAIT_NS
+    // one that cannot be started, or fails, is not asked again
+    try {
+        let out = std.sys.Process.run(ask)?
+        r.card = smi_read(out.stdout)
+    } catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => {
+            r.smi = false
+            r.card = .None
+        }
+    }
+    r.card
+}
+
+fn Reader.sample(mut r: Reader) -> monwire.Sample needs { std.sys.Fs, std.sys.Process } {
+    let now = std.perf.now_ns()
+    let secs: f32 = if r.at == 0 { 0.0 } else { ((now - r.at) / 1000000).to_f32() / 1000.0 }
+    r.at = now
+    let out = monwire.Sample {}
+    let up = words(said("/proc/uptime").trim().clone())
+    if !up.is_empty() { out.uptime = num(std.text.split(up[0], ".")[0]) }
+    out.load = load_read(said("/proc/loadavg"))
+    let (total, cores) = ticks_read(said("/proc/stat"))
+    let passed = less(total.all, r.total.all)
+    if r.total.all != 0 {
+        out.cpu = share(less(total.busy, r.total.busy), passed)
+        for i in 0..cores.len() {
+            out.cores.push(if i < r.cores.len() { share(less(cores[i].busy, r.cores[i].busy), less(cores[i].all, r.cores[i].all)) } else { 0.0 })
+        }
+    } else {
+        for _ in cores { out.cores.push(0.0) }
+    }
+    let first = r.total.all == 0
+    r.total = total
+    r.cores = move cores
+    let (mt, mu, st, su) = mem_read(said("/proc/meminfo"))
+    out.mem_total = mt
+    out.mem_used = mu
+    out.swap_total = st
+    out.swap_used = su
+    let disk = disk_read_of(said("/proc/diskstats"), names("/sys/block").view_of())
+    let net = net_read(said("/proc/net/dev"))
+    if secs > 0.0 {
+        out.disk_read = (less(disk.0, r.disk[0]).to_f32() / secs).to_u64()
+        out.disk_write = (less(disk.1, r.disk[1]).to_f32() / secs).to_u64()
+        out.net_in = (less(net.0, r.net[0]).to_f32() / secs).to_u64()
+        out.net_out = (less(net.1, r.net[1]).to_f32() / secs).to_u64()
+    }
+    r.disk = [disk.0, disk.1]
+    r.net = [net.0, net.1]
+    if r.card_now(now) is .Some((load, used, all)) {
+        out.card = true
+        out.card_load = load
+        out.card_used = used
+        out.card_total = all
+    }
+    let seen: Map<u32, Seen> = Map.new()
+    for name in names("/proc") {
+        if out.procs.len() >= monwire.MOST_PROCS { break }
+        let pid: u32 = num(name).to_u32()
+        if pid == 0 { continue }
+        let .Some(s) = stat_read(said("/proc/$pid/stat")) else { continue }
+        let was: Option<(u64, u64, u32)> = match r.procs.get_view(pid) { .Some(w) => if w.start == s.start { .Some((w.start, w.ticks, w.uid)) } else { .None }, .None => .None }
+        // a process's user is asked once: its own file is dearer than the line above
+        let uid: u32 = match was { .Some(w) => w.2, .None => status_uid(said("/proc/$pid/status")) ?? std.u32.MAX }
+        let cpu: f32 = match was { .Some(w) => if first { 0.0 } else { share(less(s.ticks, w.1), passed) }, .None => 0.0 }
+        let user: str = r.users.lookup(uid) ?? "$uid"
+        seen.insert(pid, Seen { start: s.start, ticks: s.ticks, uid })
+        out.procs.push(monwire.Proc { pid, start: s.start, parent: s.parent, uid, name: s.name.clone(), user, state: s.state.clone(), threads: s.threads, cpu, mem: s.pages * r.page })
+    }
+    r.procs = move seen
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let r = Reader {}
+        r.users = passwd_read(said("/etc/passwd"))
+        // the size of a page, by which `stat` counts memory
+        for row in said("/proc/self/smaps").lines() {
+            let w = words(row.clone())
+            if w.len() > 1 && w[0] == "KernelPageSize:" {
+                r.page = num(w[1]) * 1024
+                break
+            }
+        }
+        let chunk = std.bytes.Bytes.new()
+        while true {
+            chunk = std.bytes.Bytes.new()
+            let got = std.sys.Stdio.read_in(mut chunk) catch { std.sys.IoError { .. } => 0u64 }
+            if got == 0 { break }
+            let asked: u64 = 0
+            for b in chunk.view_of() { if b == 10u8 { asked += 1 } }
+            if asked == 0 { continue }
+            let line: str = std.json.encode(r.sample())
+            line.push("\n")
+            try { std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())? } catch { std.sys.IoError { .. } => { break } }
+        }
+        0
+    }
+}
