@@ -79,10 +79,13 @@ fn all_pictures(files: [str]) -> bool {
 }
 
 /// The name of the copy: `NAME (Small).png`, and with `n` over 0 `NAME (Small) (1).png`.
-fn small_name(file: str, size: u32, n: u32) -> str {
+fn small_name(file: str, size: u32, n: u32) -> str { word_name(file, size_word(size), n) }
+
+/// `NAME (word).ext`, and with `n` over 0 `NAME (word) (n).ext`.
+fn word_name(file: str, word: str, n: u32) -> str {
     let (stem, ending) = name_parts(file, false)
     let again: str = if n == 0 { "" } else { " ($n)" }
-    let added = " (${size_word(size)})$again$ending"
+    let added = " ($word)$again$ending"
     let cut = std.num.min(stem.len(), NAME_MOST - std.num.min(added.len(), NAME_MOST))
     while cut > 0 && cut < stem.len() && !stem.is_char_boundary(cut) { cut -= 1 }
     "${stem[0..cut]}$added"
@@ -94,6 +97,7 @@ fn picture_resized(bytes: [u8], r: Resizing) -> Result<Vec<u8>, str> {
     let png = bytes.len() > 8 && bytes[0] == 0x89u8 && bytes[1] == 0x50u8 && bytes[2] == 0x4eu8 && bytes[3] == 0x47u8
     let jpeg = bytes.len() > 3 && bytes[0] == 0xffu8 && bytes[1] == 0xd8u8 && bytes[2] == 0xffu8
     if !png && !jpeg { return .Err("it is not a PNG or JPEG picture") }
+    if is_animated(bytes) { return .Err("it is animated") }
     try {
         let decoded = image.decode(bytes, image.Caps { max_pixels: QUICK_PIXELS })?
         let upright = engine.wallpaper.upright(move decoded, engine.wallpaper.turned(bytes))
@@ -103,7 +107,8 @@ fn picture_resized(bytes: [u8], r: Resizing) -> Result<Vec<u8>, str> {
             made = image.crop(made, image.Rect { x: (to.wide - to.cut_wide) / 2, y: (to.high - to.cut_high) / 2, w: to.cut_wide, h: to.cut_high })?
         }
         // (JPEG at PowerToys' quality)
-        .Ok(if png { image.png.encode(made)? } else { image.jpeg_encode_420(made, 90u32)? })
+        let file: Vec<u8> = if png { image.png.encode(made)? } else { image.jpeg_encode_420(made, 90u32)? }
+        .Ok(with_details(bytes, file.view_of(), to.cut_wide, to.cut_high))
     } catch {
         image.Error.PixelLimit { .. } => { .Err("it has too many pixels") }
         image.Error.Malformed | image.Error.Unsupported => { .Err("it is broken, or of a kind that is not read") }
@@ -112,12 +117,14 @@ fn picture_resized(bytes: [u8], r: Resizing) -> Result<Vec<u8>, str> {
 
 fn not_done(file: str, why: str) -> str { "${shown_name(file)}: $why" }
 
-/// One picture, on the hand's thread: a copy beside it, never over a file, or (`replace`) the old one to the trash
-/// and the new one under its name. The items are what Undo takes back.
+/// One picture, on the hand's thread, made smaller (`ACT_RESIZE`) or edited (`ACT_EDIT`): a copy beside it, never
+/// over a file, or (`replace`) the old one to the trash and the new one under its name. The items are what Undo takes
+/// back.
 fn picture_work(a: BrowseAct) -> BrowseDid needs { QuickFile, desk.ffi.Proc, std.sys.Fs } {
     let out = BrowseDid { what: a.what, win: a.win, folder: a.folder.clone(), items: [], names: [] }
     if a.paths.is_empty() { return out }
     let from: str = a.paths[0].clone()
+    out.from = from.clone()
     let file = last_name(from)
     let len: u64 = 0
     let mode: u32 = 0
@@ -138,7 +145,7 @@ fn picture_work(a: BrowseAct) -> BrowseDid needs { QuickFile, desk.ffi.Proc, std
         return out
     }
     let made: Vec<u8> = []
-    match picture_resized(bytes.view_of(), a.how) {
+    match if a.what == ACT_EDIT { picture_edited(bytes.view_of(), a.recipe) } else { picture_resized(bytes.view_of(), a.how) } {
         .Ok(got) => { made = got.clone() }
         .Err(why) => {
             if !why.is_empty() { out.why = not_done(file, why) }
@@ -147,7 +154,7 @@ fn picture_work(a: BrowseAct) -> BrowseDid needs { QuickFile, desk.ffi.Proc, std
     }
     // written under a passing name, then given its own in one step
     let folder = folder_of(from)
-    let part = "$folder/.omaplane-resize-${std.perf.now_ns()}"
+    let part = "$folder/.omaplane-picture-${std.perf.now_ns()}"
     let written = true
     try { std.sys.Fs.write(part, made)? } catch { std.sys.IoError { .. } => { written = false } }
     if !written {
@@ -179,7 +186,7 @@ fn picture_work(a: BrowseAct) -> BrowseDid needs { QuickFile, desk.ffi.Proc, std
     } else {
         let why: str = TAKEN.clone()
         for n in 0..1000u32 {
-            name = small_name(file, a.how.size, n)
+            name = if a.what == ACT_EDIT { word_name(file, "Edited", n) } else { small_name(file, a.how.size, n) }
             why = move_new(part, "$folder/$name")
             if why != TAKEN { break }
         }

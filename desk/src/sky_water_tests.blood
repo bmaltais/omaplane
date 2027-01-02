@@ -1,0 +1,129 @@
+namespace desk.app
+
+/// A dry pane of 1920 by 1080 with these drops, and no rain on it.
+fn wet_pane(drops: [Drop]) -> Water {
+    let w = Water {}
+    w.advance(0.0, 0.0, 0.0, 1920.0, 1080.0)
+    w.rained = true
+    for d in drops { w.drops.push(d) }
+    w
+}
+
+fn water_held(w: Water) -> f32 {
+    let all: f32 = 0.0
+    for d in w.drops { all += volume(d.r) }
+    all
+}
+
+test "two drops that touch become one: water kept, placed by weight, the shape flowing over" {
+    let a = Drop { x: 0.0, y: 0.0, r: 8.0 }
+    let b = Drop { x: 11.0, y: 0.0, r: 6.0 }
+    assert drops_touch(a, b) && !drops_touch(a, Drop { x: 13.0, y: 0.0, r: 6.0 })
+    let one = join_drops(b, a)
+    assert std.f32.abs(volume(one.r) - volume(8.0) - volume(6.0)) < 0.1
+    assert std.f32.abs(one.x - 11.0 * 216.0 / 728.0) < 0.01 && one.y == 0.0
+    // it starts as the two it was
+    assert one.joined == 0.0 && one.ar == 8.0 && one.br == 6.0 && std.f32.abs(one.x + one.ax) < 0.01 && std.f32.abs(one.x + one.bx - 11.0) < 0.01
+    let w = wet_pane([a, b])
+    w.step(0.0)
+    assert w.drops.len() == 1 && std.f32.abs(water_held(w) - volume(8.0) - volume(6.0)) < 2.0
+    assert w.moving
+    for _ in 0..40 { w.step(0.0) }
+    assert !w.moving
+}
+
+test "a small drop stays where it is, a heavy one slides down, the heavier the faster, leaving its trail" {
+    let w = wet_pane([Drop { x: -300.0, y: -400.0, r: 5.0, seed: 0.5 }, Drop { x: 0.0, y: -400.0, r: 12.0, seed: 0.5 }, Drop { x: 300.0, y: -400.0, r: 16.0, seed: 0.5 }])
+    for _ in 0..48 { w.step(0.0) }
+    let small = w.drops[0]
+    assert !small.sliding && small.x == -300.0 && small.y == -400.0
+    // the two that went have left beads, which stand
+    let went: Vec<f32> = []
+    for d in w.drops { if d.sliding { went.push(d.y + 400.0) } }
+    assert went.len() == 2 && went[0] > 30.0 && went[1] > went[0] * 1.3
+    assert w.moving && !w.trails.is_empty()
+}
+
+test "a sliding drop loses water to its trail and stops, its beads behind it" {
+    let w = wet_pane([Drop { x: 0.0, y: -500.0, r: 11.5 }])
+    for _ in 0..48 * 4 { w.step(0.0) }
+    assert w.drops.len() > 3
+    for _ in 0..48 * 26 { w.step(0.0) }
+    for d in w.drops { assert !d.sliding && d.r < 11.5 }
+}
+
+test "the drops on a pane stay bounded through long hard rain" {
+    let w = Water {}
+    let most: u64 = 0
+    for i in 0..600u64 {
+        w.advance(0.25 * i.to_f32(), 1.0, 0.0, 1920.0, 1080.0)
+        most = std.num.max(most, w.drops.len())
+        assert w.drops.len() <= MOST_DROPS && w.trails.len() <= MOST_TRAILS
+    }
+    assert most > 300
+    assert w.marks([0.0, 0.0], 1.0).len() <= (MOST_DROPS + MOST_TRAILS) * engine.ffi.MARK_WORDS
+    // and a window many times the size has no more than the bound
+    let big = Water {}
+    big.advance(30.0, 1.0, 0.0, 16000.0, 9000.0)
+    assert big.drops.len() <= MOST_DROPS
+}
+
+test "what is on the pane at a time is the same at 24 pictures a second, at 60 and at 4" {
+    let runs: Vec<Vec<f32>> = []
+    for rate in [24u64, 60, 4] {
+        let w = Water {}
+        for i in 0..8 * rate + 1 { w.advance(i.to_f32() / rate.to_f32(), 0.7, 0.0, 960.0, 540.0) }
+        runs.push(w.marks([0.0, 0.0], 1.0))
+    }
+    assert runs[0].len() > 100
+    assert runs[0].view_of() == runs[1].view_of() && runs[0].view_of() == runs[2].view_of()
+}
+
+test "the wind pushes drops beside gravity: they heap where it comes from, slide aslant, and a gust frees one" {
+    // one that its weight alone leaves where it is, a hard gust takes along
+    assert std.f32.hypot(8.6 * 8.6, wind_push(8.6, 0.0)) < 90.0 && std.f32.hypot(8.6 * 8.6, wind_push(8.6, 60.0)) > 90.0
+    assert wind_push(8.6, -60.0) == -wind_push(8.6, 60.0)
+    // a steady wind to the right: a heavy drop goes down and to the right
+    let w = wet_pane([Drop { x: 0.0, y: -500.0, r: 14.0 }])
+    w.steady = 1.0
+    for _ in 0..96 { w.step(0.0) }
+    assert w.drops[0].x > 40.0 && w.drops[0].y > -450.0
+    // and more land on the side it comes from
+    let left: u64 = 0
+    for _ in 0..2000 { if w.new_drop(0.0).x < 0.0 { left += 1 } }
+    assert w.wind > 30.0 && left > 1150
+}
+
+test "nothing vanishes from one step to the next, whatever the rain does" {
+    let w = Water {}
+    w.advance(0.0, 1.0, 0.0, 1920.0, 1080.0)
+    let before: Vec<Drop> = []
+    let amounts: [f32; 6] = [1.0, 0.25, 0.0, 0.7, 0.05, 0.0]
+    for amount in amounts {
+        for _ in 0..48 * 15 {
+            before.clear()
+            for d in w.drops { before.push(d) }
+            let next = (w.steps + 1).to_f32() * (1.0 / WATER_RATE)
+            let young: u64 = 0
+            for t in w.trails { if next - t.born < TRAIL_LASTS { young += 1 } }
+            w.step(amount)
+            assert w.trails.len() >= young
+            // (they stay in the order of their numbers)
+            let k: u64 = 0
+            for d in before {
+                while k < w.drops.len() && w.drops[k].id < d.id { k += 1 }
+                if k < w.drops.len() && w.drops[k].id == d.id {
+                    assert volume(w.drops[k].r) > volume(d.r) * 0.88
+                    continue
+                }
+                let taken = false
+                for id in w.taken { if id == d.id { taken = true } }
+                // gone otherwise only when nothing of it is seen, or over the edge
+                assert taken || d.r < DRIED + 0.02 || d.y - d.r > w.half_h - 12.0 || std.f32.abs(d.x) - d.r > w.half_w - 12.0
+            }
+        }
+    }
+    // and after the rain the pane does dry
+    for _ in 0..48 * 400 { if w.pane() != 0 { w.step(0.0) } }
+    assert w.pane() == 0
+}
