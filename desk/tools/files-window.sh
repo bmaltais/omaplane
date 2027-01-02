@@ -340,7 +340,8 @@ twice file:Many; says "a long folder" 'items 80 '
 ctrl 2
 # (the number of the first row in sight)
 first() { files | grep -oE 'file:m[0-9]+' | head -1 | sed 's/.*m0*//'; }
-read -r x y <<<"$(at "file:m02")"; read -r _ fy <<<"$(at crumb:0)"
+read -r x y <<<"$(at "file:m02")"; # (the path stands at the foot in Glass, at the top in the others: there the foot is the window's)
+if [ "$look" = Glass ]; then read -r _ fy <<<"$(at crumb:0)"; else fy=$(files | sed -nE 's/.* size [0-9]+x([0-9]+) at -?[0-9]+,(-?[0-9]+).*/\1 \2/p' | { read -r h t; echo $((h + t - 26)); }); fi
 grab "$x" "$y" "$x" $((fy - 24)); sleep 0.8
 after=$(first)
 if [ "${after:-0}" -ge 5 ]; then echo "  ok: held at the foot it scrolls (to row $after)"; else fail "held at the foot the list stayed at row $after"; fi

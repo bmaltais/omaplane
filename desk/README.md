@@ -346,7 +346,7 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
 - A press selects, with `Ctrl` or `Shift` adds; a drag over bare ground frames what it selects; a press on bare
   ground lets go.
 - A double click opens: a `.desktop` file is started as an app of the dock is, a PNG, JPEG, WebP or BMP picture in
-  the viewer ("Viewer", below), anything else by the person's default program (`xdg-open`). No file is run for being executable. An app started so, or by a menu's row, has the keys
+  the viewer ("Viewer", below), anything else by the person's default program (`xdg-open`). No file is run for being executable, but an AppImage that may run is an app and is started (`appimage_runs`: its name, its mark and the right to run), here, in Files and from the search. An app started so, or by a menu's row, has the keys
   when its window comes, as one started from the search or the dock; one a script starts does not.
 - A `.desktop` file is a stranger's until its owner has made it executable (`chmod +x`), or it is a link into one of
   the folders of installed apps. Until then it is an ordinary file: its own file name, a text file's picture, opened
@@ -1176,7 +1176,7 @@ window. It is a first version. A release brings the everyday ones along, in `app
     each, with other windows over it or not; another program over omaplane; screens asleep); with reduced motion only a still one.
   - It lies over the wallpaper as a picture that fills the screen, dithered at full size. One that ends, hangs or
     answers wrongly leaves its last picture, or the wallpaper there was if it had none.
-  - It comes back after a restart. Only an app in `~/Applications` can be one. Turned off, or with another wallpaper
+  - It comes back after a restart. It stays through a change of look, whatever wallpaper that look has. Turned off, or with another wallpaper
     chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
   - The checks: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`, and `tools/ebb-weather.sh [OUT [glass|sky|plain]]`
     for real weather, against a made-up service on this computer.
