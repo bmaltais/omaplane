@@ -622,7 +622,7 @@ part_windows() {
   has "Files: nothing chosen, Open greys" menu "dim:Open"
   esc
   click "$(bar_word View)" 15; sleep 0.8
-  is "Files' View menu" "as Icons|as List|as Columns|Sort By|Group By|Show Hidden Files|Show Preview"
+  is "Files' View menu" "as Icons|as List|as Columns|as Gallery|Sort By|Group By|Show Hidden Files|Show Preview"
   esc
 }
 part_glass() { glass Day; }

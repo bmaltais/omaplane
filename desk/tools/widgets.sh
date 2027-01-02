@@ -98,7 +98,7 @@ icon_at() { grep "^desktop: " "$log" | tail -1 | grep -o 'notes\.txt[^]]*' | hea
 
 start desk --do 'night on=false'
 before=$(icon_at)
-menu_row 'Edit Widgets'
+menu_row 'Edit Widgets…'
 until_ "editing by the menu" 1 editing
 shot editing-empty
 press add-calendar
@@ -136,7 +136,7 @@ until_ "three stay" 3 bash -c "grep '^widgets: ' '$log' | tail -1 | grep -o '\[[
 after=$(icon_at)
 [ "$after" = "$before" ] || fail "the icon moved with no widget on it: $after"
 # dragged onto the icons' corner, the icon gives way; dragged back, it returns
-menu_row 'Edit Widgets'
+menu_row 'Edit Widgets…'
 until_ "editing" 1 editing
 read -r x y <<<"$(at clock)"
 drag "$x" "$y" 1900 100
@@ -163,11 +163,11 @@ m=$(grep -c . "$log")
 say "lines said in 4 s at rest: $((m - n))"
 [ $((m - n)) -le 2 ] || fail "the desk does not rest: $((m - n)) lines"
 # Esc, and a press on the empty desktop
-menu_row 'Edit Widgets'
+menu_row 'Edit Widgets…'
 until_ "editing again" 1 editing
 key -k Escape
 until_ "Esc ends it" 0 editing
-menu_row 'Edit Widgets'
+menu_row 'Edit Widgets…'
 until_ "editing" 1 editing
 click 1500 400
 until_ "a press on the empty desktop ends it" 0 editing
