@@ -62,7 +62,17 @@ settle() { timeout 20 build/desk settled >>"$out/act.log" 2>&1; sleep 0.6; }
 # the middle of a part of the app's window, as `x y` on the screen
 part() { last bundles | NAME="$1" python3 -I -c 'import os,re,sys
 m=re.findall(r"\[p~"+re.escape(os.environ["NAME"])+r" (-?\d+),(-?\d+)\]", sys.stdin.read()); print(*m[-1]) if m else print("")'; }
-click() { local x y; read -r x y <<<"$(part "$1")"; [ -n "${x:-}" ] || { fail "no part $1"; return; }; point "to $x $y"; point down; point up; settle; }
+tap() { local x y; read -r x y <<<"$(part "$1")"; [ -n "${x:-}" ] || { fail "no part $1"; return; }; point "to $x $y"; point down; point up; settle; }
+# in Glass the colours, widths and shapes lie behind a key of the title row each: it is pressed first
+behind() { [ -n "$(part "$1")" ] && return; case $1 in k* | now?) tap ink ;; w?) tap width ;; line | rect | oval | arrow) tap shape ;; esac; }
+# and a new picture and clearing are the menu's and the keys' alone
+click() {
+  case $name:$1 in
+    glass:new) ctrl n ;;
+    glass:clear) act 'app.menu_row id=clear' ;;
+    *) behind "$1"; tap "$1" ;;
+  esac
+}
 drag() { point "to $1 $2"; point down; for i in 1 2 3 4 5 6 7 8; do point "to $(($1 + ($3 - $1) * i / 8)) $(($2 + ($4 - $2) * i / 8))"; done; point up; settle; }
 shot() { grim "$out/$name-$1.png" || fail "no picture $1"; }
 # the colour of one pixel of the screen, as rrggbb
@@ -150,7 +160,7 @@ there "$D/again.png"
 cmp -s "$D/pic.png" "$D/again.png" && echo "  the pixels are the same: saved again, byte for byte" || fail "the picture opened is not the one saved"
 
 # a well of paint has its colour exactly: white, black, and a pure blue picked from a picture
-for w in k8:ffffff k0:000000; do read -r wx wy <<<"$(part "${w%:*}")"; point "to 5 500"; is "$wx" "$wy" "${w#*:}" "the well ${w%:*}"; done
+for w in k8:ffffff k0:000000; do behind "${w%:*}"; read -r wx wy <<<"$(part "${w%:*}")"; point "to 5 500"; is "$wx" "$wy" "${w#*:}" "the well ${w%:*}"; done
 ctrl o
 chooser file:blue.png twice
 says "the blue picture" 'canvas 300x200'
@@ -158,7 +168,7 @@ sleep 1
 click pick
 read -r cx cy <<<"$(part canvas)"
 point "to $cx $cy"; point down; point up; settle
-read -r wx wy <<<"$(part now1)"; point "to 5 500"; is "$wx" "$wy" 0000ff "pure blue"
+behind now1; read -r wx wy <<<"$(part now1)"; point "to 5 500"; is "$wx" "$wy" 0000ff "pure blue"
 click k0
 ctrl o
 chooser file:pic.png twice
@@ -211,7 +221,7 @@ n=$(wc -l <"$out/$name-times.txt")
 # the second colour: the right button on a well takes it, and a right drag draws with it; the eraser takes it off
 anew s1
 read -r cx cy <<<"$(part canvas)"
-read -r wx wy <<<"$(part k6)"
+behind k6; read -r wx wy <<<"$(part k6)"
 point "to $wx $wy"; echo rdown >&3; sleep 0.05; echo rup >&3; settle
 click brush
 point "to $((cx - 100)) $cy"; echo rdown >&3; sleep 0.05; point "to $((cx + 100)) $cy"; echo rup >&3; settle

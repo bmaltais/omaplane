@@ -40,6 +40,10 @@ struct Pane {
     // over the rim's width: with `bend_reach` the bend ends this deep instead, px; without it the bend is that of a
     // dome this deep, steep at the edge and flat where it ends
     bend_end: f32,
+    // above 0 (one of the first two) the bright line is instead the pane's own colour there, its strength
+    // `line_sat` times, then `line_gain` of it and `line_lift` more (by day or at night, as the material says);
+    // `line_notch`: how much of it is gone where the edge faces up to the right or down to the left
+    line_gain: f32, line_lift: f32, line_sat: f32, line_notch: f32,
 }
 /// The nearest part of `edge_reach` in which the blur stays that of the edge.
 const EDGE_FLAT = 0.35;
@@ -131,8 +135,18 @@ struct V { @builtin(position) clip: vec4f, @location(0) depth: f32, @location(1)
     let wide = select(1.0, 0.5 * m.line_wide, m.line_wide > 0.0);
     let line = 1.0 - smoothstep(0.6 * wide, 2.0 * wide, abs(f.depth - 0.8 * wide));
     let glow = m.glow * t * t * (0.35 + lit + 0.6 * far);
-    let shine = saturate(line * (m.line_all + m.line_lit * lit + m.line_far * far) + glow) * select(1.0, m.night_shine, night);
+    let own = m.line_gain > 0.0 || m.line_lift > 0.0;
+    let white_line = line * (m.line_all + m.line_lit * lit + m.line_far * far);
+    let shine = saturate(select(white_line, 0.0, own) + glow) * select(1.0, m.night_shine, night);
     c = mix(mix(c, vec3f(1.0), shine), saturate(c + vec3f(shine)), select(0.0, m.night_add, night));
+    // a line that takes the colour of what lies behind, as the pane shows it here
+    if own && line > 0.0 {
+        let mid = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+        let edge = saturate((vec3f(mid) + (c - vec3f(mid)) * m.line_sat) * m.line_gain + m.line_lift);
+        // 0 on the straight sides, 1 where the edge faces up to the right or down to the left
+        let off = saturate(-2.0 * n.x * n.y);
+        c = mix(c, edge, line * (1.0 - m.line_notch * (1.0 - pow(max(1.0 - off, 1e-4), 0.75))));
+    }
     // thickness: a faint shade just inside the bright line on the side away from the light
     c *= 1.0 - m.shade * far * smoothstep(1.5, 3.0, f.depth) * (1.0 - smoothstep(3.0, rim, f.depth));
     let d = (fract(52.9829189 * fract(dot(f.clip.xy, vec2f(0.06711056, 0.00583715)))) - 0.5) / 255.0;
