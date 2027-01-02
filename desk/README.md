@@ -706,11 +706,21 @@ folder). The dock's file key and the person's default file manager are as they w
   (with `omarchy-menu-share`).
 - **Size.** As any window: its edges, the maximise key (Glass's green one fills the room, not the screen), a double
   click on its bar, `Super+F`, and snapping to the sides.
+- **Zip** (`src/desktop_make.blood`, `src/desktop_unpack.blood`). Compress makes `a.txt.zip` of `a.txt` in Glass and
+  `a.zip` in Skylight. "Uncompress" (Skylight: "Extract All") unpacks a zip beside it into a new folder named after it,
+  never over anything; in Glass a double click on a zip does so too, and an archive of one thing gives that thing, as on
+  a Mac. Nothing is written outside the new folder: an entry with `..` or through a link refuses the whole archive, and
+  a link that could lead out, a pipe or a device is left out. Refused too: more than 64 GiB or 200,000 files, and one
+  behind a password. It is shown as a copy is, stopped by the same key, and one Undo sends it to the Trash.
 - **Signs.** Desktop, Documents, Downloads, Pictures, Music and Videos carry the side column's sign on their folder.
 - **Folders in place** (`src/browse_tree.blood`; the look's `disclose`, Glass). In the list a folder has a sign that
   opens it where it stands; `Right` opens, `Left` closes or goes to the folder above. Choosing, dragging, renaming,
   sorting and the rest go on in what is open. Several files of open folders are not renamed or resized together, and
   Compress takes files of one folder.
+- **Home page** (`src/browse_start.blood`; where the look's `[column]` names `start`, Skylight): a place of its own
+  called Home, the pinned folders as tiles (a press goes there, a dragged file is taken) over the recent files, which
+  behave as in Recents. The home folder stays a place beside it (`home_called`: "Home folder"). A window still opens
+  on the home folder. The bin is called by the look's `bin_called` in the column, the title and the path (Recycle Bin).
 - **Recents** (`src/browse_recents.blood`; a place the look's `[column]` names, Glass): what was opened from a Files
   window, the last first, as a list in `$XDG_STATE_HOME/omaplane/files-recent`. A file that is gone drops out. Files
   are not made, pasted or renamed there; the menu has Show in Enclosing Folder.
@@ -761,6 +771,7 @@ folder). The dock's file key and the person's default file manager are as they w
   other programs (the apps of one file have theirs, under "An app's files").
 
 The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.
+Every row of its menus: `tools/files-menus.sh [OUT [glass|sky|plain [1|2]]]`.
 
 ## Viewer
 
@@ -3554,6 +3565,16 @@ desktop entry, app id or name. It is one component of the HUD (below).
   alone, and they are not dragged, kept or removed. An opener (`xdg-open`, here or from anywhere
   else) is no app: nothing of it is in the dock while it works, and one that ended well leaves no empty window. The trash shows full while the home trash has anything in it
   (the kernel's watch says so; nothing is drawn meanwhile). Emptying is the file manager's.
+- **The Downloads stack** (the Mac's; Glass, `stack = 5 104 100 56` of the bar's `apps`: cells side by side, a cell's
+  width and height, its picture): a press on Downloads opens what is in the folder over the dock instead of the file
+  manager, with "Open in Files" at the end (and how many more there are). A press on a file opens it (`xdg-open`; a
+  folder in Files); a file dragged out is a Files drag, so it moves (or copies) as there, with Undo. The grid is at
+  most five lines, the list at most 40 rows. The arrows go through both. The key's right press has "Sort by" (Name,
+  Date Added: when the file came into the folder, Date Modified, Kind), "View content as" (Grid, List, Automatic: a
+  list up to six things, else the grid) and "Open "Downloads""; both choices are settings (`dock.stack_sort`,
+  `dock.stack_view`). The folder is read when the stack opens, by the Files windows' readers: the pane opens at
+  once with what was read before (nothing the first time, "…" beside "Open in Files") and is filled when the answer
+  comes. The Mac's fan is not there.
 - **Drag** a key to order the row; drop an open app among the kept ones to keep it.
 - **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them
   (not its windows in a look with `[window] ring = 0`, as Glass).

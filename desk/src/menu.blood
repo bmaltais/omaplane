@@ -92,6 +92,8 @@ struct Menu {
     moved: bool = false
     pointed: Option<(u32, u64)> = .None
     pressed: Option<(u32, u64)> = .None
+    /// Where the left button went down, for a drag out of a stack.
+    down_at: [f32; 2] = [0.0, 0.0]
     /// The places of a window (places.blood), and when they go for the pointer having left them (0: they stay).
     places: bool = false
     /// What is offered after a snap (snap_assist.blood); no panes: the menu is none.
@@ -249,10 +251,19 @@ fn Menu.step(mut m: Menu, by: i64, now: u64) {
 /// The keys a list begins with are one line: Left and Right go along it, Down leaves it for the first row and Up
 /// for the last, and Up from the first row comes back to it. False: the key is not for this.
 fn Menu.strip_step(mut m: Menu, key: u32) -> bool {
-    let n = desk.scene.strip_of(m.rows)
+    let (cells, grid) = desk.scene.tiles_of(m.rows)
+    let n = std.num.max(desk.scene.strip_of(m.rows), cells)
     if m.sun || n == 0 || m.unlit || m.inside() { return false }
     let at = m.lit()
-    let to = if at < n && key == outside.XK_RIGHT {
+    // in a grid, up and down go by its lines
+    let across: u64 = if grid is .Some(t) { t.cols } else { 0u64 }
+    let to = if across > 0 && at < n && (key == outside.XK_DOWN || key == outside.XK_UP) {
+        if key == outside.XK_DOWN { if at + across < n { at + across } else { n } } else if at >= across { at - across } else { m.rows.len() - 1 }
+    } else if across > 0 && at < n && (key == outside.XK_RIGHT || key == outside.XK_LEFT) {
+        if key == outside.XK_RIGHT { std.num.min(at + 1, n - 1) } else { std.num.max(at, 1u64) - 1 }
+    } else if across > 0 && at == n && key == outside.XK_UP {
+        n - 1
+    } else if at < n && key == outside.XK_RIGHT {
         (at + 1) % n
     } else if at < n && key == outside.XK_LEFT {
         (at + n - 1) % n
@@ -918,13 +929,23 @@ fn Page.menu_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wir
     if p.v.front.menu.blink is .Some(_) { return true }
     // the release of the press on a bar that opened this menu comes here: the bar waits for no other, or it would
     // take the next one, and whatever that press began (a drag of an icon) would never end
-    if kind == outside.UP || kind == outside.RIGHT_UP { p.v.hud.bar.down = false }
+    if kind == outside.UP || kind == outside.RIGHT_UP {
+        p.v.hud.bar.down = false
+        // the same for a window's own key (a Files window's Sort, View, More): its press is spent, and this ends it
+        if p.v.hands.hold is .Spent { p.v.hands.hold = .Nothing }
+    }
     if kind == outside.KEY {
         let taken = p.menu_key(ev.key, ev.mods)
         p.v.front.old = p.v.front.shown
         return taken
     }
     if kind == outside.MOTION {
+        // a file of a stack held and moved is dragged out
+        if p.v.front.menu.pressed is .Some(s) && s.0 == desk.scene.AT_ROW && s.1 < p.v.front.menu.rows.len() && !p.v.front.menu.rows[s.1].file.is_empty() && far(p.v.front.menu.down_at, ev.x, ev.y, DESK_DRAG_PX) {
+            let path: str = p.v.front.menu.rows[s.1].file.clone()
+            p.stack_drag(path, p.v.front.menu.down_at)
+            return true
+        }
         let at = p.menu_hit(ev.x, ev.y)
         if p.v.front.menu.point(at, ev.x, ev.y, p.now()) { p.v.front.old = true }
     } else if kind == outside.DOWN {
@@ -934,6 +955,7 @@ fn Page.menu_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wir
             p.v.front.eats_up = true
         } else {
             p.v.front.menu.pressed = at
+            p.v.front.menu.down_at = [ev.x, ev.y]
             p.v.front.menu.wait = .None
         }
     } else if kind == outside.UP {
