@@ -42,6 +42,8 @@ mkfifo "$S/p.fifo"
 ptr=$!
 exec 3>"$S/p.fifo"
 log=$out/$name.log
+# (a run into the same folder does not read the last one's lines)
+rm -f "$log" "$out/act.log"
 desk=0
 start() {
   build/desk ${EBB_FLAGS:-} --demo-sound --stats --times --preset "$look" --agents all --do 'app.close console' "$@" >>"$log" 2>&1 &
@@ -166,7 +168,7 @@ if [ "$screens" = 1 ]; then
   [ "${4:-}" = measure ] && measure "with grain"
   # the weather chosen in the window falls over the wallpaper, and stops when none is chosen again
   scroll 20
-  press weather-list
+  press weather-list; shot menu
   press weather-2
   case "$(wall)" in *"sky 2 "*) ;; *) fail "the snow chosen in the window does not fall" ;; esac
   sleep 2
@@ -181,7 +183,7 @@ if [ "$screens" = 1 ]; then
   sleep 0.5
   shot snow-on; sleep 0.3; shot snow-on2
   same snow-on snow-on2 && fail "the snow does not go on after the pause"
-  press weather-list
+  press weather-list; shot menu
   press weather-0
   case "$(wall)" in *"sky 2 "*) fail "the snow does not stop" ;; esac
   ebb=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
