@@ -810,7 +810,7 @@ An app of omaplane's own is one file, `Name.omaplane`, in `~/Applications`. It i
 and icon (other files there are left alone), and opens with `omaplane.app file=…` or a double click in the Files
 window. It is a first version.
 
-- **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []` or `["files"]`, `opens`, `page = true` for an app that shows a page, `[window]`, `[window.BOX]`,
+- **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `["files"]` or rights (below), `opens`, `page = true` for an app that shows a page, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
   `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/paint` a larger one on it, `apps/markdown` one with a page, `apps/writer` one typed in; `apps/calculator` and `apps/text-editor` larger ones.
@@ -1145,6 +1145,35 @@ omaplane draws it, and a program of its own (`../term`) has the shell. `apps/ter
 - **Not yet:** tabs, search, clickable links, pictures, splits, pointer clicks for programs, input methods.
 
 The check: `tools/terminal.sh [OUT [glass|sky|plain]]`.
+
+### The internet and sound
+
+An app gets neither by itself: its box has no network. It asks in `app.toml`, and the desk does both for it after the
+person's yes. `apps/radio` is the sample.
+
+- **Asking.** `asks` may list `net` (public addresses, with `net_hosts = ["api.example.org"]` or `["*"]`), `local`
+  (this computer and the home network, with `local_hosts = ["name-or-address:port"]` or `["*"]`) and `sound`. One
+  question for all of them, in the desk's own card, with "Don't allow" chosen; a yes is kept as a terminal's is
+  (`~/.local/state/omaplane/apps/ID.rights`, so a changed file asks again). The File menu, and the app's sign in its
+  title bar, have **Take Back …** and **Allow …**. `start` says `rights`, and a `rights` event says a change.
+- **Fetch.** `{"fetch":{"id":1,"url":…,"accept":…}}` in `asks` brings `{"fetched":{"id":1,"status":200,"text":…}}`, or
+  `failed` with why. GET only; no cookies, no sign-in, no header but `Accept`; the client is `omaplane-app/1`.
+  At most 1 MB, 15 s, 4 at once and 30 in 10 s.
+- **Sound.** `{"sound":{"play":url}}`, `pause`, `resume`, `stop`, `volume` 0 to 100; the app hears `playing`, `time`,
+  `title` (a stream's own), `ended` or `failed`. MP3, AAC, Ogg, FLAC or WAV, not lists of pieces (HLS). One sound a
+  window. It goes on with the window minimised, and stops when the window closes or the app or the desk ends. In the
+  sound settings it has the app's name. Needs `ffmpeg`.
+- **Where it may go.** Each address is public, of the home network, of this computer, or never (a cloud's key server,
+  multicast, broadcast, IPv4 written as IPv6). `net` reaches public ones only, `local` the home network and this
+  computer only, by a name too and after every redirect, and the connection goes to the address that was checked.
+  `local_hosts` names a port as well as a host.
+- **Who does it.** A process of its own for each fetch and sound (`desk --app-net`), with `curl` and `ffmpeg` each
+  in `bwrap`: no home, no environment, and `ffmpeg` no network.
+- **Not yet:** other methods than GET, an app that serves, apps that talk to each other, video.
+
+The checks: `blood test -k "net "`, and `tools/radio-app.sh [OUT [glass|sky|plain]]`: a
+made-up station on this computer and a sound server of its own with no speakers. The desk takes the stand-in with
+`--net-test host=address:port`, in a hidden session only.
 
 ## Undo
 

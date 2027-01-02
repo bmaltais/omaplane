@@ -10,7 +10,7 @@
 
 #define MEMORY_MOST (64 * 1024 * 1024)
 #define FUEL 1000000000ull /* for each call */
-#define IN_CAP (512u * 1024u)
+#define IN_CAP (2304u * 1024u)   /* IN_MOST of src/main.blood */
 #define OUT_CAP (400u * 1024u)
 #define OUT_PAGE_CAP (3072u * 1024u) /* of an app that shows a page: its text is long */
 #define STATE_MOST (64u * 1024u)

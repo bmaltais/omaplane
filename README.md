@@ -584,6 +584,9 @@ under the MIT licence (the notice in [apps/paint/shot/LICENSE](apps/paint/shot/L
 was taken in [apps/paint/shot/README.md](apps/paint/shot/README.md)). Paint's letters are
 [Selawik](https://github.com/microsoft/Selawik) (SIL OFL, [apps/paint/licenses](apps/paint/licenses)).
 
+Radio ([apps/radio](apps/radio/README.md)) has its stations from [Radio Browser](https://www.radio-browser.info), a
+free public list kept by volunteers.
+
 The document engine of Writer ([apps/writer](apps/writer/README.md): reading and writing `.docx`, and PDF out) is
 taken from [Blood-Office](https://github.com/saboorsarem/Blood-Office) by Saboor Sarem, under the MIT licence (the
 notice in [apps/writer/office/LICENSE](apps/writer/office/LICENSE)).
