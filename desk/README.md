@@ -657,6 +657,9 @@ folder). The dock's file key and the person's default file manager are as they w
 - **Signs that are glyphs.** Wherever a look's file draws a sign in strokes (`[signs]` of a settings file, `strokes`
   of a bar's), `@hex` is instead a glyph of the Fluent System Icons (`../looks/icons/fluent/`, whose `codes.txt` names
   the codes): the regular one, filled where the key is the chosen one; `@hex!` filled at rest too.
+- **Bookmarks** (`src/browse_marks.blood`; where the look's `[column]` names `bookmark`). The folders of
+  `gtk-3.0/bookmarks`, as other file managers list them. "Add to Sidebar" (Skylight: "Pin to Quick access") in a
+  folder's menu adds a line; a right press on such a place takes it out. Every other line stays as it was.
 - **Tabs** (`src/browse_tabs.blood`). `Ctrl+T` or the `+` opens one (on the home), "Open in New Tab" one on a
   folder, `Ctrl+Tab` and `Ctrl+Shift+Tab` go round, `Ctrl+W` or its `✕` closes one (the last closes the window).
   Each keeps its folder, history, view, order and choice. Skylight's stand in the title bar, Glass's under the
