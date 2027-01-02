@@ -1101,8 +1101,9 @@ window. It is a first version.
     gusts that run across the screen, lift what they meet and let it go. Motes go with that air. A new kind or more
     of one comes in from above; of fewer, those that fell out do not come again. Another leaf is a row of `plate_of`
     and of the card's table.
-  - What the bodies cost the processor, 200 of them, a picture of 24 a second: about 0.2 ms for maple leaves, 0.3 ms
-    for petals and 0.4 ms for willow leaves, 0.05 ms for motes.
+  - What the bodies cost the processor, 200 of them, a picture of 24 a second: about 0.15 ms for maple leaves and at
+    most 0.27 ms for the small and the narrow ones (petals, birch, willow), 0.05 ms for motes. The card takes as
+    long as for the petals and leaves before.
   - Petals and leaves, after: A. Andersen, U. Pesavento and Z. J. Wang, *Analysis of transitions between fluttering,
     tumbling and steady descent of falling cards* (the equations and numbers used) and *Unsteady aerodynamics of
     fluttering and tumbling plates*, both J. Fluid Mech. 541, 2005; U. Pesavento and Z. J. Wang, *Falling paper*,
