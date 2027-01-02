@@ -3,7 +3,7 @@
 # own (PipeWire with a null output, no sound device in sight, so the computer's sound cannot be reached) and a small
 # made-up station list and tone on this computer, which the desk reaches only by `--net-test`. Checked: the
 # question; "Don't allow" asks nothing of the net and says why; a yes, the search, a station heard at the null
-# output, its title; on through a minimised window; the close of the window and the death of the desk leave no
+# output, its title; on through a minimised window; the yes taken back; the close of the window and the death of the desk leave no
 # process. Pictures by day and night go to OUT. Under a minute.
 #   tools/radio-app.sh [OUT [glass|sky|plain]]
 # shellcheck disable=SC2329  # the parts are run by name and by the traps
@@ -47,7 +47,6 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   "${private[@]}" pipewire-pulse >"$dir/pulse.log" 2>&1 &
   for _ in $(seq 100); do timeout 2 pactl info >/dev/null 2>&1 && break; sleep 0.1; done
   timeout 5 pactl load-module module-null-sink sink_name=test_out >/dev/null || { echo "radio-app: no sound server of its own"; exit 1; }
-  timeout 5 pactl set-default-sink test_out
   status=0
   timeout 85 tools/headless.sh env PULSE_SERVER="unix:$dir/run/pulse/native" "$here/tools/radio-app.sh" "$out" "$2" || status=$?
   exit "$status"
@@ -154,6 +153,16 @@ quiet "stop"
 part s1
 said "<playing=A Made-up Song"
 d picture "$out/$n-6-title.png" >/dev/null
+d do "app.menu_row app=Radio id=~right" >/dev/null
+gone "the yes taken back"
+quiet "the yes taken back"
+said "<note=Radio may not use"
+d do "app.menu_row app=Radio id=~right" >/dev/null
+see "Allow" 5000
+press "Allow"
+see "Made-up Jazz" 10000
+part s0
+said "<playing=Playing"
 d do "app.close app=Radio" >/dev/null
 gone "window closed"
 quiet "window closed"
