@@ -721,6 +721,11 @@ folder). The dock's file key and the person's default file manager are as they w
   called Home, the pinned folders as tiles (a press goes there, a dragged file is taken) over the recent files, which
   behave as in Recents. The home folder stays a place beside it (`home_called`: "Home folder"). A window still opens
   on the home folder. The bin is called by the look's `bin_called` in the column, the title and the path (Recycle Bin).
+- **Icon size and digits** (`src/browse_view.blood`). Four sizes of icons (Glass: Icon Size in the ground's menu;
+  Skylight: its View menu), kept per look (`$XDG_STATE_HOME/omaplane/files-icons-*`). Where `Enter` does not rename,
+  `Ctrl+Shift+1..8` are Explorer's views (its tiles are icons here, its content a list) and `Ctrl+1..9` go to a tab
+  when there are two or more (9: the last).
+- **Tags**: a look that offers tags (`[tags]`) shows their dots beside the names here as on the desktop.
 - **Recents** (`src/browse_recents.blood`; a place the look's `[column]` names, Glass): what was opened from a Files
   window, the last first, as a list in `$XDG_STATE_HOME/omaplane/files-recent`. A file that is gone drops out. Files
   are not made, pasted or renamed there; the menu has Show in Enclosing Folder.

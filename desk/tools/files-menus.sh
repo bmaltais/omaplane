@@ -99,6 +99,14 @@ row() { # the menu's row of that name
   click "$((x + 20))" "$((y + 8))"
   sleep 0.2
 }
+subrow() { # row, row of its submenu
+  row "$1" || return 1
+  local x y
+  read -r x y <<<"$(grep '^menu:' "$now" | tail -1 | R="$2" python3 -I -c 'import os,re,sys; m=re.search(r"\[sub "+re.escape(os.environ["R"])+r" (-?\d+),(-?\d+)\]", sys.stdin.read()); print(m.group(1), m.group(2)) if m else print("")')"
+  [ -n "${x:-}" ] || { fail "no row $2 under $1"; key Escape; return 1; }
+  click "$((x + 20))" "$((y + 8))"
+  sleep 0.2
+}
 shot() { sleep 0.5; grim "$out/$name-$1.png"; }
 clip() { timeout 2 wl-paste "$@" 2>/dev/null; }
 holds() { [ "$(clip -n)" = "$1" ]; }
@@ -168,6 +176,7 @@ press side:documents; says "documents" "folder <$D>"
 ground file:sunset.png; row "As Icons"; says "As Icons" ' view icons '
 ground file:sunset.png; row "As List"; says "As List" ' view list '
 if [ -n "$mac" ]; then ground file:sunset.png; row "As Columns"; says "As Columns" ' view columns '; ctrl 2; fi
+if [ -n "$mac" ]; then ground file:sunset.png; subrow "Icon Size" Large; says "Icon Size" ' view icons '; ground file:sunset.png; subrow "Icon Size" Medium; ctrl 2; fi
 ground file:sunset.png; row "Show Hidden Files"; ground file:sunset.png; row "Hide Hidden Files"
 ground file:sunset.png; row "$(w 'Get Info' 'Properties')"; shot info-folder; ctrl w
 sleep 0.3
@@ -177,7 +186,8 @@ sleep 0.4
 else
 echo "the bar's menus"
 if [ -n "$(at view-menu)" ]; then
-  press view-menu; row "$(w Icons 'Icons')"; says "View: Icons" ' view icons '
+  press view-menu; row "$(w Icons 'Medium icons')"; says "View: Icons" ' view icons '
+  [ -n "$mac" ] || { press view-menu; row "Large icons"; says "View: Large icons" ' view icons '; press view-menu; row "Medium icons"; }
   press view-menu; row Details; says "View: Details" ' view list '
   press view-menu; row "Show hidden items"; press view-menu; row "Hide hidden items"
 fi
