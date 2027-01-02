@@ -2422,7 +2422,8 @@ a look whose bar file has a `piece = signs`; a look without one never talks to t
 bar (`cell`, `columns`, `pad`, `over`, `round`, `icon`; the action `open signs`). Glass (`glass-top.toml`) has a key
 each, left of the desk's own, and leaves out those that say they are passive.
 
-A left press is the program's `Activate` (one that is only a menu, or cannot be activated, opens its menu), the right
+A left press is the program's `Activate` (one that is only a menu, or cannot be activated, opens its menu; with
+`menu_first = yes`, as in Glass, every one that has a menu), the right
 one opens its menu as rows of the desk's own, with submenus, separators, dim rows and ticks (`ContextMenu` where it
 has none), the middle one is `SecondaryActivate`. A row sends its program its own `clicked` and does nothing else.
 
