@@ -1,0 +1,319 @@
+/// Where an app of one file may reach (`asks = ["net"]` and `["local"]`): addresses read strictly, and what kind of
+/// place each is. Nothing here does anything; the program that fetches (bundle_net_child.blood) asks it before it
+/// connects, for the address it was given and for every one it is sent on to.
+namespace desk.app
+
+/// The kinds of address. `net` reaches public ones, `local` the home network and this computer, and no right
+/// reaches the last.
+const ADDR_NEVER: u32 = 0
+const ADDR_PUBLIC: u32 = 1
+const ADDR_HOME: u32 = 2
+const ADDR_SELF: u32 = 3
+
+const URL_MOST: u64 = 4096
+
+/// `host`: in small letters, an IPv6 address without its brackets. `path`: with the query, from its `/` on.
+struct NetUrl { https: bool, host: str, port: u32, path: str }
+
+/// What an app was given: its rights and the names they are for. `stands`: `host=address:port`, a check's own server
+/// (the desk's `--net-test`, in a hidden session only).
+struct NetLeave { net: bool, local: bool, hosts: Vec<str>, local_hosts: Vec<str>, stands: Vec<str> }
+
+fn net_digits(text: str, most: u64) -> Option<u64> {
+    if text.is_empty() || text.len() > 5 { return .None }
+    let n: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    if n > most { .None } else { .Some(n) }
+}
+
+/// A dotted IPv4 address in its one plain spelling: four decimal numbers, none with a 0 before it.
+fn net_ip4(text: str) -> Option<u32> {
+    let parts = std.text.split(text, ".")
+    if parts.len() != 4 { return .None }
+    let out: u32 = 0
+    for part in parts {
+        if part.len() > 3 || part.len() > 1 && part.byte(0) == '0' { return .None }
+        let .Some(n) = net_digits(part, 255) else { return .None }
+        out = out * 256 + n.to_u32()
+    }
+    .Some(out)
+}
+
+fn net_hex(text: str) -> Option<u32> {
+    if text.is_empty() || text.len() > 4 { return .None }
+    let n: u32 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let d: u32 = if c >= '0' && c <= '9' { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10 } else { return .None }
+        n = n * 16 + d
+    }
+    .Some(n)
+}
+
+/// The groups of one side of a `::`; the last may be an IPv4 address.
+fn net_groups(text: str, tail: bool) -> Option<Vec<u32>> {
+    let out: Vec<u32> = []
+    if text.is_empty() { return .Some(out) }
+    let parts = std.text.split(text, ":")
+    for i in 0..parts.len() {
+        let part: str = parts[i].clone()
+        if tail && i + 1 == parts.len() && part.contains(".") {
+            let .Some(four) = net_ip4(part) else { return .None }
+            out.push(four / 65536)
+            out.push(four % 65536)
+        } else {
+            let .Some(n) = net_hex(part) else { return .None }
+            out.push(n)
+        }
+    }
+    .Some(out)
+}
+
+/// An IPv6 address as its eight groups. One with a zone (`%eth0`) is none.
+fn net_ip6(text: str) -> Option<Vec<u32>> {
+    if text.len() > 45 || !text.contains(":") { return .None }
+    let halves = std.text.split(text, "::")
+    if halves.len() == 1 {
+        let all = net_groups(halves[0].clone(), true)?
+        return if all.len() == 8 { .Some(all) } else { .None }
+    }
+    if halves.len() != 2 { return .None }
+    let head = net_groups(halves[0].clone(), false)?
+    let tail = net_groups(halves[1].clone(), true)?
+    if head.len() + tail.len() > 7 { return .None }
+    let gap = 8u64 - head.len() - tail.len()
+    let out: Vec<u32> = []
+    for g in head { out.push(g) }
+    for _ in 0..gap { out.push(0u32) }
+    for g in tail { out.push(g) }
+    .Some(out)
+}
+
+/// Addresses that give a machine in a cloud its keys. No right reaches them.
+const CLOUD_FOUR: [str; 5] = ["169.254.169.254", "169.254.170.2", "100.100.100.200", "192.0.0.192", "168.63.129.16"]
+
+fn net_kind4(a: u32) -> u32 {
+    for c in CLOUD_FOUR { if net_ip4(c) == .Some(a) { return ADDR_NEVER } }
+    let first = a / 16777216
+    let two = a / 65536
+    let three = a / 256
+    if first == 127 { return ADDR_SELF }
+    // this network, multicast, what is kept back and broadcast
+    if first == 0 || first >= 224 { return ADDR_NEVER }
+    // private, link-local, and what a carrier or an overlay network gives (100.64/10)
+    if first == 10 || two >= 44048 && two < 44064 || two == 49320 || two == 43518 || two >= 25664 && two < 25728 { return ADDR_HOME }
+    // set aside for protocols, documentation and measuring
+    if three == 12582912 || three == 12582914 || three == 12605539 || two == 50706 || two == 50707 || three == 12989284 || three == 13303921 { return ADDR_NEVER }
+    ADDR_PUBLIC
+}
+
+fn net_kind6(g: [u32]) -> u32 {
+    let high: u32 = g[0] + g[1] + g[2] + g[3] + g[4] + g[5] + g[6]
+    if high == 0 && g[7] == 1 { return ADDR_SELF }
+    // the cloud keys, as fd00:ec2::254
+    if g[0] == 0xfd00 && g[1] == 0x0ec2 { return ADDR_NEVER }
+    // private (fc00::/7)
+    if g[0] >= 0xfc00 && g[0] <= 0xfdff { return ADDR_HOME }
+    // Only 2000::/3 is public: none, IPv4 in IPv6's clothes, NAT64, link-local and multicast are all outside it.
+    if g[0] < 0x2000 || g[0] > 0x3fff { return ADDR_NEVER }
+    // protocols and Teredo (2001::/23), documentation, and 6to4, which carries an IPv4 address inside
+    if g[0] == 0x2001 && (g[1] < 0x0200 || g[1] == 0x0db8) || g[0] == 0x2002 || g[0] == 0x3fff && g[1] < 0x1000 { return ADDR_NEVER }
+    ADDR_PUBLIC
+}
+
+/// This computer's own addresses, and the networks its cards are on: a public-looking address may be either.
+struct NetOwn { four: Vec<u32> = [], six: Vec<(Vec<u32>, u32)> = [] }
+
+/// `/proc/net/fib_trie` and `/proc/net/if_inet6`.
+fn net_own(trie: str, inet6: str) -> NetOwn {
+    let out = NetOwn {}
+    let last: u32 = 0
+    let have = false
+    for line in std.text.split(trie, "\n") {
+        let text: str = std.text.trim(line).clone()
+        if text.starts_with("|-- ") {
+            let rest: str = text[4..text.len()].clone()
+            have = net_ip4(rest) is .Some(_)
+            last = net_ip4(rest) ?? 0u32
+        } else if have && text.starts_with("/32 host LOCAL") { out.four.push(last) }
+    }
+    for line in std.text.split(inet6, "\n") {
+        let words: Vec<str> = []
+        for w in std.text.split(line, " ") { if !w.is_empty() { words.push(w.clone()) } }
+        if words.len() < 6 || words[0].len() != 32 { continue }
+        let groups: Vec<u32> = []
+        for i in 0..8u64 {
+            let one: str = words[0][i * 4..i * 4 + 4].clone()
+            if net_hex(one) is .Some(n) { groups.push(n) }
+        }
+        let .Some(len) = net_hex(words[2].clone()) else { continue }
+        if groups.len() == 8 { out.six.push((move groups, len)) }
+    }
+    out
+}
+
+/// Whether the first `bits` of two IPv6 addresses are the same.
+fn net_same6(a: [u32], b: [u32], bits: u32) -> bool {
+    for i in 0..8u64 {
+        let seen = i.to_u32() * 16
+        if seen >= bits { return true }
+        let left = std.num.min(bits - seen, 16u32)
+        let mask = 65536u32 - (65536u32 >> left)
+        if (a[i] & mask) != (b[i] & mask) { return false }
+    }
+    true
+}
+
+/// The kind of an address as the resolver writes it.
+fn net_kind(text: str, own: NetOwn) -> u32 {
+    if net_ip4(text) is .Some(four) {
+        let kind = net_kind4(four)
+        return if kind != ADDR_NEVER && own.four.contains(four) { ADDR_SELF } else { kind }
+    }
+    let .Some(six) = net_ip6(text) else { return ADDR_NEVER }
+    let kind = net_kind6(six.view_of())
+    if kind != ADDR_PUBLIC { return kind }
+    let near: u32 = ADDR_PUBLIC
+    for a in own.six {
+        if net_same6(six.view_of(), a.0.view_of(), 128) { return ADDR_SELF }
+        // a device on the home network has a public-looking address of the same network
+        if a.1 >= 48 && net_same6(six.view_of(), a.0.view_of(), a.1) { near = ADDR_HOME }
+    }
+    near
+}
+
+/// A host's name as we take one: small letters, figures, `-` and `.`. One that ends in a number must be an IPv4
+/// address in its plain spelling, so that `127.1`, `2130706433` and `0x7f000001` are no names.
+fn net_name(host: str) -> bool {
+    if host.is_empty() || host.len() > 253 || host.contains("..") { return false }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_') { return false }
+    }
+    if host.starts_with(".") || host.starts_with("-") || host.ends_with(".") || host.ends_with("-") { return false }
+    let labels = std.text.split(host, ".")
+    let last: str = labels[labels.len() - 1].clone()
+    let number = true
+    for i in 0..last.len() { if last.byte(i) < '0' || last.byte(i) > '9' { number = false } }
+    if last.starts_with("0x") { number = true }
+    !number || net_ip4(host) is .Some(_)
+}
+
+/// An `http` or `https` address, read strictly: plain ASCII, no name or password before the host, a port of figures.
+/// What is not so is none.
+fn net_url(text: str) -> Option<NetUrl> {
+    if text.len() > URL_MOST { return .None }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '!' || c > '~' || c == '\\' { return .None }
+    }
+    let cut: str = text[0..(text.find("#") ?? text.len())].clone()
+    let low = std.text.ascii_lower_str(cut)
+    let https = low.starts_with("https://")
+    if !https && !low.starts_with("http://") { return .None }
+    let start: u64 = if https { 8 } else { 7 }
+    let end = cut.len()
+    for i in start..cut.len() {
+        if cut.byte(i) == '/' || cut.byte(i) == '?' {
+            end = i
+            break
+        }
+    }
+    let authority: str = std.text.ascii_lower_str(cut[start..end].clone())
+    if authority.contains("@") || authority.contains("%") { return .None }
+    let rest: str = cut[end..cut.len()].clone()
+    let path: str = if rest.starts_with("/") { rest } else { "/$rest" }
+    let host: str = ""
+    let after: str = ""
+    if authority.starts_with("[") {
+        let close = authority.find("]") ?? 0
+        if close == 0 { return .None }
+        host = authority[1..close].clone()
+        after = authority[close + 1..authority.len()].clone()
+        if net_ip6(host) is .None { return .None }
+    } else {
+        let colon = authority.find(":") ?? authority.len()
+        host = authority[0..colon].clone()
+        after = authority[colon..authority.len()].clone()
+        if !net_name(host) { return .None }
+    }
+    let port: u32 = if https { 443 } else { 80 }
+    if !after.is_empty() {
+        if !after.starts_with(":") { return .None }
+        let figures: str = after[1..after.len()].clone()
+        let .Some(n) = net_digits(figures, 65535) else { return .None }
+        if n == 0 { return .None }
+        port = n.to_u32()
+    }
+    .Some(NetUrl { https, host, port, path })
+}
+
+/// The address as it is handed to the program that connects: what was checked, and nothing else.
+fn net_written(u: NetUrl) -> str {
+    let host: str = if u.host.contains(":") { "[${u.host}]" } else { u.host.clone() }
+    "${if u.https { "https" } else { "http" }}://$host:${u.port}${u.path}"
+}
+
+/// Where a redirect from `base` says to go.
+fn net_redirect(base: NetUrl, to: str) -> Option<NetUrl> {
+    let low = std.text.ascii_lower_str(to)
+    if low.starts_with("http://") || low.starts_with("https://") { return net_url(to) }
+    if to.starts_with("//") { return net_url("${if base.https { "https" } else { "http" }}:$to") }
+    let all = net_written(base)
+    let origin: str = all[0..all.len() - base.path.len()].clone()
+    if to.starts_with("/") { return net_url("$origin$to") }
+    // beside the file it was asked for
+    let path: str = base.path[0..(base.path.find("?") ?? base.path.len())].clone()
+    if to.starts_with("?") { return net_url("$origin$path$to") }
+    let end: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { end = i + 1 } }
+    net_url("$origin${path[0..end]}$to")
+}
+
+/// A name of `local_hosts` for `host` and `port`: `name:port`, `[v6]:port`.
+fn net_local_name(host: str, port: u32) -> str { if host.contains(":") { "[$host]:$port" } else { "$host:$port" } }
+
+/// Whether the app's names let it ask for this host at all, as a public place and as a near one. Asked before the
+/// name is looked up: a name it may not reach is not even asked of a name server.
+fn NetLeave.names(l: NetLeave, u: NetUrl) -> (bool, bool) {
+    let here: str = net_local_name(u.host, u.port)
+    (l.net && (l.hosts.contains("*") || l.hosts.contains(u.host)), l.local && (l.local_hosts.contains("*") || l.local_hosts.contains(here)))
+}
+
+/// Which of a host's addresses to connect to, or why not: every one of them must be of a kind a right reaches, and
+/// all of the same side. An IPv4 one first.
+fn net_pick(l: NetLeave, u: NetUrl, found: [str], own: NetOwn) -> Result<str, str> {
+    let (public, near) = l.names(u)
+    if !public && !near { return .Err("it is not an address the app may reach") }
+    if found.is_empty() { return .Err("no such host") }
+    let open: u64 = 0
+    let home: u64 = 0
+    for a in found {
+        let kind = net_kind(a, own)
+        if kind == ADDR_NEVER { return .Err("that address is not one an app may reach") }
+        if kind == ADDR_PUBLIC { open += 1 } else { home += 1 }
+    }
+    if open > 0 && home > 0 { return .Err("that host has both near and far addresses") }
+    if home > 0 && !near { return .Err("that address is on this computer or your home network, which the app may not reach") }
+    if open > 0 && !public { return .Err("the app may reach near addresses only") }
+    for a in found { if !a.contains(":") { return .Ok(a.clone()) } }
+    .Ok(found[0].clone())
+}
+
+/// A check's server for `host`, as `address:port`.
+fn NetLeave.stand_in(l: NetLeave, host: str) -> Option<(str, u32)> {
+    for entry in l.stands {
+        let at = entry.find("=") ?? 0
+        if at == 0 || entry[0..at] != host { continue }
+        let there: str = entry[at + 1..entry.len()].clone()
+        let colon = there.find(":") ?? 0
+        let address: str = there[0..colon].clone()
+        let figures: str = there[colon + (if colon < there.len() { 1u64 } else { 0u64 })..there.len()].clone()
+        if net_ip4(address) is .Some(_) && net_digits(figures, 65535) is .Some(port) { return .Some((address, port.to_u32())) }
+    }
+    .None
+}
