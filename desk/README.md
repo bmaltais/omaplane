@@ -892,6 +892,17 @@ window. It is a first version. A release brings the everyday ones along, in `app
   `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`, `link`, `slide`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
+- **The person's region.** `start` says `"locale":{"decimal", "group", "offset", "region", "short_date",
+  "month_first", "hours", "week_starts"}`: the marks of numbers; `offset`, the minutes the clock is ahead of UTC;
+  `region` (`en_US`; by `LC_ALL`, `LC_TIME` or `LANG`, "" for none); `short_date`, how it writes a date in numbers
+  (`M/d/yyyy`, `dd/MM/yyyy`, …); `month_first` (true: "December 30", else "30 December"); `hours`, 12 or 24 (the
+  person's setting, else the region's); `week_starts`, `sunday` or `monday` (Settings). When any of it changes while
+  the app runs (the clock's settings, summer time) it hears `{"locale":{…}}`, the same object. Fields are only ever
+  added: an app takes what it knows and leaves the rest. (An app with an interface of its own, `ui = "own"`, is not told.)
+- **Keys over keys.** Where parts of an app's window that take a press lie one over another, the one listed last is
+  on top: it is drawn over the others, and it takes the press and the pointer. A canvas `under` the ink gives way.
+- **Limits an app meets.** What it keeps (`state` in an answer): 64 KB. A window: 256 parts. The app's own state
+  struct (`oa_state_size`): 64 KB.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
   `../runner/fetch.sh` fetches, pinned by SHA-256, into `~/.cache/omaplane-wasmtime`. `tools/build.sh` builds it; a
   desk without it starts as ever and says of an app that it cannot be run here. It adds about 14 MB.
@@ -2374,7 +2385,9 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
   `{day}` and `{time}` (as the clock says them: 12 or 24 hours, seconds), `{time:FORM}` (`yyyy MMMM MMM MM M dddd
   ddd dd d HH H hh h mm AP`), `{time:date}` (the date in short as the person's region writes it, by `LC_ALL`,
   `LC_TIME` or `LANG`: 1/2/2027 in `en_US`, 02/01/2027 in `en_GB`, 2027-01-02 where the region is not known), `{time:day-date}` and `{time:long-date}` (the long date without and with
-  the year, day before month where the region says so).
+  the year, day before month where the region says so). Dates in words (Files' list, its preview, Get Info, Quick
+  Look, the tooltips, the clock's tab) go by the same region: "December 30, 2026 at 4:42 PM" in `en_US`, "30 December
+  2026 at 16:42" in `en_GB`, with the month in short ("Dec") where the long date has no room in its column.
 - `key`: a sign, `strokes = x y x y | x y ...` (lines in a box of 32) or `sign = {sound.sign}` / `{models.sign}`
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
   box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the
