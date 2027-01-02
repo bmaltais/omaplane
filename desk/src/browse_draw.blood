@@ -120,15 +120,17 @@ fn Laid.clipped(mut l: Laid, from: u64, top: f32, bottom: f32) {
 fn Page.browse_key_of(p: Page, k: u64, what: str) -> (str, bool) {
     let w: FilesWin = p.plane.browse.wins[k].brief()
     let some = !w.picked.is_empty()
-    let writes = w.failed.is_empty() && !p.browse_trashed(w.folder)
-    if what == "up" { return ("↑", w.folder != "/") }
+    let writes = w.failed.is_empty() && p.browse_writes(w.folder)
+    // what is chosen can be taken away from Recents, though nothing is made there
+    let takes = w.failed.is_empty() && !p.browse_trashed(w.folder)
+    if what == "up" { return ("↑", w.folder != "/" && w.folder != RECENTS) }
     if what == "new-folder" { return ("New folder", writes) }
-    if what == "cut" { return ("Cut", writes && some) }
+    if what == "cut" { return ("Cut", takes && some) }
     if what == "copy" { return ("Copy", some) }
     if what == "paste" { return ("Paste", writes && (p.clip.by != .Desk || !p.clip.files.is_empty())) }
     // what a search found is not renamed from its list
     if what == "rename" { return ("Rename", writes && some && w.find.text.is_empty()) }
-    if what == "trash" { return (if p.plane.browse.look.enter_renames { "Move to Trash" } else { "Delete" }, writes && some) }
+    if what == "trash" { return (if p.plane.browse.look.enter_renames { "Move to Trash" } else { "Delete" }, takes && some) }
     if what == "search" { return ("Search", true) }
     if what == "sort" {
         let by: str = ["Name", "Date", "Size", "Kind"][w.by.to_u64()]
@@ -136,16 +138,20 @@ fn Page.browse_key_of(p: Page, k: u64, what: str) -> (str, bool) {
     }
     if what == "view-menu" { return ("View ▾", true) }
     if what == "refresh" { return ("↻", true) }
-    if what == "share" { return ("Share", w.picked.len() == 1) }
+    if what == "share" { return ("Share", some) }
     if what == "more" { return ("…", true) }
     ("", false)
 }
+
+/// Whether files are made in `folder`: not in the Trash, nor in Recents, which is no folder.
+fn Page.browse_writes(p: Page, folder: str) -> bool { !p.browse_trashed(folder) && folder != RECENTS }
 
 /// The path of the window by its parts, as (words, how many of the path's parts it stands for).
 fn Page.browse_crumbs(p: Page, k: u64) -> Vec<(str, str)> {
     let folder: str = p.plane.browse.wins[k].folder.clone()
     let home: str = p.plane.browse.home.clone()
     let out: Vec<(str, str)> = []
+    if folder == RECENTS { return [("Recents", RECENTS)] }
     let at: str = ""
     let rest: str = folder.clone()
     if p.browse_trashed(folder) && folder.starts_with("${p.plane.browse.trash}/files") {
@@ -225,6 +231,8 @@ fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, ri
     let sought: str = if look.search_wide > 0.0 { "Search ${p.browse_called(w.folder)}" } else { "Search" }
     let typed: str = if w.find.text.is_empty() { sought.clone() } else { "${w.find.text}|" }
     let at = x + 12.0
+    // how many keys are still to come on the capsule under way
+    let held: u64 = 0
     for i in 0..keys.len() {
         let what: str = keys[i].clone()
         if what == "space" {
@@ -258,10 +266,31 @@ fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, ri
             continue
         }
         if at + wide > right - 4.0 { continue }
+        if held == 0 {
+            for group in look.capsules {
+                let its = std.text.split(group, ",")
+                if its.is_empty() || its[0] != what { continue }
+                // those that follow it in the row share its capsule
+                let long: f32 = 0.0
+                for n in 0..its.len() {
+                    if i + n >= keys.len() || keys[i + n] != its[n] { break }
+                    long += if its[n] == "back" || its[n] == "forward" { 34.0 } else { widths[i + n] }
+                    held += 1
+                }
+                if what == "back" || what == "forward" { long -= 4.0 }
+                if held > 0 { let _ = l.shade("capsule:$row:$i", at - 3.0, cy - 16.0, long + 6.0, 32.0, 0.06, 16.0) }
+                break
+            }
+        }
+        // keys of one capsule stand close, and it has room after it
+        let last = held == 1
+        let gap: f32 = if held > 1 { 0.0 } else { 12.0 }
+        let capped = held > 0
+        if held > 0 { held -= 1 }
         if (what == "back" || what == "forward") && look.signs.contains(what) {
             let can = if what == "back" { !w.past.is_empty() } else { !w.ahead.is_empty() }
             l.sign_key(what, at, cy, 30.0, what, if can { SIGN_ON } else { SIGN_OFF }, look.radius)
-            at += 34.0
+            at += if last { 44.0 } else { 34.0 }
             continue
         }
         if what == "back" || what == "forward" {
@@ -285,7 +314,7 @@ fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, ri
         } else if what == "views" {
             let n: u64 = 0
             let bare = look.signs.contains("views")
-            if bare { let _ = l.shade("views-bed", at - 3.0, cy - 15.0, wide + 6.0, 30.0, 0.05, 15.0) }
+            if bare && !capped { let _ = l.shade("views-bed", at - 3.0, cy - 15.0, wide + 6.0, 30.0, 0.05, 15.0) }
             for view in look.views {
                 let chosen = view_named(view) == w.view
                 if bare { l.sign_key("view-$view", at + n.to_f32() * 34.0, cy, 34.0, "view-$view", sign_state(chosen), 13.0) }
@@ -305,7 +334,7 @@ fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, ri
                 l.key(what, at, cy - 14.0, wide, 28.0, words, size, on, 0.05, look.radius)
             }
         }
-        at += wide + 8.0
+        at += wide + if capped { gap } else { 8.0 }
     }
     l.line("bar:$row", x, y + high - 1.0, right - x, 1.0)
 }
@@ -446,7 +475,9 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, full: f32) {
         l.line("foot", column, tall - foot, across, 1.0)
         if look.status {
             let said: str = if w.got != w.serial { "" } else {
-                let n = p.plane.browse.wins[k].shown.len()
+                // (what an open folder holds is not the window's)
+                let n: u64 = 0
+                for e in p.plane.browse.wins[k].shown { if !w.find.text.is_empty() || w.folder == RECENTS || !e.file.contains("/") { n += 1 } }
                 let picked = w.picked.len()
                 "${if n == 1 { "1 item" } else { "$n items" }}${if picked > 0 { "   |   $picked selected${p.browse_picked_size(k)}" } else { "" }}${if w.more == 0 { "" } else if w.find.text.is_empty() { "   |   ${w.more} more not listed" } else { "   |   only some are listed" }}"
             }
@@ -496,8 +527,9 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, full: f32) {
             let title: str = if c.0 == "modified" { look.head_modified } else if c.0 == "size" { "Size" } else if c.0 == "kind" { look.head_kind } else { "Name" }
             // the dates and the sizes are the other way round: the newest and the largest come first unturned
             let down = (by == BY_DATE || by == BY_SIZE) != w.turned
-            let arrow: str = if by == w.by { if down { "  ↓" } else { "  ↑" } } else { "" }
-            let _ = l.said("head-words:${c.0}", x + 4.0, y + look.head * 0.5, c.2 - 10.0, "$title$arrow", look.text - 1.0, if by == w.by { engine.palette.INK } else { engine.palette.MUTE }, if by == w.by { 600u32 } else { 400u32 }, if c.0 == "size" { 2.0 } else { 0.0 })
+            let ordered = w.folder != RECENTS || w.sorted
+            let arrow: str = if by == w.by && ordered { if down { "  ↓" } else { "  ↑" } } else { "" }
+            let _ = l.said("head-words:${c.0}", x + 4.0, y + look.head * 0.5, c.2 - 10.0, "$title$arrow", look.text - 1.0, if by == w.by && ordered { engine.palette.INK } else { engine.palette.MUTE }, if by == w.by && ordered { 600u32 } else { 400u32 }, if c.0 == "size" { 2.0 } else { 0.0 })
             let _ = l.hit("head:${c.0}", x, y, c.2, look.head, 1u32)
             if c.1 > 0.0 { let _ = l.hit("edge:${c.0}", x - 10.0, y, 9.0, look.head, 0u32) }
             if c.1 > 0.0 { l.line("head-line:${c.0}", x - 6.0, y + 6.0, 1.0, look.head - 12.0) }
@@ -534,6 +566,7 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, full: f32) {
     let first = (scroll / step).to_u64() * cols
     let until = std.num.min(n, first + ((high / step).to_u64() + 2) * cols)
     let from = l.parts.len()
+    let tree = !columned && p.browse_tree(k)
     // a window has no more of them at once than a folder of the desktop (the icons' sheet is small)
     let thumbs: u64 = 0
     for i in first..until {
@@ -561,20 +594,29 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, full: f32) {
             let ink: u32 = if chosen && pick == 0 { engine.palette.ON_FILL } else { engine.palette.INK }
             let pale: u32 = if chosen && pick == 0 { engine.palette.ON_FILL } else { engine.palette.MUTE }
             let side = std.f32.min(step - 6.0, 20.0)
+            // how far the row stands in: by its folders, and by the room of the signs that open them
+            let deep: u64 = 0
+            if tree { for c in e.file.chars() { if c == '/' { deep += 1 } } }
+            let in_by: f32 = if tree { 16.0 + deep.to_f32() * OPEN_STEP } else { 0.0 }
             for c in columns {
                 let x = left + 12.0 + c.1
                 if c.0 == "name" {
-                    l.picture("icon:$i", x + 2.0, cy - side * 0.5, side, icon, general)
-                    if !renaming { let _ = l.said("name:$i", x + side + 10.0, cy, c.2 - side - 16.0, if e.file.contains("/") { "$named   —  ${shown_name(folder_of(e.file))}" } else { named }, look.text, ink, 400u32, 0.0) }
+                    let pic = x + 2.0 + in_by
+                    if tree && e.dir { l.sign("tri-sign:$i", pic - 15.0, cy - 6.0, 12.0, if p.browse_open_at(k, e.file).is_some() { "unfolded" } else { "folded" }, pale) }
+                    l.picture("icon:$i", pic, cy - side * 0.5, side, icon, general)
+                    if !renaming { let _ = l.said("name:$i", pic + side + 8.0, cy, std.f32.max(c.2 - side - 16.0 - in_by, 20.0), if !w.find.text.is_empty() { "$named   —  ${shown_name(folder_of(p.browse_path(k, e.file)))}" } else { named }, look.text, ink, 400u32, 0.0) }
                 } else {
                     let said: str = p.browse_said(c.0, e)
                     let _ = l.said("${c.0}:$i", x + 4.0, cy, c.2 - 10.0, said, look.text - 1.0, pale, 400u32, if c.0 == "size" { 2.0 } else { 0.0 })
                 }
             }
             if columned && e.dir { let _ = l.said("into:$i", left + span - 22.0, cy, 12.0, "›", look.text, pale, 400u32, 1.0) }
-            if renaming { p.browse_entry_field(k, mut l, left + 12.0 + side + 8.0, cy, std.f32.max(columns[0].2 - side - 14.0, 80.0), look) }
+            if renaming { p.browse_entry_field(k, mut l, left + 12.0 + in_by + side + 8.0, cy, std.f32.max(columns[0].2 - in_by - side - 14.0, 80.0), look) }
             if e.dir && p.browse_takes(id, DROP_ITEM, p.browse_path(k, e.file)) { l.takes("drop:$i", left + 8.0, top, span - 16.0, step, look) }
-            let _ = l.hit("item:$i", left + 8.0, top, span - 16.0, step, 0u32)
+            // (the sign that opens a folder is not the row)
+            let from_x: f32 = if tree { in_by + 12.0 } else { 8.0 }
+            if tree && e.dir { let _ = l.hit("tri:$i", left + from_x - 18.0, top, 18.0, step, 0u32) }
+            let _ = l.hit("item:$i", left + from_x, top, span - 8.0 - from_x, step, 0u32)
         } else {
             let cx = column + 8.0 + (i % cols).to_f32() * look.cell_w
             let top = y + 8.0 + (i / cols).to_f32() * step - scroll
@@ -618,7 +660,7 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, full: f32) {
     // what there is to say in place of files
     let said: str = if w.got != w.serial && p.plane.browse.wins[k].all.is_empty() { if w.late { "Still loading…" } else { "" } }
         else if !w.failed.is_empty() { w.failed.clone() }
-        else if n == 0 { "This folder is empty" }
+        else if n == 0 { if w.folder == RECENTS { "Nothing has been opened from Files" } else { "This folder is empty" } }
         else { "" }
     if !said.is_empty() { let _ = l.said("empty", column + 12.0, y + std.f32.min(high * 0.4, 160.0), across - 24.0, said, look.text + 1.0, engine.palette.MUTE, 400u32, 1.0) }
     if most > 0.0 {
