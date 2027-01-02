@@ -319,6 +319,25 @@ ground file:sunset.png; subrow "Group by" Size; says "by size" 'groups <Under 1 
 ground file:sunset.png; subrow "Group by" None; ctrl 2; sleep 0.5
 files | grep -q 'groups <' && fail "None leaves headings" || echo "  ok: None"
 
+if [ "$look" = Glass ]; then
+  echo "tags from the window"
+  tagged() { [ "$(python3 -I -c 'import os,sys; print(os.getxattr(sys.argv[1], "user.xdg.tags").decode())' "$1" 2>/dev/null)" = "$2" ]; }
+  dot() { # a dot of the menu, by its tag
+    local x y
+    for _ in $(seq 20); do read -r x y <<<"$(rowat "$1")"; [ -n "${x:-}" ] && break; sleep 0.1; done
+    [ -n "${x:-}" ] || { fail "no dot $1: $(grep '^menu:' "$now" | tail -1 | cut -c1-600)"; key Escape; return 1; }
+    click "$x" "$y"; sleep 0.3
+  }
+  was=$(stat -c '%y %s' "$D/bravo.txt")
+  on file:bravo.txt; shot tag-menu; dot Red; until_ "a dot of the file's menu puts the tag on" tagged "$D/bravo.txt" Red
+  on file:bravo.txt; dot Blue; until_ "and another beside it" tagged "$D/bravo.txt" Red,Blue
+  shot tag-dots
+  ctrl z; until_ "Undo takes it back" tagged "$D/bravo.txt" Red
+  press file:bravo.txt; press tag; shot tag-key; dot Red; until_ "the tag key takes it off" tagged "$D/bravo.txt" ""
+  ctrl z; until_ "and undone" tagged "$D/bravo.txt" Red
+  until_ "nothing else of the file changes" sh -c "[ \"\$(stat -c '%y %s' '$D/bravo.txt')\" = '$was' ] && grep -qx bravo '$D/bravo.txt'"
+fi
+
 else
 echo "the preview pane"
 turn() { wtype -M "$(w ctrl alt)" -M shift -k p -m shift -m "$(w ctrl alt)"; sleep 0.3; }

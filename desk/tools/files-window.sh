@@ -147,6 +147,16 @@ if [ "$look" = Glass ]; then
   key Down; key Up
   press "file:sunset.png"; shot day-columns-preview
   key Right
+  # a column's right edge dragged wider, and its width written down for the windows to come
+  press "file:Projects"; sleep 0.6
+  colwide() { files | python3 -I -c 'import re,sys; m=dict(re.findall(r"\[coledge:(\d+) (-?\d+),", sys.stdin.read())); print(int(m["1"]) - int(m["0"]) if "0" in m and "1" in m else 0)'; }
+  was_wide=$(colwide)
+  read -r x y <<<"$(at "coledge:1")"
+  point "to ${x:-0} ${y:-0}"; point down; point "to $((${x:-0} + 20)) ${y:-0}"; point "to $((${x:-0} + 70)) ${y:-0}"; point up; sleep 0.5
+  now_wide=$(colwide)
+  if [ "$now_wide" -ge $((was_wide + 40)) ]; then echo "  ok: a column is dragged wider ($was_wide to $now_wide)"; else fail "the column stayed $was_wide, $now_wide"; fi
+  if grep -q "Documents$" "$XDG_STATE_HOME/omaplane/files-column-view-finder"; then echo "  ok: and written down"; else fail "the column's width is not kept"; fi
+  key Left
   ctrl 2; says "list again" ' view list '
 else
   ctrl l; says "Ctrl+L takes a typed path" "path <$H/Documents>"
@@ -307,6 +317,14 @@ start night.log --night
 press "file:Report 10.txt"
 says "by night" 'picked 1 '
 shot night-files
+if [ "$look" = Glass ]; then
+  ctrl 3; says "columns by night" ' view columns '
+  press "file:Projects"; sleep 0.6
+  after=$(colwide)
+  if [ "$after" = "$now_wide" ]; then echo "  ok: a new start has the column as wide ($after)"; else fail "the column came back $after, not $now_wide"; fi
+  shot night-columns
+  key Left
+fi
 ctrl 2; says "list by night" ' view list '
 shot night-list
 ctrl 1
