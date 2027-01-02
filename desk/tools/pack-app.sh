@@ -16,7 +16,12 @@ new=$(mktemp -d "$out/pack.XXXXXX")
 trap 'rm -r "${new:?}"' EXIT
 mkdir -p "$new/in" "$new/ws/apps"
 cp -R "$app" "$new/ws/apps/$base"
-members=$(cd "$new/ws" && find apps -name package.blood -printf '"%h", ' | sed 's/, $//')
+# an app with an interface of its own takes the package that steps it
+dirs=(apps)
+if grep -rqF '"../../ownui"' --include=package.blood "$app"; then cp -R "$root/ownui" "$new/ws/ownui"; dirs+=(ownui); fi
+# and with files of its own too, the one that answers its dialogs and its disk
+if grep -rqF '"../../ownfiles"' --include=package.blood "$app"; then cp -R "$root/ownfiles" "$new/ws/ownfiles"; dirs+=(ownfiles); fi
+members=$(cd "$new/ws" && find "${dirs[@]}" -name package.blood -printf '"%h", ' | sed 's/, $//')
 printf 'Workspace {\n    members: [%s]\n    toolchain: "0.0.30"\n}\n' "$members" >"$new/ws/workspace.blood"
 # the pinned versions of the packages an app takes from Blood's own; without a list of them they are locked now, at the
 # toolchain's tag

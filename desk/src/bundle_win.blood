@@ -37,6 +37,8 @@ struct BundleWin {
     page: Vec<PageBox> = []
     /// Its canvas (bundle_canvas_view.blood).
     canvas: CanvasWin = CanvasWin {}
+    /// Its own interface, where it has one (ownui_win.blood).
+    own: OwnWin = OwnWin {}
     /// Where it was before its maximise key had it fill the room.
     filled: Option<SettingsFill> = .None
     title: str = ""
@@ -462,7 +464,7 @@ fn bundle_offset() -> i64 needs { std.sys.Clock } {
 }
 
 /// The app starts: a new process, its parts anew, what it kept given back.
-fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     p.plane.bundles.wins[k].run.end(mut p.plane.uncollected)
     p.plane.bundles.wins[k].waits = []
     p.plane.bundles.wins[k].parts = []
@@ -496,9 +498,16 @@ fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, s
     if !p.plane.bundles.wins[k].why.is_empty() { return }
     let why: str = ""
     p.plane.bundles.wins[k].kept = bundle_kept_stem(p.plane.bundles.wins[k].info.id, p.plane.bundles.wins[k].info.path)
-    p.plane.bundles.wins[k].run.start(runner_argv(runner, p.plane.bundles.wins[k].info.path, p.plane.bundles.wins[k].info.page), true, mut why)
+    let argv = runner_argv(runner, p.plane.bundles.wins[k].info.path, p.plane.bundles.wins[k].info.page)
+    if p.ownui_is(k) { argv.push("ui") }
+    p.plane.bundles.wins[k].run.start(move argv, true, mut why)
     if !why.is_empty() {
         p.plane.bundles.wins[k].why = why
+        return
+    }
+    if p.ownui_is(k) {
+        p.ownui_begin(k)
+        p.bundle_files_started(k)
         return
     }
     let state: str = ""
@@ -653,7 +662,7 @@ fn bundle_info_copy(a: BundleInfo) -> BundleInfo {
     for l in a.looks { looks.push(BundleLook { name: l.name.clone(), text: l.text.clone() }) }
     let boxes: Vec<BundleBox> = []
     for b in a.boxes { boxes.push(BundleBox { name: b.name.clone(), wide: b.wide, tall: b.tall, add: b.add }) }
-    BundleInfo { path: a.path.clone(), id: a.id.clone(), files: a.files, opens: a.opens.clone(), name: a.name.clone(), maker: a.maker.clone(), icon: a.icon.clone(), why: a.why.clone(), wide: a.wide, tall: a.tall, least_wide: a.least_wide, least_tall: a.least_tall, fixed: a.fixed, small: a.small, menus_shown: a.menus_shown, wallpaper: a.wallpaper, page: a.page, writes: a.writes, terminal: a.terminal, net: a.net, local: a.local, sound: a.sound, folder: a.folder, folder_write: a.folder_write, net_hosts: a.net_hosts.clone(), local_hosts: a.local_hosts.clone(), ask_later: a.ask_later, hash: a.hash.clone(), values, looks, boxes }
+    BundleInfo { path: a.path.clone(), id: a.id.clone(), files: a.files, opens: a.opens.clone(), name: a.name.clone(), maker: a.maker.clone(), icon: a.icon.clone(), why: a.why.clone(), wide: a.wide, tall: a.tall, least_wide: a.least_wide, least_tall: a.least_tall, fixed: a.fixed, small: a.small, menus_shown: a.menus_shown, wallpaper: a.wallpaper, page: a.page, writes: a.writes, terminal: a.terminal, net: a.net, local: a.local, sound: a.sound, ask_later: a.ask_later, own_ui: a.own_ui, folder: a.folder, folder_write: a.folder_write, net_hosts: a.net_hosts.clone(), local_hosts: a.local_hosts.clone(), hash: a.hash.clone(), values, looks, boxes }
 }
 
 /// Once a turn of the loop.
@@ -727,7 +736,11 @@ fn Page.bundle_turn(mut p: Page) needs { DeskWatch, host.wire.Wire, host.wire.Se
         let resting = p.plane.bundles.wins[k].rest != 0
         let over = !resting && p.plane.bundles.wins[k].run.listen(p.bundle_files_most(k))
         let from = std.perf.now_ns()
-        while !resting && p.plane.bundles.wins[k].why.is_empty() {
+        if p.ownui_is(k) {
+            p.ownui_pump(k)
+            p.ownui_turn(k)
+        }
+        while !resting && !p.ownui_is(k) && p.plane.bundles.wins[k].why.is_empty() {
             let .Some(line) = p.bundle_files_line(k) else { break }
             p.bundle_heard(k, line)
         }
@@ -780,7 +793,7 @@ fn Page.bundle_wait(p: Page, ms: i32) -> i32 {
     let now = std.perf.now_ns()
     for k in 0..p.plane.bundles.wins.len() {
         let w = p.plane.bundles.wins[k]
-        for due in [w.timer, w.rest, w.flashed, p.bundle_edit_due(k), p.term_due(k), p.folder_due(k)] {
+        for due in [w.timer, w.rest, w.flashed, w.own.due, p.bundle_edit_due(k), p.term_due(k), p.folder_due(k)] {
             if due == 0 { continue }
             let left: i64 = if due <= now { 0 } else { ((due - now) / 1000000 + 1).to_i64() }
             if most < 0 || left < most { most = left }
@@ -821,6 +834,10 @@ fn Page.bundle_line(p: Page) -> str {
         let state: str = if !w.why.is_empty() { "stopped" } else if !w.answered { "loading" } else { "ready" }
         out.push(" {${w.id} $state id <${w.info.id}> view ${w.view[0]}x${w.view[1]} why <${w.why}> values ${w.values} words")
         for part in w.parts { if !part.words.is_empty() { out.push(" <${part.id}=${part.words}${if part.on { " on" } else { "" }}>") } }
+        // its own interface's words and where they are in the app's own measure
+        for s in w.own.frame.shapes {
+            if s.kind == desk.scene.OWN_TEXT { out.push(" <${s.words}@${(s.f[6] + s.f[8] * 0.5).to_i64()},${(s.f[7] - s.f[12] * 0.35).to_i64()}>") }
+        }
         // where the caret is and how much there is, never the text
         // the canvas, and the stroke on it
         if !w.canvas.id.is_empty() { out.push(" canvas ${w.canvas.w}x${w.canvas.h} zoom ${w.canvas.zoom} held ${w.canvas.held} at ${w.canvas.last[0]},${w.canvas.last[1]}") }

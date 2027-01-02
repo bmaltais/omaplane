@@ -1,0 +1,389 @@
+/// The app asks for a file as it always does: `ui.desktop`'s dialogs, then `std.sys.Fs.read` and `write`. In the box
+/// there is no disk and no dialog that can be waited for, so two layers answer (`Dialogs`, `Disk`):
+///
+/// - a dialog first answers "cancelled", and the desk is asked for its chooser; once the person has chosen, the message
+///   that asked is given to the app again, and the dialog now answers with the file;
+/// - a write first fails, and the desk is asked to write the bytes; once they are on the disk, the message is given to
+///   the app again, and the same write now succeeds. So the app never takes for saved what is not.
+///
+/// A path the app is handed is the file's name (`2/name` for a second file of that name): it reaches no folder.
+namespace ownfiles
+
+/// What an app says of its document.
+pub trait Filed<Msg> {
+    /// The document's name, as the window shows it.
+    fn title(s: Self) -> str
+    fn unsaved(s: Self) -> bool
+    /// The name a save is offered, and the endings it writes.
+    fn offered(s: Self) -> str
+    fn endings(s: Self) -> Vec<str>
+    /// The messages that open, save and close, as its own keys send them.
+    fn open_msg(s: Self) -> Msg
+    fn save_msg(s: Self) -> Msg
+    fn close_msg(s: Self) -> Msg
+    /// A question of its own is up, which a chosen file may still be waiting for.
+    fn asking(s: Self) -> bool
+    /// The app itself wrote this file, so writing it again loses nothing.
+    fn made(s: Self, name: str, bytes: [u8]) -> bool
+    /// Words for its status line.
+    fn tell(mut s: Self, words: str)
+    /// Its document is now another file (a copy was saved).
+    fn moved(mut s: Self, from: str, to: str)
+}
+
+/// What lasts between two calls.
+@repr(C) @derive(Copy)
+pub struct Held { pub ui: ownui.Held, pub files: u64, pub kept: u64 }
+
+pub fn state_size() -> u32 { std.mem.size_of<Held>().to_u32() }
+
+const NOTHING: u32 = 0
+const OPEN: u32 = 1
+const SAVE_AS: u32 = 2
+const SAVE: u32 = 3
+const WRITING: u32 = 4
+
+/// A file the person gave: its path as the app knows it, the desk's handle, and what it held on the disk last.
+struct Doc { path: str, handle: u64, disk: Vec<u8> = [], mine: bool = false, just: bool = false }
+
+struct Store {
+    docs: Vec<Doc> = []
+    /// What the desk is to be asked, or is doing, and whether it has been told.
+    want: u32 = 0
+    asked: bool = false
+    /// A new want, whose message is still to be kept.
+    fresh: bool = false
+    name: str = ""
+    types: Vec<str> = []
+    handle: u64 = 0
+    open_answer: str = ""
+    save_answer: str = ""
+    /// The desk waits for the bytes of `handle`, and they are in `out`.
+    taking: bool = false
+    wrote: bool = false
+    out: Vec<u8> = []
+    incoming: Vec<u8> = []
+    title: str = ""
+    /// The last "unsaved" said (2: none yet).
+    unsaved: u32 = 2
+}
+
+struct Kept<Msg> { msg: Option<Msg> }
+
+fn lent<R>(h: u64, f: (mut Store) -> R from { f }) -> Option<R> {
+    let .Some(s) = std.hot.try_box_take<Store>(h) else { return .None }
+    let r = f(mut s)
+    let _ = std.hot.try_box_put<Store>(h, move s)
+    .Some(move r)
+}
+
+fn Store.at_path(s: Store, path: str) -> Option<u64> {
+    for i in 0..s.docs.len() { if s.docs[i].path == path { return .Some(i) } }
+    .None
+}
+
+fn Store.at_handle(s: Store, handle: u64) -> Option<u64> {
+    for i in 0..s.docs.len() { if s.docs[i].handle == handle { return .Some(i) } }
+    .None
+}
+
+/// The path the app is given for `handle`: its name, or the first `n/name` no other file has.
+fn Store.bind(mut s: Store, handle: u64, name: str, mine: bool, disk: [u8]) -> str {
+    let path: str = name.clone()
+    let n = 2u32
+    while s.at_path(path) is .Some(i) && s.docs[i].handle != handle {
+        path = "$n/$name"
+        n += 1
+    }
+    let doc = Doc { path: path.clone(), handle, disk: disk.to_vec(), mine, just: false }
+    match s.at_handle(handle) {
+        .Some(i) => { s.docs[i] = move doc }
+        .None => { s.docs.push(move doc) }
+    }
+    path
+}
+
+fn Store.ask(mut s: Store, want: u32, name: str, types: Vec<str>) {
+    if s.want != NOTHING { return }
+    s.want = want
+    s.name = name.clone()
+    s.types = types.clone()
+    s.asked = false
+    s.fresh = true
+}
+
+fn last_name(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { from = i + 1 } }
+    path[from..path.len()].clone()
+}
+
+fn same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// The app's file dialogs: answered with what the person chose in the desk's chooser. Links are not opened.
+pub layer Dialogs(h: u64): ui.desktop.Host needs { ui.desktop.Host } {
+    fn open_files(opts: ui.desktop.OpenFileOptions) -> Option<Vec<str>> fails { ui.desktop.Error } {
+        let types: Vec<str> = opts.allowed_extensions.clone()
+        lent(h, { (mut s: Store) -> Option<Vec<str>> => {
+            if s.open_answer.is_empty() {
+                s.ask(OPEN, "", types.clone())
+                return .None
+            }
+            let path: str = std.mem.take(mut s.open_answer)
+            .Some([move path])
+        } }) ?? .None
+    }
+    fn save_file(opts: ui.desktop.SaveFileOptions) -> Option<str> fails { ui.desktop.Error } {
+        let types: Vec<str> = opts.allowed_extensions.clone()
+        let name: str = last_name(opts.default_name ?? "")
+        lent(h, { (mut s: Store) -> Option<str> => {
+            if s.save_answer.is_empty() {
+                s.ask(SAVE_AS, name, types.clone())
+                return .None
+            }
+            .Some(s.save_answer.clone())
+        } }) ?? .None
+    }
+    fn open_url(_url: str) fails { ui.desktop.Error } { fail ui.desktop.Error.Unsupported }
+    ..
+}
+
+/// The app's disk: the files the person gave it, and nothing else.
+pub layer Disk(h: u64): std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> std.Vec<u8> fails { std.sys.IoError } {
+        let found: Option<Vec<u8>> = lent(h, { (mut s: Store) -> Option<Vec<u8>> => {
+            let .Some(i) = s.at_path(path) else { return .None }
+            .Some(s.docs[i].disk.clone())
+        } }) ?? .None
+        match move found {
+            .Some(bytes) => bytes
+            .None => fail std.sys.IoError { kind: .NotFound, path: path.clone() }
+        }
+    }
+    fn write(path: str, bytes: std.Vec<u8>) fails { std.sys.IoError } {
+        // 0: it is on the disk; 1: no file of the person's; 2: to be written first
+        let outcome: u32 = lent(h, { (mut s: Store) -> u32 => {
+            let .Some(i) = s.at_path(path) else { return 1u32 }
+            if !s.taking && s.docs[i].just && same(s.docs[i].disk.view_of(), bytes.view_of()) { return 0u32 }
+            if s.taking {
+                if s.docs[i].handle != s.handle { return 2u32 }
+            } else if s.want == NOTHING {
+                s.handle = s.docs[i].handle
+                s.ask(SAVE, last_name(path), [])
+            } else { return 2u32 }
+            s.out = bytes.clone()
+            s.wrote = true
+            2u32
+        } }) ?? 1u32
+        if outcome == 1 { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
+        if outcome == 2 { fail std.sys.IoError { kind: .Other { code: 0i32 }, path: path.clone() } }
+    }
+    ..
+}
+
+/// Before `start`: makes what `Dialogs` and `Disk` need (`held.files`).
+pub fn open<Msg: std.Storable>(mut held: Held) {
+    held.files = match std.hot.try_box_new<Store>(Store {}) { .Ok(h) => h, .Err(_) => 0u64 }
+    held.kept = match std.hot.try_box_new<Kept<Msg>>(Kept { msg: .None }) { .Ok(h) => h, .Err(_) => 0u64 }
+}
+
+fn keep<Msg: std.Storable>(h: u64, move msg: Option<Msg>) {
+    let .Some(k) = std.hot.try_box_take<Kept<Msg>>(h) else { return }
+    k.msg = move msg
+    let _ = std.hot.try_box_put<Kept<Msg>>(h, move k)
+}
+
+fn kept<Msg: std.Clone + std.Storable>(h: u64) -> Option<Msg> {
+    let .Some(k) = std.hot.try_box_take<Kept<Msg>>(h) else { return .None }
+    let msg: Option<Msg> = match k.msg { .Some(m) => .Some(m.clone()), .None => .None }
+    let _ = std.hot.try_box_put<Kept<Msg>>(h, move k)
+    msg
+}
+
+/// The app's `on` calls this after each message: the one that asked for a file is kept, to be given again.
+pub fn claim<Msg: std.Storable>(held: Held, move msg: Msg) {
+    let fresh: bool = lent(held.files, { (mut s: Store) -> bool => {
+        let was = s.fresh
+        s.fresh = false
+        was
+    } }) ?? false
+    if fresh { keep<Msg>(held.kept, .Some(move msg)) }
+}
+
+fn member(v: std.json.Value, key: str) -> std.json.Value { try { v.get(key)? } catch { std.NotFound { .. } => std.json.Value.Null } }
+
+fn words_of(line: [u8]) -> std.json.Value {
+    let text: str = std.text.from_utf8_slice(line) catch { std.Malformed { .. } => { return .Null } }
+    std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => .Null }
+}
+
+/// A key, a press or text: the person has acted, so an unchanged file is written again when asked.
+fn by_person(line: [u8]) -> bool { line.len() > 3 && line[0] == 'e' && (line[2] == '4' || line[2] == '7' || line[2] == '8') && line[3] == ' ' }
+
+/// Every call after `start`: one line, one picture. `draw` and `on` are the app's, made where `Dialogs` and `Disk` are
+/// provided; `on` calls `claim`.
+pub fn event<A: ownui.Desk<Msg> + ownfiles.Filed<Msg> + std.Storable, Msg: std.Clone + std.Storable>(held: Held, line: [u8], mut out: [u8], draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }) -> u32 {
+    if line.len() > 0 && line[0] == '{' {
+        let file = member(words_of(line), "file")
+        heard<A, Msg>(held, file, draw, on)
+    } else {
+        if by_person(line) { let _ = lent(held.files, { (mut s: Store) -> () => { for i in 0..s.docs.len() { s.docs[i].just = false } } }) }
+        ownui.apply<A, Msg>(held.ui, line, draw, on)
+    }
+    ownui.clipboard<A, Msg>(held.ui, draw, on)
+    picture<A, Msg>(held, "", mut out)
+}
+
+fn tell<A: ownfiles.Filed<Msg> + std.Storable, Msg: std.Clone + std.Storable>(held: Held, words: str, draw: |A, mut ui.View<Msg>| -> () from { draw }) {
+    let _ = ownui.with_app<A, Msg, ()>(held.ui, { (mut a: A) -> () => ownfiles.Filed.tell(mut a, words) })
+    ownui.redraw<A, Msg>(held.ui, draw)
+}
+
+/// The kept message (or `other`) given to the app again.
+fn again<A: std.Storable, Msg: std.Clone + std.Storable>(held: Held, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }) {
+    if kept<Msg>(held.kept) is .Some(msg) { ownui.send<A, Msg>(held.ui, move msg, draw, on) }
+}
+
+/// A word of the desk's on a file.
+fn heard<A: ownfiles.Filed<Msg> + std.Storable, Msg: std.Clone + std.Storable>(held: Held, file: std.json.Value, draw: |A, mut ui.View<Msg>| -> () from { draw }, on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on }) {
+    let opened = member(file, "opened")
+    let write = member(file, "write")
+    let saved = member(file, "saved")
+    let failed = member(file, "failed")
+    if opened is .Object { .. } {
+        let handle: u64 = std.num.max(member(opened, "handle").as_i64() ?? 0i64, 0i64).to_u64()
+        let name: str = member(opened, "name").as_str() ?? ""
+        let bytes: Vec<u8> = lent(held.files, { (mut s: Store) -> Vec<u8> => std.mem.take(mut s.incoming) }) ?? []
+        let mine: bool = ownui.with_app<A, Msg, bool>(held.ui, { (mut a: A) -> bool => ownfiles.Filed.made(a, name, bytes.view_of()) }) ?? false
+        // chosen for a dialog of the app's, or opened with it from outside
+        let chosen: bool = lent(held.files, { (mut s: Store) -> bool => {
+            let was = s.want == OPEN
+            s.open_answer = s.bind(handle, name, mine, bytes.view_of())
+            s.want = NOTHING
+            was
+        } }) ?? false
+        if !chosen {
+            if ownui.with_app<A, Msg, Msg>(held.ui, { (mut a: A) -> Msg => ownfiles.Filed.open_msg(a) }) is .Some(msg) { keep<Msg>(held.kept, .Some(move msg)) }
+        }
+        again<A, Msg>(held, draw, on)
+        if !(ownui.with_app<A, Msg, bool>(held.ui, { (mut a: A) -> bool => ownfiles.Filed.asking(a) }) ?? false) {
+            let _ = lent(held.files, { (mut s: Store) -> () => { s.open_answer = "" } })
+        }
+    } else if write is .Object { .. } {
+        let handle: u64 = std.num.max(member(write, "handle").as_i64() ?? 0i64, 0i64).to_u64()
+        let name: str = member(write, "name").as_str() ?? ""
+        // (the copy's old path, and its new one)
+        let moved: (str, str) = lent(held.files, { (mut s: Store) -> (str, str) => {
+            let was = s.want
+            let old: str = match s.at_handle(s.handle) { .Some(i) => s.docs[i].path.clone(), .None => "" }
+            let copy = was == SAVE && handle != s.handle
+            if was == SAVE_AS || copy {
+                let path: str = s.bind(handle, name, true, [])
+                if was == SAVE_AS { s.save_answer = path.clone() }
+                s.want = WRITING
+                s.handle = handle
+                s.taking = true
+                s.wrote = false
+                return if copy { (old.clone(), path) } else { ("", "") }
+            }
+            s.want = WRITING
+            s.handle = handle
+            s.taking = true
+            s.wrote = false
+            ("", "")
+        } }) ?? ("", "")
+        if !moved.1.is_empty() {
+            let _ = ownui.with_app<A, Msg, ()>(held.ui, { (mut a: A) -> () => ownfiles.Filed.moved(mut a, moved.0, moved.1) })
+        }
+        again<A, Msg>(held, draw, on)
+        let _ = lent(held.files, { (mut s: Store) -> () => { s.taking = false } })
+        tell<A, Msg>(held, "Saving $name…", draw)
+    } else if saved is .Object { .. } {
+        let handle: u64 = std.num.max(member(saved, "handle").as_i64() ?? 0i64, 0i64).to_u64()
+        let _ = lent(held.files, { (mut s: Store) -> () => {
+            if s.at_handle(handle) is .Some(i) {
+                s.docs[i].disk = std.mem.take(mut s.out)
+                s.docs[i].just = true
+                s.docs[i].mine = true
+            }
+            s.want = NOTHING
+        } })
+        again<A, Msg>(held, draw, on)
+        let _ = lent(held.files, { (mut s: Store) -> () => { s.save_answer = "" } })
+    } else if failed is .Object { .. } || member(file, "cancelled") is .Object { .. } {
+        let was: u32 = lent(held.files, { (mut s: Store) -> u32 => {
+            let was = s.want
+            s.want = NOTHING
+            s.open_answer = ""
+            s.save_answer = ""
+            s.out = []
+            s.wrote = false
+            was
+        } }) ?? NOTHING
+        keep<Msg>(held.kept, .None)
+        let words: str = if failed is .Object { .. } { member(failed, "why").as_str() ?? "" }
+            else if was == OPEN { "Open cancelled." } else { "Not saved." }
+        tell<A, Msg>(held, words, draw)
+    } else if member(file, "close") is .Object { .. } {
+        if ownui.with_app<A, Msg, Msg>(held.ui, { (mut a: A) -> Msg => ownfiles.Filed.close_msg(a) }) is .Some(msg) { ownui.send<A, Msg>(held.ui, move msg, draw, on) }
+    }
+}
+
+fn list_of(types: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for t in types { out.push(std.json.encode(t)) }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// The frame with what is to be said: a chooser or a write to ask for, the title, whether something is unsaved.
+pub fn picture<A: ownfiles.Filed<Msg> + std.Storable, Msg: std.Clone + std.Storable>(held: Held, first: str, mut out: [u8]) -> u32 {
+    let title: str = ownui.with_app<A, Msg, str>(held.ui, { (mut a: A) -> str => ownfiles.Filed.title(a) }) ?? ""
+    let unsaved: bool = ownui.with_app<A, Msg, bool>(held.ui, { (mut a: A) -> bool => ownfiles.Filed.unsaved(a) }) ?? false
+    let offered: str = ownui.with_app<A, Msg, str>(held.ui, { (mut a: A) -> str => ownfiles.Filed.offered(a) }) ?? ""
+    let endings: Vec<str> = ownui.with_app<A, Msg, Vec<str>>(held.ui, { (mut a: A) -> Vec<str> => ownfiles.Filed.endings(a) }) ?? []
+    let said: str = lent(held.files, { (mut s: Store) -> str => {
+        let asks: Vec<str> = []
+        if !s.asked && s.want == OPEN { asks.push("{\"file\":{\"do\":\"open\",\"types\":${list_of(s.types.clone())}}}") }
+        if !s.asked && s.want == SAVE_AS { asks.push("{\"file\":{\"do\":\"save_as\",\"name\":${std.json.encode(s.name)},\"types\":${list_of(s.types.clone())}}}") }
+        if !s.asked && s.want == SAVE {
+            let foreign = s.at_handle(s.handle) is .Some(i) && !s.docs[i].mine
+            asks.push("{\"file\":{\"do\":\"save\",\"handle\":${s.handle},\"foreign\":$foreign}}")
+        }
+        if s.want != NOTHING { s.asked = true }
+        // the app wrote nothing for the write the desk waits on: the bytes it then takes are for no file
+        if s.want == WRITING && !s.wrote {
+            asks.push("{\"file\":{\"do\":\"drop\",\"handle\":${s.handle}}}")
+            s.want = NOTHING
+        }
+        let mark: u32 = if unsaved { 1u32 } else { 0u32 }
+        let changed = s.title != title
+        if s.unsaved != mark || changed {
+            s.unsaved = mark
+            asks.push("{\"file\":{\"do\":\"edited\",\"on\":$unsaved,\"name\":${std.json.encode(offered)},\"types\":${list_of(endings.clone())}}}")
+        }
+        if asks.is_empty() && !changed { return "" }
+        s.title = title.clone()
+        "{\"parts\":[],\"title\":${std.json.encode(title)},\"asks\":[${std.text.join(asks, ",")}]}"
+    } }) ?? ""
+    ownui.picture<A, Msg>(held.ui, if said.is_empty() { first } else { said }, mut out)
+}
+
+/// `oa_data_in`: a file's bytes, ahead of the word that it is open.
+pub fn data_in(held: Held, bytes: [u8]) -> u32 {
+    let _ = lent(held.files, { (mut s: Store) -> () => { s.incoming = bytes.to_vec() } })
+    0u32
+}
+
+/// `oa_data_out`: the bytes of the file to be written; how many they are.
+pub fn data_out(held: Held, mut room: [u8]) -> u32 {
+    lent(held.files, { (mut s: Store) -> u32 => {
+        if !s.wrote || s.out.len() > room.len() { return 0u32 }
+        s.wrote = false
+        for i in 0..s.out.len() { room[i] = s.out[i] }
+        s.out.len().to_u32()
+    } }) ?? 0u32
+}

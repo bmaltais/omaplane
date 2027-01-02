@@ -90,6 +90,37 @@ fn glass(i: u32, p: vec2f, z: f32, s: u32, obj: u32, px: f32) -> vec4f {
     let rgb = (g.tint.rgb * tinted * (1.0 - dark) * (1.0 - white) + vec3f(white)) / a;
     return vec4f(rgb, a * inside);
 }
+// How far `p` is outside the box of corners `r`, its corners rounded by `radii` (top left on round).
+fn cornered(p: vec2f, r: vec4f, radii: vec4f) -> f32 {
+    let half = (r.zw - r.xy) * 0.5;
+    let at = p - r.xy - half;
+    let pair = select(radii.xw, radii.yz, at.x > 0.0);
+    let round = min(select(pair.x, pair.y, at.y > 0.0), min(half.x, half.y));
+    return sd(at, half, round);
+}
+fn bytes(v: u32) -> vec4f { return vec4f(f32(v >> 24u), f32((v >> 16u) & 255u), f32((v >> 8u) & 255u), f32(v & 255u)) / 255.0; }
+// Kind 13, a box of an app's own interface: its shadow, its fill, its border inside its edge, all in its clip.
+fn ui_box(k: Ink, p: vec2f, px: f32) -> vec4f {
+    let d = cornered(p, k.em, k.band);
+    let cov = saturate(0.5 - d / px);
+    let fill = bytes(k.ids.x);
+    var rgb = fill.rgb * fill.a * cov;
+    var a = fill.a * cov;
+    if k.size.y > 0.0 {
+        let line = bytes(k.ids.y);
+        let ring = line.a * max(cov - saturate(0.5 - (d + k.size.y) / px), 0.0);
+        rgb = line.rgb * ring + rgb * (1.0 - ring);
+        a = ring + a * (1.0 - ring);
+    }
+    if k.ids.z > 0u {
+        let soft = max(k.size.z, px);
+        let far = cornered(p - vec2f(0.0, k.size.w), k.em, k.band);
+        let shade = f32(k.ids.z) / 255.0 * (1.0 - smoothstep(-soft, soft, far)) * (1.0 - cov);
+        a = a + shade * (1.0 - a);
+    }
+    let within = saturate(0.5 - cornered(p, k.atlas, vec4f(k.size.x)) / px);
+    return vec4f(rgb / max(a, 1e-4), a * within);
+}
 struct I { @builtin(position) clip: vec4f, @location(0) p: vec2f, @location(1) @interpolate(flat) i: u32 }
 // Where a point of an ink's own, unturned surface lies on it.
 fn turned(t: vec4f, p: vec2f) -> vec2f {
@@ -132,6 +163,11 @@ fn turned(t: vec4f, p: vec2f) -> vec2f {
         let gl = glass(cover, p, k.misc.x, sheet, u32(k.misc.y), 0.5 * (fw.x + fw.y));
         if gl.a <= 0.0 { discard; }
         return vec4f(gl.rgb + dither(f.clip.xy), gl.a * (1.0 - fract(k.misc.z)));
+    }
+    if kind == 13u {
+        let box = ui_box(k, p, 0.5 * (fw.x + fw.y));
+        if box.a <= 0.0 { discard; }
+        return vec4f(lit(box.rgb, vec3f(0.0, 0.0, 1.0), vec3f(turned(k.turn, p), k.misc.x), u32(k.misc.y), sheet, false) + dither(f.clip.xy), box.a);
     }
     var c = 0.0;
     var rgb = token(u32(k.misc.z)).rgb;
@@ -182,6 +218,8 @@ fn turned(t: vec4f, p: vec2f) -> vec2f {
         let centre = k.quad.xy + half;
         var d = 0.0;
         if kind == 12u { rgb = k.em.xyz; }
+        // a line, arc or triangle of an app's own interface has its own colour
+        if kind >= 7u && kind <= 9u && k.ids.x >= 0x80000000u { rgb = bytes(k.ids.x << 8u).rgb; }
         if kind <= 6u || kind == 11u || kind == 12u {
             d = sd(p - centre, half, k.misc.w);
             if kind == 6u { let h = 0.5 * k.em.x; d = abs(d + h) - h; } // a ring inside the edge, em.x wide

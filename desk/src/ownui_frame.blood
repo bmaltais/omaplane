@@ -1,0 +1,108 @@
+/// The frame an app with an interface of its own answers with (ownui/src/frame.blood says its bytes), read
+/// strictly: every count, place and number is the app's, so each is checked, and a wrong one stops the app with a
+/// plain word.
+namespace desk.app
+
+const OWN_MAGIC: u32 = 0x3149554F
+const OWN_HEADER: u64 = 32
+const OWN_BYTES: u64 = 80
+/// A named element of the app's interface (its role and place): read past, for now.
+const OWN_ELEMENT_BYTES: u64 = 40
+const OWN_ELEMENTS_MOST: u64 = 4000
+const OWN_SHAPES_MOST: u64 = 20000
+const OWN_TEXT_MOST: u64 = 2097152
+const OWN_SAID_MOST: u64 = 262144
+const OWN_FRAME_MOST: u64 = 3145728
+/// No place, size or time further than this.
+const OWN_FAR: f32 = 1000000.0
+
+const OWN_ANIMATING: u32 = 1
+const OWN_DEADLINE: u32 = 2
+
+struct OwnFrame {
+    flags: u32 = 0
+    wake_ms: u32 = 0
+    shapes: Vec<desk.scene.OwnShape> = []
+    /// What it says to the desk (a parts app's answer), and what it copied.
+    said: str = ""
+    copied: str = ""
+}
+
+fn own_word(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+fn own_float(v: u32) -> Option<f32> {
+    let f = std.f32.from_bits(v)
+    if std.f32.is_finite(f) && std.f32.abs(f) <= OWN_FAR { .Some(f) } else { .None }
+}
+
+fn own_words(b: [u8]) -> Option<str> {
+    let text: str = std.text.from_utf8_slice(b) catch { std.Malformed { .. } => { return .None } }
+    .Some(text.clone())
+}
+
+/// The frame of `b`, or why it is none.
+fn own_frame(b: [u8], mut why: str) -> Option<OwnFrame> {
+    why = "its frame is cut short"
+    if b.len() < OWN_HEADER { return .None }
+    if own_word(b, 0) != OWN_MAGIC {
+        why = "its frame is of another kind: it needs a newer omaplane"
+        return .None
+    }
+    let n = own_word(b, 12).to_u64()
+    let text_len = own_word(b, 16).to_u64()
+    let copy_len = own_word(b, 20).to_u64()
+    let said_len = own_word(b, 24).to_u64()
+    let elements = own_word(b, 28).to_u64()
+    if n > OWN_SHAPES_MOST || elements > OWN_ELEMENTS_MOST || text_len > OWN_TEXT_MOST || copy_len > OWN_SAID_MOST || said_len > OWN_SAID_MOST {
+        why = "its frame holds too much"
+        return .None
+    }
+    let text_at = OWN_HEADER + n * OWN_BYTES + elements * OWN_ELEMENT_BYTES
+    if b.len() != text_at + text_len + said_len + copy_len { return .None }
+    let text = b[text_at..text_at + text_len]
+    let out = OwnFrame { flags: own_word(b, 4), wake_ms: own_word(b, 8) }
+    for i in 0..n {
+        let at = OWN_HEADER + i * OWN_BYTES
+        let kind = own_word(b, at)
+        if kind < desk.scene.OWN_BOX || kind > desk.scene.OWN_TRI {
+            why = "its frame has a shape there is none of"
+            return .None
+        }
+        let s = desk.scene.OwnShape { kind, f: [0.0f32; 20], ink: 0, line: 0, weight: 0, words: "" }
+        why = "its frame has a number that is none"
+        // the words that are numbers: a box's colours, a text's place in the letters and a colour are not
+        let numbers: u64 = match kind {
+            desk.scene.OWN_BOX => 20u64
+            desk.scene.OWN_TEXT => 13u64
+            _ => 12u64
+        }
+        for w in 1..numbers {
+            if kind == desk.scene.OWN_BOX && (w == 15 || w == 16) { continue }
+            if kind == desk.scene.OWN_TEXT && (w == 10 || w == 11) { continue }
+            let .Some(v) = own_float(own_word(b, at + w * 4)) else { return .None }
+            s.f[w] = v
+        }
+        s.ink = own_word(b, at + 60)
+        if kind == desk.scene.OWN_BOX { s.line = own_word(b, at + 64) }
+        if kind == desk.scene.OWN_TEXT {
+            let from = own_word(b, at + 40).to_u64()
+            let len = own_word(b, at + 44).to_u64()
+            s.weight = own_word(b, at + 52)
+            why = "its frame names text it does not bring"
+            if from > text_len || len > text_len - from || s.weight > 4 || !(s.f[12] > 0.0 && s.f[12] <= 1000.0) { return .None }
+            let .Some(words) = own_words(text[from..from + len]) else { return .None }
+            s.words = words
+        }
+        out.shapes.push(move s)
+    }
+    why = "what its frame says is no text"
+    let said_at = text_at + text_len
+    let .Some(said) = own_words(b[said_at..said_at + said_len]) else { return .None }
+    let .Some(copied) = own_words(b[said_at + said_len..b.len()]) else { return .None }
+    out.said = said
+    out.copied = copied
+    why = ""
+    .Some(move out)
+}
