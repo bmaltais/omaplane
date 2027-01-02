@@ -1,0 +1,55 @@
+namespace desk.app
+
+test "files window: a bookmark's line gives its folder and its name" {
+    assert bookmark_of("file:///home/a/My%20Things Things of mine").0 == "/home/a/My Things"
+    assert bookmark_of("file:///home/a/My%20Things Things of mine").1 == "Things of mine"
+    assert bookmark_of("file:///home/a/w/\r").0 == "/home/a/w"
+    assert bookmark_of("sftp://elsewhere/x x").0 == ""
+    assert bookmark_of("").0 == ""
+    let out: Vec<SidePlace> = [SidePlace { what: "documents", path: "/home/a/Documents", name: "Documents" }]
+    bookmark_places("file:///home/a/Documents\nfile:///nowhere/at%20all\nfile:///nowhere/at%20all again\nsmb://h/s\n", mut out)
+    assert out.len() == 2
+    assert out[1].what == "bookmark" && out[1].path == "/nowhere/at all" && out[1].name == "at all"
+}
+
+test "files window: a bookmark is added and taken out without a change to another line" {
+    let was = "smb://h/s Share\r\nfile:///a/b B\nnot a line\nfile:///c%C3%A9"
+    let more = bookmarks_with(was, "/d e/f") ?? ""
+    assert more == "$was\nfile:///d%20e/f\n"
+    assert bookmarks_with(more, "/a/b") is .None
+    assert bookmarks_without(more, "/d e/f") == "$was\n"
+    assert bookmarks_without(was, "/a/b") == "smb://h/s Share\r\nnot a line\nfile:///c%C3%A9"
+    assert bookmarks_without(was, "/none") == was
+    assert bookmarks_with("", "/x") == .Some("file:///x\n")
+}
+
+test "files window: the bookmarks' file is written through a link, and left alone where it cannot be read" {
+    provide { std.sys.Host, std.os.Libc, desk.ffi.Proc } {
+        try {
+            let dir = std.r#test.TempDir.with_prefix("browse-marks")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            std.sys.Fs.make_dir_all("$root/kept")?
+            // none yet: it is made, with its folder
+            assert bookmarks_change("$root/new", "/x y", true) == ""
+            assert said_in("$root/new/gtk-3.0/bookmarks") == .Some("file:///x%20y\n")
+            // a link stays a link, and the file it names is written
+            std.sys.Fs.make_dir_all("$root/linked/gtk-3.0")?
+            std.sys.Fs.write("$root/kept/marks", std.bytes.of_str("file:///a\n"))?
+            std.sys.Fs.symlink("$root/kept/marks", "$root/linked/gtk-3.0/bookmarks")?
+            assert bookmarks_change("$root/linked", "/b", true) == ""
+            assert said_in("$root/kept/marks") == .Some("file:///a\nfile:///b\n")
+            assert std.sys.Fs.read_link("$root/linked/gtk-3.0/bookmarks")? == "$root/kept/marks"
+            assert bookmarks_change("$root/linked", "/a", false) == ""
+            assert said_in("$root/kept/marks") == .Some("file:///b\n")
+            // a link to nothing and a file that is not text are refused
+            std.sys.Fs.remove("$root/kept/marks")?
+            assert bookmarks_change("$root/linked", "/c", true) != ""
+            std.sys.Fs.make_dir_all("$root/bad/gtk-3.0")?
+            let bytes: Vec<u8> = [255u8, 254u8, 10u8]
+            std.sys.Fs.write("$root/bad/gtk-3.0/bookmarks", bytes)?
+            assert bookmarks_change("$root/bad", "/c", true) != ""
+            assert std.sys.Fs.read("$root/bad/gtk-3.0/bookmarks")?.len() == 3
+        } catch { std.sys.IoError { .. } => { assert false } }
+    }
+}
