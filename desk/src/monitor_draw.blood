@@ -1,0 +1,296 @@
+/// System Monitor's parts: the toolbar, the side column, the table or the graphs, and the foot.
+namespace desk.app
+
+fn monitor_title(column: str) -> str {
+    if column == "name" { "Name" } else if column == "cpu" { "Processor" } else if column == "memory" { "Memory" }
+    else if column == "pid" { "Process ID" } else if column == "threads" { "Threads" } else if column == "user" { "User" }
+    else if column == "disk" { "Disk" } else if column == "network" { "Network" } else if column == "card" { "Graphics card" } else { "" }
+}
+
+/// The colour `t` (0 to 1) of the way from `a` to `b`, as the look's files give colours (rgb and one).
+fn monitor_mix(a: u32, b: u32, t: f32) -> u32 {
+    if a == 0 || b == 0 { return 0 }
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let from = (((a - 1) >> shift) & 255).to_f32()
+        let to = (((b - 1) >> shift) & 255).to_f32()
+        out |= std.f32.round(from + (to - from) * std.f32.max(0.0, std.f32.min(t, 1.0))).to_u32() << shift
+    }
+    out + 1
+}
+
+/// What `what` is now, as its graph is titled.
+fn Page.monitor_now(p: Page, what: str) -> str {
+    if what == "cpu" { return "${monitor_tenths(p.plane.monitor.sample.cpu)} %" }
+    if what == "memory" { return "${monitor_bytes(p.plane.monitor.sample.mem_used)} of ${monitor_bytes(p.plane.monitor.sample.mem_total)}" }
+    if what == "disk" { return "read ${monitor_bytes(p.plane.monitor.sample.disk_read)}/s, write ${monitor_bytes(p.plane.monitor.sample.disk_write)}/s" }
+    if what == "network" { return "in ${monitor_bytes(p.plane.monitor.sample.net_in)}/s, out ${monitor_bytes(p.plane.monitor.sample.net_out)}/s" }
+    if what == "card" { return "${monitor_tenths(p.plane.monitor.sample.card_load)} %, ${monitor_bytes(p.plane.monitor.sample.card_used)}" }
+    ""
+}
+
+/// The last minute of `what`, each 0 to 1, and what 1 stands for.
+fn Page.monitor_curve(p: Page, what: str) -> (Vec<f32>, str) {
+    let out: Vec<f32> = []
+    for h in p.plane.monitor.history { out.push(if what == "cpu" { h.cpu } else if what == "memory" { h.mem } else if what == "disk" { h.disk } else if what == "network" { h.net } else { h.card }) }
+    let top: f32 = 100.0
+    if what == "disk" || what == "network" {
+        top = 102400.0
+        for v in out { top = std.f32.max(top, v) }
+    }
+    for i in 0..out.len() { out[i] = std.f32.max(0.0, std.f32.min(out[i] / top, 1.0)) }
+    (out, if what == "disk" || what == "network" { "${monitor_bytes(top.to_u64())}/s" } else { "100 %" })
+}
+
+/// A line over its filled ground, the newest at the right, a step of it every 3 px.
+fn Page.monitor_graph(p: Page, mut l: Laid, name: str, what: str, x: f32, y: f32, w: f32, h: f32) {
+    let look = p.plane.monitor.look.clone()
+    if w < 20.0 || h < 16.0 { return }
+    let _ = l.shade("$name-ground", x, y, w, h, 0.04, 4.0)
+    l.line("$name-half", x, y + h * 0.5, w, 1.0)
+    let (values, _) = p.monitor_curve(what)
+    let n = values.len()
+    if n < 2 { return }
+    let line: u32 = if look.line != 0 { look.line } else { browse_colour("#3a8ee6") }
+    let fill: u32 = if p.night { look.fill_night } else { look.fill }
+    let step = w / (MONITOR_POINTS - 1).to_f32()
+    let from = x + w - step * (n - 1).to_f32()
+    let cols = ((x + w - from) / 3.0).to_u64()
+    let last: f32 = -1.0
+    for c in 0..cols {
+        let at = from + c.to_f32() * 3.0
+        let t = (at - from) / step
+        let i = std.num.min(t.to_u64(), n - 2)
+        let v = values[i] + (values[i + 1] - values[i]) * (t - i.to_f32())
+        let top = y + (h - 2.0) * (1.0 - v)
+        if fill != 0 { l.ground("$name-f$c", at, top, 3.0, y + h - top, fill, 0.0) }
+        let was = if last < 0.0 { top } else { last }
+        l.ground("$name-l$c", at, std.f32.min(top, was), 3.0, std.f32.abs(top - was) + 2.0, line, 0.0)
+        last = top
+    }
+}
+
+fn Page.monitor_graphs(p: Page, mut l: Laid, tab: MonTab, x: f32, y: f32, w: f32, h: f32) {
+    let look = p.plane.monitor.look.clone()
+    let shown: Vec<str> = []
+    for g in tab.graphs { if g != "card" || p.plane.monitor.sample.card { shown.push(g.clone()) } }
+    if shown.is_empty() { return }
+    if tab.tiles {
+        let chosen: str = if shown.contains(p.plane.monitor.tile) { p.plane.monitor.tile.clone() } else { shown[0].clone() }
+        let tile: f32 = 200.0
+        let each = std.f32.min((h - 16.0) / shown.len().to_f32(), 72.0)
+        for i in 0..shown.len() {
+            let what: str = shown[i].clone()
+            let top = y + 8.0 + i.to_f32() * each
+            if what == chosen { let _ = l.shade("tile-pick", x + 6.0, top + 2.0, tile - 8.0, each - 4.0, 0.09, look.radius) }
+            p.monitor_graph(mut l, "mini-$what", what, x + 14.0, top + 8.0, 60.0, each - 16.0)
+            let _ = l.said("tile-name:$what", x + 82.0, top + each * 0.36, tile - 90.0, monitor_title(what), look.text, engine.palette.INK, 600u32, 0.0)
+            let _ = l.said("tile-value:$what", x + 82.0, top + each * 0.66, tile - 90.0, p.monitor_now(what), look.text - 2.0, engine.palette.MUTE, 400u32, 0.0)
+            let _ = l.hit("tile:$what", x + 6.0, top, tile - 8.0, each, 0u32)
+        }
+        p.monitor_big(mut l, chosen, x + tile + 12.0, y + 10.0, w - tile - 28.0, h - 20.0)
+    } else {
+        let across: u64 = if shown.len() > 1 && w > 460.0 { 2u64 } else { 1u64 }
+        let down = (shown.len() + across - 1) / across
+        let cw = (w - 16.0) / across.to_f32()
+        let ch = (h - 16.0) / down.to_f32()
+        for i in 0..shown.len() {
+            p.monitor_big(mut l, shown[i].clone(), x + 8.0 + (i % across).to_f32() * cw + 6.0, y + 8.0 + (i / across).to_f32() * ch + 4.0, cw - 12.0, ch - 8.0)
+        }
+    }
+}
+
+/// One graph with its name, its value and the top of its scale.
+fn Page.monitor_big(p: Page, mut l: Laid, what: str, x: f32, y: f32, w: f32, h: f32) {
+    let look = p.plane.monitor.look.clone()
+    let (_, top) = p.monitor_curve(what)
+    let _ = l.said("title:$what", x, y + 9.0, w * 0.4, monitor_title(what), look.text + 2.0, engine.palette.INK, 600u32, 0.0)
+    let _ = l.said("value:$what", x + w * 0.4, y + 9.0, w * 0.6, p.monitor_now(what), look.text, engine.palette.INK, 400u32, 2.0)
+    p.monitor_graph(mut l, "big-$what", what, x, y + 22.0, w, h - 38.0)
+    let _ = l.said("scale:$what", x, y + h - 7.0, w, "60 seconds, top $top", look.text - 2.0, engine.palette.MUTE, 400u32, 0.0)
+}
+
+fn Page.monitor_cell(p: Page, column: str, r: MonRow) -> str {
+    if column == "cpu" {
+        let per: f32 = if p.plane.monitor.look.cpu_of_core { std.num.max(p.plane.monitor.sample.cores.len(), 1u64).to_f32() } else { 1.0 }
+        return "${monitor_tenths(r.cpu * per)} %"
+    }
+    if column == "memory" { return monitor_bytes(r.mem) }
+    if column == "pid" { return "${r.pid}" }
+    if column == "threads" { return "${r.threads}" }
+    if column == "user" { return r.user.clone() }
+    ""
+}
+
+fn Page.monitor_table(mut p: Page, mut l: Laid, tab: MonTab, x: f32, y: f32, w: f32, h: f32) {
+    let look = p.plane.monitor.look.clone()
+    let columns = browse_columns(tab.columns.view_of(), w - 24.0)
+    let titles: Vec<(str, str, bool)> = []
+    for c in columns { titles.push((c.0.clone(), monitor_title(c.0), c.0 != "name" && c.0 != "user")) }
+    let by: str = p.plane.monitor.by.clone()
+    let down = (by == "name" || by == "user" || by == "pid") == p.plane.monitor.turned
+    l.column_heads(columns.view_of(), titles.view_of(), x + 12.0, y, look.head, by, HeadStyle { size: look.text - 1.0, down })
+    l.line("head", x, y + look.head - 1.0, w, 1.0)
+    let top = y + look.head
+    let high = std.f32.max(h - look.head, 0.0)
+    let n = p.plane.monitor.rows.len()
+    let most = std.f32.max(n.to_f32() * look.row - high, 0.0)
+    let scroll = std.f32.min(p.plane.monitor.scroll, most)
+    if p.plane.monitor.seek {
+        for i in 0..n {
+            if p.plane.monitor.rows[i].key != p.plane.monitor.selected { continue }
+            let at = i.to_f32() * look.row
+            if at < scroll { scroll = at }
+            if at + look.row > scroll + high { scroll = at + look.row - high }
+        }
+    }
+    p.plane.monitor.seek = false
+    p.plane.monitor.scroll = scroll
+    p.plane.monitor.most = most
+    p.plane.monitor.sight = std.num.max((high / look.row).to_u64(), 1u64)
+    let drawn: Vec<str> = []
+    for r in p.plane.monitor.rows { drawn.push(r.key.clone()) }
+    p.plane.monitor.drawn = move drawn
+    let total = std.num.max(p.plane.monitor.sample.mem_total, 1u64).to_f32()
+    let (low, hot) = if p.night { (look.heat_low_night, look.heat_high_night) } else { (look.heat_low, look.heat_high) }
+    let pick = if p.night { look.pick_night } else { look.pick }
+    let from = l.parts.len()
+    let first = (scroll / look.row).to_u64()
+    for i in first..std.num.min(n, first + (high / look.row).to_u64() + 2) {
+        let r: MonRow = p.plane.monitor.rows[i].clone()
+        let ry = top + i.to_f32() * look.row - scroll
+        let cy = ry + look.row * 0.5
+        if r.heading {
+            let _ = l.said("section:$i", x + 12.0, cy, w - 24.0, r.name, look.text - 1.0, engine.palette.MUTE, 600u32, 0.0)
+            continue
+        }
+        let chosen = r.key == p.plane.monitor.selected
+        if look.stripes && i % 2 == 1 { let _ = l.shade("stripe:$i", x + 6.0, ry, w - 12.0, look.row, 0.035, look.radius) }
+        for c in columns {
+            if low != 0 && (c.0 == "cpu" || c.0 == "memory") {
+                let t: f32 = if c.0 == "cpu" { r.cpu / 20.0 } else { r.mem.to_f32() * 10.0 / total }
+                l.ground("heat:${c.0}:$i", x + 12.0 + c.1, ry + 1.0, c.2 - 2.0, look.row - 2.0, monitor_mix(low, hot, t), 0.0)
+            }
+        }
+        if chosen {
+            if pick == 0 { let _ = l.shade("pick", x + 6.0, ry, w - 12.0, look.row, 0.14, look.radius) }
+            else { l.ground("pick", x + 6.0, ry, w - 12.0, look.row, pick, look.radius) }
+        }
+        let _ = l.hit("row:$i", x + 6.0, ry, w - 12.0, look.row, 1u32)
+        for c in columns {
+            let cx = x + 12.0 + c.1
+            if c.0 == "name" {
+                let at = cx + r.depth.to_f32() * 16.0
+                if r.group {
+                    l.sign("fold-sign:$i", at, cy - 5.0, 10.0, if r.open { "unfolded" } else { "folded" }, engine.palette.MUTE)
+                    let _ = l.hit("fold:$i", at - 4.0, ry, 20.0, look.row, 0u32)
+                }
+                let text_at = at + 16.0
+                if !r.icon.is_empty() { l.picture("icon:$i", text_at, cy - look.icon * 0.5, look.icon, r.icon) }
+                let name_at = text_at + look.icon + 6.0
+                let wins = r.wins.len()
+                let said: str = if wins == 0 { "${r.name}" } else { "${r.name}  (${wins} ${if wins == 1 { "window" } else { "windows" }})" }
+                let _ = l.said("name:$i", name_at, cy, std.f32.max(cx + c.2 - name_at - 8.0, 0.0), said, look.text, engine.palette.INK, if r.group { 600u32 } else { 400u32 }, 0.0)
+            } else {
+                let _ = l.said("${c.0}:$i", cx + 4.0, cy, c.2 - 10.0, p.monitor_cell(c.0, r), look.text, engine.palette.INK, 400u32, if c.0 == "user" { 0.0 } else { 2.0 })
+            }
+        }
+    }
+    l.clipped(from, top, top + high)
+    let _ = l.hit("list", x, top, w, high, 2u32)
+    l.scroll_bar(p.bar_shown("monitor", scroll, false), x + w - 7.0, top, high, scroll, most)
+    let said: str = if p.plane.monitor.sample.procs.is_empty() { "Reading…" } else if n == 0 { "Nothing is called that" } else { "" }
+    if !said.is_empty() { let _ = l.said("empty", x + 12.0, top + 40.0, w - 24.0, said, look.text + 1.0, engine.palette.MUTE, 400u32, 1.0) }
+}
+
+/// The window's parts appended to the page's: `at` is its content's corner on the plane, `wide` and `tall` its size.
+fn Page.monitor_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
+    if id != p.plane.monitor.id || p.plane.monitor.look.tabs.is_empty() { return }
+    let look = p.plane.monitor.look.clone()
+    let l = Laid { mark: "mon", parts: [], x: at[0], y: at[1], id }
+    let night = p.night
+    let tab = look.tabs[p.monitor_tab_at()].clone()
+    let ground = if night { look.ground_night } else { look.ground }
+    let side_ground = if night { look.side_night } else { look.side_ground }
+    let corner = if look.bare { desk.scene.bare_corner(p.look) } else { std.f32.min(desk.scene.window_corner(p.look), 8.0) }
+    l.ground("ground", 0.0, 0.0, wide, tall, ground, corner)
+    let side = look.side
+    if side > 0.0 && side_ground != 0 { l.ground("side", 0.0, look.bar_row, side, tall - look.bar_row, side_ground, corner) }
+
+    // the toolbar: the tabs where there is no side column, then from the right the search and the keys
+    let cy = look.bar_row * 0.5
+    let tx: f32 = if look.bare { look.keys_room } else { 8.0 }
+    if side == 0.0 {
+        for t in look.tabs {
+            let w = browse_wide(t.label, look.text) + 24.0
+            if t.id == tab.id { let _ = l.shade("tab-pick", tx, cy - 14.0, w, 28.0, 0.11, look.radius) }
+            let _ = l.said("tab-name:${t.id}", tx, cy, w, t.label, look.text, engine.palette.INK, if t.id == tab.id { 600u32 } else { 400u32 }, 1.0)
+            let _ = l.hit("tab:${t.id}", tx, cy - 14.0, w, 28.0, 0u32)
+            tx += w + 2.0
+        }
+    } else {
+        let ty = look.bar_row + 8.0
+        for t in look.tabs {
+            if t.id == tab.id { let _ = l.shade("tab-pick", 6.0, ty, side - 12.0, 32.0, 0.09, look.radius) }
+            let _ = l.said("tab-name:${t.id}", 18.0, ty + 16.0, side - 30.0, t.label, look.text, engine.palette.INK, if t.id == tab.id { 600u32 } else { 400u32 }, 0.0)
+            let _ = l.hit("tab:${t.id}", 6.0, ty, side - 12.0, 32.0, 0u32)
+            ty += 34.0
+        }
+    }
+    let right = wide - 10.0
+    let search = std.f32.min(look.search_wide, std.f32.max(right - tx - 8.0, 0.0))
+    if search > 60.0 {
+        right -= search
+        let _ = l.shade("search-box", right, cy - 13.0, search, 26.0, 0.07, look.radius)
+        let q: str = p.plane.monitor.query.clone()
+        let _ = l.said("search", right + 9.0, cy, search - 30.0, if q.is_empty() { "Type to search" } else { "$q|" }, look.text, if q.is_empty() { engine.palette.MUTE } else { engine.palette.INK }, 400u32, 0.0)
+        if !q.is_empty() { l.key("clear", right + search - 22.0, cy - 10.0, 20.0, 20.0, "✕", look.text - 2.0, true, 0.0, look.radius) }
+        right -= 8.0
+    }
+    if tab.kind == "table" {
+        let chosen = p.plane.monitor.rows.any({ r => r.key == p.plane.monitor.selected && !r.heading })
+        for (name, words, on) in [("end", look.end.clone(), chosen), ("force", look.force.clone(), chosen), ("goto", look.goto.clone(), p.monitor_window() != 0)] {
+            let w = browse_wide(words, look.text) + 20.0
+            if right - w < tx + 4.0 { break }
+            right -= w
+            l.key(name, right, cy - 14.0, w, 28.0, words, look.text, on, 0.07, look.radius)
+            right -= 6.0
+        }
+    }
+    l.line("bar", 0.0, look.bar_row - 1.0, wide, 1.0)
+    if side > 0.0 { l.line("column", side - 1.0, look.bar_row, 1.0, tall - look.bar_row) }
+
+    let foot: f32 = if tab.kind == "table" { look.foot } else { 0.0 }
+    let said: str = p.plane.monitor.said.clone()
+    let strip: f32 = if said.is_empty() { 0.0 } else { 26.0 }
+    let x = side
+    let w = wide - side
+    let h = std.f32.max(tall - look.bar_row - foot - strip, 0.0)
+    if tab.kind == "table" { p.monitor_table(mut l, tab, x, look.bar_row, w, h) }
+    else { p.monitor_graphs(mut l, tab, x, look.bar_row, w, h) }
+    if strip > 0.0 {
+        let sy = look.bar_row + h
+        l.line("said-line", x, sy, w, 1.0)
+        let _ = l.said("said", x + 12.0, sy + 13.0, w - 24.0, said, look.text - 1.0, engine.palette.INK, 400u32, 0.0)
+    }
+    if foot > 0.0 {
+        let fy = tall - foot
+        l.line("foot", x, fy, w, 1.0)
+        let up = p.plane.monitor.sample.uptime
+        let load: str = if p.plane.monitor.sample.load.len() == 3 { "${monitor_tenths(p.plane.monitor.sample.load[0])}  ${monitor_tenths(p.plane.monitor.sample.load[1])}  ${monitor_tenths(p.plane.monitor.sample.load[2])}" } else { "" }
+        let lines = [
+            "Processor ${monitor_tenths(p.plane.monitor.sample.cpu)} %    Load $load"
+            "Memory ${p.monitor_now("memory")}    Swap ${monitor_bytes(p.plane.monitor.sample.swap_used)}"
+            "Processes ${p.plane.monitor.sample.procs.len()}    Up ${up / 86400} d ${up / 3600 % 24} h ${up / 60 % 60} min"
+        ]
+        let text_wide = std.f32.max(w - 240.0, w * 0.5)
+        for i in 0..lines.len() {
+            let ly = fy + 16.0 + i.to_f32() * 18.0
+            if ly + 6.0 < tall { let _ = l.said("total:$i", x + 12.0, ly, text_wide, lines[i], look.text - 1.0, engine.palette.INK, 400u32, 0.0) }
+        }
+        let graph: str = if tab.foot.is_empty() { "cpu" } else { tab.foot.clone() }
+        if w > 460.0 { p.monitor_graph(mut l, "foot-graph", graph, x + w - 212.0, fy + 8.0, 200.0, foot - 16.0) }
+    }
+    for part in l.parts { p.v.parts.push(part.clone()) }
+
+}

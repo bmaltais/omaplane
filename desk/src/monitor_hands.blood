@@ -1,0 +1,131 @@
+/// The pointer and the keys in System Monitor.
+namespace desk.app
+
+/// Two presses on one line within this are a double one, ns.
+const MONITOR_DOUBLE_NS: u64 = 450000000
+
+fn Page.monitor_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, desk.ffi.Proc, launch.Posix } {
+    let words = std.text.split(p.name_of(p.hit(x, y)), ":")
+    if words.len() < 3 || words[0] != "mon" { return }
+    let what: str = words[2].clone()
+    let with: str = if words.len() > 3 { words[3].clone() } else { "" }
+    let i: u64 = std.num.parse_u64(with) catch { std.Malformed { .. } | std.Overflow { .. } => { std.u64.MAX } }
+    let key: str = if i < p.plane.monitor.drawn.len() { p.plane.monitor.drawn[i].clone() } else { "" }
+    if what == "tab" { p.monitor_tab(with) }
+    else if what == "tile" {
+        p.plane.monitor.tile = with
+        p.settings_redraw()
+    } else if what == "head" {
+        p.plane.monitor.turned = p.plane.monitor.by == with && !p.plane.monitor.turned
+        p.plane.monitor.by = with
+        p.monitor_again()
+    } else if what == "fold" && !key.is_empty() { p.monitor_unfold(key) }
+    else if what == "row" && !key.is_empty() {
+        let now = std.perf.now_ns()
+        let twice = p.plane.monitor.pressed == key && now - p.plane.monitor.pressed_ns < MONITOR_DOUBLE_NS
+        p.plane.monitor.pressed = key.clone()
+        p.plane.monitor.pressed_ns = if twice { 0u64 } else { now }
+        p.monitor_choose(key)
+        if twice { p.monitor_goto() }
+    } else if what == "end" { p.monitor_ask(false) }
+    else if what == "force" { p.monitor_ask(true) }
+    else if what == "goto" { p.monitor_goto() }
+    else if what == "clear" {
+        p.plane.monitor.query = ""
+        p.monitor_again()
+    }
+}
+
+fn Page.monitor_choose(mut p: Page, key: str) {
+    p.plane.monitor.selected = key.clone()
+    p.plane.monitor.said = ""
+    p.settings_redraw()
+}
+
+fn Page.monitor_unfold(mut p: Page, key: str) {
+    if p.plane.monitor.open.contains(key) { p.plane.monitor.open.retain { k => k != key } }
+    else { p.plane.monitor.open.push(key.clone()) }
+    p.monitor_again()
+}
+
+/// To the chosen line's window; a process has its app's.
+fn Page.monitor_goto(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, desk.ffi.Proc, launch.Posix } {
+    let win: u32 = p.monitor_window()
+    if win != 0 { let _ = p.go_to(win) }
+}
+
+/// The window the chosen line has (0: none).
+fn Page.monitor_window(p: Page) -> u32 {
+    for r in p.plane.monitor.rows {
+        if r.key != p.plane.monitor.selected { continue }
+        if !r.wins.is_empty() { return r.wins[0] }
+        for s in p.plane.slabs { if s.win != 0 && r.pid != 0 && s.pid.to_i64() == r.pid.to_i64() { return s.id } }
+    }
+    0
+}
+
+/// The chosen line `by` lines on, headings passed over.
+fn Page.monitor_move(mut p: Page, by: i64) {
+    let lines: Vec<str> = []
+    for r in p.plane.monitor.rows { if !r.heading { lines.push(r.key.clone()) } }
+    if lines.is_empty() { return }
+    let at: i64 = -1
+    for i in 0..lines.len() { if lines[i] == p.plane.monitor.selected { at = i.to_i64() } }
+    let to = if at < 0 { 0i64 } else { std.num.max(0i64, std.num.min(at + by, lines.len().to_i64() - 1)) }
+    p.plane.monitor.seek = true
+    p.monitor_choose(lines[to.to_u64()])
+}
+
+fn Page.monitor_wheel(mut p: Page, down: f32) {
+    p.plane.monitor.scroll = std.f32.max(0.0, std.f32.min(p.plane.monitor.scroll + down * p.plane.monitor.look.row * 3.0, p.plane.monitor.most))
+    p.settings_redraw()
+}
+
+/// Ctrl+Shift+Esc opens it from anywhere, as in Windows; the window's turn does it.
+fn Page.monitor_chord(mut p: Page, key: u32, mods: u32) -> bool {
+    if key != KEY_ESCAPE || mods & (outside.CTRL | outside.SHIFT | outside.ALT | outside.SUPER) != outside.CTRL | outside.SHIFT { return false }
+    p.plane.monitor.calls += 1
+    true
+}
+
+/// A key while the window has the keys. False: it is not the window's.
+fn Page.monitor_key(mut p: Page, key: u32, mods: u32, ch: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, desk.ffi.Proc, launch.Posix } {
+    let id = p.keys_app()
+    if mods & (outside.SUPER | outside.ALT) != 0 || !p.plane.is_monitor(id) { return false }
+    if mods & outside.CTRL != 0 {
+        if key != 119 && key != 87 { return false }
+        p.do_(desk.act.call("app.close").word("app", space.slab_name(id)))
+        return true
+    }
+    let page = p.plane.monitor.sight.to_i64()
+    if key == KEY_UP { p.monitor_move(-1) }
+    else if key == KEY_DOWN { p.monitor_move(1) }
+    else if key == KEY_PAGE_UP { p.monitor_move(-page) }
+    else if key == KEY_PAGE_DOWN { p.monitor_move(page) }
+    else if key == KEY_HOME { p.monitor_move(-100000) }
+    else if key == KEY_END { p.monitor_move(100000) }
+    else if key == KEY_LEFT || key == KEY_RIGHT {
+        let chosen: str = p.plane.monitor.selected.clone()
+        if chosen.starts_with("a:") && p.plane.monitor.open.contains(chosen) == (key == KEY_LEFT) { p.monitor_unfold(chosen) }
+    } else if key == KEY_ENTER || key == KEY_PAD_ENTER { p.monitor_goto() }
+    else if key == KEY_DELETE { p.monitor_ask(mods & outside.SHIFT != 0) }
+    else if key == KEY_BACKSPACE {
+        let q: str = p.plane.monitor.query.clone()
+        if !q.is_empty() {
+            p.plane.monitor.query = q[0..q.floor_char_boundary(q.len() - 1)].clone()
+            p.monitor_again()
+        }
+    } else if key == KEY_ESCAPE {
+        if p.plane.monitor.query.is_empty() { p.monitor_choose("") }
+        else {
+            p.plane.monitor.query = ""
+            p.monitor_again()
+        }
+    } else if ch >= 32 && ch < 127 && p.plane.monitor.query.len() < 40 {
+        let byte: Vec<u8> = [ch.to_u8()]
+        p.plane.monitor.query.push(std.text.from_utf8_lossy(byte.view_of()))
+        p.plane.monitor.scroll = 0.0
+        p.monitor_again()
+    } else { return false }
+    true
+}

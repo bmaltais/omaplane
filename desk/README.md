@@ -847,6 +847,32 @@ folder). The dock's file key and the person's default file manager are as they w
 The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.
 Every row of its menus: `tools/files-menus.sh [OUT [glass|sky|plain [1|2|3|4]]]`.
 
+## System Monitor
+
+A window of the desk's own, found in the search as System Monitor, Activity Monitor or Task Manager (`monitor.open`),
+in Glass's sign menu and Skylight's taskbar menu, and by `Ctrl+Shift+Esc`.
+It lists processes by app (icon, name, windows, sums; unfold for the processes; windows that share a process are one
+line, which names them all), the rest under Background, and draws
+processor, memory, disk, network and the graphics card over the last minute. Type to search (name or number), press a
+heading to sort, arrows move the choice and unfold, `Enter` or a double press goes to the window.
+
+- **The reader** is a program of its own, `omaplane-monitor` (`../monitor`): a line of JSON for each line it is sent,
+  every 2 s. It runs only while the window is seen and ends with the desk. It reads `/proc` and `/sys`, and
+  `nvidia-smi` at most every 5 s. No command line or environment is read. One that answers nothing for 8 s, or stops,
+  is started again after 5 s, and the window says so.
+- **Looks** are `looks/monitor/*.toml`: Glass has the tabs in the toolbar and totals in the foot, Skylight a side column
+  (Processes, Performance, Details), the others a plain one.
+- **Ending** (`Delete`, or the End key; `Shift+Delete` forces) asks first, Cancel chosen. An app with windows is asked to
+  close them; End again (while its windows are the ones asked,
+  or what it put up in answer) sends SIGTERM, Force SIGKILL, through `pidfd_open` with the start time compared. Only your own
+  processes; never omaplane and its programs, what it runs under, Hyprland, systemd or dbus; nor a helper it runs for
+  itself (what descends from the desk and belongs to no window or started program, such as a boxed app's runner),
+  except what runs in its terminals.
+- **Agents** can neither open nor answer that question, and there is no action for it that a look or a bar could name.
+
+Not there yet: programs in omaplane's terminals are listed under "omaplane", apps started outside omaplane under
+Background; disk and network by process; Ctrl+Shift+Esc and the menus' entries.
+
 ## Viewer
 
 omaplane has a viewer of its own for pictures and PDF documents: one window, "Viewer", that shows one file. A picture opened in the
@@ -2565,7 +2591,7 @@ Its menus: `jump = yes` of the apps' piece makes a key's menu Windows' jump list
 of it; pin or unpin; close window or windows; no rows of its windows and no "Show all windows", which the cards and
 the key already do). The piece's `signs = yes` gives its rows and the bar's own menu their signs (`[row_signs]`),
 `sign_words` is where their words start, and `window_signs = yes` (Glass) gives a window's row alone its sign, after
-its tick. Skylight's bar menu is Task Manager (`apps.press btop`, Omarchy's activity monitor; a row that presses an app
+its tick. Skylight's bar menu is Task Manager (`monitor.open`, System Monitor; a row that presses an app
 which is not installed is left out), a line and Taskbar settings. `bar_menu_wide` and `bar_menu_gap` of `[bar]` are the least width of the bar's own menu and how far it
 stands off the bar, its left edge at the pointer. A key with `sign = {notices.sign}` is there only while there are notices or do not disturb is on, with
 `strokes_off` then; the switch is asked once and is then as the desk last read or set it.

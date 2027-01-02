@@ -1,0 +1,97 @@
+/// The list and the refusal on made-up processes.
+namespace desk.app
+
+fn monitor_made(pid: u32, parent: u32, name: str, cpu: f32, mem: u64) -> monwire.Proc {
+    monwire.Proc { pid, start: pid.to_u64() * 10, parent, uid: 1000, name: name.clone(), user: "ann", state: "S", threads: 1, cpu, mem }
+}
+
+test "processes are grouped by their app, the rest under background" {
+    let procs = [monitor_made(2, 1, "desk", 0.0, 1), monitor_made(10, 2, "browser", 1.0, 100), monitor_made(11, 10, "worker", 5.0, 200), monitor_made(20, 2, "helper", 0.0, 1), monitor_made(30, 1, "cron", 2.0, 5)]
+    let apps = [MonApp { win: 4, pid: 10, start: 0, name: "Web", icon: "web" }, MonApp { win: 5, pid: 10, start: 0, name: "Web", icon: "web" }]
+    let rows = monitor_rows(procs, apps, 2, MonAsked { grouped: true })
+    assert rows.len() == 5 && rows[0].heading && rows[1].name == "Web" && rows[1].wins.len() == 2 && rows[1].cpu == 6.0 && rows[1].mem == 300
+    assert rows[1].roots.len() == 1 && rows[1].roots[0] == (10u32, 100u64)
+    assert rows[2].name == "omaplane" && rows[3].heading && rows[4].name == "cron"
+    let open = monitor_rows(procs, apps, 2, MonAsked { grouped: true, open: ["a:10"] })
+    assert open[2].name == "worker" && open[2].depth == 1 && open[2].key == "p:11:110"
+    let found = monitor_rows(procs, apps, 2, MonAsked { grouped: true, by: "name", query: "work" })
+    assert found.len() == 3 && found[1].open && found[2].name == "worker"
+    let flat = monitor_rows(procs, apps, 2, MonAsked { grouped: false, by: "memory" })
+    assert flat.len() == 5 && flat[0].name == "worker" && flat[4].mem == 1
+}
+
+/// Two windows of one program can bear two names: a line for each would end one and take the other's work.
+test "windows that share a process are one line, which names them all" {
+    let procs = [monitor_made(10, 1, "office", 1.0, 100), monitor_made(20, 1, "shell", 0.0, 1), monitor_made(21, 20, "one", 0.0, 1), monitor_made(22, 20, "two", 0.0, 1), monitor_made(30, 1, "term", 0.0, 1), monitor_made(31, 30, "edit", 0.0, 1)]
+    let apps = [MonApp { win: 1, pid: 10, start: 0, name: "Writer", icon: "w" }, MonApp { win: 2, pid: 10, start: 0, name: "Calc", icon: "c" }]
+    let rows = monitor_rows(procs, apps, 2, MonAsked { grouped: true, by: "name" })
+    assert rows[1].name == "Writer, Calc" && rows[1].wins.len() == 2 && rows[2].heading
+    // one start behind two processes: ending it may take both
+    let both = monitor_rows(procs, [MonApp { win: 3, pid: 21, start: 20, name: "A", icon: "" }, MonApp { win: 4, pid: 22, start: 20, name: "B", icon: "" }], 2, MonAsked { grouped: true, by: "name" })
+    assert both[1].name == "A, B" && both[1].wins.len() == 2 && both[1].roots.len() == 1 && both[1].roots[0].0 == 20
+    // a terminal something was started from keeps its own line
+    let apart = monitor_rows(procs, [MonApp { win: 5, pid: 30, start: 30, name: "Term", icon: "" }, MonApp { win: 6, pid: 31, start: 30, name: "Edit", icon: "" }], 2, MonAsked { grouped: true, by: "name" })
+    assert apart[1].name == "Edit" && apart[1].wins == [6u32] && apart[2].name == "Term" && apart[2].wins == [5u32]
+}
+
+test "the card names every window of what is ended, and what was started by it" {
+    let procs = [monitor_made(10, 1, "office", 0.0, 1), monitor_made(11, 10, "shell", 0.0, 1), monitor_made(12, 11, "edit", 0.0, 1)]
+    let apps = [MonApp { win: 1, pid: 10, start: 0, name: "Writer", icon: "" }, MonApp { win: 2, pid: 10, start: 0, name: "Calc", icon: "" }, MonApp { win: 3, pid: 12, start: 0, name: "Edit", icon: "" }]
+    // a process's own line has no windows of its own: they are found by its number
+    let (wins, names, under) = monitor_hit(procs, apps, [(10u32, 100u64)], [])
+    assert wins == [1u32, 2] && monitor_all(names.view_of()) == "Writer and Calc" && under == ["Edit"]
+    let (question, means) = monitor_card("End task", "Writer and Calc", [(10u32, 100u64)], under.view_of(), .Ask)
+    assert question == "End Writer and Calc?" && means == "Process 10. Its windows are asked to close first. Unsaved work in it is lost. Edit, started by it, may end too."
+}
+
+test "a number given again does not join the app it once started" {
+    // 40 was the program the window's was started by; it ended, and another process has the number now
+    let procs = [monitor_made(10, 1, "browser", 0.0, 1), monitor_made(40, 1, "stranger", 0.0, 1)]
+    let rows = monitor_rows(procs, [MonApp { win: 1, pid: 10, start: 40, name: "Web", icon: "" }], 2, MonAsked { grouped: true })
+    assert rows[1].name == "Web" && rows[1].roots.len() == 1 && rows[3].name == "stranger"
+    let gone = [Start { pid: 40, id: "", class: "", title: "", near: [0.0, 0.0], ended: .Some((0i32, 0i32)) }, Start { pid: 41, id: "", class: "", title: "", near: [0.0, 0.0] }]
+    assert monitor_start(gone, 40) == 0 && monitor_start(gone, 41) == 41 && monitor_start(gone, 99) == 0
+}
+
+test "a window is ended unasked only if it was asked to close, as it is" {
+    let asked = [(1u32, 10i32), (2u32, 10i32)]
+    assert monitor_was_asked(asked, [(1u32, 10i32), (2u32, 10i32)]) && monitor_was_asked(asked, [(2u32, 10i32)])
+    // another window, the app started again, or no window at all
+    assert !monitor_was_asked(asked, [(1u32, 10i32), (3u32, 10i32)]) && !monitor_was_asked(asked, [(1u32, 11i32)]) && !monitor_was_asked(asked, [])
+    // one that has gone is forgotten; what the app put up in answer counts as asked only for a moment
+    assert monitor_still_asked(asked, [(2u32, 10i32), (3u32, 10i32)], false) == [(2u32, 10i32)]
+    assert monitor_still_asked(asked, [(2u32, 10i32), (3u32, 10i32), (4u32, 12i32)], true) == [(2u32, 10i32), (3u32, 10i32)]
+    assert monitor_still_asked(asked, [(3u32, 11i32)], true).is_empty()
+}
+
+test "a reader that says nothing is given up, and the loop wakes for the next try" {
+    let second: u64 = 1000000000
+    assert !monitor_silent(0, 100 * second) && !monitor_silent(10 * second, 12 * second) && monitor_silent(10 * second, 20 * second)
+    // running: until the next ask. Not running: until the retry, if one is set
+    assert monitor_sleep(true, 12 * second, 0, 10 * second, -1) == 2001
+    assert monitor_sleep(false, 0, 15 * second, 10 * second, -1) == 5001 && monitor_sleep(false, 0, 15 * second, 10 * second, 100) == 100
+    assert monitor_sleep(false, 0, 0, 10 * second, -1) == -1 && monitor_sleep(false, 0, 5 * second, 10 * second, 40) == 40
+}
+
+fn no(pid: u32, uid: u32, name: str, exe: str) -> str { monitor_refused(pid, uid, name, exe, 1000, 50, [40u32], "/usr/lib/omaplane") }
+
+test "what is never ended" {
+    assert no(900, 1000, "sleep", "/usr/bin/sleep") == ""
+    assert !no(1, 1000, "sleep", "").is_empty() && !no(900, 0, "sleep", "").is_empty()
+    assert !no(50, 1000, "desk", "").is_empty() && !no(40, 1000, "bash", "").is_empty()
+    assert !no(901, 1000, "omaplane-pdf", "").is_empty() && !no(902, 1000, "x", "/usr/lib/omaplane/omaplane").is_empty()
+    for name in ["Hyprland", "systemd", "dbus-daemon", "dbus-broker-lau"] { assert !no(903, 1000, name, "").is_empty() }
+    // a program that calls itself something else is known by its file
+    assert !no(904, 1000, "harmless", "/usr/bin/Hyprland").is_empty()
+    // what the desk runs for itself: a boxed app's runner, whose window is a window of omaplane's own
+    assert monitor_helper([(72u32, "runner"), (71u32, "bwrap"), (50u32, "desk")], 50, [90u32])
+    assert monitor_helper([(71u32, "bwrap"), (50u32, "desk")], 50, [90u32])
+    // an app and what it runs are the person's, and so is what runs in a terminal of omaplane's
+    assert !monitor_helper([(90u32, "browser"), (60u32, "omaplane"), (50u32, "desk")], 50, [90u32])
+    assert !monitor_helper([(91u32, "worker"), (90u32, "browser"), (60u32, "omaplane"), (50u32, "desk")], 50, [90u32])
+    assert !monitor_helper([(82u32, "make"), (81u32, "bash"), (80u32, "omaplane-termin"), (50u32, "desk")], 50, [])
+    // the terminal's own program is omaplane's, and what does not descend from the desk is not asked here
+    assert monitor_helper([(80u32, "omaplane-termin"), (50u32, "desk")], 50, [])
+    assert !monitor_helper([(900u32, "sleep"), (3u32, "bash")], 50, [])
+    assert monitor_bytes(999) == "999 B" && monitor_bytes(1536) == "1.5 KB" && monitor_bytes(200u64 * 1048576) == "200 MB"
+}

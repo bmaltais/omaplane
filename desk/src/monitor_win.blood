@@ -1,0 +1,271 @@
+/// System Monitor: a window of the desk's own, laid out as the look's file says (monitor_look.blood). What it shows
+/// is read by a program beside the desk (../../monitor), started while the window is seen and ended when it is not.
+namespace desk.app
+
+const MONITOR_PROGRAM: str = "omaplane-monitor"
+/// How often it is asked, ns; the second ask comes sooner, for shares need two.
+const MONITOR_EVERY_NS: u64 = 2000000000
+const MONITOR_SECOND_NS: u64 = 500000000
+const MONITOR_AGAIN_NS: u64 = 5000000000
+/// An ask this long unanswered (four periods) ends the reader.
+const MONITOR_SILENT_NS: u64 = 8000000000
+/// The samples a graph holds: a minute.
+const MONITOR_POINTS: u64 = 30
+
+/// One sample of what the graphs show: shares 0 to 100, rates in bytes a second.
+@derive(Copy)
+struct MonPoint { cpu: f32, mem: f32, disk: f32, net: f32, card: f32 }
+
+/// What a card asks to end: processes by number and start, and the windows that are asked to close first.
+struct MonAsk { key: str, name: str, targets: Vec<(u32, u64)>, wins: Vec<u32>, force: bool }
+
+struct Monitoring {
+    id: u32 = 0
+    calls: u32 = 0
+    /// The desk's own process.
+    desk: u32 = 0
+    look: MonitorLook = MonitorLook {}
+    of_look: str = ""
+    tab: str = ""
+    tile: str = "cpu"
+    run: Piped = Piped {}
+    next: u64 = 0
+    asks: u64 = 0
+    retry: u64 = 0
+    /// When the first ask not yet answered was made (0: none is open).
+    waiting: u64 = 0
+    sample: monwire.Sample = monwire.Sample {}
+    history: Vec<MonPoint> = []
+    rows: Vec<MonRow> = []
+    /// The lines' keys as last drawn: a press is on what was seen.
+    drawn: Vec<str> = []
+    by: str = "cpu"
+    turned: bool = false
+    query: str = ""
+    selected: str = ""
+    open: Vec<str> = []
+    scroll: f32 = 0.0
+    most: f32 = 0.0
+    sight: u64 = 1
+    seek: bool = false
+    said: str = ""
+    pressed_ns: u64 = 0
+    pressed: str = ""
+    ask: Option<MonAsk> = .None
+    /// What the card was answered with.
+    answer: Option<bool> = .None
+    /// The windows asked to close, by number and process, that are still there: the next End signals them. Until
+    /// `answering` what their processes put up counts as asked.
+    closed: Vec<(u32, i32)> = []
+    answering: u64 = 0
+}
+
+fn Plane.is_monitor(pl: Plane, id: u32) -> bool { id != 0 && pl.monitor.id == id && pl.slab_index(id) is .Some(_) }
+
+/// The layout of the look in use, read when another look is.
+fn Page.monitor_relook(mut p: Page) needs { std.sys.Fs } {
+    if p.plane.monitor.of_look == p.named && !p.plane.monitor.look.tabs.is_empty() { return }
+    p.plane.monitor.of_look = p.named.clone()
+    let named: str = p.settings.kept.head.settings.clone()
+    let dir = "${p.settings.store.shelf.folders.path(.Settings)}/../monitor"
+    let text: str = said_in("$dir/${if named.is_empty() { "plain" } else { named }}.toml") ?? (said_in("$dir/plain.toml") ?? "")
+    p.plane.monitor.look = monitor_look_read(text)
+    let tab: str = p.plane.monitor.tab.clone()
+    p.monitor_tab(tab)
+}
+
+fn Page.monitor_tab_at(p: Page) -> u64 {
+    for i in 0..p.plane.monitor.look.tabs.len() { if p.plane.monitor.look.tabs[i].id == p.plane.monitor.tab { return i } }
+    0
+}
+
+/// To the part `id` of the window (the first where there is none of that name), sorted as it starts.
+fn Page.monitor_tab(mut p: Page, id: str) {
+    if p.plane.monitor.look.tabs.is_empty() { return }
+    p.plane.monitor.tab = id.clone()
+    let i = p.monitor_tab_at()
+    p.plane.monitor.tab = p.plane.monitor.look.tabs[i].id.clone()
+    p.plane.monitor.by = p.plane.monitor.look.tabs[i].sort.clone()
+    p.plane.monitor.turned = false
+    p.plane.monitor.scroll = 0.0
+    p.monitor_again()
+}
+
+/// The windows the desk has and the processes behind them.
+fn Page.monitor_apps(p: Page) -> Vec<MonApp> {
+    let out: Vec<MonApp> = []
+    for s in p.plane.slabs {
+        let start = monitor_start(p.plane.starts.view_of(), s.start)
+        if s.win != 0 && (s.pid > 0 || start > 0) { out.push(MonApp { win: s.id, pid: s.pid, start, name: s.name.clone(), icon: s.icon.clone() }) }
+    }
+    out
+}
+
+/// The processes that belong to a window: those the windows have, and the programs started for the person, which
+/// may go on without one.
+fn Page.monitor_held(p: Page) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for s in p.plane.slabs { if s.win != 0 && s.pid > 0 { out.push(s.pid.to_u64().to_u32()) } }
+    for s in p.plane.starts { if s.pid > 0 && s.pid < launch.UNBORN && s.ended.is_none() && s.host.is_empty() { out.push(s.pid.to_u64().to_u32()) } }
+    out
+}
+
+/// Of the windows `wins`, each with its process.
+fn Page.monitor_of(p: Page, wins: [u32]) -> Vec<(u32, i32)> {
+    let out: Vec<(u32, i32)> = []
+    for s in p.plane.slabs { if s.win != 0 && wins.any({ w => w == s.id }) { out.push((s.id, s.pid)) } }
+    out
+}
+
+/// What was asked to close is forgotten as its windows change.
+fn Page.monitor_mind_asked(mut p: Page) {
+    if p.plane.monitor.closed.is_empty() { return }
+    let now: Vec<(u32, i32)> = []
+    for s in p.plane.slabs { if s.win != 0 { now.push((s.id, s.pid)) } }
+    p.plane.monitor.closed = monitor_still_asked(p.plane.monitor.closed.view_of(), now.view_of(), std.perf.now_ns() < p.plane.monitor.answering)
+}
+
+/// The list is made anew.
+fn Page.monitor_again(mut p: Page) {
+    if p.plane.monitor.look.tabs.is_empty() { return }
+    let tab = p.monitor_tab_at()
+    let apps = p.monitor_apps()
+    p.plane.monitor.rows = monitor_rows(p.plane.monitor.sample.procs.view_of(), apps.view_of(), p.plane.monitor.desk, MonAsked { grouped: p.plane.monitor.look.tabs[tab].grouped, by: p.plane.monitor.by.clone(), turned: p.plane.monitor.turned, query: p.plane.monitor.query.clone(), open: p.plane.monitor.open.clone() })
+    p.settings_redraw()
+}
+
+fn Page.monitor_open(mut p: Page) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, launch.Posix } {
+    p.plane.monitor.desk = launch.Posix.getpid().to_u32()
+    p.monitor_relook()
+    if !p.plane.is_monitor(p.plane.monitor.id) {
+        if p.plane.slabs.len() + p.plane.coming.len() >= SLABS { return desk.act.no("there are $SLABS apps on the plane; close one first") }
+        let wide = std.f32.min(p.plane.monitor.look.wide, p.v.w.to_f32() - 32.0)
+        let tall = std.f32.min(p.plane.monitor.look.tall, p.v.h.to_f32() - 96.0)
+        let k = p.plane.add_slab(0u32, wide.to_i64(), tall.to_i64(), p.middle(), p.aspect())
+        p.plane.slabs[k].phase = .Own
+        p.plane.slabs[k].app_id = MONITOR_APP
+        p.plane.slabs[k].title = ""
+        p.plane.slabs[k].name = MONITOR_TITLE
+        p.plane.slabs[k].icon = MONITOR_ICON
+        p.plane.monitor.id = p.plane.slabs[k].id
+        p.plane.card_slabs()
+        p.plane.stud_bars(desk.scene.key_rise(p.look), p.look.chrome)
+        p.slabs_moved()
+        p.monitor_again()
+    }
+    let id = p.plane.monitor.id
+    let _ = p.go_to(id)
+    p.settings_redraw()
+    p.answer(id)
+}
+
+/// The reader is ended and what it said forgotten.
+fn Page.monitor_rest(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    p.plane.monitor.run.end(mut p.plane.uncollected)
+    p.plane.monitor.history = []
+    p.plane.monitor.next = 0
+    p.plane.monitor.asks = 0
+    p.plane.monitor.retry = 0
+    p.plane.monitor.waiting = 0
+}
+
+fn monitor_silent(waiting: u64, now: u64) -> bool { waiting != 0 && now >= waiting + MONITOR_SILENT_NS }
+
+/// Whether the window is seen: open, not minimised, not put away.
+fn Page.monitor_seen(p: Page) -> bool {
+    let id = p.plane.monitor.id
+    p.plane.is_monitor(id) && !p.plane.space.object(id).folded() && !p.out_of_sight(id)
+}
+
+/// Once a turn of the loop.
+fn Page.monitor_turn(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, desk.ffi.Proc, launch.Posix } {
+    for _ in 0..std.mem.replace(mut p.plane.monitor.calls, 0u32) {
+        let answer = p.monitor_open()
+        if !answer.done { p.looks_show([answer.why.clone()]) }
+    }
+    if p.plane.monitor.id != 0 && p.plane.slab_index(p.plane.monitor.id) is .None {
+        p.monitor_rest()
+        p.plane.monitor.id = 0
+        p.plane.monitor.query = ""
+        p.plane.monitor.said = ""
+        p.plane.monitor.selected = ""
+        p.plane.monitor.ask = .None
+        p.plane.monitor.answer = .None
+        p.plane.monitor.closed = []
+    }
+    if p.plane.monitor.id == 0 { return }
+    p.monitor_relook()
+    p.monitor_mind_asked()
+    // the card's right key (ask.blood)
+    if std.mem.replace(mut p.plane.monitor.answer, .None) == .Some(true) { p.monitor_agreed() }
+    if !p.monitor_seen() {
+        if p.plane.monitor.run.pid != 0 { p.monitor_rest() }
+        return
+    }
+    let now = std.perf.now_ns()
+    if p.plane.monitor.run.pid == 0 && now >= p.plane.monitor.retry {
+        let why: str = ""
+        p.plane.monitor.run.start(["${own_folder()}/$MONITOR_PROGRAM"], true, mut why)
+        if p.plane.monitor.run.pid == 0 {
+            p.plane.monitor.retry = now + MONITOR_AGAIN_NS
+            p.plane.monitor.said = "The reader could not be started: $why"
+            p.settings_redraw()
+        }
+    }
+    if p.plane.monitor.run.pid == 0 { return }
+    if now >= p.plane.monitor.next {
+        p.plane.monitor.run.out = std.bytes.of_str("s\n")
+        p.plane.monitor.run.put = 0
+        p.plane.monitor.next = now + if p.plane.monitor.asks == 0 { MONITOR_SECOND_NS } else { MONITOR_EVERY_NS }
+        p.plane.monitor.asks += 1
+        if p.plane.monitor.waiting == 0 { p.plane.monitor.waiting = now }
+    }
+    p.plane.monitor.run.flush()
+    let closed = p.plane.monitor.run.listen(monwire.MOST_LINE)
+    while p.plane.monitor.run.line() is .Some(line) {
+        p.plane.monitor.waiting = 0
+        if p.plane.monitor.said.starts_with("The reader") { p.plane.monitor.said = "" }
+        try {
+            let sample: monwire.Sample = std.json.decode<monwire.Sample>(line)?
+            p.monitor_got(move sample)
+        } catch {
+            std.json.Bad { .. } => {
+                p.plane.monitor.said = "The reader's answer could not be read"
+                p.settings_redraw()
+            }
+        }
+    }
+    let silent = monitor_silent(p.plane.monitor.waiting, now)
+    if closed || silent {
+        p.plane.monitor.run.end(mut p.plane.uncollected)
+        p.plane.monitor.retry = now + MONITOR_AGAIN_NS
+        p.plane.monitor.waiting = 0
+        p.plane.monitor.asks = 0
+        p.plane.monitor.next = 0
+        p.plane.monitor.said = if silent { "The reader stopped answering; it is started again shortly" } else { "The reader stopped; it is started again shortly" }
+        p.settings_redraw()
+    }
+}
+
+fn Page.monitor_got(mut p: Page, move s: monwire.Sample) {
+    let mem: f32 = if s.mem_total == 0 { 0.0 } else { s.mem_used.to_f32() * 100.0 / s.mem_total.to_f32() }
+    p.plane.monitor.history.push(MonPoint { cpu: s.cpu, mem, disk: (s.disk_read + s.disk_write).to_f32(), net: (s.net_in + s.net_out).to_f32(), card: s.card_load })
+    if p.plane.monitor.history.len() > MONITOR_POINTS { p.plane.monitor.history = p.plane.monitor.history.view_of()[1..p.plane.monitor.history.len()].to_vec() }
+    p.plane.monitor.sample = move s
+    p.monitor_again()
+}
+
+/// How long the loop may wait, `ms` being what else allows (-1: any time): while the reader runs until the next ask
+/// (an answer comes on the pipe), and until it is tried again where it is to be.
+fn monitor_sleep(running: bool, next: u64, retry: u64, now: u64, ms: i32) -> i32 {
+    let at: u64 = if running { next } else { retry }
+    if !running && retry <= now { return ms }
+    let most: i32 = if at > now { ((at - now) / 1000000 + 1).to_u32().to_i32() } else { 10i32 }
+    if ms < 0 { most } else { std.num.min(ms, most) }
+}
+
+fn Page.monitor_wait(p: Page, ms: i32) -> i32 {
+    monitor_sleep(p.plane.monitor.run.pid != 0, p.plane.monitor.next, p.plane.monitor.retry, std.perf.now_ns(), ms)
+}
+
+fn Page.monitor_files(p: Page, mut files: Vec<i32>) { if p.plane.monitor.run.from >= 0 { files.push(p.plane.monitor.run.from) } }

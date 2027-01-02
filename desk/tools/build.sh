@@ -23,6 +23,9 @@ rm -f build/omaplane-runner
 # page takes many times as long
 rm -f build/omaplane-pdf
 (cd ../pdf/reader && nice "$blood" build omaplane_pdf.main -o ../../desk/build/omaplane-pdf --release) >&2
+# System Monitor's reader, a program of its own beside the desk (src/monitor_win.blood)
+rm -f build/omaplane-monitor
+(cd ../monitor && nice "$blood" build monitor.reader.main -o ../desk/build/omaplane-monitor --release) >&2
 # a terminal's program (../term), which has the shell of an app's terminal
 (cd ../term && nice "$blood" build term.prog.main -o ../desk/build/omaplane-terminal)
 exec nice "$blood" build desk.app.main -o build/desk "$@"
