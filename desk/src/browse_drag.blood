@@ -24,7 +24,17 @@ const CLICK_LETS_GO: u32 = 2
 /// `from`: the window they are dragged from (0: the desktop) and `folder`, where they are. `file` and `click`: the one pressed and what that
 /// was. Under the
 /// pointer: `into`, the folder, of window `on` (0: the desktop's), and what it does (`kind`).
-struct FilesDrag { from: u32, folder: str, at: str = "", paths: Vec<str>, start: [f32; 2] = [0.0, 0.0], file: str = "", click: u32 = 0, moved: bool = false, into: str = "", on: u32 = 0, kind: u32 = 0, copy: bool = false, band: bool = false, edge: str = "", now: [f32; 2] = [0.0, 0.0], picked: Vec<str> = [], widths: Vec<(str, f32)> = [] }
+struct FilesDrag { from: u32, folder: str, at: str = "", paths: Vec<str>, start: [f32; 2] = [0.0, 0.0], file: str = "", click: u32 = 0, moved: bool = false, into: str = "", on: u32 = 0, kind: u32 = 0, copy: bool = false, band: bool = false, edge: str = "", now: [f32; 2] = [0.0, 0.0], picked: Vec<str> = [], widths: Vec<(str, f32)> = [], spring: str = "", since: u64 = 0, dim: bool = false, sprung: bool = false, view: u64 = 0 }
+
+/// A folder that files are held over opens after `SPRING_NS`, as on a Mac; its light goes out once just before.
+const SPRING_NS: u64 = 700000000
+const SPRING_DARK_AT_NS: u64 = 540000000
+const SPRING_LIT_AT_NS: u64 = 620000000
+
+/// The next moment after `now` at which a folder held over since `since` looks or does otherwise.
+fn spring_next(since: u64, now: u64) -> u64 {
+    if now < since + SPRING_DARK_AT_NS { since + SPRING_DARK_AT_NS } else if now < since + SPRING_LIT_AT_NS { since + SPRING_LIT_AT_NS } else { since + SPRING_NS }
+}
 
 /// Whether a drag copies: with the look's key (`ctrl` or `alt`), or to another drive; where the key is `Ctrl`,
 /// `Shift` moves there too.
@@ -88,6 +98,8 @@ fn Page.browse_drag_over(mut p: Page, move from: FilesDrag, x: f32, y: f32, mods
     let into: str = ""
     let on: u32 = 0
     let kind = DROP_NONE
+    // the folder among the files, or the place of the column, that holding still would open
+    let spring: str = ""
     let words = std.text.split(p.name_of(p.hit(x, y)), ":")
     let win: u32 = 0
     if words.len() > 2 && words[0] == "fw" { win = (words[1].parse_i64() ?? 0).to_u32() }
@@ -105,6 +117,7 @@ fn Page.browse_drag_over(mut p: Page, move from: FilesDrag, x: f32, y: f32, mods
         } else if what == "item" && n < p.plane.browse.wins[k].shown.len() && p.plane.browse.wins[k].shown[n].dir {
             into = p.browse_path(k, p.plane.browse.wins[k].shown[n].file)
             kind = DROP_ITEM
+            spring = into.clone()
         } else if what == "item" && n < p.plane.browse.wins[k].shown.len() && p.browse_tree(k) && p.plane.browse.wins[k].shown[n].file.contains("/") {
             // a file of an open folder stands for that folder
             into = folder_of(p.browse_path(k, p.plane.browse.wins[k].shown[n].file))
@@ -116,12 +129,15 @@ fn Page.browse_drag_over(mut p: Page, move from: FilesDrag, x: f32, y: f32, mods
         } else if (what == "side" || what == "quick") && n < p.plane.browse.places.len() {
             into = p.plane.browse.places[n].path.clone()
             kind = if p.plane.browse.places[n].what == "trash" { DROP_TRASH } else { DROP_SIDE }
+            if kind == DROP_SIDE { spring = into.clone() }
         } else if what == "crumb" {
             let crumbs = p.browse_crumbs(k)
             if n < crumbs.len() { into = crumbs[n].1.clone() }
         }
         // a window showing the Trash takes them into it
         if p.browse_trashed(into) { kind = DROP_TRASH }
+        // (never what is shown already, what is dragged or a folder of it, or the Trash)
+        if !spring.starts_with("/") || spring == p.plane.browse.wins[k].folder || kind == DROP_TRASH || d.paths.any({ path => spring == path || spring.starts_with("$path/") }) { spring = "" }
     } else if d.from != 0 && p.desktop.on && p.desktop_bare(x, y) {
         into = p.desktop.listing.folder.clone()
         kind = DROP_FOLDER
@@ -141,10 +157,51 @@ fn Page.browse_drag_over(mut p: Page, move from: FilesDrag, x: f32, y: f32, mods
         d.on = app
         d.copy = false
     }
+    d.now = [x, y]
+    d.view = p.at
+    // held over the same folder: its time goes on
+    let held = !spring.is_empty() && p.plane.browse.drag is .Some(h) && h.on == d.on && h.spring == spring
+    d.since = if spring.is_empty() { 0u64 } else if held && p.plane.browse.drag is .Some(h) { h.since } else { std.perf.now_ns() }
+    d.dim = held && p.plane.browse.drag is .Some(h) && h.dim
+    d.sprung = p.plane.browse.drag is .Some(h) && h.sprung
+    d.spring = move spring
     let was: str = if p.plane.browse.drag is .Some(b) { "${b.kind} ${b.on} ${b.into}" } else { "" }
     let anew = was != "${d.kind} ${d.on} ${d.into}"
     p.plane.browse.drag = .Some(d.clone())
     if anew { p.settings_redraw() }
+}
+
+/// Once a turn of the loop: the folder held over blinks and opens. Letting go then drops into what is open.
+fn Page.browse_spring(mut p: Page) {
+    let .Some(d) = p.plane.browse.drag.clone() else { return }
+    let .Some(k) = p.browse_index(d.on) else { return }
+    if d.sprung {
+        if !p.browse_current(k) { return }
+        // what the folder just opened lists has been drawn: what is under the pointer now
+        d.sprung = false
+        p.plane.browse.drag = .Some(d.clone())
+        let back = p.at
+        p.turn_to(d.view)
+        p.browse_drag_over(d.clone(), d.now[0], d.now[1], p.v.hands.mods)
+        p.turn_to(back)
+        return
+    }
+    if d.since == 0 { return }
+    let held = std.perf.now_ns() - d.since
+    if held >= SPRING_NS {
+        let folder: str = d.spring.clone()
+        d.since = 0
+        d.spring = ""
+        d.sprung = true
+        p.plane.browse.drag = .Some(d)
+        p.browse_go(k, folder)
+        return
+    }
+    let dim = held >= SPRING_DARK_AT_NS && held < SPRING_LIT_AT_NS
+    if dim == d.dim { return }
+    d.dim = dim
+    p.plane.browse.drag = .Some(d)
+    p.settings_redraw()
 }
 
 /// The pointer while something is dragged. True: the event is the drag's alone.

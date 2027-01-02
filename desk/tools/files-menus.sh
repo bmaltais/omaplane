@@ -2,7 +2,8 @@
 # Every row of the Files window's menus that is safe with made-up files, pressed as a person presses it, in a hidden
 # sway on a made-up home, and what it did read on disk, on the clipboard or from the window. Share and "open in the
 # default program" go to stand-ins.
-#   tools/files-menus.sh [OUT [glass|sky|plain [1|2]]]   (1: the file's and the ground's menus; 2: the rest)
+#   tools/files-menus.sh [OUT [glass|sky|plain [1|2|3]]]   (1: the file's and the ground's menus; 2: the rest;
+#   3: folders that open under a dragged file, Group by, the bookmarks of the column)
 # shellcheck disable=SC2329  # `stop` is run by the trap
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -13,7 +14,7 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh
   clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer" || exit 1
-  for part in ${3:-1 2}; do nice tools/headless.sh timeout 95 "$PWD/tools/files-menus.sh" "$out" "${2:-glass}" "$part" || exit 1; done
+  for part in ${3:-1 2 3}; do nice tools/headless.sh timeout 95 "$PWD/tools/files-menus.sh" "$out" "${2:-glass}" "$part" || exit 1; done
   exit 0
 fi
 out=$1
@@ -183,7 +184,7 @@ sleep 0.3
 ground file:sunset.png; row "New Window"; says "New Window" '\{[0-9]+ ready .*;\{[0-9]+ ready'; ctrl w
 sleep 0.4
 
-else
+elif [ "$part" = 2 ]; then
 echo "the bar's menus"
 if [ -n "$(at view-menu)" ]; then
   press view-menu; row "$(w Icons 'Medium icons')"; says "View: Icons" ' view icons '
@@ -275,6 +276,23 @@ mkdir -p "$trash" "$XDG_DATA_HOME/Trash/info"
 echo binned >"$trash/made.txt"; printf '[Trash Info]\nPath=%s\nDeletionDate=2027-01-01T00:00:00\n' "$D/made.txt" >"$XDG_DATA_HOME/Trash/info/made.txt.trashinfo"
 on file:made.txt; row "$(w 'Put Back' 'Restore')"; until_ "Put Back" test -f "$D/made.txt"
 echo more >"$trash/more.txt"; sleep 0.8; ground file:more.txt; row "$(w 'Empty' 'Empty Recycle Bin')"; shot empty; key Escape
+
+else
+echo "a folder held over by a dragged file opens"
+take() { sleep 0.6; spot "$1" || return 1; point "to $X $Y"; point down; point "to $((X + 8)) $((Y + 8))"; }
+over() { spot "$1" && point "to $X $Y"; }
+take file:delta.txt; over file:Projects; says "held over in the list, it opens" "folder <$D/Projects>"; shot sprung; point up
+until_ "let go, it is in what opened" test -f "$D/Projects/delta.txt"
+until_ "and gone from where it was" test ! -e "$D/delta.txt"
+ctrl z; until_ "and undone" test -f "$D/delta.txt"
+press side:documents; says "documents" "folder <$D>"
+take file:delta.txt; over side:downloads; says "held over in the column, it opens" "folder <$H/Downloads>"; key Escape; point up; sleep 0.8
+until_ "Escape puts nothing anywhere" sh -c "test -f '$D/delta.txt' && test ! -e '$H/Downloads/delta.txt'"
+press side:documents; says "documents" "folder <$D>"
+ctrl 1; says "icons" ' view icons '
+take file:echo.txt; over file:Projects; says "held over in the icons, it opens" "folder <$D/Projects>"; key Escape; point up
+press side:documents; says "documents" "folder <$D>"
+ctrl 2; says "list" ' view list '
 
 fi
 [ "$failed" = 0 ] && echo "files-menus: $name $part ok" || echo "files-menus: $name $part FAILED"
