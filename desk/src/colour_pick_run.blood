@@ -1,0 +1,282 @@
+/// Picking a colour off the screen (`colour.pick`, "Colour picker" in the search): the still picture of a screenshot
+/// (shot_run.blood), not darkened, with a loupe beside the pointer (colour_pick.blood makes its picture). A press or
+/// Enter takes the pixel in the loupe's middle, Escape leaves. Picking is one thing and what happens with the colour
+/// another: `pick_done` hands it to whoever asked. The person's own pick is copied and said; an app's
+/// (bundle_pick.blood) is told to it. Nothing but the last colours is ever written.
+namespace desk.app
+
+/// The loupe's picture among the apps' on the card.
+const LOUPE_KEY: u64 = 5497558138882
+/// The last colours, in the desk's state folder.
+const COLOURS_FILE: str = "colours"
+
+/// Who asked for a colour: the person, or the app of one file in the window `win`, run as the process `pid`.
+@derive(Copy, std.Eq)
+enum PickFor {
+    Person
+    App { win: u32, pid: i32 }
+}
+
+/// The colour said after a pick, and shown beside it while the words stay.
+struct ColourNote { words: str, colour: u32, until: u64 }
+
+/// The loupe and what is kept of the colours.
+struct Loupe {
+    /// The look's layout, and which look that was read for.
+    look: LoupeLook = LoupeLook {}
+    of_look: str = ""
+    read: bool = false
+    /// The pixel in its middle, and whether the keys moved it off the pointer.
+    at: [i64; 2] = [0; 2]
+    stepped: bool = false
+    /// The enlargement (0: the look's) and the wheel's notches not yet a step.
+    zoom: u32 = 0
+    wheel: f32 = 0.0
+    /// The card has still to be given its picture.
+    send: bool = false
+    /// The last colours picked, the latest first, and whether they were read.
+    recent: Vec<u32> = []
+    recent_read: bool = false
+    /// They have changed and the file has not: the loop's turn writes it.
+    unwritten: bool = false
+    note: Option<ColourNote> = .None
+}
+
+fn no_loupe() -> Loupe { Loupe { look: LoupeLook {} } }
+
+fn Page.picking(p: Page) -> bool { p.shot.pick.is_some() }
+
+fn Page.colour_as(p: Page) -> ColourWay { colour_way(p.settings.habit.colour_as) }
+
+/// The loupe comes up over the screen as it is, for `who`.
+fn Page.colour_open(mut p: Page, who: PickFor) -> desk.act.Answer needs { std.sys.Fs } {
+    if p.shot.stage != .Off { return desk.act.no(if p.picking() { "a colour is being picked" } else { "a screenshot is being taken" }) }
+    let why = p.shot_refused()
+    if !why.is_empty() { return desk.act.no(why) }
+    if !p.loupe.read || p.loupe.of_look != p.named {
+        p.loupe.read = true
+        p.loupe.of_look = p.named.clone()
+        p.loupe.look = loupe_look_read(p.look_file("loupe"))
+    }
+    p.still_ask()
+    p.shot.pick = .Some(who)
+    p.loupe.stepped = false
+    p.loupe.wheel = 0.0
+    p.loupe.note = .None
+    desk.act.done()
+}
+
+/// The still picture has come: the loupe goes to where the pointer is.
+fn Page.loupe_come(mut p: Page) {
+    p.loupe_move(std.f32.floor(p.v.at[0]).to_i64(), std.f32.floor(p.v.at[1]).to_i64())
+}
+
+/// The loupe looks at the pixel `x y`, held to the screen.
+fn Page.loupe_move(mut p: Page, x: i64, y: i64) {
+    p.loupe.at = [std.num.max(std.num.min(x, p.shot.w.to_i64() - 1), 0), std.num.max(std.num.min(y, p.shot.h.to_i64() - 1), 0)]
+    p.loupe.send = true
+    p.shot_redraw()
+}
+
+fn Page.loupe_zoom(p: Page) -> u32 { if p.loupe.zoom == 0 { p.loupe.look.zoom } else { p.loupe.zoom } }
+
+/// The colour under the loupe's middle.
+fn Page.loupe_colour(p: Page) -> u32 { picture_colour(p.shot.pixels.view_of(), p.shot.w, p.shot.h, p.loupe.at[0], p.loupe.at[1]) ?? 0u32 }
+
+/// What the hand does while the loupe is up: true when it was ours.
+fn Page.loupe_event(mut p: Page, ev: outside.Event) -> bool {
+    let kind = ev.kind
+    if kind == outside.KEY {
+        if shot_modifier(ev.key) { return true }
+        // the logo key's combinations go where they would have gone, and the picture is let go
+        if ev.mods & outside.SUPER != 0 {
+            p.shot.leave = true
+            return false
+        }
+        p.loupe_key(ev.key, ev.mods)
+    } else if kind == outside.MOTION || kind == outside.DOWN || kind == outside.UP {
+        // the release of the press that opened it is not ours
+        if !p.shot_up() { return kind == outside.DOWN }
+        // where the pointer is stays known, for a pick asked again before the hand moves
+        p.v.at = [ev.x, ev.y]
+        // a press and its release take where they are, not where the keys went
+        if kind != outside.UP || p.shot.down {
+            p.loupe.stepped = false
+            p.loupe_move(std.f32.floor(ev.x).to_i64(), std.f32.floor(ev.y).to_i64())
+        }
+        if kind == outside.DOWN { p.shot.down = true }
+        if kind == outside.UP {
+            if !p.shot.down { return false }
+            p.shot.down = false
+            p.shot.take = true
+        }
+    } else if kind == outside.WHEEL {
+        p.loupe.wheel += ev.y
+        let steps = std.f32.trunc(p.loupe.wheel)
+        p.loupe.wheel -= steps
+        if steps != 0.0 && p.shot_up() {
+            p.loupe.zoom = loupe_zoomed(p.loupe_zoom(), steps.to_i32())
+            p.loupe.send = true
+            p.shot_redraw()
+        }
+    } else if kind != outside.RIGHT_DOWN && kind != outside.RIGHT_UP && kind != outside.BUTTON_DOWN && kind != outside.BUTTON_UP && kind != outside.HWHEEL {
+        return false
+    }
+    true
+}
+
+fn Page.loupe_key(mut p: Page, key: u32, mods: u32) {
+    let again = mods & outside.REPEAT != 0
+    let step: i64 = if mods & outside.SHIFT != 0 { 10 } else { 1 }
+    let dx: i64 = if key == outside.XK_LEFT { -step } else if key == outside.XK_RIGHT { step } else { 0 }
+    let dy: i64 = if key == outside.XK_UP { -step } else if key == outside.XK_DOWN { step } else { 0 }
+    if key == outside.XK_ESCAPE {
+        p.shot.leave = true
+    } else if !p.shot_up() {
+        return
+    } else if dx != 0 || dy != 0 {
+        p.loupe.stepped = true
+        p.loupe_move(p.loupe.at[0] + dx, p.loupe.at[1] + dy)
+    } else if again {
+        return
+    } else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER {
+        p.shot.take = true
+    } else if key == outside.XK_TAB || key == outside.XK_LEFT_TAB {
+        let back = key == outside.XK_LEFT_TAB || mods & outside.SHIFT != 0
+        p.settings.keep_colour_as(p.colour_as().next(back).name())
+        p.shot_redraw()
+    }
+}
+
+/// The pixel in the loupe's middle is taken, and the mode ends.
+fn Page.loupe_take(mut p: Page, g: u64) needs { engine.ffi.Takes } {
+    let colour = p.loupe_colour()
+    let .Some(who) = std.mem.replace(mut p.shot.pick, .None) else { return }
+    p.shot_end(g, "")
+    p.pick_done(who, colour)
+}
+
+/// A pick ended with a colour, which goes to whoever asked.
+fn Page.pick_done(mut p: Page, who: PickFor, colour: u32) {
+    colour_remember(mut p.loupe.recent, colour)
+    p.loupe.unwritten = true
+    match who {
+        .Person => p.colour_copy(colour)
+        .App { win, pid } => p.bundle_picked(win, pid, .Some(colour))
+    }
+}
+
+/// A pick ended without one: only an app is waiting to hear it.
+fn Page.pick_left(mut p: Page, who: PickFor) {
+    if who is .App { win, pid } { p.bundle_picked(win, pid, .None) }
+}
+
+/// The colour goes to the clipboard, written the way last used, and is said with its swatch.
+fn Page.colour_copy(mut p: Page, colour: u32) {
+    let said = colour_said(p.colour_as(), colour)
+    // (the loop's turn has the window that holds the clipboard)
+    p.search.copy = .Some(said.clone())
+    let words = "$said copied"
+    p.say_words(words.clone())
+    p.loupe.note = .Some(ColourNote { words, colour, until: std.perf.now_ns() + (SAID_FOR * 1000000000.0).to_f64().to_u64() })
+}
+
+/// The last colours, read once.
+fn Page.colours_read_once(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
+    if p.loupe.recent_read { return }
+    p.loupe.recent_read = true
+    if state_file(COLOURS_FILE) is .Some(file) { p.loupe.recent = colours_read(said_in(file) ?? "") }
+}
+
+fn Page.colours_forget(mut p: Page) {
+    p.loupe.recent = []
+    p.loupe.unwritten = true
+}
+
+fn Page.colours_write(mut p: Page) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    if !p.loupe.unwritten { return }
+    p.loupe.unwritten = false
+    let .Some(file) = state_file(COLOURS_FILE) else { return }
+    let why = write_whole(file, colours_written(p.loupe.recent.view_of()))
+    if !why.is_empty() { std.sys.Stdio.eprintln("desk: not kept: $why") }
+}
+
+/// The words gone, their swatch goes too.
+fn Page.colour_note_mind(mut p: Page, now: u64) {
+    let .Some(note) = p.loupe.note.clone() else { return }
+    let said = if p.v.hud.words is .Some(w) { w.text == note.words } else { false }
+    if said && now < note.until { return }
+    p.loupe.note = .None
+    p.shot.stale = true
+    for i in 0..p.views.len() { p.views[i].dirty = true }
+}
+
+/// The card is given the loupe's picture when it has changed.
+fn Page.loupe_upload(mut p: Page, g: u64) needs { engine.ffi.Shows } {
+    if !p.loupe.send || !p.picking() || !p.shot_up() { return }
+    p.loupe.send = false
+    let face = loupe_face_of(p.loupe.look)
+    let px = loupe_picture(p.loupe.look, p.shot.pixels.view_of(), p.shot.w, p.shot.h, p.loupe.at[0], p.loupe.at[1], p.loupe_zoom(), p.night)
+    let (w, h) = (face.w.to_u32(), face.h.to_u32())
+    if engine.ffi.Shows.picture(g, LOUPE_KEY, w, h, px.view_of(), 0, 0, w, h) != .Yes {
+        p.shot.leave = true
+        p.say_words("No colour picked: there is no room for the loupe on the graphics card")
+    }
+}
+
+/// Where the loupe's picture lies in the view at hand.
+fn Page.loupe_at(p: Page) -> (f32, f32) {
+    loupe_place(loupe_face_of(p.loupe.look), p.loupe.look.gap, p.loupe.at[0].to_f32(), p.loupe.at[1].to_f32(), p.v.w.to_f32(), p.v.h.to_f32())
+}
+
+/// The value's words, over the plate of the loupe's picture.
+fn Page.loupe_parts(p: Page) -> Vec<desk.scene.Part> {
+    let face = loupe_face_of(p.loupe.look)
+    let (x, y) = p.loupe_at()
+    let r = engine.geom.rect(x + face.plate.x, y + face.plate.y, face.plate.w, face.plate.h)
+    let at: [f32; 2] = [x + face.words[0], y + face.words[1]]
+    [desk.scene.Part { text: colour_said(p.colour_as(), p.loupe_colour()), size: 13.0, weight: 600, at, ..desk.scene.part(desk.scene.TEXT, "loupe:value", r, 0) }]
+}
+
+/// The loupe over the still picture, with its shadows.
+fn Page.loupe_paint(p: Page, mut s: ShotPaint) {
+    let l = p.loupe.look
+    let face = loupe_face_of(l)
+    let (x, y) = p.loupe_at()
+    // the pixel the keys moved to is not under the pointer: a line round it
+    if p.loupe.stepped {
+        let px = engine.geom.rect(p.loupe.at[0].to_f32(), p.loupe.at[1].to_f32(), 1.0, 1.0)
+        s.frame(px, 1.0, 16777215)
+        s.frame(px.grow(1.0), 1.0, 0)
+    }
+    let strength = (if p.night { SHADOW_NIGHT } else { SHADOW_DAY }) * p.look.shadows
+    let lens = engine.geom.rect(x + face.lens.x, y + face.lens.y, face.lens.w, face.lens.h)
+    let plate = engine.geom.rect(x + face.plate.x, y + face.plate.y, face.plate.w, face.plate.h)
+    for (r, radius) in [(lens, if l.round { lens.w * 0.5 } else { l.corner }), (plate, l.label_radius)] {
+        let first = s.quads.len().to_u32()
+        shadow_quad(mut s.quads, s.w, s.h, r, radius, .None, strength)
+        s.out.push(engine.ffi.FrontWindow { key: engine.ffi.SHADOW_KEY, first, count: 6, under: engine.ffi.OVER_PAGES })
+    }
+    let (w, h) = (face.w.to_f32(), face.h.to_f32())
+    s.quad(LOUPE_KEY, engine.geom.rect(x, y, w, h), [0.0, 0.0, w, h], 1.0, 0.0)
+}
+
+/// The swatch beside the words that said a colour was copied.
+fn Page.colour_note_paint(p: Page, mut s: ShotPaint) {
+    let .Some(note) = p.loupe.note.clone() else { return }
+    let .Some(words) = p.v.hud.words.clone() else { return }
+    if words.text != note.words || p.at != p.keys_at { return }
+    let panel = words.tray.panel
+    let side = std.f32.max(std.f32.min(panel.h - 8.0, 28.0), 16.0)
+    let r = engine.geom.rect(std.f32.floor(panel.x - side - 8.0), std.f32.floor(panel.y + (panel.h - side) * 0.5), side, side)
+    let radius = if p.loupe.look.swatch_round { side * 0.5 } else { 4.0 }
+    s.plain(r.grow(2.0), 16777215, words.tray.t, radius + 2.0)
+    s.plain(r, note.colour, words.tray.t, radius)
+}
+
+/// The loupe on one line, for the checks.
+fn Page.loupe_line(p: Page) -> str {
+    let (x, y) = p.loupe_at()
+    let face = loupe_face_of(p.loupe.look)
+    "pick up at ${p.loupe.at[0]},${p.loupe.at[1]} ${colour_hex(p.loupe_colour())} as ${p.colour_as().name()} zoom ${p.loupe_zoom()} face ${x.to_i32()},${y.to_i32()} ${face.w}x${face.h}"
+}

@@ -117,10 +117,23 @@ if [ "$screens" = 1 ]; then
   goes && fail "a pause in the window does not stop the wallpaper"
   press pause
   goes || fail "it does not go on after the pause"
+  # the weather chosen in the window falls over the wallpaper, and stops when none is chosen again
+  press weather-2
+  case "$(wall)" in *"sky 2 "*) ;; *) fail "the snow chosen in the window does not fall" ;; esac
+  shot snow
+  press weather-0
+  case "$(wall)" in *"sky 2 "*) fail "the snow does not stop" ;; esac
   ebb=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
   act "app.close slab.$ebb"
   goes || fail "it stops with the window closed"
   shot closed
+  # a restart in place leaves no box behind: the boxes of the desk before end, and the new one collects them
+  from=$(wc -l <"$log")
+  timeout 20 build/desk "do" restart >>"$out/act.log" 2>&1 || fail "do restart"
+  sleep 4
+  tail -n +"$from" "$log" | grep -q "wallpaper-app running" || fail "no wallpaper after a restart in place"
+  z=$(ps --ppid "$desk" -o stat= | grep -c '^Z')
+  [ "$z" = 0 ] || fail "$z ended programs left uncollected after a restart in place"
 else
   sleep 2
   goes || fail "it does not move"
