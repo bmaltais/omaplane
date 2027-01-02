@@ -148,6 +148,8 @@ part_bar() {
   has "where the month lies" clock "pane 1572,562,336,458 "
   settle
   grim "$dir/month.png"
+  # the Focus foot is drawn on the ground under the head, not under it: its keys and words are in the picture
+  [ "$(magick "$dir/month.png" -crop 300x30+1590+980 +repage -format '%k' info:)" -gt 1 ] || fail "the month's foot is not drawn"
   last clock >"$dir/month.txt"
   rests "the open month"
   local was
