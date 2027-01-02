@@ -663,7 +663,8 @@ folder). The dock's file key and the person's default file manager are as they w
 - **Tabs** (`src/browse_tabs.blood`). `Ctrl+T` or the `+` opens one (on the home), "Open in New Tab" one on a
   folder, `Ctrl+Tab` and `Ctrl+Shift+Tab` go round, `Ctrl+W` or its `✕` closes one (the last closes the window).
   Each keeps its folder, history, view, order and choice. Skylight's stand in the title bar, Glass's under the
-  toolbar from two on. Up to 12; none is dragged out or reordered.
+  toolbar from two on. Up to 12. One is dragged along the strip to another place, or out of its window into one
+  of its own with all it keeps; `Escape` puts it back.
 - **Columns** (`src/browse_cols.blood`, Glass: `Ctrl+3`). A column for each folder from the home (or the top) down,
   and beside the last what the chosen file is. A press on a folder shows it in the next column; the arrows walk
   them. A folder is not dragged from a column view (the press goes into it).

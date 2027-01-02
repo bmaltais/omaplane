@@ -317,6 +317,23 @@ press side:documents; says "documents" "folder <$D>"
 on side:bookmark; shot bookmark-menu; row "$(w 'Remove from Sidebar' 'Unpin from Quick access')"; until_ "taken out" sh -c "! grep -q Projects '$marks'"
 until_ "and only that line" sh -c "printf 'sftp://elsewhere/x Elsewhere\n' | cmp -s - '$marks'"
 
+echo "tabs dragged"
+windows() { files | grep -oE '\{[0-9]+ ready' | wc -l; }
+one() { [ "$(windows)" = 1 ]; }
+drag() { sleep 0.4; spot "$1" || return 1; point "to $X $Y"; point down; point "to $((X + 12)) $Y"; }
+on file:Projects; row "Open in New Tab"; says "a second tab" "folder <$D/Projects>.*tab 2/2"
+drag tab:1 && { spot tab:0; point "to $X $Y"; point up; }
+says "dragged along the bar to the first place" "folder <$D/Projects>.*tab 1/2"
+drag tab:0 && { spot tab:1; point "to $X $Y"; says "on its way" 'tab 2/2'; key Escape; point up; }
+says "Escape puts it back" "folder <$D/Projects>.*tab 1/2"
+drag tab:0 && { point "to 300 600"; point "to 150 300"; key Escape; point up; }
+sleep 0.5; until_ "Escape outside makes no window" one
+drag tab:0 && { point "to 300 600"; point "to 150 300"; point up; }
+says "let go outside, a window of its own" '\{[0-9]+ ready .*;\{[0-9]+ ready'
+sleep 0.8; shot torn
+says "the tab left its window" "folder <$D> size.*folder <$D/Projects>|folder <$D/Projects>.*folder <$D> size"
+files | grep -q 'tab [0-9]/' && fail "one tab each leaves no strip" || echo "  ok: one tab each"
+
 fi
 [ "$failed" = 0 ] && echo "files-menus: $name $part ok" || echo "files-menus: $name $part FAILED"
 exit "$failed"
