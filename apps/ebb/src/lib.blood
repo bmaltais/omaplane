@@ -112,8 +112,10 @@ pub struct Still { chosen: Chosen, time: f32, mixing: f32, mood: Mood, blown: f3
 /// the rows of the picture being saved are (0: none), `behind` is 1 in the run that is the wallpaper. `now` is the
 /// time, ms since 1970 (0: not said), `offset` the minutes the clock is ahead of UTC, `calm` 1 where nothing is to
 /// move; `mood` is the light and sky now (`settled`: it has been set), `blown` how far the banks of cloud have come.
+/// `on`: Ebb is the wallpaper (`told`: the window has heard whether). `live` is the real weather (real.blood); `fall`
+/// is how much of it falls just now, on its way to what was answered, and `slow` says that it goes there gradually.
 @repr(C) @derive(Copy)
-pub struct State { chosen: Chosen, on: u32, time: f32, cycle: f32, mixing: f32, wide: u32, gone: u32, gone_at: u32, undo: u32, before: Chosen, still: Still, rows: u64, behind: u32, now: i64, offset: i32, calm: u32, mood: Mood, settled: u32, blown: f32 }
+pub struct State { chosen: Chosen, on: u32, time: f32, cycle: f32, mixing: f32, wide: u32, gone: u32, gone_at: u32, undo: u32, before: Chosen, still: Still, rows: u64, behind: u32, now: i64, offset: i32, calm: u32, mood: Mood, settled: u32, blown: f32, told: u32, live: Live, fall: f32, slow: u32 }
 
 @derive(std.Json)
 pub struct Part {
@@ -142,6 +144,8 @@ pub struct Part {
     @std.Json(omit_empty) high: Vec<Stroke> = []
     /// Of a key: drawn as a well of this colour.
     @std.Json(omit_empty) swatch: str = ""
+    /// Of a field: what it shows while empty.
+    @std.Json(omit_empty) hint: str = ""
 }
 
 /// A stroke of a sign: a line `[x1, y1, x2, y2]` or a solid piece `[x, y, wide, high]`, in a box of 32.
@@ -168,7 +172,12 @@ pub struct Wall { on: bool }
 @derive(std.Json)
 pub struct Filing { @std.Json(rename: "do") what: str, types: Vec<str>, name: str }
 @derive(std.Json)
-pub struct Ask { timer: Option<Timer> = .None, wallpaper: Option<Wall> = .None, file: Option<Filing> = .None }
+pub struct Fetch { id: u64, url: str }
+/// The question whether Ebb may use the internet is to be put.
+@derive(std.Json, Copy)
+pub struct Right { ask: bool }
+@derive(std.Json)
+pub struct Ask { timer: Option<Timer> = .None, wallpaper: Option<Wall> = .None, file: Option<Filing> = .None, fetch: Option<Fetch> = .None, rights: Option<Right> = .None }
 /// The sign in the desk's bar and what its panel holds (the person turns it on).
 @derive(std.Json)
 pub struct Bar { sign: Vec<Stroke>, parts: Vec<Part> }
@@ -463,14 +472,19 @@ fn sun(north: f32, east: f32, day: f32) -> (f32, f32) {
 
 /// How light and how warm it is at `place` (0: a day from 6 to 18 by this clock) at `now`, ms since 1970.
 fn daylight(place: u32, now: i64, offset: i32) -> (f32, f32) {
+    daylight_at(if place == 0 { .None } else { .Some((NORTH[place.to_u64()], EAST[place.to_u64()])) }, now, offset)
+}
+
+fn daylight_at(at: Option<(f32, f32)>, now: i64, offset: i32) -> (f32, f32) {
     let minutes = now / 60000
     let clock = (minutes % 1440).to_i32().to_f32()
-    let (noon, half): (f32, f32) = if place == 0 {
-        (720.0 - offset.to_f32(), 360.0)
-    } else {
-        let days = (minutes / 1440).to_i32().to_f32()
-        let years = (days / 365.2425).to_i64().to_f32()
-        sun(NORTH[place.to_u64()], EAST[place.to_u64()], days - years * 365.2425 + 1.0)
+    let (noon, half): (f32, f32) = match at {
+        .None => (720.0 - offset.to_f32(), 360.0)
+        .Some(spot) => {
+            let days = (minutes / 1440).to_i32().to_f32()
+            let years = (days / 365.2425).to_i64().to_f32()
+            sun(spot.0, spot.1, days - years * 365.2425 + 1.0)
+        }
     }
     // minutes from the sun's highest, the nearer way round
     let from = clock - noon
@@ -484,9 +498,12 @@ fn daylight(place: u32, now: i64, offset: i32) -> (f32, f32) {
 
 /// What the light and sky are going to.
 fn aim(s: State) -> Mood {
-    let air = by_hand(s.chosen)
+    let air = air_of(s)
     let follows = s.chosen.follow != 0 && s.now > 0
-    let (bright, warm) = if follows { daylight(s.chosen.place, s.now, s.offset) } else { (s.mood.bright, s.mood.warm) }
+    // with real weather the day is that of its place
+    let (bright, warm) = if !follows { (s.mood.bright, s.mood.warm) }
+        else if real(s) { daylight_at(.Some((s.live.spot.north.to_f32() * 0.01, s.live.spot.east.to_f32() * 0.01)), s.now, s.offset) }
+        else { daylight(s.chosen.place, s.now, s.offset) }
     let wind = air.wind.to_f32() * 0.01
     Mood { sky: air.sky.to_f32(), cloud: air.cloud.to_f32() * 0.01, haze: air.haze.to_f32() * 0.01, day: if follows { 1.0 } else { 0.0 }, bright, warm, wind: if air.left != 0 { -wind } else { wind } }
 }
@@ -496,9 +513,11 @@ fn toward(from: f32, to: f32, most: f32) -> f32 { if to - from > most { from + m
 /// The light and sky go `seconds` on their way; at once at first and where nothing is to move. True: not there yet.
 fn settle(mut s: State, seconds: f32) -> bool {
     let to = aim(s)
+    let amount = air_of(s).amount.to_f32()
     if s.settled == 0 || s.calm != 0 {
         s.settled = 1
         s.mood = to
+        s.fall = amount
         return false
     }
     // (a day that was not followed has no light of before to come from)
@@ -507,14 +526,17 @@ fn settle(mut s: State, seconds: f32) -> bool {
         s.mood.warm = to.warm
     }
     let m = seconds / RAMP
+    // what a later answer changes of the weather comes over minutes
+    let w = if s.slow != 0 && s.chosen.paused == 0 { seconds / SLOW_RAMP } else { m }
     let at = s.mood
-    s.mood = Mood { sky: toward(at.sky, to.sky, m), cloud: toward(at.cloud, to.cloud, m), haze: toward(at.haze, to.haze, m), day: toward(at.day, to.day, m), bright: toward(at.bright, to.bright, m), warm: toward(at.warm, to.warm, m), wind: toward(at.wind, to.wind, m) }
+    s.mood = Mood { sky: toward(at.sky, to.sky, m), cloud: toward(at.cloud, to.cloud, w), haze: toward(at.haze, to.haze, w), day: toward(at.day, to.day, m), bright: toward(at.bright, to.bright, m), warm: toward(at.warm, to.warm, m), wind: toward(at.wind, to.wind, w) }
+    s.fall = toward(s.fall, amount, w * 100.0)
     easing(s)
 }
 
 fn easing(s: State) -> bool {
     let (a, b) = (s.mood, aim(s))
-    s.calm == 0 && (a.sky != b.sky || a.cloud != b.cloud || a.haze != b.haze || a.day != b.day || a.wind != b.wind || b.day > 0.0 && (a.bright != b.bright || a.warm != b.warm))
+    s.calm == 0 && (real(s) && s.fall != air_of(s).amount.to_f32() || a.sky != b.sky || a.cloud != b.cloud || a.haze != b.haze || a.day != b.day || a.wind != b.wind || b.day > 0.0 && (a.bright != b.bright || a.warm != b.warm))
 }
 
 /// `seconds` go by.
@@ -529,7 +551,7 @@ fn drift(mut s: State, seconds: f32) {
     }
     s.time += seconds * rate(s.chosen.speed) * much
     // banks of cloud go with the wind, slowly also when there is none; they come round after 256 (`banks`)
-    let way = if s.chosen.left != 0 { -1.0 } else { 1.0 }
+    let way = if air_of(s).left != 0 { -1.0 } else { 1.0 }
     s.blown += seconds * much * (0.012 * way + 0.11 * s.mood.wind)
     if s.blown >= 256.0 { s.blown -= 256.0 }
     if s.blown < 0.0 { s.blown += 256.0 }
@@ -542,7 +564,8 @@ fn drift(mut s: State, seconds: f32) {
 
 /// Milliseconds until the picture changes again. Where nothing is to move only the day changes it.
 fn next_ms(s: State) -> u32 {
-    let follows = s.chosen.follow != 0
+    // (real weather is asked for and grows old by the time too)
+    let follows = s.chosen.follow != 0 || real(s)
     if s.calm != 0 { return if follows { FOLLOW_MS } else { 3600000u32 } }
     if easing(s) { return 0 }
     if s.chosen.paused != 0 { return if follows { FOLLOW_MS } else { 3600000u32 } }
@@ -1038,25 +1061,16 @@ fn window(s: State) -> Vec<Part> {
     }
     let at = row("blend", "Blend", .Some("Go slowly from one palette to the next"), "look", mut parts)
     parts.push(Part { id: "blend", kind: "switch", on: c.blend != 0, within: at })
-    let at = row("follow", "Follow the day", .Some("Bright at noon, deep at night"), "look", mut parts)
+    let at = row("follow", "Follow the day", .Some(if real(s) { "By the sun of the weather's place" } else { "Bright at noon, deep at night" }), "look", mut parts)
     parts.push(Part { id: "follow", kind: "switch", on: c.follow != 0, within: at })
-    if c.follow != 0 { choice("place", "Place", .Some("For sunrise and sunset"), "look", PLACES, "place", c.place, "Choose a place", mut parts) }
+    if c.follow != 0 && !real(s) { choice("place", "Place", .Some("For sunrise and sunset"), "look", PLACES, "place", c.place, "Choose a place", mut parts) }
     group("sky", "Sky", mut parts)
-    choice("heaven", "Sky", .Some("Chosen by hand"), "sky", SKIES, "sky", c.sky, "Choose a sky", mut parts)
-    choice("weather", "Falling", .None, "sky", FALLING, "weather", c.weather, "Choose what falls", mut parts)
-    if c.weather != 0 {
-        let at = row("amount", "How much", .None, "sky", mut parts)
-        parts.push(slider("amount", c.amount, 0, 100, at))
-    }
-    if c.weather == 1 {
-        let at = row("thunder", "Thunder", .None, "sky", mut parts)
-        parts.push(Part { id: "thunder", kind: "switch", on: c.thunder != 0, within: at })
-    }
-    let at = row("wind", "Wind", .Some("Moves clouds and what falls"), "sky", mut parts)
-    parts.push(slider("wind", c.wind, 0, 100, at))
-    let at = row("wind-to", "Blows to", .None, "sky", mut parts)
-    parts.push(Part { id: "wind-to", kind: "tabs", role: "segments", within: at })
-    for i in 0..2u64 { parts.push(Part { id: "wind-to-$i", kind: "row", words: WAYS[i].clone(), within: "wind-to", role: "segment", chosen: (1 - c.left).to_u64() == i }) }
+    let on = s.live.real != 0 && s.live.allowed != 0
+    let line: str = weather_line(s)
+    let at = row("real", "Weather", .Some(line), "sky", mut parts)
+    parts.push(Part { id: "real", kind: "tabs", role: "segments", within: at })
+    for i in 0..2u64 { parts.push(Part { id: "real-$i", kind: "row", words: ["By hand", "Real"][i].clone(), within: "real", role: "segment", chosen: (i == 1) == on }) }
+    if on { weather_rows(s, mut parts) } else { hand_rows(c, mut parts) }
     group("motion", "Motion", mut parts)
     let at = row("speed", "Speed", .Some("How fast the colours drift"), "motion", mut parts)
     let speed = slider("speed", c.speed, 3, 100, at)
@@ -1089,6 +1103,44 @@ fn window(s: State) -> Vec<Part> {
     parts
 }
 
+/// The sky, what falls and the wind, chosen by hand: kept also while real weather stands in their place.
+fn hand_rows(c: Chosen, mut parts: Vec<Part>) {
+    choice("heaven", "Sky", .Some("Chosen by hand"), "sky", SKIES, "sky", c.sky, "Choose a sky", mut parts)
+    choice("weather", "Falling", .None, "sky", FALLING, "weather", c.weather, "Choose what falls", mut parts)
+    if c.weather != 0 {
+        let at = row("amount", "How much", .None, "sky", mut parts)
+        parts.push(slider("amount", c.amount, 0, 100, at))
+    }
+    if c.weather == 1 {
+        let at = row("thunder", "Thunder", .None, "sky", mut parts)
+        parts.push(Part { id: "thunder", kind: "switch", on: c.thunder != 0, within: at })
+    }
+    let at = row("wind", "Wind", .Some("Moves clouds and what falls"), "sky", mut parts)
+    parts.push(slider("wind", c.wind, 0, 100, at))
+    let at = row("wind-to", "Blows to", .None, "sky", mut parts)
+    parts.push(Part { id: "wind-to", kind: "tabs", role: "segments", within: at })
+    for i in 0..2u64 { parts.push(Part { id: "wind-to-$i", kind: "row", words: WAYS[i].clone(), within: "wind-to", role: "segment", chosen: (1 - c.left).to_u64() == i }) }
+}
+
+/// The place of real weather, the places found for a name, the degrees and whose data it is.
+fn weather_rows(s: State, mut parts: Vec<Part>) {
+    let l = s.live
+    let name: str = if l.searching == 1 { "Looking…" } else if l.searching == 2 { "No place of that name" } else if l.searching == 3 { "Open-Meteo cannot be reached" } else if l.placed != 0 { short_of(l.spot) } else { "None yet" }
+    let at = row("where", "Place", .Some(name), "sky", mut parts)
+    parts.push(Part { id: "find", kind: "field", words: text_of_name(l.typed), hint: "A place's name", within: at.clone() })
+    parts.push(Part { id: "find-go", words: "Find", role: "plain", within: at })
+    if l.founds != 0 {
+        parts.push(named(held(boxed("spots", "column"), "sky"), "spots"))
+        for i in 0..std.num.min(l.founds.to_u64(), FOUNDS) {
+            parts.push(Part { id: "spot-$i", words: text_of_name(l.found[i].label), role: "plain", within: "spots" })
+        }
+    }
+    let at = row("unit", "Degrees", .None, "sky", mut parts)
+    parts.push(Part { id: "unit", kind: "tabs", role: "segments", within: at })
+    for i in 0..2u64 { parts.push(Part { id: "unit-$i", kind: "row", words: ["°C", "°F"][i].clone(), within: "unit", role: "segment", chosen: i == l.fahrenheit.to_u64() }) }
+    parts.push(named(words("credit", CREDIT, "sky"), "under"))
+}
+
 /// `0xrrggbb` as `#rrggbb`.
 fn hex(rgb: u32) -> str {
     let digits = "0123456789abcdef"
@@ -1107,6 +1159,12 @@ fn bar(s: State) -> Bar {
     let parts: Vec<Part> = [words("bar-name", "Ebb", ""), words("bar-doing", name_of(c, c.palette), "")]
     parts[0].role = "name"
     parts[1].role = "under"
+    if real(s) {
+        let place: str = short_of(s.live.spot)
+        let now: str = weather_said_of(s)
+        parts.push(named(words("bar-sky", "$place · $now", ""), "under"))
+        parts.push(named(words("bar-credit", CREDIT, ""), "under"))
+    }
     parts.push(boxed("wells", "row"))
     for i in 0..OWN {
         parts.push(Part { id: "palette-$i", role: "round", within: "wells", on: c.palette == i, swatch: hex(PALETTES[i.to_u64()][0]) })
@@ -1144,7 +1202,7 @@ fn menus(s: State) -> Vec<Menu> {
     edit.push(MenuRow { id: "reset", words: "Reset Settings", on: changed(c), group: 1 })
     if s.undo != 0 { edit.push(MenuRow { id: "unreset", words: "Undo Reset", group: 1 }) }
     let about = MenuRow { id: "about", words: "About Ebb" }
-    about.rows = [MenuRow { id: "about-what", words: "Slow colour behind your work." }, MenuRow { id: "about-idea", words: "The idea is from Drift (driftwallpaper.com)." }]
+    about.rows = [MenuRow { id: "about-what", words: "Slow colour behind your work." }, MenuRow { id: "about-idea", words: "The idea is from Drift (driftwallpaper.com)." }, MenuRow { id: "about-weather", words: CREDIT }]
     [Menu { id: "file", rows: [move save] }, Menu { id: "edit", rows: move edit }, Menu { id: "view", rows: [move about] }]
 }
 
@@ -1155,6 +1213,19 @@ const KINDS: [str; 12] = ["none", "rain", "snow", "wetsnow", "pellets", "petals"
 fn sky(a: Air) -> Weather {
     let wind: i32 = a.wind.to_i32()
     Weather { kind: KINDS[a.kind.to_u64()].clone(), amount: a.amount, wind: if a.left != 0 { -wind } else { wind }, thunder: a.thunder != 0 && a.kind == 1 }
+}
+
+/// What falls now: by hand as it is chosen; real weather on its way, in steps of 5, so that the desk is told a new
+/// one now and then and not with every picture.
+fn falling(s: State) -> Weather {
+    let a = air_of(s)
+    if real(s) {
+        a.amount = ((s.fall + 2.5) / 5.0).to_u32() * 5
+        let w = if s.mood.wind < 0.0 { -s.mood.wind } else { s.mood.wind }
+        a.wind = (w * 20.0 + 0.5).to_u32() * 5
+        a.left = if s.mood.wind < 0.0 { 1u32 } else { 0u32 }
+    }
+    sky(a)
 }
 
 /// A slider was moved to `value`. False: not one of ours.
@@ -1182,6 +1253,8 @@ fn press(mut s: State, id: str) -> bool {
     for i in 0..SKIES.len() { if id == "sky-$i" { s.chosen.sky = i.to_u32(); return true } }
     for i in 0..PLACES.len() { if id == "place-$i" { s.chosen.place = i.to_u32(); return true } }
     for i in 0..2u64 { if id == "wind-to-$i" { s.chosen.left = 1 - i.to_u32(); return true } }
+    for i in 0..2u64 { if id == "unit-$i" { s.live.fahrenheit = i.to_u32(); return true } }
+    for i in 0..FOUNDS { if id == "spot-$i" { return choose_spot(mut s, i) } }
     if id == "delete" { return delete(mut s) }
     if id == "put-back" { return put_back(mut s) }
     if id == "reset" { return reset(mut s) }
@@ -1232,7 +1305,14 @@ fn whole(s: State, move said: Answer) -> Answer {
     most.chosen.follow = 1
     most.chosen.weather = 1
     most.chosen.mine = OWNS
-    for part in window(most) { if !a.parts.any({ p => p.id == part.id }) { a.gone.push(part.id.clone()) } }
+    most.live.real = 0
+    let live = most
+    live.live.real = 1
+    live.live.allowed = 1
+    live.live.founds = FOUNDS.to_u32()
+    for other in [most, live] {
+        for part in window(other) { if !a.parts.any({ p => p.id == part.id }) && !a.gone.any({ g => g == part.id }) { a.gone.push(part.id.clone()) } }
+    }
     for part in a.parts { a.order.push(part.id.clone()) }
     a
 }
@@ -1274,12 +1354,24 @@ fn tick_in(s: State) -> Vec<Ask> {
 @export("oa_state_size")
 pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
 
+/// What the desk says the app may do, among `start`'s words or alone.
+fn heard_rights(mut s: State, v: std.json.Value) {
+    if member(v, "rights") is .Object { .. } { told_rights(mut s, member(member(v, "rights"), "net").as_bool() ?? false) }
+}
+
+/// The window said anew, with what is kept, the panel and the picture.
+fn changed_answer(s: State, move asks: Vec<Ask>) -> Answer {
+    whole(s, Answer { parts: [], paint: painted("head"), asks, state: .Some(kept_all(s)), menus: menus(s), bar: .Some(bar(s)) })
+}
+
 @export("oa_start")
 pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     let v = member(heard(ev), "start")
     s.chosen = fresh()
-    read(member(v, "state").as_str() ?? "", mut s.chosen)
+    read_all(member(v, "state").as_str() ?? "", mut s)
+    s.slow = 0
     told_time(mut s, v)
+    heard_rights(mut s, v)
     let _ = settle(mut s, 0.0)
     put(Answer { parts: window(s), paint: painted("head"), asks: tick_in(s), menus: menus(s), bar: .Some(bar(s)) }, mut out)
 }
@@ -1291,22 +1383,36 @@ pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     let wall = member(v, "wallpaper")
     if wall is .Object { .. } {
         s.behind = 1
+        let was: str = if real(s) { weather_said_of(s) } else { "" }
         let told = member(wall, "state").as_str()
-        if told is .Some(text) { read(text, mut s.chosen) }
-        let said: Option<Bar> = if told is .Some(_) { .Some(bar(s)) } else { .None }
+        if told is .Some(text) { read_all(text, mut s) }
         told_time(mut s, wall)
+        let now: str = if real(s) { weather_said_of(s) } else { "" }
+        let said: Option<Bar> = if told is .Some(_) || was != now { .Some(bar(s)) } else { .None }
         drift(mut s, std.f64.clamp(member(wall, "ms").as_f64() ?? 0.0, 0.0, 60000.0).to_f32() * 0.001)
         let ms = next_ms(s)
         let asks: Vec<Ask> = if ms > 0 { [Ask { timer: .Some(Timer { ms }) }] } else { [] }
-        return put(Answer { parts: [], paint: painted("wallpaper"), asks, weather: .Some(sky(by_hand(s.chosen))), grain: .Some(s.chosen.grain), paused: .Some(s.chosen.paused != 0), clock: .Some(s.chosen.clock != 0), bar: said }, mut out)
+        let state: Option<str> = .None
+        if weather_due(mut s) is .Some(ask) {
+            asks.push(move ask)
+            state = .Some(kept_all(s))
+        }
+        return put(Answer { parts: [], paint: painted("wallpaper"), asks, state, weather: .Some(falling(s)), grain: .Some(s.chosen.grain), paused: .Some(s.chosen.paused != 0), clock: .Some(s.chosen.clock != 0), bar: said }, mut out)
     }
     if member(v, "tick") is .Object { .. } {
+        let was: str = "${doing(s)} ${weather_line(s)}"
         told_time(mut s, member(v, "tick"))
-        let was = doing(s)
         drift(mut s, STEP.to_f32() * 0.001)
-        // the window is said again only when the head has something else to say
-        let parts: Vec<Part> = if doing(s) == was { [] } else { window(s) }
-        return put(Answer { parts, paint: painted("head"), asks: tick_in(s) }, mut out)
+        let now: str = "${doing(s)} ${weather_line(s)}"
+        let asks = tick_in(s)
+        let state: Option<str> = .None
+        if weather_due(mut s) is .Some(ask) {
+            asks.push(move ask)
+            state = .Some(kept_all(s))
+        }
+        // the window is said again only when it has something else to say
+        if was == now { return put(Answer { parts: [], paint: painted("head"), asks, state }, mut out) }
+        return put(whole(s, Answer { parts: [], paint: painted("head"), asks, state, bar: .Some(bar(s)) }), mut out)
     }
     let size = member(v, "size")
     if size is .Object { .. } {
@@ -1316,11 +1422,33 @@ pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     let told = member(v, "wallpaper_is")
     if told is .Object { .. } {
         s.on = if member(told, "on").as_bool() ?? false { 1u32 } else { 0u32 }
+        s.told = 1
         return put(whole(s, Answer { parts: [] }), mut out)
+    }
+    // what the wallpaper's run kept: its answer of the weather, which this window does not ask for itself
+    let theirs = member(v, "wallpaper_kept")
+    if theirs is .Object { .. } {
+        if kept_live(member(theirs, "state").as_str() ?? "") is .Some(k) { merge_report(mut s, k) }
+        return put(changed_answer(s, tick_in(s)), mut out)
+    }
+    if member(v, "rights") is .Object { .. } {
+        heard_rights(mut s, v)
+        return put(changed_answer(s, tick_in(s)), mut out)
+    }
+    let answer = member(v, "fetched")
+    if answer is .Object { .. } {
+        let _ = fetched(mut s, answer)
+        return put(changed_answer(s, tick_in(s)), mut out)
+    }
+    // what is typed in the field for a place
+    let typed = member(v, "text")
+    if typed is .Object { .. } {
+        if member(typed, "id").as_str() is .Some(field) && field == "find" { s.live.typed = name_from(member(typed, "value").as_str() ?? "") }
+        return put(Answer { parts: [] }, mut out)
     }
     let key: str = member(member(v, "key"), "name").as_str() ?? ""
     let pressed: str = member(member(v, "press"), "id").as_str() ?? (member(member(v, "menu_row"), "id").as_str() ?? "")
-    let id: str = if key == " " || key == "space" { "pause" } else if pressed.is_empty() { member(member(v, "choose"), "item").as_str() ?? "" } else { pressed }
+    let id: str = if key == " " || key == "space" { "pause" } else if key == "Return" { "find-go" } else if pressed.is_empty() { member(member(v, "choose"), "item").as_str() ?? "" } else { pressed }
     // what is heard of the file: its place is chosen (the second half is worked out), or it is not to be
     let file = member(v, "file")
     if file is .Object { .. } {
@@ -1331,16 +1459,28 @@ pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     let slide = member(v, "slide")
     if slide is .Object { .. } {
         if !slid(mut s, member(slide, "id").as_str() ?? "", member(slide, "value").as_f64() ?? 0.0) { return put(Answer { parts: [] }, mut out) }
-        return put(whole(s, Answer { parts: [], paint: painted("head"), asks: tick_in(s), state: .Some(kept(s.chosen)), menus: menus(s), bar: .Some(bar(s)) }), mut out)
+        return put(changed_answer(s, tick_in(s)), mut out)
     }
     if save(mut s, id) is .Some(filing) { return put(Answer { parts: [], asks: [Ask { file: .Some(move filing) }] }, mut out) }
     if id == "use" {
         // the desk says whether it is so (`wallpaper_is`)
         return put(Answer { parts: [], asks: [Ask { wallpaper: .Some(Wall { on: s.on == 0 }) }] }, mut out)
     }
+    if id == "real-0" || id == "real-1" {
+        let ask = want_real(mut s, id == "real-1")
+        let asks = tick_in(s)
+        if ask { asks.push(Ask { rights: .Some(Right { ask: true }) }) }
+        return put(changed_answer(s, move asks), mut out)
+    }
+    if id == "find-go" {
+        if s.live.real == 0 { return put(Answer { parts: [] }, mut out) }
+        let asks = tick_in(s)
+        if search(mut s) is .Some(ask) { asks.push(move ask) }
+        return put(changed_answer(s, move asks), mut out)
+    }
     if !press(mut s, id) { return put(Answer { parts: [] }, mut out) }
     // (a window has one timer: asking again only sets it anew, which a pause or a change of the sky may need)
-    put(whole(s, Answer { parts: [], paint: painted("head"), asks: tick_in(s), state: .Some(kept(s.chosen)), menus: menus(s), bar: .Some(bar(s)) }), mut out)
+    put(changed_answer(s, tick_in(s)), mut out)
 }
 
 /// The rows of the picture; the canvas and the wallpaper are the same one.
@@ -1365,7 +1505,7 @@ pub fn data_out(mut s: State, mut room: [u8]) -> u32 {
 fn dim() -> Mood { Mood { sky: 0.0, cloud: 0.0, haze: 0.0, day: 0.0, bright: 0.0, warm: 0.0, wind: 0.0 } }
 
 fn untouched() -> State {
-    State { chosen: fresh(), on: 0, time: 0.0, cycle: 0.0, mixing: 0.0, wide: 0, gone: 0, gone_at: 0, undo: 0, before: fresh(), still: Still { chosen: fresh(), time: 0.0, mixing: 0.0, mood: dim(), blown: 0.0, shape: 0 }, rows: 0, behind: 0, now: 0, offset: 0, calm: 0, mood: dim(), settled: 0, blown: 0.0 }
+    State { chosen: fresh(), on: 0, time: 0.0, cycle: 0.0, mixing: 0.0, wide: 0, gone: 0, gone_at: 0, undo: 0, before: fresh(), still: Still { chosen: fresh(), time: 0.0, mixing: 0.0, mood: dim(), blown: 0.0, shape: 0 }, rows: 0, behind: 0, now: 0, offset: 0, calm: 0, mood: dim(), settled: 0, blown: 0.0, told: 0, live: no_live(), fall: 0.0, slow: 0 }
 }
 
 test "what was kept comes back, and a wrong number leaves its own" {

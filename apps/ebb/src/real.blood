@@ -1,0 +1,626 @@
+/// Real weather (../README.md, Real weather): what Open-Meteo says of a place the person names fills the same
+/// record of the air the choices by hand fill (`Air`). The desk fetches; this only says what, and reads the answer.
+/// Only the place's coordinates go out, rounded to two decimals (and, when a place is looked for, the name typed).
+namespace ebb
+
+const FORECAST: str = "https://api.open-meteo.com/v1/forecast"
+const SEARCH: str = "https://geocoding-api.open-meteo.com/v1/search"
+const CREDIT: str = "Weather data by Open-Meteo.com"
+/// Between two requests for the weather, at the least, ms; how long an answer is used; how long a change of the
+/// real weather takes, seconds.
+const EVERY: i64 = 1800000
+const GOOD_FOR: i64 = 10800000
+const SLOW_RAMP: f32 = 180.0
+/// The longest answer read; one for a place is some hundred letters, a search's a few thousand.
+const ANSWER_MOST: u64 = 24000
+const FOUNDS: u64 = 5
+const LETTERS: u64 = 64
+const ASK_SEARCH: u64 = 1
+const ASK_NOW: u64 = 2
+
+/// A short text kept in the state.
+@repr(C) @derive(Copy)
+pub struct Name { at: [u8; 64], len: u32 }
+
+/// A place: its name, and degrees north and east, in hundredths.
+@repr(C) @derive(Copy)
+pub struct Spot { label: Name, north: i32, east: i32 }
+
+/// What was answered, at `at` ms since 1970 (0: nothing yet). `temp`: tenths of a degree Celsius; `rate`: tenths of
+/// a millimetre an hour; `wind`: of 100, and `left` whether it blows to the left.
+@repr(C) @derive(Copy)
+pub struct Report { at: i64, code: u32, cloud: u32, temp: i32, warm_known: u32, rate: u32, wind: u32, left: u32 }
+
+/// Real weather as it stands. `real`: chosen; `allowed`: the person let Ebb use the internet; `pending`: real was
+/// asked for and the answer to the question is awaited; `refused`: it was no. `tried`: when the weather was last
+/// asked for. `searching`: 1 asked, 2 none found, 3 not reached.
+@repr(C) @derive(Copy)
+pub struct Live {
+    real: u32, allowed: u32, pending: u32, refused: u32, fahrenheit: u32
+    placed: u32, spot: Spot, report: Report, tried: i64
+    typed: Name, found: [Spot; 5], founds: u32, searching: u32
+}
+
+fn no_name() -> Name { Name { at: [0u8; 64], len: 0 } }
+fn no_spot() -> Spot { Spot { label: no_name(), north: 0, east: 0 } }
+fn no_report() -> Report { Report { at: 0, code: 0, cloud: 0, temp: 0, warm_known: 0, rate: 0, wind: 0, left: 0 } }
+fn no_live() -> Live { Live { real: 0, allowed: 0, pending: 0, refused: 0, fahrenheit: 0, placed: 0, spot: no_spot(), report: no_report(), tried: 0, typed: no_name(), found: [no_spot(); 5], founds: 0, searching: 0 } }
+
+/// A text's letters up to `LETTERS` bytes, cut between two of them, without control letters.
+fn name_from(text: str) -> Name {
+    let out = no_name()
+    for c in text.chars() {
+        let code: u32 = c
+        if code < 32 || code == 127 { continue }
+        let piece: str = ""
+        std.text.push_char(mut piece, c)
+        if out.len.to_u64() + piece.len() > LETTERS { break }
+        for i in 0..piece.len() {
+            out.at[out.len.to_u64()] = piece.byte(i).to_u32().to_u8()
+            out.len += 1
+        }
+    }
+    out
+}
+
+fn text_of_name(n: Name) -> str {
+    let len = std.num.min(n.len.to_u64(), LETTERS)
+    let bytes: Vec<u8> = []
+    for i in 0..len { bytes.push(n.at[i]) }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// A place's name alone, without its region and country.
+fn short_of(s: Spot) -> str {
+    let all: str = text_of_name(s.label)
+    let end = all.find(",") ?? all.len()
+    all[0..end].clone()
+}
+
+/// Whether real weather rules the sky: chosen, allowed and a place named.
+fn real(s: State) -> bool { s.live.real != 0 && s.live.allowed != 0 && s.live.placed != 0 }
+
+/// Whether the last answer is young enough to be used.
+fn fresh_report(s: State) -> bool {
+    s.live.report.at > 0 && s.now - s.live.report.at < GOOD_FOR && s.live.report.at - s.now < GOOD_FOR
+}
+
+// ---- what a weather code means ----
+
+fn code_words(code: u32) -> str {
+    if code == 0 { "Clear" } else if code == 1 { "Mostly clear" } else if code == 2 { "Partly cloudy" }
+    else if code == 3 { "Overcast" } else if code == 45 { "Fog" } else if code == 48 { "Freezing fog" }
+    else if code >= 51 && code <= 55 { "Drizzle" } else if code == 56 || code == 57 { "Freezing drizzle" }
+    else if code == 61 { "Light rain" } else if code == 63 { "Rain" } else if code == 65 { "Heavy rain" }
+    else if code == 66 || code == 67 { "Freezing rain" } else if code == 71 { "Light snow" } else if code == 73 { "Snow" }
+    else if code == 75 { "Heavy snow" } else if code == 77 { "Snow grains" } else if code >= 80 && code <= 82 { "Showers" }
+    else if code == 85 || code == 86 { "Snow showers" } else if code == 95 { "Thunderstorm" }
+    else if code == 96 || code == 99 { "Thunderstorm with hail" } else { "Weather" }
+}
+
+/// What falls by a code (a place in `KINDS`) and how much of 100 it says by itself.
+fn code_falls(code: u32) -> (u32, u32) {
+    if code == 51 { (1, 15) } else if code == 53 { (1, 25) } else if code == 55 { (1, 35) }
+    else if code == 56 { (3, 20) } else if code == 57 { (3, 35) }
+    else if code == 61 { (1, 30) } else if code == 63 { (1, 55) } else if code == 65 { (1, 85) }
+    else if code == 66 { (3, 35) } else if code == 67 { (3, 70) }
+    else if code == 71 { (2, 30) } else if code == 73 { (2, 55) } else if code == 75 { (2, 85) } else if code == 77 { (2, 20) }
+    else if code == 80 { (1, 35) } else if code == 81 { (1, 60) } else if code == 82 { (1, 95) }
+    else if code == 85 { (2, 40) } else if code == 86 { (2, 80) }
+    else if code == 95 { (1, 65) } else if code == 96 { (1, 75) } else if code == 99 { (1, 90) }
+    else { (0, 0) }
+}
+
+/// How cloudy a code alone says it is, of 100: for an answer without the cover.
+fn code_cover(code: u32) -> u32 { if code == 0 { 5 } else if code == 1 { 20 } else if code == 2 { 50 } else if code == 3 { 100 } else { 85 } }
+
+/// The air an answer makes: the code says what falls, the measured rate moves how much, the cover the clouds.
+fn report_air(r: Report) -> Air {
+    let (kind, says) = code_falls(r.code)
+    let amount = if kind == 0 || r.rate == 0 { says } else { (says + std.num.min(15u32 + r.rate, 100u32)) / 2 }
+    let fog = r.code == 45 || r.code == 48
+    let cloud = if fog { std.num.max(r.cloud, 40u32) } else { r.cloud }
+    Air { kind, amount, sky: 1, cloud, haze: if fog { 100u32 } else { 0u32 }, wind: r.wind, left: r.left, thunder: if r.code >= 95 && r.code <= 99 { 1u32 } else { 0u32 } }
+}
+
+/// The air now: the real one, calm while there is none to use, else the one chosen by hand.
+fn air_of(s: State) -> Air {
+    if !real(s) { return by_hand(s.chosen) }
+    if !fresh_report(s) { return Air { kind: 0, amount: 0, sky: 0, cloud: 0, haze: 0, wind: 0, left: 0, thunder: 0 } }
+    report_air(s.live.report)
+}
+
+// ---- the answers ----
+
+fn number(v: std.json.Value, key: str, lo: f64, hi: f64) -> Option<f64> {
+    let .Some(n) = member(v, key).as_f64() else { return .None }
+    if n >= lo && n <= hi { .Some(n) } else { .None }
+}
+
+fn decoded(text: str) -> std.json.Value {
+    if text.len() > ANSWER_MOST { return .Null }
+    std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => .Null }
+}
+
+/// The answer of `/v1/forecast`. None: it is broken or says no weather code; what else is missing has a plain value.
+fn read_report(text: str, now: i64) -> Option<Report> {
+    let cur = member(decoded(text), "current")
+    let .Some(code) = number(cur, "weather_code", 0.0, 99.0) else { return .None }
+    let code = code.to_u32()
+    let cloud = match number(cur, "cloud_cover", 0.0, 100.0) { .Some(c) => c.to_u32(), .None => code_cover(code) }
+    let temp = number(cur, "temperature_2m", -150.0, 150.0)
+    // millimetres of the last `interval` seconds
+    let span = number(cur, "interval", 60.0, 86400.0) ?? 900.0
+    let rate = (number(cur, "precipitation", 0.0, 1000.0) ?? 0.0) * 36000.0 / span
+    // 60 km/h is all the wind there is
+    let speed = number(cur, "wind_speed_10m", 0.0, 500.0) ?? 0.0
+    // where it comes from, degrees from north by the east; north is up, so one from the east blows to the left
+    let from = number(cur, "wind_direction_10m", 0.0, 360.0) ?? 270.0
+    let tenths = match temp { .Some(t) => (t * 10.0 + 1500.5).to_u32().to_i32() - 1500, .None => 0i32 }
+    .Some(Report {
+        at: std.num.max(now, 1i64), code, cloud, temp: tenths, warm_known: if temp.is_some() { 1u32 } else { 0u32 }
+        rate: std.f64.clamp(rate, 0.0, 100000.0).to_u32()
+        wind: std.f64.min(speed * 100.0 / 60.0, 100.0).to_u32()
+        left: if from > 0.0 && from < 180.0 { 1u32 } else { 0u32 }
+    })
+}
+
+/// A coordinate in hundredths of a degree, to the nearest.
+fn hundredths(degrees: f64) -> i32 { (degrees * 100.0 + 36000.5).to_u32().to_i32() - 36000 }
+
+/// The answer of `/v1/search`: the places found, `FOUNDS` at the most. None: it is broken.
+fn read_spots(text: str, mut out: [Spot; 5]) -> Option<u32> {
+    let v = decoded(text)
+    let .Object { .. } = v else { return .None }
+    // (nothing found is an answer without `results`)
+    let .List { items } = member(v, "results") else { return .Some(0) }
+    let n: u32 = 0
+    for i in 0..items.len() {
+        if n.to_u64() >= FOUNDS { break }
+        let it = items[i].clone()
+        let name: str = member(it, "name").as_str() ?? ""
+        let north = number(it, "latitude", -90.0, 90.0)
+        let east = number(it, "longitude", -180.0, 180.0)
+        if name.is_empty() || north.is_none() || east.is_none() { continue }
+        let label: str = name.clone()
+        for key in ["admin1", "country"] {
+            let more: str = member(it, key).as_str() ?? ""
+            if !more.is_empty() && more != name {
+                label.push(", ")
+                label.push(more)
+            }
+        }
+        out[n.to_u64()] = Spot { label: name_from(label), north: hundredths(north ?? 0.0), east: hundredths(east ?? 0.0) }
+        n += 1
+    }
+    .Some(n)
+}
+
+// ---- what goes out ----
+
+fn degrees(h: i32) -> str {
+    let sign: str = if h < 0 { "-" } else { "" }
+    let a = if h < 0 { -h } else { h }
+    let (whole, part) = (a / 100, a % 100)
+    let zero: str = if part < 10 { "0" } else { "" }
+    "$sign$whole.$zero$part"
+}
+
+/// Every byte but a plain letter or figure as `%XX`.
+fn encoded(text: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out: str = ""
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' {
+            out.push(text[i..i + 1])
+        } else {
+            let b = c.to_u32()
+            let (hi, lo) = ((b / 16).to_u64(), (b % 16).to_u64())
+            out.push("%")
+            out.push(hex[hi..hi + 1])
+            out.push(hex[lo..lo + 1])
+        }
+    }
+    out
+}
+
+fn now_url(s: Spot) -> str {
+    "$FORECAST?latitude=${degrees(s.north)}&longitude=${degrees(s.east)}&current=temperature_2m,weather_code,cloud_cover,precipitation,wind_speed_10m,wind_direction_10m"
+}
+
+fn search_url(name: str) -> str { "$SEARCH?name=${encoded(name)}&count=$FOUNDS&language=en&format=json" }
+
+/// Whether this run is the one that fetches: the wallpaper's while Ebb is the wallpaper, else the window's, once it
+/// has been told that it is not.
+fn fetches(s: State) -> bool { s.behind != 0 || s.told != 0 && s.on == 0 }
+
+/// The request for the weather, if its time has come: never without the yes, while paused, before a place is named
+/// or within `EVERY` of the last. Notes that it was made.
+fn weather_due(mut s: State) -> Option<Ask> {
+    if !real(s) || !fetches(s) || s.chosen.paused != 0 || s.now <= 0 { return .None }
+    let since = s.now - s.live.tried
+    if s.live.tried != 0 && since >= 0 && since < EVERY { return .None }
+    s.live.tried = s.now
+    .Some(Ask { fetch: .Some(Fetch { id: ASK_NOW, url: now_url(s.live.spot) }) })
+}
+
+/// The request for the places of the name typed; none for no name.
+fn search(mut s: State) -> Option<Ask> {
+    let name: str = text_of_name(s.live.typed).trim().clone()
+    if name.is_empty() || s.live.allowed == 0 { return .None }
+    s.live.searching = 1
+    s.live.founds = 0
+    .Some(Ask { fetch: .Some(Fetch { id: ASK_SEARCH, url: search_url(name) }) })
+}
+
+/// An answer, or that there was none. True: the weather is another.
+fn fetched(mut s: State, v: std.json.Value) -> bool {
+    let id = (member(v, "id").as_f64() ?? 0.0).to_i64()
+    let text: str = member(v, "text").as_str() ?? ""
+    let ok = (member(v, "status").as_f64() ?? 0.0) == 200.0 && member(v, "failed").as_str().is_none()
+    if id == ASK_SEARCH.to_i64() {
+        let found = s.live.found
+        let n: Option<u32> = if ok { read_spots(text, mut found) } else { .None }
+        s.live.found = found
+        s.live.founds = n ?? 0
+        s.live.searching = match n { .Some(0) => 2u32, .Some(_) => 0u32, .None => 3u32 }
+        return false
+    }
+    // one that comes after real was turned off is not used
+    if id != ASK_NOW.to_i64() || !ok || !real(s) { return false }
+    let .Some(report) = read_report(text, s.now) else { return false }
+    take(mut s, report)
+    true
+}
+
+/// A newer answer: the first one of a place is there at once, a later one comes gradually.
+fn take(mut s: State, r: Report) {
+    if s.live.report.at > 0 && fresh_report(s) { s.slow = 1 }
+    s.live.report = r
+}
+
+/// The `n`th place found is the place.
+fn choose_spot(mut s: State, n: u64) -> bool {
+    if n >= s.live.founds.to_u64() { return false }
+    s.live.spot = s.live.found[n]
+    s.live.placed = 1
+    s.live.report = no_report()
+    s.live.tried = 0
+    s.live.founds = 0
+    s.live.searching = 0
+    s.live.typed = no_name()
+    s.slow = 0
+    true
+}
+
+/// By hand, or real. Real without the yes asks for it; true: the question is to be put.
+fn want_real(mut s: State, wanted: bool) -> bool {
+    s.live.refused = 0
+    s.slow = 0
+    if !wanted {
+        s.live.real = 0
+        s.live.pending = 0
+        s.live.founds = 0
+        s.live.searching = 0
+        return false
+    }
+    if s.live.allowed != 0 {
+        s.live.real = 1
+        return false
+    }
+    s.live.pending = 1
+    true
+}
+
+/// What the desk says of the right.
+fn told_rights(mut s: State, net: bool) {
+    let had = s.live.allowed != 0
+    s.live.allowed = if net { 1u32 } else { 0u32 }
+    if s.live.pending != 0 {
+        s.live.pending = 0
+        s.live.real = s.live.allowed
+        s.live.refused = 1 - s.live.allowed
+    } else if had && !net && s.live.real != 0 {
+        // taken back
+        s.live.real = 0
+        s.live.refused = 1
+        s.live.founds = 0
+        s.live.searching = 0
+    }
+}
+
+// ---- what is kept ----
+
+/// The second line of what is kept, after the choices by hand.
+@derive(std.Json)
+struct KeptLive {
+    real: u32 = 0, fahrenheit: u32 = 0, place: str = "", north: i32 = 0, east: i32 = 0, tried: i64 = 0
+    at: i64 = 0, code: u32 = 0, cloud: u32 = 0, temp: i32 = 0, warm_known: u32 = 0, rate: u32 = 0, wind: u32 = 0, left: u32 = 0
+}
+
+/// Everything kept: the numbers of the choices, and once real weather was asked about, a line of it.
+fn kept_all(s: State) -> str {
+    let out: str = kept(s.chosen)
+    let l = s.live
+    if l.real == 0 && l.placed == 0 && l.fahrenheit == 0 { return out }
+    let r = l.report
+    out.push("\n")
+    out.push(std.json.encode(KeptLive { real: l.real, fahrenheit: l.fahrenheit, place: if l.placed != 0 { text_of_name(l.spot.label) } else { "" }, north: l.spot.north, east: l.spot.east, tried: l.tried, at: r.at, code: r.code, cloud: r.cloud, temp: r.temp, warm_known: r.warm_known, rate: r.rate, wind: r.wind, left: r.left }))
+    out
+}
+
+fn kept_live(text: str) -> Option<KeptLive> {
+    let lines = std.text.split(text, "\n")
+    if lines.len() < 2 || lines[1].len() > 1000 { return .None }
+    let k: KeptLive = std.json.decode<KeptLive>(lines[1].clone()) catch { std.json.Bad { .. } => { return .None } }
+    .Some(k)
+}
+
+fn report_of(k: KeptLive) -> Report {
+    Report { at: std.num.max(k.at, 0i64), code: std.num.min(k.code, 99u32), cloud: std.num.min(k.cloud, 100u32), temp: std.num.clamp(k.temp, -1500, 1500), warm_known: std.num.min(k.warm_known, 1u32), rate: std.num.min(k.rate, 100000u32), wind: std.num.min(k.wind, 100u32), left: std.num.min(k.left, 1u32) }
+}
+
+/// What another run kept of the same place: its newer answer and its later request are ours too.
+fn merge_report(mut s: State, k: KeptLive) {
+    if s.live.placed == 0 || k.north != s.live.spot.north || k.east != s.live.spot.east { return }
+    s.live.tried = std.num.max(s.live.tried, k.tried)
+    let r = report_of(k)
+    if r.at > s.live.report.at { take(mut s, r) }
+}
+
+/// Takes what was kept, at the start (`all`) or as the window has chosen meanwhile.
+fn read_all(text: str, mut s: State) {
+    let lines = std.text.split(text, "\n")
+    if lines.is_empty() { return }
+    read(lines[0].clone(), mut s.chosen)
+    let .Some(k) = kept_live(text) else { return }
+    s.live.real = std.num.min(k.real, 1u32)
+    s.live.fahrenheit = std.num.min(k.fahrenheit, 1u32)
+    let label: str = k.place.clone()
+    if label.is_empty() || k.north < -9000 || k.north > 9000 || k.east < -18000 || k.east > 18000 {
+        s.live.placed = 0
+        return
+    }
+    let same = s.live.placed != 0 && s.live.spot.north == k.north && s.live.spot.east == k.east
+    s.live.placed = 1
+    s.live.spot = Spot { label: name_from(label), north: k.north, east: k.east }
+    if !same {
+        s.live.report = no_report()
+        s.live.tried = 0
+        s.slow = 0
+    }
+    merge_report(mut s, k)
+}
+
+// ---- what is said ----
+
+/// `HH:MM` of `ms` since 1970 by a clock `offset` minutes ahead of UTC.
+fn hour_said(ms: i64, offset: i32) -> str {
+    let m = ((ms / 60000 + offset.to_i64()) % 1440 + 1440) % 1440
+    let (h, min) = (m / 60, m % 60)
+    let (a, b): (str, str) = (if h < 10 { "0" } else { "" }, if min < 10 { "0" } else { "" })
+    "$a$h:$b$min"
+}
+
+/// The temperature in the person's degrees, "" when none is known.
+fn temp_said(r: Report, fahrenheit: bool) -> str {
+    if r.warm_known == 0 { return "" }
+    let tenths = if fahrenheit { r.temp * 9 / 5 + 320 } else { r.temp }
+    let whole = (tenths + 10005) / 10 - 1000
+    let unit: str = if fahrenheit { "°F" } else { "°C" }
+    "$whole$unit"
+}
+
+/// One line on the weather of the place: degrees and words, or that there is none.
+fn weather_said_of(s: State) -> str {
+    let r = s.live.report
+    if !fresh_report(s) {
+        if r.at > 0 { return "No weather since ${hour_said(r.at, s.offset)}" }
+        return "No weather yet"
+    }
+    let t: str = temp_said(r, s.live.fahrenheit != 0)
+    if t.is_empty() { return code_words(r.code) }
+    "$t · ${code_words(r.code)}"
+}
+
+/// What the Weather row says under its name.
+fn weather_line(s: State) -> str {
+    let l = s.live
+    if l.pending != 0 { return "Waiting for your answer" }
+    if l.refused != 0 || l.real != 0 && l.allowed == 0 { return "Not allowed to go online: by hand" }
+    if l.real == 0 { return "Chosen by hand" }
+    if l.placed == 0 { return "Type a place and press Enter" }
+    weather_said_of(s)
+}
+
+// ---- tests ----
+
+/// An answer of the forecast, as Open-Meteo writes it.
+fn made_up(code: u32, cover: u32, rain: str, speed: str, from: str) -> str {
+    "{\"latitude\":10.0,\"longitude\":20.0,\"current\":{\"time\":\"2027-01-01T12:00\",\"interval\":900,\"temperature_2m\":3.3,\"weather_code\":$code,\"cloud_cover\":$cover,\"precipitation\":$rain,\"wind_speed_10m\":$speed,\"wind_direction_10m\":$from}}"
+}
+
+/// A window of Ebb at noon on 1 January 2027 that was told it is not the wallpaper, with a place named, real
+/// weather chosen and allowed.
+fn outdoors() -> State {
+    let s = untouched()
+    s.now = 1798804800000
+    s.told = 1
+    s.live.allowed = 1
+    s.live.real = 1
+    s.live.placed = 1
+    s.live.spot = Spot { label: name_from("Somewhere, Nowhere"), north: 1050, east: -2005 }
+    let _ = settle(mut s, 0.0)
+    s
+}
+
+fn answered(id: u64, text: str) -> std.json.Value { heard(std.bytes.of_str("{\"id\":$id,\"status\":200,\"text\":${std.json.encode(text)}}")) }
+
+test "every code has its words and what falls, and its cover where the answer names none" {
+    for code in 0..100u32 {
+        let (kind, amount) = code_falls(code)
+        assert kind < 5 && amount <= 100 && (kind == 0) == (amount == 0) && !code_words(code).is_empty() && code_cover(code) <= 100
+    }
+    // (code, what falls, thunder, fog)
+    let known: [(u32, u32, u32, u32); 28] = [
+        (0, 0, 0, 0), (1, 0, 0, 0), (2, 0, 0, 0), (3, 0, 0, 0), (45, 0, 0, 100), (48, 0, 0, 100), (51, 1, 0, 0),
+        (53, 1, 0, 0), (55, 1, 0, 0), (56, 3, 0, 0), (57, 3, 0, 0), (61, 1, 0, 0), (63, 1, 0, 0), (65, 1, 0, 0),
+        (66, 3, 0, 0), (67, 3, 0, 0), (71, 2, 0, 0), (73, 2, 0, 0), (75, 2, 0, 0), (77, 2, 0, 0), (80, 1, 0, 0),
+        (81, 1, 0, 0), (82, 1, 0, 0), (85, 2, 0, 0), (86, 2, 0, 0), (95, 1, 1, 0), (96, 1, 1, 0), (99, 1, 1, 0)
+    ]
+    for k in known {
+        let .Some(r) = read_report(made_up(k.0, 40, "0.0", "30", "90"), 5) else { assert false
+            return }
+        let a = report_air(r)
+        assert a.kind == k.1 && a.thunder == k.2 && a.haze == k.3 && a.sky == 1 && code_words(k.0) != "Weather"
+        assert a.wind == 50 && a.left == 1
+    }
+    // the measured rain moves how much: 2 mm in a quarter of an hour
+    let .Some(heavy) = read_report(made_up(61, 90, "2.0", "200", "270"), 5) else { assert false
+        return }
+    assert report_air(heavy).amount > 50 && report_air(heavy).wind == 100 && report_air(heavy).left == 0 && heavy.temp == 33
+}
+
+test "a broken or huge answer is none, and one that misses fields is read with plain values" {
+    for text in ["", "{", "[]", "null", "{\"current\":{}}", "{\"current\":{\"weather_code\":\"3\"}}", "{\"current\":{\"weather_code\":1000}}", "{\"error\":true,\"reason\":\"no\"}"] {
+        assert read_report(text, 5).is_none()
+    }
+    let huge: str = made_up(3, 100, "0", "0", "0")
+    while huge.len() <= ANSWER_MOST { huge.push("                                                                ") }
+    assert read_report(huge, 5).is_none()
+    let .Some(bare) = read_report("{\"current\":{\"weather_code\":2}}", 5) else { assert false
+        return }
+    assert bare.cloud == 50 && bare.warm_known == 0 && bare.wind == 0 && bare.rate == 0 && temp_said(bare, false) == ""
+    // values out of all reason are left out
+    let .Some(wild) = read_report("{\"current\":{\"weather_code\":61,\"temperature_2m\":1e30,\"precipitation\":-4,\"wind_speed_10m\":1e9,\"interval\":0,\"cloud_cover\":900}}", 5) else { assert false
+        return }
+    assert wild.warm_known == 0 && wild.rate == 0 && wild.wind == 0 && wild.cloud == 85
+}
+
+test "places are read, rounded and at most five; a broken answer is none and no result is empty" {
+    let out: [Spot; 5] = [no_spot(); 5]
+    assert read_spots("{", mut out).is_none() && read_spots("[1]", mut out).is_none()
+    assert read_spots("{\"generationtime_ms\":0.1}", mut out) == .Some(0u32)
+    let one: str = "{\"name\":\"Somewhere\",\"latitude\":-33.86785,\"longitude\":151.20732,\"admin1\":\"A Region\",\"country\":\"A Land\"}"
+    let text: str = "{\"results\":[{\"name\":\"No coordinates\"},{\"latitude\":1,\"longitude\":2},$one,$one,$one,$one,$one,$one]}"
+    assert read_spots(text, mut out) == .Some(5u32)
+    assert out[0].north == -3387 && out[0].east == 15121 && short_of(out[0]) == "Somewhere"
+    assert text_of_name(out[0].label) == "Somewhere, A Region, A Land"
+    // a long name is cut between letters
+    assert name_from("ééééééééééééééééééééééééééééééééééééééééé").len == 64
+}
+
+test "only the rounded coordinates go out, and a typed name as it is written in an address" {
+    let spot = Spot { label: name_from("Somewhere"), north: -5, east: 235 }
+    let url: str = now_url(spot)
+    assert url.starts_with("https://api.open-meteo.com/v1/forecast?latitude=-0.05&longitude=2.35&current=")
+    assert !url.contains("Somewhere")
+    assert search_url("Saint-Rémy & co") == "https://geocoding-api.open-meteo.com/v1/search?name=Saint-R%C3%A9my%20%26%20co&count=5&language=en&format=json"
+    assert hundredths(48.85341) == 4885 && hundredths(-0.004) == 0 && hundredths(-179.996) == -18000
+}
+
+test "nothing is asked without the yes, before a place, while paused or by the run that does not fetch" {
+    let s = outdoors()
+    let none = untouched()
+    none.now = s.now
+    none.told = 1
+    assert weather_due(mut none).is_none() && search(mut none).is_none()
+    s.live.allowed = 0
+    assert weather_due(mut s).is_none()
+    s.live.allowed = 1
+    s.live.real = 0
+    assert weather_due(mut s).is_none()
+    s.live.real = 1
+    s.live.placed = 0
+    assert weather_due(mut s).is_none()
+    s.live.placed = 1
+    s.chosen.paused = 1
+    assert weather_due(mut s).is_none()
+    s.chosen.paused = 0
+    // the window of the wallpaper leaves it to the wallpaper's run, which does fetch
+    s.on = 1
+    assert weather_due(mut s).is_none()
+    s.behind = 1
+    assert weather_due(mut s).is_some()
+    s.behind = 0
+    s.on = 0
+    s.told = 0
+    s.live.tried = 0
+    assert weather_due(mut s).is_none()
+}
+
+test "the weather is asked every half hour at the most, used for three hours, and then the sky is calm" {
+    let s = outdoors()
+    assert weather_due(mut s).is_some() && s.live.tried == s.now
+    let from = s.now
+    s.now = from + EVERY - 1000
+    assert weather_due(mut s).is_none()
+    s.now = from + EVERY
+    assert weather_due(mut s).is_some()
+    assert fetched(mut s, answered(ASK_NOW, made_up(65, 100, "1.0", "30", "90")))
+    let got = s.now
+    assert air_of(s).kind == 1 && weather_said_of(s).starts_with("3°C · Heavy rain")
+    s.live.fahrenheit = 1
+    assert weather_said_of(s).starts_with("38°F")
+    s.now = got + GOOD_FOR - 1000
+    assert air_of(s).kind == 1
+    s.now = got + GOOD_FOR
+    assert air_of(s).kind == 0 && air_of(s).sky == 0 && air_of(s).wind == 0
+    assert weather_said_of(s).starts_with("No weather since ")
+    // an answer that failed changes nothing
+    assert !fetched(mut s, heard(std.bytes.of_str("{\"id\":2,\"failed\":\"could not connect\"}")))
+    assert hour_said(1798804800000, 0) == "12:00" && hour_said(1798804800000, -300) == "07:00"
+}
+
+test "a first answer comes at once, a later one over minutes, in steps" {
+    let s = outdoors()
+    assert fetched(mut s, answered(ASK_NOW, made_up(3, 100, "0", "0", "0")))
+    assert s.slow == 0
+    let _ = settle(mut s, RAMP)
+    assert s.mood.cloud == 1.0
+    assert fetched(mut s, answered(ASK_NOW, made_up(65, 100, "0", "60", "90")))
+    assert s.slow == 1
+    let _ = settle(mut s, RAMP)
+    assert s.mood.wind > -0.1 && falling(s).amount <= 5
+    for _ in 0..40 { let _ = settle(mut s, RAMP) }
+    assert s.mood.wind == -1.0 && falling(s).amount == 85 && falling(s).wind == -100 && falling(s).kind == "rain"
+}
+
+test "real weather is chosen only with the yes; no leaves it by hand and says so; taken back it stops" {
+    let s = untouched()
+    assert press(mut s, "sky-3") && want_real(mut s, true) && s.live.real == 0
+    told_rights(mut s, false)
+    assert s.live.real == 0 && weather_line(s).starts_with("Not allowed")
+    assert want_real(mut s, true)
+    told_rights(mut s, true)
+    assert s.live.real == 1 && s.live.refused == 0 && weather_line(s) == "Type a place and press Enter"
+    // chosen by hand is still there behind it
+    assert !want_real(mut s, false) && air_of(s).cloud == 100
+    assert !want_real(mut s, true)
+    told_rights(mut s, false)
+    assert s.live.real == 0 && s.live.allowed == 0 && weather_line(s).starts_with("Not allowed")
+}
+
+test "what is kept of real weather comes back, and another run's newer answer is taken" {
+    let s = outdoors()
+    let _ = weather_due(mut s)
+    assert fetched(mut s, answered(ASK_NOW, made_up(73, 100, "0.5", "20", "270")))
+    let again = untouched()
+    read_all(kept_all(s), mut again)
+    assert again.live.placed == 1 && again.live.spot.north == 1050 && again.live.spot.east == -2005 && short_of(again.live.spot) == "Somewhere"
+    assert again.live.report.code == 73 && again.live.tried == s.live.tried && kept_all(again) == kept_all(s)
+    // an older answer does not take a newer one's place
+    let later = outdoors()
+    later.now = s.now + EVERY
+    assert fetched(mut later, answered(ASK_NOW, made_up(0, 0, "0", "0", "0")))
+    assert kept_live(kept_all(later)) is .Some(k) && k.code == 0
+    read_all(kept_all(later), mut again)
+    assert again.live.report.code == 0
+    read_all(kept_all(s), mut again)
+    assert again.live.report.code == 0
+    // no line, or a broken one, leaves what there is; before real was ever chosen none is written
+    read_all("1 6 50 0 0 0 0 60 0 0 0\n{", mut again)
+    assert again.live.placed == 1
+    assert !kept_all(untouched()).contains("\n")
+}

@@ -11,14 +11,33 @@ it, then the choices in four groups, which scroll when the window is low, and th
   palettes**; **Blend** goes slowly from one palette to the next (40 s each); **Follow the day** has the colours
   bright at noon, warm near sunrise and sunset, deep at night. **Place** says whose sun: one of eleven big cities, or
   none (sunrise at 6, sunset at 18).
-- **Sky**: just the colours, clear, a few clouds, overcast or haze; what falls (rain on the glass, snow, wet snow,
+- **Sky**: **Weather** is **By hand** (as at first) or **Real** (below). By hand: just the colours, clear, a few clouds, overcast or haze; what falls (rain on the glass, snow, wet snow,
   ice pellets, petals, leaves of maple, oak, birch, ginkgo and willow, dust and pollen) and how much; thunder with
   rain; the wind, and which way it blows. The wind moves the clouds and what falls.
 - **Motion**: speed, and Rest & drift (still for 30 s, drifting for 30 s).
 - **Shape**: grain, 2 to 8 pools, and a small clock at the bottom left of the wallpaper.
 
-All of it is chosen by hand or worked out on this computer: nothing goes online. The sky, wind and what falls are one
-small record (`Air` in `src/lib.blood`), so that real weather can later fill in the same values.
+All of it is chosen by hand or worked out on this computer, and nothing goes online, unless **Real** weather is turned
+on. The sky, wind and what falls are one small record (`Air` in `src/lib.blood`), which real weather fills too.
+
+## Real weather
+
+Turning **Weather** to **Real** asks first whether Ebb may use the internet (never when Ebb opens); "Don't allow"
+leaves it by hand and says so, and **Take Back Network** in the app's menu ends it. Type a place's name, press `Enter`
+or **Find**, and choose one of the places found. Cloud, fog, rain, snow, thunder, and the wind and its side then follow
+that place, and with **Follow the day** so does the sun. The first answer shows at once, later changes come over
+minutes; what was chosen by hand is kept for when Real is turned off. The degrees are °C or °F.
+
+- **Source**: [Weather data by Open-Meteo.com](https://open-meteo.com/) (forecast and geocoding, no key), licensed
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); Ebb makes a sky of the values. Their free service is for
+  **non-commercial use** only, at most some thousands of requests a day ([terms](https://open-meteo.com/en/terms)):
+  whoever uses Ebb commercially must not turn this on.
+- **What goes out**: the chosen place's coordinates rounded to two decimals (about a kilometre), and, while looking for
+  a place, the name typed. Nothing else of the person, but the server sees the address the request comes from, as with
+  any request. Not before Real is chosen and allowed.
+- **How often**: every 30 minutes at the most, none while paused or while the wallpaper is covered. Only one of the two
+  fetches: the wallpaper while Ebb is the wallpaper (also with the window closed), else the open window.
+- **Age**: an answer is used for 3 hours; after that, or offline, the sky is calm and Ebb says `No weather since HH:MM`.
 
 Turn on **Show in Menu Bar** (Skylight: **Show on the taskbar**) in its menu for a sign in the bar: palettes, next
 palette, pause, shuffle, speed and a key to the window, also with the window closed while it is the wallpaper.

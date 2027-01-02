@@ -893,6 +893,13 @@ window. It is a first version.
     app's path too, noted in `apps/ID.home`. Another app with the id keeps its own (`ID@HASH`). An id noted for no one,
     or for an app that is gone, is taken over by one in `~/Applications`, or by any while nothing is kept. Two apps
     with one id are not open at once.
+- **Asking later** (`ask_later = true` in `app.toml`, beside `asks` with `net`, `local` or `sound`): the desk does not
+  put the question when the window opens. The app asks for it with `{"rights":{"ask":true}}` in `asks`, in the answer
+  to a press or a key, when what needs it is turned on, and hears `{"rights":…}` once it is answered.
+- **The wallpaper's run and the net.** An app that is the wallpaper and may use the net has `rights` in its `start`, may
+  `fetch` (nothing else) from the answers to `wallpaper` lines, and hears `fetched` and `rights` between pictures. A
+  `state` it answers with is kept; a window of it then hears `{"wallpaper_kept":{"state":…}}` and keeps it with its own
+  choices (`apps/ebb`: the weather follows with the window closed).
 - **An app's files** (`asks = ["files"]`). The app asks, the person chooses in omaplane's own chooser (the Files
   window in another dress), and that choice is the leave for that one file. The app is told a handle and the file's
   name, never a path, and reaches no other file or folder.
@@ -1061,7 +1068,8 @@ window. It is a first version.
     answers wrongly leaves its last picture, or the wallpaper there was if it had none.
   - It comes back after a restart. Only an app in `~/Applications` can be one. Turned off, or with another wallpaper
     chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
-  - The check: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`.
+  - The checks: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`, and `tools/ebb-weather.sh [OUT [glass|sky|plain]]`
+    for real weather, against a made-up service on this computer.
 - **An app's sign in the bar** (`apps/ebb`). Any app may say one; none has to. An answer may carry
   `"bar":{"sign":[…],"parts":[…]}`: the sign drawn as a key's, and the parts of a small panel.
   - Off at first. The person turns it on in the app's menu ("Show in Menu Bar", in the words of the look), and off

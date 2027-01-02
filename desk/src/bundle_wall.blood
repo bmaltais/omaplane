@@ -42,7 +42,8 @@ struct AppWall {
     fd: i32 = -1
     /// A line is sent whose answer is still to come, and since when.
     asked: bool = false
-    /// The line asked is one of the bar's panel (bundle_bar.blood), and what the run says for the bar.
+    /// The line asked is one that asks for no picture (of the bar's panel, bundle_bar.blood, or of the net), and what
+    /// the run says for the bar.
     bar_asked: bool = false
     bar: BarSaid = BarSaid {}
     due: u64 = 0
@@ -84,6 +85,12 @@ struct AppWall {
     judged_at: u64 = 0
     /// For `--times`: the next frame drawn shows a new picture.
     fresh: bool = false
+    /// The app as it was read, its fetches and the lines of the net still to be told it (bundle_wall_net.blood).
+    app: Vec<BundleInfo> = []
+    /// The person's yes to what it asks stands.
+    allowed: bool = false
+    net: NetWin = NetWin {}
+    lines: Vec<str> = []
 }
 
 /// `{"kind":"rain","amount":70,"wind":-30,"thunder":true}`: what falls over the wallpaper, its kind by name and how
@@ -239,6 +246,7 @@ fn Page.appwall_keep(mut p: Page) needs { std.sys.Env, std.sys.Stdio, std.os.Lib
 /// The run ends; what is on the card stays.
 fn Page.appwall_end(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
     p.plane.bundles.wall.run.end(mut p.plane.uncollected)
+    p.appwall_net_end()
     p.plane.bundles.wall.asked = false
     p.plane.bundles.wall.bar_asked = false
     p.plane.bundles.wall.bar = BarSaid {}
@@ -315,7 +323,14 @@ fn Page.appwall_start(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.
     let path: str = p.plane.bundles.wall.path.clone()
     // only an app that is listed (in ~/Applications) and says it offers one
     let id: str = ""
-    for a in p.plane.bundles.apps { if a.path == path && a.why.is_empty() && a.wallpaper { id = a.id.clone() } }
+    p.plane.bundles.wall.app = []
+    for a in p.plane.bundles.apps {
+        if a.path != path || !a.why.is_empty() || !a.wallpaper { continue }
+        id = a.id.clone()
+        p.plane.bundles.wall.app = [bundle_info_copy(a)]
+        // the yes is for the file as it was read
+        p.plane.bundles.wall.allowed = a.net && right_allowed(a) && bundle_hash_of(a.path) == a.hash
+    }
     if id.is_empty() { return }
     let folder = own_folder()
     let runner = "$folder/$RUNNER"
@@ -340,7 +355,7 @@ fn Page.appwall_start(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.
     p.plane.bundles.wall.since = std.perf.now_ns()
     p.plane.bundles.wall.due = 0
     p.plane.bundles.wall.pictures = 0
-    p.appwall_send("{\"start\":{\"abi\":1,\"state\":${quoted_json(state)},\"view\":{\"w\":0,\"h\":0},${p.wall_time()},\"values\":{}}}")
+    p.appwall_send("{\"start\":{\"abi\":1,\"state\":${quoted_json(state)},\"view\":{\"w\":0,\"h\":0},${p.wall_time()},\"values\":{}${p.appwall_start_rights()}}}")
 }
 
 /// It ended, hung or answered wrongly.
@@ -354,7 +369,7 @@ fn Page.appwall_stop(mut p: Page, why: str) needs { desk.ffi.Proc, launch.Posix,
 
 /// One answer: a picture of the wallpaper's own size and name, and when the next is worth asking. The answer to
 /// `start` is the window's and is dropped.
-fn Page.appwall_answer(mut p: Page, line: str, first: bool) needs { desk.ffi.Proc, launch.Posix, std.sys.Stdio } {
+fn Page.appwall_answer(mut p: Page, line: str, first: bool) needs { desk.ffi.Proc, launch.Posix, std.sys.Stdio, std.sys.Env, std.os.Libc, std.sys.Fs } {
     let said = bundle_said(line)
     if !said.why.is_empty() {
         p.appwall_stop(said.why)
@@ -362,6 +377,12 @@ fn Page.appwall_answer(mut p: Page, line: str, first: bool) needs { desk.ffi.Pro
     }
     if said.bar is .Some(bar) { p.appbar_new(.None, bar.clone()) }
     if first { return }
+    p.appwall_net(said.net.view_of())
+    // what it keeps of itself (the weather it was answered)
+    if said.state is .Some(state) && !p.plane.bundles.wall.changed {
+        p.plane.bundles.wall.state = state.clone()
+        p.appwall_kept(state)
+    }
     p.plane.bundles.wall.weather = said.weather ?? Sky {}
     p.plane.bundles.wall.grain = said.grain
     p.plane.bundles.wall.slow = said.timer >= APPWALL_SLOW_MS
@@ -540,6 +561,7 @@ fn Page.appwall_turn(mut p: Page, g: u64) needs { desk.ffi.Proc, launch.Posix, s
     }
     p.appwall_upload(g)
     if p.plane.bundles.wall.run.pid == 0 { return }
+    p.appwall_net_turn()
     if over {
         p.appwall_stop("it ended")
         return
@@ -550,7 +572,7 @@ fn Page.appwall_turn(mut p: Page, g: u64) needs { desk.ffi.Proc, launch.Posix, s
         // (a check stands its own files in for the kernel's)
         p.plane.bundles.wall.battery = appwall_discharging(std.sys.Env.var("OMAPLANE_MACHINE") ?? "")
     }
-    if !p.plane.bundles.wall.asked && p.appbar_wall_send() { return }
+    if !p.plane.bundles.wall.asked && (p.appbar_wall_send() || p.appwall_net_send()) { return }
     let live = p.plane.bundles.wall
     if live.asked {
         if now - live.run.since > REPLY_NS { p.appwall_stop("it does not answer") }
