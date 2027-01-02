@@ -582,6 +582,10 @@ under the MIT licence (the notice in [apps/paint/shot/LICENSE](apps/paint/shot/L
 was taken in [apps/paint/shot/README.md](apps/paint/shot/README.md)). Paint's letters are
 [Selawik](https://github.com/microsoft/Selawik) (SIL OFL, [apps/paint/licenses](apps/paint/licenses)).
 
+The document engine of Writer ([apps/writer](apps/writer/README.md): reading and writing `.docx`, and PDF out) is
+taken from [Blood-Office](https://github.com/saboorsarem/Blood-Office) by Saboor Sarem, under the MIT licence (the
+notice in [apps/writer/office/LICENSE](apps/writer/office/LICENSE)).
+
 Text is drawn with a port of Eric Lengyel's [Slug](https://github.com/EricLengyel/Slug) shaders (MIT). The weather's land is from EOxCloudless 2016 and ESA WorldCover 2021; terms and credits are in [apps/weather/README.md](apps/weather/README.md).
 
 The icons of the Glass and Skylight looks (`looks/icons/glass`, `looks/icons/skylight`) are omaplane's own models and drawings, under the licence below; the scripts beside them make them again.

@@ -792,7 +792,7 @@ window. It is a first version.
 - **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []` or `["files"]`, `opens`, `page = true` for an app that shows a page, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
-  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/paint` a larger one on it, `apps/markdown` one with a page; `apps/calculator` and `apps/text-editor` larger ones.
+  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/paint` a larger one on it, `apps/markdown` one with a page, `apps/writer` one typed in; `apps/calculator` and `apps/text-editor` larger ones.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
   `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`, `link`, `slide`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
@@ -894,7 +894,7 @@ window. It is a first version.
     damaged), at most 2 MB, line ends and a byte order mark as they were.
   - **Bytes** (an app with no box) go to and from the app's memory through the runner, not as JSON, at most 16 MB.
     The app exports `oa_data_in(state, bytes)`, called before `opened`, and `oa_data_out(state, room) -> n`, called
-    after `{"file":{"write":{"handle"}}}`. Between desk and runner each is a line `#data N` and N bytes; `#take`
+    after `{"file":{"write":{"handle","name"}}}`. Between desk and runner each is a line `#data N` and N bytes; `#take`
     asks for them. `tools/bytes-app` is a sample, `tools/app-bytes.sh` its check without a window.
   - **Writing** is the desk's: a new file beside the old one, flushed, then put in its place with the old one's
     rights and tags. A full disk, a missing or read-only folder or a read-only file leaves the old one whole and says
@@ -972,6 +972,24 @@ window. It is a first version.
   - A look's values: `[page]` `size`, `code_size`, `h1`…`h6`, `line` (a row's height in hundredths), `gap`, `margin`,
     `indent`, `width` (the widest the text is set); `[day.page]`, `[night.page]` `fill`, `words`, `heading`, `muted`,
     `link`, `code_fill`, `code_words`, `line`, `select`. Without any, the look's own colours.
+- **A page that is typed in** (`"edit":true` on a `page`; `apps/writer`). `app.toml` also has `edit_page` in `asks`,
+  so that an older desk says it needs a newer omaplane. The desk has the caret, what is chosen, the keys and the
+  clipboard; **the app holds the text** and answers each change.
+  - The desk says `{"change":{"id","from":[block,byte],"to":[block,byte],"text":"…"}}`: what is typed, pasted, cut or
+    taken back. Enter is `"\n"`, Tab `"\t"`; Backspace at the very start is from `[0,0]` to `[0,0]` with no words. A
+    paste over 100000 bytes is `{"change":{"id","long":true}}`. `{"caret":{"id","anchor":[…],"caret":[…]}}` says what is
+    chosen when that changed, before anything else that follows from it.
+  - Keys pressed before the answer is there wait, and are done in order after it, so nothing is typed into old text.
+  - The app answers with `"splice":{"from":N,"gone":M,"blocks":[…]}` (only the blocks that changed) and
+    `"caret":[block,byte]` (`"anchor"` too where something is chosen). `blocks` still gives the page anew.
+  - A block of such a page keeps every byte's place (a tab or a control letter shows as spaces), and may have `z` (the
+    letters' height, 6 to 96) and `align` `"c"` or `"r"`; a run `u` (underline), `z` and `k` (`"#rrggbb"`). Bytes are of
+    the block's words, its runs one after another. A table's cells are shown, not typed in.
+  - `Ctrl` keys other than `C`, `X`, `V`, `A`, the arrows, `Home`, `End`, `Backspace` and `Delete` go to the app.
+  - A look's values: `[page]` `pad` (the sheet's room at each side) with `[day.page]` `paper` draws a sheet on the
+    ground; `caret` is the caret's colour.
+  - `--stats` ends a page with `caret B.AT from B.AT`; `--times` prints how long after a key the page showed it.
+  - The check: `tools/writer-app.sh [OUT [glass|sky|plain]]`.
 - **A colour off the screen.** `{"pick_colour":{}}` in `asks` brings the colour picker's loupe (Colour picker, above),
   and only in the answer to a press or a key in the app's window. The app is then told
   `{"colour_picked":{"colour":"#1E90FF"}}`, the one colour the person pressed on, or `{"colour_picked":{}}` when they

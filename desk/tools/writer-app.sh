@@ -57,7 +57,7 @@ trap stop EXIT
 failed=0
 fail() { echo "writer-app: FAILED ($name): $*"; failed=1; }
 act() { timeout 20 build/desk "do" "$1" >>"$out/act.log" 2>&1 || fail "do $1"; settle; }
-settle() { timeout 20 build/desk settled >>"$out/act.log" 2>&1; sleep 0.3; }
+settle() { timeout 20 build/desk settled >>"$out/act.log" 2>&1; sleep 0.1; }
 point() { echo "$*" >&3; sleep 0.05; }
 last() { grep "^$1:" "$log" | tail -1; }
 says() { local i; for i in $(seq 60); do last "${3:-bundles}" | grep -qE "$2" && return; sleep 0.1; done; fail "$1: no /$2/ in $(last "${3:-bundles}" | cut -c1-900)"; }
@@ -67,13 +67,13 @@ tap() { local x y; read -r x y <<<"$(part "$1")"; [ -n "${x:-}" ] || { fail "no 
 key() { wtype -k "$1"; settle; }
 ctrl() { wtype -M ctrl -k "$1" -m ctrl; settle; }
 shift_() { wtype -M shift -k "$1" -m shift; settle; }
-typed() { wtype -d 4 -- "$1"; sleep 0.3; settle; }
-shot() { sleep 0.5; grim "$out/$name-$1.png" || fail "no picture $1"; }
+typed() { wtype -d 4 -- "$1"; sleep 0.15; settle; }
+shot() { sleep 0.2; grim "$out/$name-$1.png" || fail "no picture $1"; }
 there() { local i; for i in $(seq 60); do [ -s "$1" ] && return; sleep 0.1; done; fail "no file $1"; }
 has() { local i; for i in $(seq 60); do last files | grep -qF "[file:$1 " && return; sleep 0.1; done; fail "the chooser has no $1: $(last files | cut -c1-900)"; }
 chooser() { local x y; has "$1"; read -r x y <<<"$(last files | NAME="file:$1" python3 -I -c 'import os,re,sys
 m=re.findall(r"\["+re.escape(os.environ["NAME"])+r" (-?\d+),(-?\d+)\]", sys.stdin.read()); print(*m[-1]) if m else print("")')"
-  [ -n "${x:-}" ] || return; point "to $x $y"; point down; point up; [ "${2:-}" != twice ] || { point down; point up; }; sleep 0.8; settle; }
+  [ -n "${x:-}" ] || return; point "to $x $y"; point down; point up; [ "${2:-}" != twice ] || { point down; point up; }; sleep 0.4; settle; }
 # what a .docx says: a line to a paragraph, its style, then its runs with their ways
 said() { python3 -I tools/made-docx.py "$1" read; }
 
@@ -157,7 +157,7 @@ grep -q "Heading1.*Quarterly report\|Title.*Quarterly report" "$out/$name-said.t
 # a second save writes over Writer's own file with no question
 typed '!'
 ctrl s
-sleep 0.8; settle
+sleep 0.4; settle
 said "$D/report (Writer).docx" | grep -q 'pasted two!' && echo "  ok: Writer's own file is saved over" || fail "not saved over"
 # opened again: the same words and styles, and it is known as Writer's
 said "$D/report (Writer).docx" >"$out/$name-first.txt"
@@ -170,7 +170,7 @@ last bundles | grep -q 'made elsewhere' && fail "Writer's own file is called ano
 typed 'x'
 key BackSpace
 ctrl s
-sleep 0.8; settle
+sleep 0.4; settle
 said "$D/report (Writer).docx" >"$out/$name-again.txt"
 cmp -s "$out/$name-first.txt" "$out/$name-again.txt" && echo "  ok: the same words and styles after open and save" || fail "not the same: $(diff "$out/$name-first.txt" "$out/$name-again.txt" | head -5)"
 shot again
@@ -204,10 +204,16 @@ says "3000 paragraphs, about 300 pages" 'page 300[0-9] blocks|not opened|stopped
 echo "  3000 paragraphs: $((($(date +%s%N) - t0) / 1000000)) ms (0.8 s of it waiting): $(last bundles | grep -oE '(ready|stopped|loading) id <org.omaplane.writer>|page [0-9]+ blocks|why <[^>]*>|<note=[^>]*>' | tr '\n' ' ')"
 ctrl End
 seen=$(grep -c '^page: ' "$log")
-for c in a b c d e; do wtype "$c"; sleep 0.3; done
+for c in a b c d e; do wtype "$c"; sleep 0.15; done
 settle
 grep '^page: ' "$log" | tail -n +$((seen + 1)) | awk '{print $2}' | sort -n | tr '\n' ' ' | sed 's/^/  300 pages, key to picture us: /'; echo
 shot pages
+ctrl s
+has report.docx
+key Return
+there "$D/pages (Writer).docx"
+says "300 pages are saved" '<note=Saved\.>'
+echo "  300 pages saved: $(wc -c <"$D/pages (Writer).docx") bytes"
 grep -E 'panic|error:|stopped:' "$log" | head -5
 [ "$failed" = 0 ] && echo "writer-app: ok ($name), pictures in $out"
 exit "$failed"
