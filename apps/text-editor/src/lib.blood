@@ -32,6 +32,9 @@ pub struct Kept {
     zoom: u32 = 100
     /// The person's own choice of a status line; none: the look's.
     status: Option<bool> = .None
+    /// Of a search: capital and small letters differ; whole words only.
+    match_case: bool = false
+    whole_word: bool = false
     /// The person's font: its family ("": fixed-width) and size (0: the look's).
     family: str = ""
     points: u32 = 0
@@ -39,7 +42,7 @@ pub struct Kept {
 
 /// The values of `app.toml`, as a look sets them.
 @derive(std.Json)
-pub struct Given { status: Option<str> = .None, menu_words: Option<str> = .None, size: Option<i64> = .None, edited_sign: Option<str> = .None }
+pub struct Given { status: Option<str> = .None, menu_words: Option<str> = .None, size: Option<i64> = .None, edited_sign: Option<str> = .None, find_bar: Option<str> = .None, replace_key: Option<str> = .None }
 
 /// All the app holds between two events. The counts are what the desk said last.
 @derive(std.Json)
@@ -56,8 +59,11 @@ pub struct Held {
     selected: u64 = 0
     chars: u64 = 0
     words: u64 = 0
-    /// The last search found nothing.
-    missed: bool = false
+    /// Of the marked places: which is chosen (0: none), how many there are and whether more; none while unknown.
+    counted: Option<Counted> = .None
+    /// The find bar is a box at the top right; Replace has a key of its own, Ctrl+Alt+F.
+    find_box: bool = false
+    own_replace_key: bool = false
     /// The file's name ("": none), whether the text differs from it, and how a look says so.
     name: str = ""
     differs: bool = false
@@ -67,6 +73,9 @@ pub struct Held {
     font_find: str = ""
     font_names: Vec<str> = []
 }
+
+@derive(std.Json, Copy)
+pub struct Counted { at: u64, of: u64, more: bool }
 
 // ---- what comes in ----
 
@@ -88,8 +97,14 @@ pub struct Key { name: str, mods: Option<Vec<str>> = .None }
 @derive(std.Json)
 pub struct Typed { id: str, value: str }
 
-@derive(std.Json, Copy)
-pub struct Edited { line: u64, column: u64, selected: u64 = 0, chars: u64 = 0, words: u64 = 0, found: Option<bool> = .None, differs: bool = false }
+@derive(std.Json)
+pub struct Edited {
+    line: u64, column: u64, selected: u64 = 0, chars: u64 = 0, words: u64 = 0, differs: bool = false
+    /// With a marked search: the chosen place's number, the count and whether there are more than counted.
+    @std.Json(rename: "match") on: Option<u64> = .None
+    matches: Option<u64> = .None
+    more: bool = false
+}
 
 /// What the desk says of the file: one of these.
 @derive(std.Json)
@@ -105,7 +120,7 @@ pub struct News {
 pub struct Event {
     start: Option<Start> = .None, values: Option<Given> = .None, press: Option<Named> = .None
     key: Option<Key> = .None, menu_row: Option<Named> = .None, text: Option<Typed> = .None
-    edited: Option<Edited> = .None, file: Option<News> = .None, fonts: Option<Names> = .None
+    edited: Option<Edited> = .None, file: Option<News> = .None, fonts: Option<Names> = .None, chosen: Option<Typed> = .None
 }
 
 // ---- what goes out ----
@@ -127,10 +142,16 @@ pub struct Part {
     @std.Json(omit_empty) size: Option<u32> = .None
     @std.Json(omit_empty) family: str = ""
     @std.Json(omit_empty) set: Option<Set> = .None
+    /// Of a field: the app hears `Escape` too.
+    @std.Json(omit_empty) escape: Option<bool> = .None
 }
 
 @derive(std.Json)
-pub struct Find { id: str, text: str, back: bool, @std.Json(omit_empty) with: Option<str>, all: bool }
+pub struct Find { id: str, text: str, back: bool, @std.Json(omit_empty) with: Option<str>, all: bool, case: bool, word: bool, mark: bool, stay: bool }
+
+/// `all`: the field's words are all chosen.
+@derive(std.Json)
+pub struct FocusOn { id: str, all: bool }
 
 /// `do`: `new`, `open`, `save` or `save_as` of the box's file.
 @derive(std.Json)
@@ -144,7 +165,8 @@ pub struct Filing {
 @derive(std.Json)
 pub struct Ask {
     @std.Json(omit_empty) find: Option<Find> = .None
-    @std.Json(omit_empty) focus: Option<Named> = .None
+    @std.Json(omit_empty) focus: Option<FocusOn> = .None
+    @std.Json(omit_empty) chosen: Option<Named> = .None
     @std.Json(omit_empty) file: Option<Filing> = .None
     @std.Json(omit_empty) fonts: Option<Wanted> = .None
 }
@@ -215,8 +237,60 @@ fn status(h: Held, mut parts: Vec<Part>) {
     parts.push(Part { id: "encoding", kind: "words", words: "UTF-8", role: "status", within: "status" })
 }
 
+/// `3 of 12`, `more than 10000 matches`; "" while there is nothing to say.
+fn count_words(h: Held) -> str {
+    if h.find.is_empty() { return "" }
+    let .Some(c) = h.counted else { return "" }
+    let many: str = if c.more { "more than ${c.of}" } else { "${c.of}" }
+    if c.of == 0 { "Not found" }
+    else if c.at > 0 { "${c.at} of $many" }
+    else if c.of == 1 { "1 match" }
+    else { "$many matches" }
+}
+
+fn count_part(h: Held) -> Part { Part { id: "count", kind: "words", words: count_words(h), role: "status", within: "findbar" } }
+
+fn step(id: str, words: str, within: str) -> Part { Part { id: id.clone(), kind: "key", words: words.clone(), role: "step", within: within.clone() } }
+
+/// A field of the search: Escape in it closes the bar.
+fn sought(id: str, words: str, within: str) -> Part {
+    let hint: str = if id == "find" { "Find" } else { "Replace with" }
+    Part { id: id.clone(), kind: "field", words: words.clone(), hint, role: "input", within: within.clone(), escape: .Some(true) }
+}
+
+/// Match case and whole words, behind one key.
+fn options(h: Held, words: str, mut parts: Vec<Part>) {
+    parts.push(Part { id: "options", kind: "menu", words: words.clone(), role: "step", within: "findbar" })
+    let case: str = if h.kept.match_case { "✓ " } else { "" }
+    let word: str = if h.kept.whole_word { "✓ " } else { "" }
+    parts.push(Part { id: "opt-case", kind: "key", words: "${case}Match case", role: "step", within: "options" })
+    parts.push(Part { id: "opt-word", kind: "key", words: "${word}Whole word", role: "step", within: "options" })
+}
+
+/// The find bar: across the window under its title, or (`find_box`) a box that floats at the top right.
+fn find_bar(h: Held, mut parts: Vec<Part>) {
+    if h.bar == NO_BAR { return }
+    let boxed = h.find_box
+    let within: str = if boxed { "findbox" } else { "" }
+    if boxed { parts.push(Part { id: "findbox", kind: "box", role: "findbox", lay: "column" }) }
+    parts.push(Part { id: "findbar", kind: "box", role: "bar", lay: "row", within: within.clone() })
+    if boxed { parts.push(step("expand", if h.bar == REPLACE { "⌄" } else { "›" }, "findbar")) } else { options(h, "⌕", mut parts) }
+    parts.push(sought("find", h.find, "findbar"))
+    parts.push(count_part(h))
+    parts.push(step("prev", if boxed { "↑" } else { "‹" }, "findbar"))
+    parts.push(step("next", if boxed { "↓" } else { "›" }, "findbar"))
+    if boxed { options(h, "⋯", mut parts) }
+    parts.push(step("done", if boxed { "×" } else { "Done" }, "findbar"))
+    if h.bar != REPLACE { return }
+    parts.push(Part { id: "replacebar", kind: "box", role: "bar", lay: "row", within: within.clone() })
+    parts.push(Part { id: "gap", kind: "words", words: "", within: "replacebar" })
+    parts.push(sought("with", h.with, "replacebar"))
+    parts.push(Part { id: "replace", kind: "key", words: "Replace", role: "action", within: "replacebar" })
+    parts.push(Part { id: "all", kind: "key", words: if boxed { "Replace all" } else { "All" }, role: "action", within: "replacebar" })
+}
+
 /// Every part there can be: those not shown now are `gone`.
-const ALL: [str; 37] = ["fontbar", "fontfind", "size-down", "sizenow", "size-up", "font-done", "font-mono", "font-0", "font-1", "font-2", "font-3", "font-4", "font-5", "font-6", "font-7", "menubar", "file", "edit", "view", "menuroom", "findbar", "find", "prev", "next", "done", "replacebar", "with", "replace", "all", "missed", "text", "status", "place", "chars", "words", "zoom", "encoding"]
+const ALL: [str; 43] = ["fontbar", "fontfind", "size-down", "sizenow", "size-up", "font-done", "font-mono", "font-0", "font-1", "font-2", "font-3", "font-4", "font-5", "font-6", "font-7", "menubar", "file", "edit", "view", "menuroom", "findbox", "findbar", "expand", "options", "opt-case", "opt-word", "find", "count", "prev", "next", "done", "replacebar", "gap", "with", "replace", "all", "text", "status", "place", "chars", "words", "zoom", "encoding"]
 
 /// The whole window, in its order.
 fn whole(h: Held) -> Answer {
@@ -229,20 +303,7 @@ fn whole(h: Held) -> Answer {
         parts.push(Part { id: "view", kind: "menu", words: "View", role: "menuword", within: "menubar" })
         parts.push(Part { id: "menuroom", kind: "words", words: "", role: "", within: "menubar" })
     }
-    if h.bar != NO_BAR {
-        parts.push(row_box("findbar", "bar"))
-        parts.push(Part { id: "find", kind: "field", words: h.find.clone(), hint: "Find", role: "input", within: "findbar" })
-        parts.push(Part { id: "prev", kind: "key", words: "‹", role: "step", within: "findbar" })
-        parts.push(Part { id: "next", kind: "key", words: "›", role: "step", within: "findbar" })
-        parts.push(Part { id: "done", kind: "key", words: "×", role: "step", within: "findbar" })
-        if h.bar == REPLACE {
-            parts.push(row_box("replacebar", "bar"))
-            parts.push(Part { id: "with", kind: "field", words: h.with.clone(), hint: "Replace with", role: "input", within: "replacebar" })
-            parts.push(Part { id: "replace", kind: "key", words: "Replace", role: "action", within: "replacebar" })
-            parts.push(Part { id: "all", kind: "key", words: "All", role: "action", within: "replacebar" })
-        }
-        if h.missed { parts.push(Part { id: "missed", kind: "words", words: "Not found", role: "hint", within: "" }) }
-    }
+    find_bar(h, mut parts)
     fonts(h, mut parts)
     parts.push(page(h))
     if status_shown(h) {
@@ -281,7 +342,7 @@ fn menus(h: Held) -> Vec<Menu> {
     ]
     let edit: Vec<Row> = [
         row("find", "Find…", "Ctrl+F", 0), row("find-next", "Find Next", "Ctrl+G", 0)
-        row("find-prev", "Find Previous", "Ctrl+Shift+G", 0), row("find-replace", "Replace…", "Ctrl+H", 0)
+        row("find-prev", "Find Previous", "Ctrl+Shift+G", 0), row("find-replace", "Replace…", if h.own_replace_key { "Ctrl+Alt+F" } else { "Ctrl+H" }, 0)
     ]
     let wrap = row("wrap", "Word Wrap", "", 0)
     wrap.tick = h.kept.wrap
@@ -320,7 +381,7 @@ fn key_row(h: Held, key: Key) -> str {
         if name == "n" { return "new" }
         if name == "o" { return "open" }
         if name == "s" { return if shift { "save-as" } else { "save" } }
-        if name == "f" { return "find" }
+        if name == "f" { return if held_has(key.mods, "alt") { "find-replace" } else { "find" } }
         if name == "g" { return if shift { "find-prev" } else { "find-next" } }
         if name == "h" { return "find-replace" }
         if name == "+" || name == "=" { return "bigger" }
@@ -328,38 +389,52 @@ fn key_row(h: Held, key: Key) -> str {
         if name == "0" { return "actual" }
         return ""
     }
-    // Return and Esc while the find bar is there (a field with the keys keeps Esc to leave it)
+    if name == "f3" { return if shift { "find-prev" } else { "find-next" } }
+    // Return and Esc while the find bar is there
     if h.fonts && name == "escape" { return "font-done" }
     if h.bar == NO_BAR { "" } else if name == "return" { if shift { "find-prev" } else { "find-next" } } else if name == "escape" { "done" } else { "" }
 }
 
-/// Asks the desk to look for the word, and to put the other in its place where `with` says so.
-priv fn seek(h: Held, back: bool, with: Option<str>, all: bool, mut asks: Vec<Ask>) {
-    if h.find.is_empty() { return }
-    asks.push(Ask { find: .Some(Find { id: "text", text: h.find.clone(), back, with: with.clone(), all }) })
+/// Asks the desk to look for the word, and to put the other in its place where `with` says so. While the bar is there
+/// every place is marked and counted. `stay`: a place that begins where the choice does is taken.
+priv fn seek(h: Held, back: bool, with: Option<str>, all: bool, stay: bool, mut asks: Vec<Ask>) {
+    asks.push(Ask { find: .Some(Find { id: "text", text: h.find.clone(), back, with: with.clone(), all, case: h.kept.match_case, word: h.kept.whole_word, mark: h.bar != NO_BAR, stay }) })
 }
 
-fn focus(id: str, mut asks: Vec<Ask>) { asks.push(Ask { focus: .Some(Named { id: id.clone() }) }) }
+fn focus(id: str, mut asks: Vec<Ask>, all: bool = false) { asks.push(Ask { focus: .Some(FocusOn { id: id.clone(), all }) }) }
 
 /// A key or row pressed, by the id of what it does. False: nothing of ours.
 fn act(mut h: Held, what: str, mut asks: Vec<Ask>) -> bool {
     if what == "find" || what == "find-replace" {
         h.bar = if what == "find" { FIND } else { REPLACE }
-        h.missed = false
+        focus("find", mut asks, true)
+        // what is chosen in the text goes into the field; the answer starts the search
+        asks.push(Ask { chosen: .Some(Named { id: "text" }) })
+    } else if what == "expand" {
+        h.bar = if h.bar == REPLACE { FIND } else { REPLACE }
         focus("find", mut asks)
     } else if what == "done" {
+        // the place last found stays chosen; the marks go
         h.bar = NO_BAR
-        h.missed = false
+        h.counted = .None
         focus("text", mut asks)
+        asks.push(Ask { find: .Some(Find { id: "text", text: "", back: false, with: .None, all: false, case: false, word: false, mark: false, stay: false }) })
+    } else if what == "opt-case" || what == "opt-word" {
+        if what == "opt-case" { h.kept.match_case = !h.kept.match_case } else { h.kept.whole_word = !h.kept.whole_word }
+        focus("find", mut asks)
+        seek(h, false, .None, false, true, mut asks)
     } else if what == "find-next" || what == "next" || what == "find-prev" || what == "prev" {
         if h.find.is_empty() {
             h.bar = std.num.max(h.bar, FIND)
             focus("find", mut asks)
         } else {
-            seek(h, what == "find-prev" || what == "prev", .None, false, mut asks)
+            seek(h, what == "find-prev" || what == "prev", .None, false, false, mut asks)
+            // a press took the keys from the field: Return goes on searching
+            if what == "next" || what == "prev" { focus("find", mut asks) }
         }
     } else if what == "replace" || what == "all" {
-        seek(h, false, .Some(h.with.clone()), what == "all", mut asks)
+        // (the keys stay with the text, so that Ctrl+Z takes it back)
+        if !h.find.is_empty() { seek(h, false, .Some(h.with.clone()), what == "all", false, mut asks) }
     } else if what == "new" || what == "open" || what == "save" || what == "save-as" {
         let word: str = if what == "save-as" { "save_as" } else { what.clone() }
         let named: str = if h.name.is_empty() { "Untitled.txt" } else { h.name.clone() }
@@ -400,6 +475,8 @@ fn given(mut h: Held, values: Given) {
     if values.menu_words is .Some(v) { h.menu_words = v == "on" }
     if values.edited_sign is .Some(v) { h.edited_word = v == "word" }
     if values.size is .Some(v) { h.size = std.num.clamp(v, 8i64, 32i64).to_u32() }
+    if values.find_bar is .Some(v) { h.find_box = v == "box" }
+    if values.replace_key is .Some(v) { h.own_replace_key = v == "ctrl+alt+f" }
 }
 
 fn turn(mut h: Held, e: Event) -> Answer {
@@ -441,14 +518,10 @@ fn turn(mut h: Held, e: Event) -> Answer {
         h.differs = d.differs
         let now: str = title(h)
         let told: Option<str> = if now == was { .None } else { .Some(now.clone()) }
-        if d.found is .Some(found) && h.bar != NO_BAR && h.missed == found {
-            h.missed = !found
-            let out = whole(h)
-            out.title = move told
-            return out
-        }
-        // the status line alone changes: nothing else is given anew, so that a field keeps what is typed in it
+        h.counted = match d.matches { .Some(of) => .Some(Counted { at: d.on ?? 0, of, more: d.more }), .None => .None }
+        // the count and the status line alone change: nothing else is given anew, so that a field keeps what is typed
         let parts: Vec<Part> = []
+        if h.bar != NO_BAR { parts.push(count_part(h)) }
         if status_shown(h) { status(h, mut parts) }
         return Answer { parts, title: move told }
     }
@@ -458,12 +531,21 @@ fn turn(mut h: Held, e: Event) -> Answer {
             h.font_find = t.value.clone()
             return Answer { asks: [Ask { fonts: .Some(Wanted { find: t.value.clone() }) }] }
         }
-        if t.id == "find" { h.find = t.value.clone() } else if t.id == "with" { h.with = t.value.clone() }
-        if h.missed {
-            h.missed = false
-            return whole(h)
+        if t.id == "find" {
+            h.find = t.value.clone()
+            let asks: Vec<Ask> = []
+            seek(h, false, .None, false, true, mut asks)
+            return Answer { asks }
         }
+        if t.id == "with" { h.with = t.value.clone() }
         return Answer {}
+    }
+    if e.chosen is .Some(c) {
+        if h.bar == NO_BAR { return Answer {} }
+        if !c.value.is_empty() { h.find = c.value.clone() }
+        let out = whole(h)
+        if !h.find.is_empty() { seek(h, false, .None, false, true, mut out.asks) }
+        return out
     }
     let what: str = ""
     if e.values is .Some(v) { given(mut h, v) }
