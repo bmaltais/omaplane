@@ -1,0 +1,157 @@
+namespace desk.app
+
+/// A plate of the papers: flat, its weight in its middle, let go tipped in one plane, in still air. The times it
+/// turned all the way over and the times its pitch changed way, and its mean speed of fall, m/s, over `secs` s.
+fn plate_falls(half: f32, mass: f32, secs: u64) -> (f32, u64, f32) {
+    let way = q_about(V3 { z: 1.0 }, 0.3)
+    let b = Body { half, long: 1.0, mass, damp: 0.2, stalk: 0.0, way }
+    let turned: f32 = 0.0
+    let backs: u64 = 0
+    let last: f32 = 0.0
+    let dt = FALL_SLOW / FALL_RATE
+    let steps = secs * 109
+    for _ in 0..steps {
+        b = plate_step(b, V3 {}, dt)
+        let om = b.turning.z
+        turned += om * dt
+        if om * last < 0.0 { backs += 1 }
+        if om != 0.0 { last = om }
+    }
+    (std.f32.abs(turned) / 6.2831853, backs, -b.at.y / (steps.to_f32() * dt))
+}
+
+/// The half width at which a plate of `mass` has the dimensionless moment of inertia `inertia`.
+fn half_for(inertia: f32, mass: f32) -> f32 { mass / (2.0 * AIR_RHO * inertia) }
+
+test "as the papers have it, a plate of little inertia flutters and one of more tumbles, at a leaf's speed" {
+    assert std.f32.abs(plate_inertia(half_for(1.1, 0.09), 0.09) - 1.1) < 0.001
+    // I* = 1.1: it swings from side to side, never over (Andersen, Pesavento and Wang 2005b, figure 3)
+    let (turns, backs, speed) = plate_falls(half_for(1.1, 0.09), 0.09, 6)
+    assert turns < 0.6 && backs > 6
+    assert speed > 0.25 && speed < 2.0
+    // I* = 1.4: over and over, one way
+    let (over, back, fast) = plate_falls(half_for(1.4, 0.09), 0.09, 6)
+    assert over > 4.0 && back < 8
+    assert fast > 0.25 && fast < 2.0
+}
+
+test "every kind of leaf falls at a believable speed in still air" {
+    for row in 3..9u32 {
+        let sum: f32 = 0.0
+        for n in 0..12u64 {
+            let f = Fall { dice: 977 + 131 * n }
+            let b = f.born(row, 1.5, -1.0)
+            b.at = V3 {}
+            for _ in 0..600 { b = plate_step(b, V3 {}, 0.01) }
+            sum -= b.at.y / 6.0
+        }
+        let mean = sum / 12.0
+        assert mean > (if row == 3 { 0.15 } else { 0.35 }) && mean < 1.0
+    }
+}
+
+/// A screen of 1920 by 1080 after `secs` s with `count` maple leaves, asked `a_second` times a second.
+fn fallen(count: u64, secs: u64, a_second: u64, steady: f32) -> Fall {
+    let want: [u64; 10] = [0; 10]
+    want[4] = count
+    let f = Fall {}
+    for i in 0..secs * a_second + 1 { f.advance(i.to_f32() / a_second.to_f32(), want, steady, 1920.0, 1080.0, [true; 10], false) }
+    f
+}
+
+test "the same at 30 pictures a second as at 60, and it stands while its time does" {
+    let a = fallen(20, 4, 30, 0.4)
+    let b = fallen(20, 4, 60, 0.4)
+    assert a.steps == b.steps && a.bodies.len() == 20 && b.bodies.len() == 20
+    for i in 0..a.bodies.len() { assert a.bodies[i].at.x == b.bodies[i].at.x && a.bodies[i].at.y == b.bodies[i].at.y && a.bodies[i].way.w == b.bodies[i].way.w }
+    let mine = a.bodies[3].seed
+    let was = a.bodies[3].at
+    let want = a.want
+    for _ in 0..50 { a.advance(4.0, want, 0.4, 1920.0, 1080.0, [true; 10], true) }
+    assert a.bodies[3].at.x == was.x && a.bodies[3].at.y == was.y && a.bodies[3].seed == mine
+    // what is chosen then is there at once, and what stays does not move
+    let more = want
+    more[4] = 25
+    a.advance(4.0, more, 0.4, 1920.0, 1080.0, [true; 10], true)
+    assert a.bodies.len() == 25
+    more[4] = 20
+    a.advance(4.0, more, 0.4, 1920.0, 1080.0, [true; 10], true)
+    assert a.bodies.len() == 20
+    // and goes on from there
+    a.advance(4.1, want, 0.4, 1920.0, 1080.0, [true; 10], false)
+    let now = was
+    for body in a.bodies { if body.seed == mine { now = body.at } }
+    assert now.y != was.y && std.f32.abs(now.y - was.y) < 0.4
+}
+
+test "newly chosen ones come in from above, and with fewer asked they leave below, none from the middle" {
+    let want: [u64; 10] = [0; 10]
+    want[4] = 30
+    let f = Fall {}
+    f.advance(0.0, want, 0.0, 1920.0, 1080.0, [false; 10], false)
+    assert f.bodies.len() == 30
+    for b in f.bodies { assert b.at.y > f.room(b.depth).1 - 0.05 }
+    // (put in far first)
+    for i in 1..f.bodies.len() { assert f.bodies[i - 1].depth >= f.bodies[i].depth }
+    for i in 1..2000u64 { f.advance(i.to_f32() / 24.0, want, 0.0, 1920.0, 1080.0, [false; 10], false) }
+    assert f.bodies.len() == 30
+    want[4] = 5
+    let least = f.bodies.len()
+    for i in 2000..8000u64 {
+        f.advance(i.to_f32() / 24.0, want, 0.0, 1920.0, 1080.0, [false; 10], false)
+        assert f.bodies.len() <= least
+        least = f.bodies.len()
+    }
+    assert f.bodies.len() == 5
+    want[4] = 0
+    for i in 8000..14000u64 { f.advance(i.to_f32() / 24.0, want, 0.0, 1920.0, 1080.0, [false; 10], false) }
+    assert f.bodies.is_empty()
+}
+
+test "ten minutes of the strongest wind blow nothing up, and leave them over all the screen" {
+    let want: [u64; 10] = [0; 10]
+    want[3] = 20
+    want[4] = 20
+    want[6] = 10
+    want[8] = 10
+    want[9] = 10
+    let f = Fall {}
+    let left: u64 = 0
+    let right: u64 = 0
+    for i in 0..14400u64 {
+        f.advance(i.to_f32() / 24.0, want, 1.0, 1920.0, 1080.0, [true; 10], false)
+        if i % 24 != 0 { continue }
+        for b in f.bodies {
+            assert std.f32.is_finite(b.at.x + b.at.y + b.at.z + b.way.w)
+            assert v_len(b.speed) < 8.0 && v_len(b.turning) < 600.0
+            if b.at.x < 0.0 { left += 1 } else { right += 1 }
+        }
+    }
+    assert f.bodies.len() == 70
+    assert left * 2 > right && right * 2 > left
+}
+
+test "the air differs by place and time, has no sources in its eddies, and its wind goes the sky's way" {
+    let here = air_at(V3 {}, 3.0, 0.0)
+    let there = air_at(V3 { x: 1.5, y: 0.5 }, 3.0, 0.0)
+    assert v_len(v_sub(here, there)) > 0.01
+    // the eddies' flow in and out of a small box cancel
+    let h: f32 = 0.01
+    let p = V3 { x: 0.3, y: -0.4, z: 0.7 }
+    let out = (air_eddies(v_add(p, V3 { x: h }), 2.0).x - air_eddies(v_sub(p, V3 { x: h }), 2.0).x + air_eddies(v_add(p, V3 { y: h }), 2.0).y - air_eddies(v_sub(p, V3 { y: h }), 2.0).y + air_eddies(v_add(p, V3 { z: h }), 2.0).z - air_eddies(v_sub(p, V3 { z: h }), 2.0).z) / (2.0 * h)
+    assert std.f32.abs(out) < 0.05
+    let sum: f32 = 0.0
+    for i in 0..600u64 { sum += air_at(V3 {}, i.to_f32() * 0.1, -0.8).x }
+    assert sum / 600.0 < -0.3
+}
+
+test "what of the sky falls as bodies: their counts by the area, and from above what is newly chosen" {
+    let area: [f32; 4] = [0.0, 0.0, 1920.0, 1080.0]
+    let leaves = sky_next(Sky { since: 7 }, Sky { kind: SKY_MAPLE, amount: 0.5 }, 40.0)
+    let (want, there) = sky_bodies(leaves, 40.5, area, 1.0)
+    // a sixth as many leaves as flakes
+    assert want[4] == 56 && !there[4] && want[3] == 0
+    assert sky_bodies(leaves, 60.0, area, 1.0).1[4]
+    // nothing of them is drawn from their number alone
+    assert sky_draws(leaves, 41.0, area, 1.0, 0.0, false, 0).is_empty()
+}
