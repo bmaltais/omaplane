@@ -52,5 +52,5 @@ if [ $# -gt 0 ]; then
   [ -e "$dir/UPSTREAM" ] || { echo "upstream: $dir has no UPSTREAM" >&2 && exit 2; }
   look "$dir" "$([ "${2:-}" = --take ] && echo take || echo diff)"
 else
-  for u in */UPSTREAM; do look "${u%/UPSTREAM}" ''; done
+  for u in */UPSTREAM apps/*/*/UPSTREAM; do look "${u%/UPSTREAM}" ''; done
 fi

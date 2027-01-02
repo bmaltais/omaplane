@@ -44,6 +44,20 @@ struct PageBox {
     barred: bool = false
     /// The link the button went down on, until it is let go.
     link: str = ""
+    /// Typed in (bundle_page_write.blood): how many answers are to come before the one to its change (0: none out),
+    /// the move that waits for the rows and whether it keeps what is chosen, the column an up or down holds (below 0:
+    /// none), whether the caret is to be brought into view, the keys held for their turn, and what the app was told.
+    edit: bool = false
+    wait: u64 = 0
+    motion: u32 = 0
+    keeps: bool = false
+    goal: f32 = -1.0
+    follow: bool = false
+    held: Vec<PKey> = []
+    told_anchor: PPos = PPos {}
+    told_caret: PPos = PPos {}
+    /// When the change that is not yet seen was asked for (0: none), for `--times`.
+    asked_at: u64 = 0
 }
 
 /// The way letters of `flags` in block `b` are written: bold 1, italic 2, fixed width 4, a heading's 8.
@@ -64,7 +78,7 @@ fn PageBox.lay(mut g: PageBox, mut ty: engine.text.Type, i: u64) needs { engine.
     let wide: Vec<PWide> = []
     for w in words {
         let style = page_style(mut ty, page_way(g.doc[i], w.flags))
-        let size = page_size(g.set, g.doc[i], w.flags)
+        let size = page_size(g.set, g.doc[i], w.flags, if w.run < g.doc[i].runs.len() { g.doc[i].runs[w.run].z } else { 0u32 })
         let letters: str = g.doc[i].text[w.from..w.end].clone()
         let space = if w.to > w.end && !w.hard { ty.run(style, " ").width * size * (w.to - w.end).to_f32() } else { 0.0 }
         wide.push(PWide { word: if letters.is_empty() { 0.0 } else { ty.run(style, letters).width * size }, space })
@@ -77,7 +91,7 @@ fn PageBox.lay(mut g: PageBox, mut ty: engine.text.Type, i: u64) needs { engine.
 fn PageBox.high(mut g: PageBox, mut ty: engine.text.Type, i: u64) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     g.lay(mut ty, i)
     let h: f32 = match g.laid.get_view(i) { .Some(b) => b.h, .None => 1.0f32 }
-    h + (if i == 0 { g.set.margin } else { 0.0 }) + if i + 1 == g.doc.len() { g.set.margin } else { 0.0 }
+    h + (if i == 0 { g.first_room() } else { 0.0 }) + if i + 1 == g.doc.len() { g.first_room() } else { 0.0 }
 }
 
 /// The widths of the letters `from..to` of block `b`, made to add up to `w`.
@@ -103,7 +117,7 @@ fn PageBox.settle(mut g: PageBox, mut ty: engine.text.Type) needs { engine.ffi.H
     g.bar = [0.0; 2]
     let n = g.doc.len()
     if n == 0 || g.w < 1.0 || g.h < 1.0 { return }
-    let column = std.f32.max(std.f32.min(g.w - 2.0 * g.set.margin, g.set.width), 60.0)
+    let column = std.f32.max(std.f32.min(g.w - 2.0 * g.first_room(), g.set.width), 60.0)
     if column != g.column || g.set != g.of {
         // the same block stays first, as far into it as it was
         let was: f32 = match g.laid.get_view(g.top) { .Some(b) => b.h, .None => 0.0f32 }
@@ -116,6 +130,8 @@ fn PageBox.settle(mut g: PageBox, mut ty: engine.text.Type) needs { engine.ffi.H
         g.off = std.f32.round(share * g.high(mut ty, g.top))
     }
     g.left = std.f32.floor(std.f32.max((g.w - column) * 0.5, 0.0))
+    g.moved(mut ty)
+    if g.follow { g.followed(mut ty) }
     if g.to is .Some(i) {
         g.top = std.num.min(i, n - 1)
         g.off = 0.0
@@ -164,7 +180,7 @@ fn PageBox.settle(mut g: PageBox, mut ty: engine.text.Type) needs { engine.ffi.H
     let k = g.top
     while k < n && y < g.h {
         let high = g.high(mut ty, k)
-        g.shown.push((k, y + if k == 0 { g.set.margin } else { 0.0 }))
+        g.shown.push((k, y + if k == 0 { g.first_room() } else { 0.0 }))
         y += high
         k += 1
     }
@@ -229,12 +245,14 @@ fn page_said(g: PageBox, mut out: str) {
 /// The look's sizes for a page.
 fn page_sizes(theme: BundleTheme) -> PageSizes {
     let d = PageSizes {}
+    // the paper's room only where the page lies on a sheet
+    let pad: f32 = if theme.get("day.page", "paper").is_some() { theme.number("page", "pad", d.pad) } else { 0.0 }
     let heads: [f32; 6] = d.heads
     for i in 0..6u64 { heads[i] = theme.number("page", "h${i + 1}", d.heads[i]) }
     PageSizes {
         size: theme.number("page", "size", d.size), code: theme.number("page", "code_size", d.code), heads
         line: theme.number("page", "line", d.line), gap: theme.number("page", "gap", d.gap), margin: theme.number("page", "margin", d.margin)
-        indent: theme.number("page", "indent", d.indent), width: theme.number("page", "width", d.width)
+        indent: theme.number("page", "indent", d.indent), width: theme.number("page", "width", d.width), pad
     }
 }
 
@@ -255,7 +273,8 @@ fn page_ground(theme: BundleTheme, night: bool, key: str, token: u32) -> Fill {
 
 /// The page in its room: the rows laid out before. A room or sizes other than those they were laid for are noted,
 /// and the loop's turn lays them again.
-fn bundle_page_draw(mut boxed: Vec<PageBox>, mut l: Laid, theme: BundleTheme, night: bool, part: BPart, x: f32, y: f32, w: f32, h: f32) {
+fn bundle_page_draw(mut boxed: Vec<PageBox>, mut l: Laid, theme: BundleTheme, shown_as: EditShown, part: BPart, x: f32, y: f32, w: f32, h: f32) {
+    let (night, typing): (bool, bool) = (shown_as.night, shown_as.typing)
     l.fill("g~${part.id}", x, y, w, h, page_ground(theme, night, "fill", engine.palette.RAISED), 0.0)
     let _ = l.hit("p~${part.id}", x, y, w, h, 0u32)
     if boxed.is_empty() { return }
@@ -279,6 +298,15 @@ fn bundle_page_draw(mut boxed: Vec<PageBox>, mut l: Laid, theme: BundleTheme, ni
     let chosen = page_ground(theme, night, "select", engine.palette.FILL)
     let set = g.set
     let n: u64 = 0
+    // the sheet the text lies on, from over the first block to under the last, as far as they are seen
+    if set.pad > 0.0 && !g.shown.is_empty() {
+        let paper = page_ground(theme, night, "paper", engine.palette.RAISED)
+        let end = g.shown[g.shown.len() - 1]
+        let from = if g.shown[0].0 == 0 { y + g.shown[0].1 - set.pad } else { y }
+        let to: f32 = match g.laid.get_view(end.0) { .Some(b) => if end.0 + 1 == g.doc.len() { std.f32.min(y + end.1 + b.h + set.pad, y + h) } else { y + h }, .None => y + h }
+        let across = std.f32.max(std.f32.min(g.w - 2.0 * g.left, g.column), 60.0) + 2.0 * set.pad
+        l.fill("paper~", x + g.left - set.pad, from, std.f32.min(across, w), std.f32.max(to - from, 0.0), paper, 3.0)
+    }
     for seen in g.shown {
         let (i, top) = (seen.0, y + seen.1)
         if i >= g.doc.len() { continue }
@@ -294,7 +322,7 @@ fn bundle_page_draw(mut boxed: Vec<PageBox>, mut l: Laid, theme: BundleTheme, ni
         if b.kind == P_TABLE {
             for r in 0..laid.rules.len() { l.fill("tl~$n.$r", text_left, top + laid.rules[r], across, if r == 1 { 2.0 } else { 1.0 }, line_ground, 0.0) }
         }
-        let main = if b.kind == P_CODE { set.code } else if b.head > 0 { set.heads[(b.head - 1).to_u64()] } else { set.size }
+        let main = page_tallest(set, b)
         if (b.mark == "☐" || b.mark == "☑") && !laid.lines.is_empty() {
             // a task's box is drawn: the interface's font may have no sign for it
             let (bx, by) = (text_left - set.indent, top + laid.lines[0].y + std.f32.round((laid.lines[0].h - 14.0) * 0.5))
@@ -341,7 +369,8 @@ fn bundle_page_draw(mut boxed: Vec<PageBox>, mut l: Laid, theme: BundleTheme, ni
                 }
                 if shown.is_empty() { continue }
                 let r = if piece.run < b.runs.len() { b.runs[piece.run].link.clone() } else { "" }
-                let colour = if !r.is_empty() { link } else if coded || b.kind == P_CODE { code } else if b.head > 0 { head } else if b.quote > 0 { pale } else { ink }
+                let own: u32 = if piece.run < b.runs.len() { b.runs[piece.run].colour } else { 0u32 }
+                let colour = if !r.is_empty() { link } else if own != 0 { (ink.0, own) } else if coded || b.kind == P_CODE { code } else if b.head > 0 { head } else if b.quote > 0 { pale } else { ink }
                 let way = page_way(b, piece.flags)
                 let at = l.put(desk.scene.SET_PROSE, "t~$n", px, ly, piece.w + 2.0, line.h, shown)
                 l.parts[at].size = piece.size
@@ -352,9 +381,17 @@ fn bundle_page_draw(mut boxed: Vec<PageBox>, mut l: Laid, theme: BundleTheme, ni
                 let base = std.f32.round(line.h * 0.5 + main * 0.36)
                 l.parts[at].at = [base, 0.0]
                 let ink_fill = Fill { token: .Some(colour.0), rgb: colour.1 }
-                if !r.is_empty() { l.fill("u~$n", px, ly + base + 2.0, trimmed, 1.0, ink_fill, 0.0) }
+                if !r.is_empty() || (piece.flags & R_UNDER) != 0 { l.fill("u~$n", px, ly + base + 2.0, trimmed, 1.0, ink_fill, 0.0) }
                 if (piece.flags & R_STRUCK) != 0 { l.fill("st~$n", px, ly + base - std.f32.round(piece.size * 0.3), trimmed, 1.0, ink_fill, 0.0) }
             }
+        }
+        // the caret, where the text is typed
+        if typing && g.edit && g.caret.block == i && !laid.lines.is_empty() {
+            let rows = g.rows(i)
+            let row = rows[page_row_of(rows.view_of(), g.caret.at)].clone()
+            let cx = std.f32.floor(x + g.x_of(i, row, g.caret.at))
+            let bar = page_ground(theme, night, "caret", engine.palette.FILL)
+            if cx >= x && cx <= x + w - 2.0 { l.fill("c~", cx, top + row.y + 2.0, 2.0, std.f32.max(row.h - 4.0, 4.0), bar, 0.0) }
         }
     }
     l.clipped(from, y, y + h)
@@ -442,17 +479,21 @@ fn Page.bundle_has_page(p: Page, k: u64) -> bool {
     !p.plane.bundles.wins[k].page.is_empty() && p.plane.bundles.wins[k].parts.any({ part => part.kind == B_PAGE })
 }
 
-/// What an answer says of the page: its blocks anew, and a block to be shown.
-fn Page.bundle_page_heard(mut p: Page, k: u64, page: Option<Vec<PBlock>>, shows: [(str, str)]) {
+/// What an answer says of the page: its blocks anew or some of them, where the caret is, and a block to be shown.
+/// "": all is well.
+fn Page.bundle_page_heard(mut p: Page, k: u64, said: BundlePage, shows: [(str, str)]) -> str {
     let named: str = ""
-    for part in p.plane.bundles.wins[k].parts { if part.kind == B_PAGE { named = part.id.clone() } }
+    let edit = false
+    for part in p.plane.bundles.wins[k].parts { if part.kind == B_PAGE { named = part.id.clone(); edit = part.edit } }
     if named.is_empty() {
         p.plane.bundles.wins[k].page = []
-        return
+        return ""
     }
+    if edit && !p.plane.bundles.wins[k].info.writes { return "its page is typed in, which app.toml does not ask for (edit_page)" }
     if p.plane.bundles.wins[k].page.is_empty() { p.plane.bundles.wins[k].page.push(PageBox { id: named.clone() }) }
     p.plane.bundles.wins[k].page[0].id = named.clone()
-    if page is .Some(doc) {
+    p.plane.bundles.wins[k].page[0].edit = edit
+    if said.blocks is .Some(doc) {
         p.plane.bundles.wins[k].page[0].doc = doc.clone()
         p.plane.bundles.wins[k].page[0].laid = Map.new()
         p.plane.bundles.wins[k].page[0].letters = Map.new()
@@ -460,6 +501,32 @@ fn Page.bundle_page_heard(mut p: Page, k: u64, page: Option<Vec<PBlock>>, shows:
         p.plane.bundles.wins[k].page[0].caret = PPos {}
         p.plane.bundles.wins[k].page[0].link = ""
         p.plane.bundles.wins[k].page[0].stale = true
+    }
+    if said.splice is .Some(s) {
+        if !edit { return "only a page that is typed in changes by a splice" }
+        match page_spliced(p.plane.bundles.wins[k].page[0].doc.view_of(), PSplice { from: s.from, gone: s.gone, blocks: s.blocks.clone() }) {
+            .Ok(doc) => p.plane.bundles.wins[k].page[0].splice(doc.clone(), s.from, s.gone, s.blocks.len())
+            .Err(why) => return why.clone()
+        }
+    }
+    if edit {
+        let g = p.plane.bundles.wins[k].page[0]
+        let caret = page_place(g.doc.view_of(), said.caret)
+        let anchor = page_place(g.doc.view_of(), said.anchor)
+        if caret is .Some(c) {
+            p.plane.bundles.wins[k].page[0].caret = c
+            p.plane.bundles.wins[k].page[0].anchor = anchor ?? c
+            p.plane.bundles.wins[k].page[0].told_caret = c
+            p.plane.bundles.wins[k].page[0].told_anchor = anchor ?? c
+            p.plane.bundles.wins[k].page[0].follow = true
+            p.plane.bundles.wins[k].page[0].goal = -1.0
+            p.plane.bundles.wins[k].page[0].stale = true
+        } else if said.splice.is_some() || said.blocks.is_some() {
+            let c = page_clamp(g.doc.view_of(), g.caret)
+            let a = page_clamp(g.doc.view_of(), g.anchor)
+            p.plane.bundles.wins[k].page[0].caret = c
+            p.plane.bundles.wins[k].page[0].anchor = a
+        }
     }
     for s in shows {
         if s.0 != named { continue }
@@ -475,6 +542,25 @@ fn Page.bundle_page_heard(mut p: Page, k: u64, page: Option<Vec<PBlock>>, shows:
             p.plane.bundles.wins[k].page[0].stale = true
         }
     }
+    ""
+}
+
+/// `doc` is the page after `gone` blocks at `from` gave way to `added`: what was laid of the others is kept.
+fn PageBox.splice(mut g: PageBox, move doc: Vec<PBlock>, from: u64, gone: u64, added: u64) {
+    let old = g.doc.len()
+    let was = std.mem.replace(mut g.laid, Map.new())
+    for i in 0..old {
+        if i >= from && i < from + gone { continue }
+        if was.remove(i) is .Some(laid) {
+            let at = if i < from { i } else { i - gone + added }
+            let _ = g.laid.insert(at, move laid)
+        }
+    }
+    // the first block's room above is its own: what moved to or from there is laid again
+    if from == 0 { let _ = g.laid.remove(added) }
+    g.doc = doc
+    if g.top >= g.doc.len() { g.top = std.num.max(g.doc.len(), 1u64) - 1 }
+    g.stale = true
 }
 
 /// Once a turn of the loop: what is seen is laid out when something changed.
@@ -482,6 +568,7 @@ fn Page.bundle_page_turn(mut p: Page, k: u64) needs { engine.ffi.Hb, engine.ffi.
     if p.plane.bundles.wins[k].page.is_empty() || !p.plane.bundles.wins[k].page[0].stale || p.plane.bundles.wins[k].page[0].w < 1.0 { return }
     p.plane.bundles.wins[k].page[0].settle(mut p.text)
     p.settings_redraw()
+    p.bundle_page_replay(k)
 }
 
 /// What was measured and laid is forgotten.
@@ -516,7 +603,10 @@ fn Page.bundle_page_press(mut p: Page, k: u64, x: f32, y: f32) {
         return
     }
     let .Some(at) = p.plane.bundles.wins[k].page[0].at_point(spot.0, spot.1) else { return }
+    // a place is one of the text as the app has it: none while a change of it is out
+    if p.plane.bundles.wins[k].page[0].wait > 0 { return }
     let keep = p.v.hands.shift
+    p.plane.bundles.wins[k].page[0].goal = -1.0
     p.plane.bundles.wins[k].page[0].press(at.0, keep, std.perf.now_ns())
     p.plane.bundles.wins[k].page[0].link = at.1
     p.settings_redraw()
@@ -583,7 +673,8 @@ fn Page.bundle_page_wheel(mut p: Page, k: u64, down: f32) {
 }
 
 fn Page.bundle_page_copy(mut p: Page, k: u64) {
-    let text = page_copied(p.plane.bundles.wins[k].page[0].doc.view_of(), p.plane.bundles.wins[k].page[0].anchor, p.plane.bundles.wins[k].page[0].caret)
+    let g = p.plane.bundles.wins[k].page[0]
+    let text = if g.edit { page_taken(g.doc.view_of(), g.anchor, g.caret) } else { page_copied(g.doc.view_of(), g.anchor, g.caret) }
     if !text.is_empty() { p.desktop.files.said = text }
 }
 
@@ -610,7 +701,14 @@ fn Page.bundle_page_key(mut p: Page, k: u64, key: u32, mods: u32) -> bool {
 /// A row of the desk's Edit menu for a page.
 fn Page.bundle_page_do(mut p: Page, k: u64, what: str) {
     p.plane.bundles.wins[k].menu = ""
-    if what == "copy" { p.bundle_page_copy(k) } else if what == "select-all" { p.plane.bundles.wins[k].page[0].select_all() }
+    if p.plane.bundles.wins[k].page[0].edit && (what == "paste" || what == "cut" || what == "undo" || what == "redo") {
+        // the page takes the keys back from a field
+        p.plane.bundles.wins[k].focus = ""
+        if p.bundle_page_busy(k) { return }
+        if what == "paste" { p.plane.bundles.paste_asked = true }
+        else if what == "cut" { let _ = p.bundle_page_write_key(k, code_of("x"), outside.CTRL, 0) }
+        else { p.bundle_key_told(k, code_of("z"), if what == "redo" { outside.CTRL | outside.SHIFT } else { outside.CTRL }, 0) }
+    } else if what == "copy" { p.bundle_page_copy(k) } else if what == "select-all" { p.plane.bundles.wins[k].page[0].select_all() }
     p.settings_redraw()
 }
 
@@ -618,6 +716,14 @@ fn Page.bundle_page_do(mut p: Page, k: u64, what: str) {
 fn Page.bundle_page_rows(p: Page, id: u32, k: u64) -> Vec<desk.scene.MenuRow> {
     let name: str = p.plane.space.card(id).name.clone()
     let g = p.plane.bundles.wins[k].page[0]
+    if g.edit {
+        return [
+            menu_row(0, "Cut", edit_call(name, "cut"), "Ctrl+X", g.anchor != g.caret)
+            menu_row(0, "Copy", edit_call(name, "copy"), "Ctrl+C", g.anchor != g.caret)
+            menu_row(0, "Paste", edit_call(name, "paste"), "Ctrl+V", true)
+            menu_row(1, "Select All", edit_call(name, "select-all"), "Ctrl+A", !g.doc.is_empty())
+        ]
+    }
     [
         menu_row(0, "Copy", edit_call(name, "copy"), "Ctrl+C", g.anchor != g.caret)
         menu_row(0, "Select All", edit_call(name, "select-all"), "Ctrl+A", !g.doc.is_empty())

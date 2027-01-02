@@ -1,0 +1,179 @@
+/// Markdown in and out, as far as a Writer document has it: headings, lists, quotes, code, tables, and bold and
+/// italic within a line. What else a Markdown file holds (links, pictures) stays as the letters it is written with.
+namespace writer
+
+/// The signs a backslash keeps as letters.
+fn md_escaped(c: u8) -> bool { c == '\\' || c == '*' || c == '`' }
+
+fn md_inline_out(p: office.WPara, mut out: str) {
+    for seg in office.para_segments(p, 0, p.text.len()) {
+        let bold = seg.fmt.bold && !office.style_default_bold(p.style)
+        let italic = seg.fmt.italic && p.style != "Quote"
+        let mark: str = if bold && italic { "***" } else if bold { "**" } else if italic { "*" } else { "" }
+        out.push(mark)
+        for c in p.text[seg.from..seg.to].chars() {
+            let code: u32 = c
+            if code < 128 && md_escaped(code.to_u8()) { out.push("\\") }
+            std.text.push_char(mut out, c)
+        }
+        out.push(mark)
+    }
+}
+
+pub fn md_out(doc: office.WriterDoc) -> str {
+    let out: str = ""
+    let listed = false
+    for p in doc.paragraphs {
+        let item = p.list_kind != "none"
+        if !out.is_empty() { out.push(if item && listed { "\n" } else { "\n\n" }) }
+        listed = item
+        if p.style == "Table" {
+            for r in 0..p.table.rows {
+                if r > 0 { out.push("\n") }
+                out.push("|")
+                for c in 0..p.table.cols { out.push(" ${office.table_cell_text(p.table, r, c).replace("|", "\\|").replace("\n", " ")} |") }
+                if r == 0 {
+                    out.push("\n|")
+                    for _ in 0..p.table.cols { out.push(" --- |") }
+                }
+            }
+        } else if p.style == "Code" {
+            out.push("```\n${p.text}\n```")
+        } else {
+            if p.style == "Title" { out.push("# ") }
+            else if p.style == "Heading 1" { out.push("## ") }
+            else if p.style == "Heading 2" { out.push("### ") }
+            else if p.style == "Heading 3" { out.push("#### ") }
+            else if p.style == "Quote" { out.push("> ") }
+            else if p.list_kind == "bullet" { out.push("- ") }
+            else if p.list_kind == "number" { out.push("1. ") }
+            md_inline_out(p, mut out)
+        }
+    }
+    out.push("\n")
+    out
+}
+
+/// A line's letters with their bold and italic marks read into spans.
+fn md_inline_in(mut p: office.WPara, text: str) {
+    let plain: str = ""
+    let marks: Vec<office.WSpan> = []
+    let (bold, italic, from) = (false, false, 0u64)
+    let i: u64 = 0
+    let base = office.para_fmt(p)
+    let flip: u32 = 0
+    while i <= text.len() {
+        flip = 0
+        if i < text.len() && text.byte(i) == '*' {
+            let n: u64 = 1
+            while i + n < text.len() && n < 3 && text.byte(i + n) == '*' { n += 1 }
+            flip = n.to_u32()
+        }
+        if flip > 0 || i == text.len() {
+            if plain.len() > from {
+                let fmt = base.clone()
+                if bold { fmt.bold = true }
+                if italic { fmt.italic = true }
+                marks.push(office.WSpan { from, to: plain.len(), fmt })
+            }
+            from = plain.len()
+            if i == text.len() { break }
+            if (flip & 2) != 0 { bold = !bold }
+            if (flip & 1) != 0 { italic = !italic }
+            i += flip.to_u64()
+            continue
+        }
+        if text.byte(i) == '\\' && i + 1 < text.len() && md_escaped(text.byte(i + 1)) { i += 1 }
+        let next = std.text.next_grapheme(text, i)
+        plain.push(text[i..next])
+        i = next
+    }
+    p.text = plain
+    office.para_set_segments(mut p, marks)
+}
+
+fn md_para(style: str, list: str, text: str) -> office.WPara {
+    let p = office.para_default(style)
+    p.list_kind = list.clone()
+    md_inline_in(mut p, clean(text))
+    p
+}
+
+fn md_row(line: str) -> Vec<str> {
+    let cells: Vec<str> = []
+    let cell: str = ""
+    let i: u64 = 1
+    while i < line.len() {
+        let next = std.text.next_grapheme(line, i)
+        if line.byte(i) == '\\' && i + 1 < line.len() && line.byte(i + 1) == '|' {
+            cell.push("|")
+            i += 2
+            continue
+        }
+        if line.byte(i) == '|' {
+            cells.push(cell.trim().clone())
+            cell = ""
+        } else { cell.push(line[i..next]) }
+        i = next
+    }
+    if !cell.trim().is_empty() { cells.push(cell.trim().clone()) }
+    cells
+}
+
+/// Where a numbered item's words start (0: it is none).
+fn md_numbered(line: str) -> u64 {
+    let i: u64 = 0
+    while i < line.len() && i < 9 && line.byte(i) >= '0' && line.byte(i) <= '9' { i += 1 }
+    if i > 0 && i + 1 < line.len() && line.byte(i) == '.' && line.byte(i + 1) == ' ' { i + 2 } else { 0u64 }
+}
+
+pub fn md_in(text: str) -> office.WriterDoc {
+    let paras: Vec<office.WPara> = []
+    let code: Option<str> = .None
+    let rows: Vec<Vec<office.WCell>> = []
+    for raw in text.lines() {
+        let line: str = raw.trim_end().clone()
+        if code.is_some() {
+            if line.starts_with("```") {
+                let p = office.para_default("Code")
+                p.text = clean(code ?? "")
+                if p.text.ends_with("\n") { p.text = p.text[0..p.text.len() - 1].clone() }
+                paras.push(move p)
+                code = .None
+            } else {
+                code = .Some("${code ?? ""}$line\n")
+            }
+            continue
+        }
+        if line.starts_with("|") {
+            let cells = md_row(line)
+            if cells.all({ c => c.replace("-", "").replace(":", "").is_empty() }) { continue }
+            let row: Vec<office.WCell> = []
+            for c in cells { row.push(office.WCell { text: clean(c), bold: rows.is_empty() }) }
+            rows.push(move row)
+            continue
+        }
+        if !rows.is_empty() {
+            paras.push(office.table_para(office.table_from_grid(std.mem.take(mut rows), true)))
+        }
+        if line.is_empty() { continue }
+        if line.starts_with("```") { code = .Some("") }
+        else if line.starts_with("#### ") { paras.push(md_para("Heading 3", "none", line[5..line.len()])) }
+        else if line.starts_with("### ") { paras.push(md_para("Heading 2", "none", line[4..line.len()])) }
+        else if line.starts_with("## ") { paras.push(md_para("Heading 1", "none", line[3..line.len()])) }
+        else if line.starts_with("# ") { paras.push(md_para("Title", "none", line[2..line.len()])) }
+        else if line.starts_with("> ") { paras.push(md_para("Quote", "none", line[2..line.len()])) }
+        else if line.starts_with("- ") || line.starts_with("* ") { paras.push(md_para("Normal", "bullet", line[2..line.len()])) }
+        else {
+            let at = md_numbered(line)
+            paras.push(if at > 0 { md_para("Normal", "number", line[at..line.len()]) } else { md_para("Normal", "none", line) })
+        }
+    }
+    if code is .Some(rest) {
+        let p = office.para_default("Code")
+        p.text = clean(rest)
+        paras.push(move p)
+    }
+    if !rows.is_empty() { paras.push(office.table_para(office.table_from_grid(std.mem.take(mut rows), true))) }
+    office.WriterDoc { title: "", author: "", paragraphs: paras }
+}
