@@ -18,21 +18,23 @@ fn monitor_proc_text(path: str) -> str needs { std.sys.Fs } {
     std.text.from_utf8_lossy(bytes.view_of())
 }
 
-/// The parents of `pid`, to the first.
-fn monitor_above(pid: u32) -> Vec<u32> needs { std.sys.Fs } {
-    let out: Vec<u32> = []
+/// The parents of `pid`, to the first, by number and name.
+fn monitor_above(pid: u32) -> Vec<(u32, str)> needs { std.sys.Fs } {
+    let out: Vec<(u32, str)> = []
     let at = pid
     for _ in 0..64 {
         let .Some((_, rest)) = monwire.stat_parts(monitor_proc_text("/proc/$at/stat")) else { break }
         at = monitor_num(rest[1])
         if at <= 1 { break }
-        out.push(at)
+        let name: str = match monwire.stat_parts(monitor_proc_text("/proc/$at/stat")) { .Some(p) => p.0, .None => "" }
+        out.push((at, name))
     }
     out
 }
 
-/// Why the process that has `pid` now, and started at `start`, is not ended; "" where it may be.
-fn monitor_may(pid: u32, start: u64) -> str needs { std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+/// Why the process that has `pid` now, and started at `start`, is not ended; "" where it may be. `held`: the
+/// processes that belong to a window (`monitor_helper`).
+fn monitor_may(pid: u32, start: u64, held: [u32]) -> str needs { std.sys.Fs, desk.ffi.Proc, launch.Posix } {
     let .Some((name, rest)) = monwire.stat_parts(monitor_proc_text("/proc/$pid/stat")) else { return "it has ended" }
     if rest[19] != "$start" { return "it has ended" }
     let uid: u32 = std.u32.MAX
@@ -42,23 +44,29 @@ fn monitor_may(pid: u32, start: u64) -> str needs { std.sys.Fs, desk.ffi.Proc, l
     }
     let exe: str = std.sys.Fs.read_link("/proc/$pid/exe") catch { std.sys.IoError { .. } => {
         // another's or a kernel thread: the name and the user still tell
-        return monitor_refusal(pid, uid, name, "")
+        return monitor_refusal(pid, uid, name, "", held)
     } }
-    monitor_refusal(pid, uid, name, exe)
+    monitor_refusal(pid, uid, name, exe, held)
 }
 
-/// `monitor_refused` for this desk.
-fn monitor_refusal(pid: u32, uid: u32, name: str, exe: str) -> str needs { std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+/// `monitor_refused` and `monitor_helper` for this desk.
+fn monitor_refusal(pid: u32, uid: u32, name: str, exe: str, held: [u32]) -> str needs { std.sys.Fs, desk.ffi.Proc, launch.Posix } {
     let own: u32 = launch.Posix.getpid().to_u32()
-    monitor_refused(pid, uid, name, exe, desk.ffi.Proc.getuid(), own, monitor_above(own).view_of(), own_folder())
+    let above: Vec<u32> = []
+    for a in monitor_above(own) { above.push(a.0) }
+    let no = monitor_refused(pid, uid, name, exe, desk.ffi.Proc.getuid(), own, above.view_of(), own_folder())
+    if !no.is_empty() { return no }
+    let line: Vec<(u32, str)> = [(pid, name.clone())]
+    for a in monitor_above(pid) { line.push(a.clone()) }
+    if monitor_helper(line.view_of(), own, held) { "omaplane runs it for itself; close the window it serves" } else { "" }
 }
 
 /// `signal` to that process and no other: its descriptor is taken first, so a number given again meanwhile is not
 /// hit. "" when sent.
-fn monitor_send(pid: u32, start: u64, signal: i32) -> str needs { std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+fn monitor_send(pid: u32, start: u64, signal: i32, held: [u32]) -> str needs { std.sys.Fs, desk.ffi.Proc, launch.Posix } {
     let fd = launch.Posix.pidfd(pid.to_i32(), 0u32)
     if fd < 0 { return "it has ended" }
-    let why = monitor_may(pid, start)
+    let why = monitor_may(pid, start, held)
     if why.is_empty() && desk.ffi.Proc.pidfd_send(fd, signal, 0u64, 0u32) != 0 { why = "the system refused" }
     let _ = launch.Posix.close(fd)
     why
@@ -74,8 +82,9 @@ fn Page.monitor_ask(mut p: Page, force: bool) needs { host.wire.Wire, host.wire.
     let .Some(r) = row else { return }
     let targets: Vec<(u32, u64)> = []
     let why: str = ""
+    let held = p.monitor_held()
     for t in r.roots {
-        let no = monitor_may(t.0, t.1)
+        let no = monitor_may(t.0, t.1, held.view_of())
         if no.is_empty() { targets.push(t) } else { why = no }
     }
     if targets.is_empty() {
@@ -116,8 +125,9 @@ fn Page.monitor_agreed(mut p: Page) needs { host.wire.Wire, host.wire.Server, st
         p.plane.monitor.said = "${a.name} was asked to close. Still there? ${p.plane.monitor.look.end} again ends it."
     } else {
         let why: str = ""
+        let held = p.monitor_held()
         for t in a.targets {
-            let no = monitor_send(t.0, t.1, if a.force { MONITOR_KILL } else { MONITOR_TERM })
+            let no = monitor_send(t.0, t.1, if a.force { MONITOR_KILL } else { MONITOR_TERM }, held.view_of())
             if !no.is_empty() { why = no }
         }
         p.plane.monitor.said = if why.is_empty() { "${a.name} was ${if a.force { "forced to quit" } else { "told to end" }}" } else { "${a.name}: $why" }

@@ -837,7 +837,9 @@ heading to sort, arrows move the choice and unfold, `Enter` or a double press go
   (Processes, Performance, Details), the others a plain one.
 - **Ending** (`Delete`, or the End key; `Shift+Delete` forces) asks first, Cancel chosen. An app with windows is asked to
   close them; End again sends SIGTERM, Force SIGKILL, through `pidfd_open` with the start time compared. Only your own
-  processes; never omaplane and its programs, what it runs under, Hyprland, systemd or dbus.
+  processes; never omaplane and its programs, what it runs under, Hyprland, systemd or dbus; nor a helper it runs for
+  itself (what descends from the desk and belongs to no window or started program, such as a boxed app's runner),
+  except what runs in its terminals.
 - **Agents** can neither open nor answer that question, and there is no action for it that a look or a bar could name.
 
 Not there yet: programs in omaplane's terminals are listed under "omaplane", apps started outside omaplane under
