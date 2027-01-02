@@ -18,8 +18,8 @@ const APPWALL_SAVING_APART: u32 = 6
 const APPWALL_POWER_NS: u64 = 10000000000
 const APPWALL_AS_PLUGGED: u32 = 1
 const APPWALL_REST: u32 = 2
-/// A timer as long as this is kept also where nothing moves (the day goes on), and a picture that waits longer
-/// than `APPWALL_STANDS_NS` stands.
+/// A timer as long as this is kept also where nothing moves (the day goes on), and an app whose next picture is
+/// further off than `APPWALL_STANDS_NS` is taken to be paused.
 const APPWALL_SLOW_MS: u64 = 30000
 const APPWALL_STANDS_NS: u64 = 40000000000
 /// The words over the wallpaper are read by it again when it has changed this much since they last were, levels of
@@ -71,6 +71,8 @@ struct AppWall {
     /// The computer runs on its battery, and when that is looked at again.
     battery: bool = false
     power_due: u64 = 0
+    /// It says its picture is paused.
+    paused: bool = false
     /// It asked to be asked again only after a long time.
     slow: bool = false
     /// The picture the words over the ground were last read by, and when.
@@ -357,6 +359,7 @@ fn Page.appwall_answer(mut p: Page, line: str, first: bool) needs { desk.ffi.Pro
     p.plane.bundles.wall.weather = said.weather ?? Sky {}
     p.plane.bundles.wall.grain = said.grain
     p.plane.bundles.wall.slow = said.timer >= APPWALL_SLOW_MS
+    p.plane.bundles.wall.paused = said.paused
     let last = p.plane.bundles.wall.last
     p.plane.bundles.wall.due = appwall_next(last, said.timer, std.num.max(p.plane.bundles.wall.step, APPWALL_STEP_NS))
     let .Some(paint) = said.paint else { return }
@@ -412,14 +415,25 @@ fn Page.appwall_upload(mut p: Page, g: u64) needs { std.sys.Stdio, engine.ffi.Wa
     }
 }
 
+/// Whether the wallpaper's app is paused: it says so, or its next picture is very far off. The grain over it and
+/// what falls over it then stand.
+fn Page.appwall_held(p: Page) -> bool {
+    let live = p.plane.bundles.wall
+    !live.path.is_empty() && !live.failed && appwall_pause(live.paused, live.last, live.due)
+}
+
+fn appwall_pause(said: bool, asked: u64, due: u64) -> bool { said || due > asked + APPWALL_STANDS_NS }
+
 /// What falls now: the wallpaper's app's, while it is the wallpaper and says any, else the desk's own.
 fn Page.appwall_sky(mut p: Page) needs { std.sys.Stdio } {
     let live = p.plane.bundles.wall
     let none = live.path.is_empty() || live.failed
+    let now = std.perf.now_ns()
+    p.sky = sky_hold(p.sky, p.appwall_held(), now)
     let want = if none || live.weather.kind == SKY_NONE || live.weather.amount <= 0.0 { p.sky_own } else { live.weather }
     if want.kind == p.sky.kind && want.amount == p.sky.amount && want.wind == p.sky.wind && want.thunder == p.sky.thunder { return }
     // what is there dries, runs off or falls out (sky.blood)
-    p.sky = sky_next(p.sky, want, (std.perf.now_ns() - p.sky.since).to_f32() / 1000000000.0)
+    p.sky = sky_next(p.sky, want, sky_clock(p.sky, now).to_f32() / 1000000000.0)
     p.settings_redraw()
     p.wall_news(WallNews { changed: true })
 }
@@ -431,11 +445,10 @@ fn Page.film_grain(p: Page) -> f32 {
 }
 
 /// How long one picture of the film lasts, ns: 24 a second as in a cinema, 8 to save the battery. 0: the grain stands,
-/// with reduced motion, at rest on the battery, and while the app's own picture stands (paused: no next one is asked
-/// for within a minute).
+/// with reduced motion, at rest on the battery, and while the app is paused (`appwall_held`).
 fn Page.film_beat(p: Page) -> u64 {
     if p.film_grain() <= 0.0 { return 0 }
-    film_lasts(p.v.anim.reduced || p.plane.bundles.wall.due > p.plane.bundles.wall.last + APPWALL_STANDS_NS, p.appwall_saving())
+    film_lasts(p.v.anim.reduced || p.appwall_held(), p.appwall_saving())
 }
 
 fn film_lasts(still: bool, saving: u32) -> u64 { if still || saving == 2 { 0 } else if saving == 1 { 3 * SKY_MOVING } else { SKY_MOVING } }

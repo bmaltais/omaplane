@@ -124,17 +124,20 @@ if [ "$screens" = 1 ]; then
   fi
   timeout 20 build/desk "do" "app.resize app=Ebb width=420 height=560" >>"$out/act.log" 2>&1; sleep 1
   # what does not fit is scrolled to, by the wheel over any row and by the bar at the right
-  read -r x y <<<"$(place speed)"
-  # (over the words beside the slider, which take no press)
+  read -r x y <<<"$(place follow)"
+  # (over the words beside the switch, which take no press)
   point "to $((x - 190)) $y"; sleep 0.3; point "wheel -3"; sleep 0.6
-  read -r _ y2 <<<"$(place speed)"
+  read -r _ y2 <<<"$(place follow)"
   [ $((y - y2)) -gt 20 ] || fail "the wheel does not scroll: $y, $y2"
   shot scrolled
-  # (the bar is 120 right of the middle of the speed's slider)
-  point "to $((x + 120)) $((y2 + 60))"; point down; point "to $((x + 120)) $((y2 - 340))"; sleep 0.3; point up; sleep 0.6
-  read -r _ y3 <<<"$(place speed)"
+  # (the bar is 42 right of the middle of the switch)
+  point "to $((x + 42)) $((y2 + 60))"; point down; point "to $((x + 42)) $((y2 - 340))"; sleep 0.3; point up; sleep 0.6
+  read -r _ y3 <<<"$(place follow)"
   [ $((y3 - y2)) -gt 20 ] || fail "the bar does not scroll back: $y2, $y3"
   timeout 20 build/desk "do" "app.resize app=Ebb width=420 height=756" >>"$out/act.log" 2>&1; sleep 1
+  # the rows of the window, scrolled down (-) or back up
+  read -r wx wy <<<"$(place follow)"
+  scroll() { point "to $((wx - 190)) $wy"; point "wheel $1"; sleep 0.8; }
   press use
   [ -n "$(pictures)" ] || fail "no picture after the press"
   goes || fail "it does not move"
@@ -147,6 +150,7 @@ if [ "$screens" = 1 ]; then
   goes || fail "it does not go on after the pause"
   [ "${4:-}" = measure ] && measure "no grain"
   # the grain chosen in the window is laid over the wallpaper by the desk
+  scroll -20
   press grain
   case "$(wall)" in *" grain 0 "*) fail "the grain does not reach the wallpaper" ;; esac
   shot grain
@@ -161,9 +165,23 @@ if [ "$screens" = 1 ]; then
   cmp -s <(magick "$out/$name-grain-moves.png" -crop 200x200+1500+600 rgb:-) <(magick "$out/$name-grain-moves2.png" -crop 200x200+1500+600 rgb:-) && fail "the grain does not move"
   [ "${4:-}" = measure ] && measure "with grain"
   # the weather chosen in the window falls over the wallpaper, and stops when none is chosen again
+  scroll 20
+  press weather-list
   press weather-2
   case "$(wall)" in *"sky 2 "*) ;; *) fail "the snow chosen in the window does not fall" ;; esac
+  sleep 2
   shot snow
+  # a pause holds the snow where it is, and it goes on afterwards (a piece of the ground clear of the window)
+  same() { cmp -s <(magick "$out/$name-$1.png" -crop 500x900+1380+60 rgb:-) <(magick "$out/$name-$2.png" -crop 500x900+1380+60 rgb:-); }
+  press pause
+  sleep 0.5
+  shot snow-held; sleep 0.3; shot snow-held2
+  same snow-held snow-held2 || fail "the snow goes on in a pause"
+  press pause
+  sleep 0.5
+  shot snow-on; sleep 0.3; shot snow-on2
+  same snow-on snow-on2 && fail "the snow does not go on after the pause"
+  press weather-list
   press weather-0
   case "$(wall)" in *"sky 2 "*) fail "the snow does not stop" ;; esac
   ebb=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)

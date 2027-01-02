@@ -28,9 +28,10 @@ const SHARES: [f32; 10] = [1.0, 1.0, 1.0, 1.0, 0.16, 0.16, 0.26, 0.18, 0.22, 0.6
 /// When there is less to fall through the air than there was, what was there falls out: `flakes` is the amount
 /// still on its way, and `ended` when no more of it came. When there is more, what is new comes up slowly: `was` is
 /// the amount that was there, `began` when more came. Each by its row of the card's table. A new wind is come to
-/// slowly too: from `wind_from` since `wind_at`, when it had carried `run` px.
+/// slowly too: from `wind_from` since `wind_at`, when it had carried `run` px. While the wallpaper is paused the
+/// weather's clock stands, since `held_at` (0: it runs); `held` is how long it has stood before (`sky_clock`).
 @derive(Copy)
-struct Sky { kind: u32 = 0, amount: f32 = 0.0, wind: f32 = 0.0, thunder: bool = false, since: u64 = 0, flakes: [f32; 10] = [0.0; 10], ended: [f32; 10] = [0.0; 10], was: [f32; 10] = [0.0; 10], began: [f32; 10] = [-100.0; 10], wind_from: f32 = 0.0, wind_at: f32 = 0.0, run: f32 = 0.0 }
+struct Sky { kind: u32 = 0, amount: f32 = 0.0, wind: f32 = 0.0, thunder: bool = false, since: u64 = 0, flakes: [f32; 10] = [0.0; 10], ended: [f32; 10] = [0.0; 10], was: [f32; 10] = [0.0; 10], began: [f32; 10] = [-100.0; 10], wind_from: f32 = 0.0, wind_at: f32 = 0.0, run: f32 = 0.0, held: u64 = 0, held_at: u64 = 0 }
 
 /// The kind a name says; none for a name unknown.
 fn sky_kind(name: str) -> u32 {
@@ -41,6 +42,25 @@ fn sky_kind(name: str) -> u32 {
 /// How long what is new and a new wind take, s; what came within this long of the start is there at once.
 const SKY_FADE: f32 = 6.0
 const SKY_AT_START: f32 = 5.0
+
+/// How long the weather has been played by `now`, ns: the time since `since` without its pauses. All of it is
+/// found from this, so that in a pause it stands where it is and goes on from there.
+fn sky_clock(s: Sky, now: u64) -> u64 {
+    let at = if s.held_at != 0 { s.held_at } else { now }
+    let from = s.since + s.held
+    if at > from { at - from } else { 0 }
+}
+
+/// The clock stands from `now` on, or goes on.
+fn sky_hold(s: Sky, on: bool, now: u64) -> Sky {
+    let next = s
+    if on && next.held_at == 0 { next.held_at = now }
+    if !on && next.held_at != 0 {
+        next.held += now - next.held_at
+        next.held_at = 0
+    }
+    next
+}
 
 /// The steady wind at `t`, on its way to what is asked.
 fn sky_wind_now(s: Sky, t: f32) -> f32 {
@@ -85,6 +105,8 @@ fn sky_next(old: Sky, want: Sky, t: f32) -> Sky {
     next.wind_from = old.wind_from
     next.wind_at = old.wind_at
     next.run = old.run
+    next.held = old.held
+    next.held_at = old.held_at
     if want.wind != old.wind {
         next.wind_from = sky_wind_now(old, t)
         next.wind_at = t
@@ -102,6 +124,12 @@ fn sky_next(old: Sky, want: Sky, t: f32) -> Sky {
             next.was[row] = was
             next.began[row] = if t < SKY_AT_START { -100.0 } else { t }
         }
+    }
+    // in a pause no time goes by in which anything could fall out or come up: what is chosen is there
+    if old.held_at != 0 {
+        next.flakes = [0.0; 10]
+        next.began = [-100.0; 10]
+        next.wind_from = next.wind
     }
     next
 }
@@ -157,7 +185,7 @@ fn sky_lift(t: f32) -> f32 {
 /// Between two pictures of the weather at `t`, ns; 0: it stands, and asks for none. `pane`: the water on the
 /// glass (`Water.pane`).
 fn sky_beat(s: Sky, t: f32, reduced: bool, pane: u32) -> u64 {
-    if reduced { return 0 }
+    if reduced || s.held_at != 0 { return 0 }
     if sky_any_falls(s, t) { return SKY_MOVING }
     let on = s.kind != SKY_NONE && s.amount > 0.0
     // (a lift is looked for a little ahead, so that its rise is not missed)
@@ -170,9 +198,12 @@ fn sky_beat(s: Sky, t: f32, reduced: bool, pane: u32) -> u64 {
 /// reason has the same weather; still with reduced motion.
 fn sky_time(s: Sky, now: u64, reduced: bool, pane: u32) -> f32 {
     if reduced { return SKY_STILL }
-    let passed = if now > s.since { now - s.since } else { 0 }
+    let passed = sky_clock(s, now)
     let t = passed.to_f32() / 1000000000.0
-    let beat = sky_beat(s, t, false, pane)
+    // (a pause keeps to the beat it stopped on)
+    let going = s
+    going.held_at = 0
+    let beat = sky_beat(going, t, false, pane)
     if beat == 0 { return t }
     (passed / beat * beat).to_f32() / 1000000000.0
 }
