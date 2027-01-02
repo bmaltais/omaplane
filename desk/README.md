@@ -721,6 +721,11 @@ folder). The dock's file key and the person's default file manager are as they w
   called Home, the pinned folders as tiles (a press goes there, a dragged file is taken) over the recent files, which
   behave as in Recents. The home folder stays a place beside it (`home_called`: "Home folder"). A window still opens
   on the home folder. The bin is called by the look's `bin_called` in the column, the title and the path (Recycle Bin).
+- **Icon size and digits** (`src/browse_view.blood`). Four sizes of icons (Glass: Icon Size in the ground's menu;
+  Skylight: its View menu), kept per look (`$XDG_STATE_HOME/omaplane/files-icons-*`). Where `Enter` does not rename,
+  `Ctrl+Shift+1..8` are Explorer's views (its tiles are icons here, its content a list) and `Ctrl+1..9` go to a tab
+  when there are two or more (9: the last).
+- **Tags**: a look that offers tags (`[tags]`) shows their dots beside the names here as on the desktop.
 - **Recents** (`src/browse_recents.blood`; a place the look's `[column]` names, Glass): what was opened from a Files
   window, the last first, as a list in `$XDG_STATE_HOME/omaplane/files-recent`. A file that is gone drops out. Files
   are not made, pasted or renamed there; the menu has Show in Enclosing Folder.
@@ -2288,8 +2293,9 @@ middle = apps.menu {app}
 start = 80
 ```
 
-A name the program does not know is said and skipped. A wrong value breaks the file: it is said with its line, and
-the last good one stays.
+A name the program does not know is said and skipped, and so is a menu's row that means nothing and an action a
+theme may not name: the rest of the bar stands. A wrong value breaks the file: it is said with its line, and the
+last good one stays.
 
 ### A bar along the top edge
 
@@ -2313,7 +2319,8 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
 - `words`: `say`, `size`, `weight`, `else` (when `say` comes to nothing). In `say`: `{app.name}` (the app in use),
   `{day}` and `{time}` (as the clock says them: 12 or 24 hours, seconds), `{time:FORM}` (`yyyy MMMM MMM MM M dddd
   ddd dd d HH H hh h mm AP`), `{time:date}` (the date in short as the person's region writes it, by `LC_ALL`,
-  `LC_TIME` or `LANG`: 1/2/2027 in `en_US`, 02/01/2027 in `en_GB`, 2027-01-02 where the region is not known).
+  `LC_TIME` or `LANG`: 1/2/2027 in `en_US`, 02/01/2027 in `en_GB`, 2027-01-02 where the region is not known), `{time:day-date}` and `{time:long-date}` (the long date without and with
+  the year, day before month where the region says so).
 - `key`: a sign, `strokes = x y x y | x y ...` (lines in a box of 32) or `sign = {sound.sign}` / `{models.sign}`
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
   box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the
