@@ -243,6 +243,13 @@ part_glass() {
   heard "a row sends its own Event" '^Event chat 1 clicked$'
   no_menu
   settle
+  read -r x y <<<"$(top_key 1)"
+  press "$x" "$y"
+  await "a left press opens the menu of one that has one" menu "[row Open chat "
+  ! grep -q '^Activate chat' "$dir/stand.log" || fail "the chat was activated too"
+  wtype -s 100 -k Escape
+  no_menu
+  settle
   read -r x y <<<"$(top_key 3)"
   press "$x" "$y"
   await "one that is only a menu opens it" menu "[row Connect "
