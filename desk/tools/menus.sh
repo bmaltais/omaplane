@@ -58,7 +58,7 @@ title_spot() { local at; at=$(place slab.1); echo "$(( $(of slab.1 1) + 150 )) $
 glass() { # night
   desk_of Glass "$1"
   both Glass "$1"
-  is "Glass's desktop menu" "New Folder|Get Info|Change Wallpaper…|Edit Widgets|Use Stacks|Sort By|Clean Up|Clean Up By|Show View Options"
+  is "Glass's desktop menu" "New Folder|Get Info|Change Wallpaper…|Edit Widgets…|Use Stacks|Sort By|Clean Up|Clean Up By|Show View Options"
   esc
   # shellcheck disable=SC2046
   rpress $(dock_key); grim "$dir/glass-dock.png"; say "Glass dock: $(rows)"; esc
@@ -618,11 +618,11 @@ part_windows() {
   extra=()
   sleep 1
   click "$(bar_word File)" 15; sleep 0.8; grim "$dir/windows-files.png"
-  is "Files' File menu" "New Window|New Folder|Open|Close Window|Get Info|Rename|Duplicate|Quick Look|Move to Trash|Find"
+  is "Files' File menu" "New Window|New Tab|New Folder|Open|Close Window|Get Info|Rename|Duplicate|Quick Look|Move to Trash|Find"
   has "Files: nothing chosen, Open greys" menu "dim:Open"
   esc
   click "$(bar_word View)" 15; sleep 0.8
-  is "Files' View menu" "as Icons|as List|Sort By|Show Hidden Files"
+  is "Files' View menu" "as Icons|as List|as Columns|Sort By|Show Hidden Files"
   esc
 }
 part_glass() { glass Day; }

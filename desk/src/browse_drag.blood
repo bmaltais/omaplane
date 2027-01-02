@@ -24,7 +24,7 @@ const CLICK_LETS_GO: u32 = 2
 /// `from`: the window they are dragged from (0: the desktop) and `folder`, where they are. `file` and `click`: the one pressed and what that
 /// was. Under the
 /// pointer: `into`, the folder, of window `on` (0: the desktop's), and what it does (`kind`).
-struct FilesDrag { from: u32, folder: str, paths: Vec<str>, start: [f32; 2] = [0.0, 0.0], file: str = "", click: u32 = 0, moved: bool = false, into: str = "", on: u32 = 0, kind: u32 = 0, copy: bool = false, band: bool = false, edge: str = "", now: [f32; 2] = [0.0, 0.0], picked: Vec<str> = [], widths: Vec<(str, f32)> = [] }
+struct FilesDrag { from: u32, folder: str, at: str = "", paths: Vec<str>, start: [f32; 2] = [0.0, 0.0], file: str = "", click: u32 = 0, moved: bool = false, into: str = "", on: u32 = 0, kind: u32 = 0, copy: bool = false, band: bool = false, edge: str = "", now: [f32; 2] = [0.0, 0.0], picked: Vec<str> = [], widths: Vec<(str, f32)> = [] }
 
 /// Whether a drag copies: with the look's key (`ctrl` or `alt`), or to another drive; where the key is `Ctrl`,
 /// `Shift` moves there too.
@@ -43,7 +43,8 @@ fn drive_of(path: str, places: [SidePlace]) -> str {
 
 /// What the folder `into` does with `paths` from the folder `from`: `kind` where it takes them.
 fn drop_kind(paths: [str], from: str, into: str, kind: u32, copy: bool, trash: str) -> u32 {
-    if into.is_empty() { return DROP_NONE }
+    // (Recents takes nothing)
+    if !into.starts_with("/") { return DROP_NONE }
     if kind == DROP_TRASH { return DROP_TRASH }
     // nothing is put inside the Trash by hand, and no folder into itself
     if !trash.is_empty() && (into == trash || into.starts_with("$trash/")) { return DROP_NONE }
@@ -75,7 +76,10 @@ fn Page.browse_drag_start(mut p: Page, k: u64, file: str, x: f32, y: f32, click:
     for path in paths { if p.browse_trashed(path) { return } }
     paths = outermost(paths.view_of())
     if paths.is_empty() { return }
-    p.plane.browse.drag = .Some(FilesDrag { from: p.plane.browse.wins[k].id, folder, paths, start: [x, y], file: file.clone(), click })
+    // they are from one folder, or (out of folders open in place) from none
+    let held = folder_of(paths[0])
+    if paths.any({ path => folder_of(path) != held }) { held = "" }
+    p.plane.browse.drag = .Some(FilesDrag { from: p.plane.browse.wins[k].id, at: folder, folder: held, paths, start: [x, y], file: file.clone(), click })
 }
 
 /// The pointer has the drag at window position `x y` with the keys `mods`: what is there, and what it would do.
@@ -101,6 +105,10 @@ fn Page.browse_drag_over(mut p: Page, move from: FilesDrag, x: f32, y: f32, mods
         } else if what == "item" && n < p.plane.browse.wins[k].shown.len() && p.plane.browse.wins[k].shown[n].dir {
             into = p.browse_path(k, p.plane.browse.wins[k].shown[n].file)
             kind = DROP_ITEM
+        } else if what == "item" && n < p.plane.browse.wins[k].shown.len() && p.browse_tree(k) && p.plane.browse.wins[k].shown[n].file.contains("/") {
+            // a file of an open folder stands for that folder
+            into = folder_of(p.browse_path(k, p.plane.browse.wins[k].shown[n].file))
+            kind = DROP_ITEM
         } else if what == "side" && n < p.plane.browse.places.len() && p.plane.browse.places[n].what == "unmounted" {
             // a drive that is not mounted takes nothing
             into = ""
@@ -123,7 +131,7 @@ fn Page.browse_drag_over(mut p: Page, move from: FilesDrag, x: f32, y: f32, mods
         }
     }
     let places: Vec<SidePlace> = p.plane.browse.places.clone()
-    d.copy = kind != DROP_TRASH && !into.is_empty() && drag_copies(mods, p.plane.browse.look.drag_copy, drive_of(d.folder, places.view_of()), drive_of(into, places.view_of()))
+    d.copy = kind != DROP_TRASH && !into.is_empty() && drag_copies(mods, p.plane.browse.look.drag_copy, drive_of(if d.paths.is_empty() { "" } else { folder_of(d.paths[0]) }, places.view_of()), drive_of(into, places.view_of()))
     d.kind = drop_kind(d.paths.view_of(), d.folder, into, kind, d.copy, p.plane.browse.trash)
     d.into = into
     d.on = on
@@ -140,7 +148,7 @@ fn Page.browse_drag_over(mut p: Page, move from: FilesDrag, x: f32, y: f32, mods
 }
 
 /// The pointer while something is dragged. True: the event is the drag's alone.
-fn Page.browse_drag_event(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.Proc } {
+fn Page.browse_drag_event(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.Proc, std.sys.Fs } {
     let .Some(d) = p.plane.browse.drag.clone() else { return false }
     let kind = ev.kind
     // a box, or a heading's edge: no file is in the hand
@@ -155,6 +163,7 @@ fn Page.browse_drag_event(mut p: Page, ev: outside.Event) -> bool needs { desk.f
         }
         if kind == outside.UP || kind == outside.DOWN || kind == outside.RIGHT_DOWN || kind == outside.LEAVE {
             p.plane.browse.drag = .None
+            if d.moved && !d.edge.is_empty() && d.edge != "column" && d.edge != "tab" { p.browse_widths_keep(d.from) }
             if kind == outside.UP { p.v.hands.hold = .Nothing }
             p.settings_redraw()
             return kind == outside.UP
@@ -175,7 +184,7 @@ fn Page.browse_drag_event(mut p: Page, ev: outside.Event) -> bool needs { desk.f
         if d.from == 0 { return false }
         p.plane.browse.drag = .None
         if !d.moved {
-            if p.browse_index(d.from) is .Some(k) && p.plane.browse.wins[k].folder == d.folder {
+            if p.browse_index(d.from) is .Some(k) && p.plane.browse.wins[k].folder == d.at {
                 if d.click == CLICK_ONLY { p.plane.browse.wins[k].picked = [d.file.clone()] }
                 if d.click == CLICK_LETS_GO { p.plane.browse.wins[k].picked.retain { f => f != d.file } }
                 p.settings_redraw()

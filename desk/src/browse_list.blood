@@ -23,7 +23,7 @@ struct BrowseJob { serial: u64, folder: str, watch: i32, places: bool = false, q
 struct BrowseRead { serial: u64, folder: str, entries: Vec<FileEntry>, failed: str = "", more: u64 = 0, wd: i32 = -1, places: Vec<SidePlace> }
 
 /// The person's home, their settings' folder and their trash.
-struct BrowseHomes { home: str, config: str, trash: str, mounts: str = "/proc/self/mounts" }
+struct BrowseHomes { home: str, config: str, trash: str, mounts: str = "/proc/self/mounts", recents: str = "" }
 
 /// The side column's places that are there: the home, the folders of `user-dirs.dirs` (`dirs`), the drives mounted
 /// under /run/media and /mnt (by name only: none is looked into), and the Trash.
@@ -31,6 +31,7 @@ fn side_places(homes: BrowseHomes, dirs: str, mounts: str) -> Vec<SidePlace> nee
     let home: str = homes.home.clone()
     let trash: str = homes.trash.clone()
     let out: Vec<SidePlace> = []
+    if !homes.recents.is_empty() { out.push(SidePlace { what: "recents", path: RECENTS, name: "Recents" }) }
     if home.starts_with("/") { out.push(SidePlace { what: "home", path: home.clone(), name: "Home" }) }
     let named: [(str, str, str)] = [
         ("desktop", "XDG_DESKTOP_DIR", "Desktop")
@@ -152,6 +153,11 @@ fn read_folders(jobs: std.sync.Channel<BrowseJob>, done: std.sync.Channel<Browse
             let mounts: str = said_in(homes.mounts) ?? ""
             out.places = side_places(homes, dirs, mounts)
         }
+        if job.folder == RECENTS {
+            out.entries = recents_read(said_in(homes.recents) ?? "")
+            let _ = done.try_send(move out)
+            continue
+        }
         // the home's trash is made when first used: until then it is an empty folder
         if job.folder == "${homes.trash}/files" && !there(job.folder) {
             let _ = done.try_send(move out)
@@ -244,6 +250,8 @@ const ACT_RENAME_MANY: u32 = 4
 const ACT_RESIZE: u32 = 5
 /// A picture edited in the viewer, saved as `how.replace` says.
 const ACT_EDIT: u32 = 6
+/// Files of the bin back where they were (browse_bin.blood).
+const ACT_PUT_BACK: u32 = 7
 
 /// What the hand is asked. `folder`: where (for a move, where to). `name`: a new name; `names`: one for each of `paths`.
 struct BrowseAct { what: u32, win: u32, folder: str, paths: Vec<str>, name: str = "", trash: str = "", zone: i64 = 0, names: Vec<str> = [], how: Resizing = Resizing {}, recipe: Recipe = Recipe {} }
@@ -253,7 +261,7 @@ struct BrowseAct { what: u32, win: u32, folder: str, paths: Vec<str>, name: str 
 struct BrowseDid { what: u32, win: u32, folder: str, items: Vec<DeskDone>, names: Vec<str>, why: str = "", from: str = "" }
 
 /// One piece of file work, by the desktop's own moves: nothing is written over and nothing deleted.
-fn file_work(a: BrowseAct) -> BrowseDid needs { desk.ffi.Proc, std.sys.Fs } {
+fn file_work(a: BrowseAct) -> BrowseDid needs { desk.ffi.Proc, std.sys.Fs, std.sys.Clock } {
     let out = BrowseDid { what: a.what, win: a.win, folder: a.folder.clone(), items: [], names: [] }
     if a.what == ACT_RENAME && !a.paths.is_empty() {
         let from: str = a.paths[0].clone()
@@ -274,8 +282,20 @@ fn file_work(a: BrowseAct) -> BrowseDid needs { desk.ffi.Proc, std.sys.Fs } {
             }
             .Err(why) => { out.why = why.clone() }
         }
+    } else if a.what == ACT_TEXT {
+        match new_text_in(a.folder) {
+            .Ok(name) => {
+                out.items.push(DeskDone { to: "${a.folder}/$name" })
+                out.names.push(name.clone())
+            }
+            .Err(why) => { out.why = why.clone() }
+        }
     } else if a.what == ACT_TRASH {
         let (items, why) = trashed(a.paths.view_of(), a.trash, a.zone)
+        out.items = move items
+        out.why = why
+    } else if a.what == ACT_PUT_BACK {
+        let (items, why) = put_back(a.paths.view_of(), a.trash)
         out.items = move items
         out.why = why
     } else if a.what == ACT_RENAME_MANY {
@@ -292,7 +312,7 @@ fn file_work(a: BrowseAct) -> BrowseDid needs { desk.ffi.Proc, std.sys.Fs } {
 }
 
 /// The hand's thread, until the jobs' channel is closed: one piece after another, in the order asked.
-fn do_files(jobs: std.sync.Channel<BrowseAct>, done: std.sync.Channel<BrowseDid>) needs { QuickFile, desk.ffi.Proc, std.sys.Fs } {
+fn do_files(jobs: std.sync.Channel<BrowseAct>, done: std.sync.Channel<BrowseDid>) needs { QuickFile, desk.ffi.Proc, std.sys.Fs, std.sys.Clock } {
     while true {
         let act: BrowseAct = jobs.recv() catch { std.sync.ChannelClosed => { break } }
         let _ = done.try_send(if act.what == ACT_RESIZE || act.what == ACT_EDIT { picture_work(act) } else { file_work(act) })

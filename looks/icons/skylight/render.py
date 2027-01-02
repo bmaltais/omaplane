@@ -279,9 +279,10 @@ def gear():
 
 
 def task_view():
-    layer([rrect(4, 7, 40, 36, 7)], 0.0, 3.0, paint("#b6c3d6", "#76859d", 7, 43), 1.0)
-    layer([rrect(19, 20, 41, 38, 7)], 6.0, 3.4, paint("#58b8fc", "#0a68c8", 20, 58), 1.2)
-    layer([rrect(23, 30, 33, 24, 3.5)], 9.6, 0.8, paint("#f2f9ff", "#c4e2fc", 30, 54), 0.3)
+    # greys, so that the group on the taskbar has one blue sign, Start's: a dark window behind, a light one before
+    layer([rrect(4, 7, 40, 36, 7)], 0.0, 3.0, paint("#45454a", "#232327", 7, 43), 1.0)
+    layer([rrect(19, 20, 41, 38, 7)], 6.0, 3.4, paint("#d4d6da", "#aeb1b8", 20, 58), 1.2)
+    layer([rrect(23, 30, 33, 24, 3.5)], 9.6, 0.8, paint("#fafafa", "#e2e3e6", 30, 54), 0.3)
 
 
 def plane():
