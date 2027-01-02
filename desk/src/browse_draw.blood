@@ -140,6 +140,10 @@ fn Page.browse_key_of(p: Page, k: u64, what: str) -> (str, bool) {
     if what == "refresh" { return ("↻", true) }
     if what == "share" { return ("Share", some) }
     if what == "more" { return ("…", true) }
+    if what == "group" { return ("Group", true) }
+    // the key of the pane at the right, by the word the pane has over it
+    if what == "details" { return (p.plane.browse.look.pane_title.clone(), p.plane.browse.look.pane > 0.0) }
+    if what == "tag" { return ("Tags", some && takes && !p.desktop.tag_look.is_empty()) }
     ("", false)
 }
 
@@ -213,6 +217,41 @@ fn Page.browse_path_parts(p: Page, k: u64, mut l: Laid, x: f32, cy: f32, room: f
     }
 }
 
+/// The capsule of the look the key `what` stands on.
+fn capsule_of(capsules: [str], what: str) -> Option<u64> {
+    for i in 0..capsules.len() { if std.text.split(capsules[i], ",").any({ w => w == what }) { return .Some(i) } }
+    .None
+}
+
+/// Whether the keys at `i` and the next stand on one floating capsule.
+fn BrowseLook.joined(l: BrowseLook, keys: [str], i: u64) -> bool {
+    if l.capsule_high <= 0.0 || i + 1 >= keys.len() { return false }
+    let .Some(a) = capsule_of(l.capsules.view_of(), keys[i]) else { return false }
+    capsule_of(l.capsules.view_of(), keys[i + 1]) is .Some(b) && a == b
+}
+
+/// The room after the key at `i` of a row.
+fn BrowseLook.bar_gap(l: BrowseLook, keys: [str], i: u64) -> f32 {
+    if l.capsule_high <= 0.0 { 8.0 } else if l.joined(keys, i) { 0.0 } else { l.capsule_gap }
+}
+
+/// A floating capsule: its rim, and its glass inside it.
+fn Laid.capsule(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, fill: u32, rim: u32) {
+    l.ground("$name-rim", x, y, w, h, rim, h * 0.5)
+    l.ground(name, x + 1.0, y + 1.0, w - 2.0, h - 2.0, fill, h * 0.5 - 1.0)
+}
+
+/// Leaves out of a row with floating capsules what the look names, while it is wider than `room`.
+fn BrowseLook.bar_fit(l: BrowseLook, keys: [str], mut widths: Vec<f32>, room: f32) {
+    if l.capsule_high <= 0.0 { return }
+    for what in l.bar_drop {
+        let all: f32 = 0.0
+        for i in 0..keys.len() { if widths[i] > 0.0 { all += widths[i] + l.bar_gap(keys, i) } }
+        if all <= room { return }
+        for i in 0..keys.len() { if keys[i] == what { widths[i] = -8.0 } }
+    }
+}
+
 /// One row of the toolbar, from `x` to `right` at `y`.
 fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, right: f32, high: f32, row: u32) {
     let look = p.plane.browse.look.clone()
@@ -225,7 +264,12 @@ fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, ri
     let widths: Vec<f32> = []
     for what in keys {
         let bare = look.signs.contains(what)
-        let wide: f32 = if what == "back" || what == "forward" { 30.0 }
+        let floating = look.capsule_high > 0.0 && capsule_of(look.capsules.view_of(), what).is_some()
+        let wide: f32 = if floating && what == "views" { look.views.len().to_f32() * look.capsule_view }
+            // its sign and the chevron that says it opens
+            else if floating && what == "group" { look.capsule_key + 11.0 }
+            else if floating && !(what == "search" && w.seeking) { look.capsule_key }
+            else if what == "back" || what == "forward" { 30.0 }
             else if what == "line" { 1.0 }
             else if what == "views" { look.views.len().to_f32() * if bare { 34.0 } else { 52.0 } }
             else if what == "title" { std.f32.min(browse_wide(p.browse_called(w.folder), size + 2.0) + 12.0, 240.0) }
@@ -239,16 +283,17 @@ fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, ri
             else { browse_wide(p.browse_key_of(k, what).0, size) + 20.0 }
         widths.push(wide)
     }
+    look.bar_fit(keys, mut widths, right - x - look.capsule_gap)
     let sought: str = if look.search_wide > 0.0 { "Search ${p.browse_called(w.folder)}" } else { "Search" }
     let typed: str = if w.find.text.is_empty() { sought.clone() } else { "${w.find.text}|" }
-    let at = x + 12.0
+    let at = x + if look.capsule_high > 0.0 { look.capsule_gap } else { 12.0 }
     // how many keys are still to come on the capsule under way
     let held: u64 = 0
     for i in 0..keys.len() {
         let what: str = keys[i].clone()
         if what == "space" {
-            let after: f32 = 12.0
-            for n in i + 1..keys.len() { after += widths[n] + 8.0 }
+            let after: f32 = if look.capsule_high > 0.0 { 0.0 } else { 12.0 }
+            for n in i + 1..keys.len() { if widths[n] >= 0.0 { after += widths[n] + look.bar_gap(keys, n) } }
             at = std.f32.max(at, right - after)
             continue
         }
@@ -277,7 +322,18 @@ fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, ri
             continue
         }
         if at + wide > right - 4.0 { continue }
-        if held == 0 {
+        if look.capsule_high > 0.0 {
+            if capsule_of(look.capsules.view_of(), what) is .Some(group) && (i == 0 || !look.joined(keys, i - 1)) {
+                let long = widths[i]
+                let n = i
+                while look.joined(keys, n) {
+                    n += 1
+                    long += std.f32.max(widths[n], 0.0)
+                }
+                let night = p.night
+                l.capsule("capsule:$row:$group", at, cy - look.capsule_high * 0.5, std.f32.min(long, right - at - 4.0), look.capsule_high, if night { look.capsule_night } else { look.capsule }, if night { look.capsule_line_night } else { look.capsule_line })
+            }
+        } else if held == 0 {
             for group in look.capsules {
                 let its = std.text.split(group, ",")
                 if its.is_empty() || its[0] != what { continue }
@@ -298,6 +354,14 @@ fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, ri
         let gap: f32 = if held > 1 { 0.0 } else { 12.0 }
         let capped = held > 0
         if held > 0 { held -= 1 }
+        let floating = look.capsule_high > 0.0 && capsule_of(look.capsules.view_of(), what).is_some()
+        if floating && (what == "back" || what == "forward") {
+            let can = if what == "back" { !w.past.is_empty() } else { !w.ahead.is_empty() }
+            l.sign_key(what, at, cy, wide, "chevron-$what", if can { SIGN_ON } else { SIGN_OFF }, look.radius, look.capsule_sign)
+            if look.joined(keys, i) { l.line("capsule-between:$row:$i", at + wide, cy - 9.0, 1.0, 18.0) }
+            at += wide + look.bar_gap(keys, i)
+            continue
+        }
         if (what == "back" || what == "forward") && look.signs.contains(what) {
             let can = if what == "back" { !w.past.is_empty() } else { !w.ahead.is_empty() }
             l.sign_key(what, at, cy, 30.0, what, if can { SIGN_ON } else { SIGN_OFF }, look.radius)
@@ -328,16 +392,29 @@ fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, ri
             if bare && !capped { let _ = l.shade("views-bed", at - 3.0, cy - 15.0, wide + 6.0, 30.0, 0.05, 15.0) }
             for view in look.views {
                 let chosen = view_named(view) == w.view
-                if bare { l.sign_key("view-$view", at + n.to_f32() * 34.0, cy, 34.0, "view-$view", sign_state(chosen), 13.0) }
+                if floating {
+                    let cell = at + n.to_f32() * look.capsule_view
+                    l.sign_key("view-$view", cell + 3.0, cy, look.capsule_view - 6.0, "view-$view", sign_state(chosen), look.capsule_plate * 0.5, look.capsule_sign, look.capsule_plate)
+                    // a hair between two views of which neither is in use
+                    if n > 0 && !chosen && view_named(look.views[n - 1]) != w.view { l.line("views-between:$n", cell, cy - 9.0, 1.0, 18.0) }
+                } else if bare { l.sign_key("view-$view", at + n.to_f32() * 34.0, cy, 34.0, "view-$view", sign_state(chosen), 13.0) }
                 else { l.key("view-$view", at + n.to_f32() * 52.0, cy - 13.0, 50.0, 26.0, if view == "list" { "List" } else if view == "columns" { "Columns" } else { "Icons" }, size - 1.0, true, if chosen { 0.16 } else { 0.04 }, look.radius) }
                 n += 1
             }
         } else {
             let (words, on) = p.browse_key_of(k, what)
             if words.is_empty() { continue }
-            if look.signs.contains(what) {
+            if floating && what == "group" {
+                l.sign_key(what, at + 2.0, cy, look.capsule_key - 4.0, what, SIGN_ON, look.capsule_plate * 0.5, look.capsule_sign, look.capsule_plate)
+                l.sign("group-opens", at + wide - 17.0, cy - 5.0, 10.0, "unfolded", engine.palette.INK)
+                let _ = l.hit(what, at, cy - 14.0, wide, 28.0, 0u32)
+            } else if floating && look.signs.contains(what) {
+                l.sign_key(what, at, cy, wide, what, if on { SIGN_ON } else { SIGN_OFF }, look.capsule_plate * 0.5, look.capsule_sign, look.capsule_plate)
+            } else if look.signs.contains(what) {
                 l.sign_key(what, at, cy, wide, what, if on { SIGN_ON } else { SIGN_OFF }, look.radius)
             } else if look.labelled.contains(what) {
+                // lit while what it turns is on
+                if what == "details" && p.plane.browse.pane { let _ = l.shade("$what-lit", at, cy - 14.0, wide, 28.0, 0.1, look.radius) }
                 l.sign("$what-sign", at + 8.0, cy - 8.0, 16.0, what, if on { engine.palette.INK } else { engine.palette.DISABLED })
                 let _ = l.said("$what-words", at + 30.0, cy, wide - 30.0, words, size, if on { engine.palette.INK } else { engine.palette.DISABLED }, 400u32, 0.0)
                 let _ = l.hit(what, at, cy - 14.0, wide, 28.0, 0u32)
@@ -345,7 +422,7 @@ fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, ri
                 l.key(what, at, cy - 14.0, wide, 28.0, words, size, on, 0.05, look.radius)
             }
         }
-        at += wide + if capped { gap } else { 8.0 }
+        at += wide + if look.capsule_high > 0.0 { look.bar_gap(keys, i) } else if capped { gap } else { 8.0 }
     }
     l.line("bar:$row", x, y + high - 1.0, right - x, 1.0)
 }

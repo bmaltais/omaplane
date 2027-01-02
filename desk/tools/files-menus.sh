@@ -197,6 +197,15 @@ if [ -n "$(at sort)" ]; then
   press sort; row Size; sleep 0.5; press view-icons; says "the first press after a menu is taken" ' view icons '; press view-list
 fi
 
+if [ -n "$(at group)" ]; then
+  shot toolbar
+  press group; row Kind; says "Group key: by kind" 'groups <Folder\|'
+  press group; row None; sleep 0.5
+  files | grep -q 'groups <' && fail "Group key: None leaves headings" || echo "  ok: Group key: None"
+  press group; subrow "Sort by" Size; sleep 0.5; press view-icons; says "Group key: a sort under it" ' view icons '; shot toolbar-icons
+  press group; subrow "Sort by" Name; press view-list
+fi
+
 press more; row "New Folder"; until_ "More: New Folder" sh -c "ls -d '$D'/untitled* >/dev/null"; says "its name is typed" 'renaming <untitled'; key Escape
 press more; row "$(w 'New Tab' 'Open new tab')"; says "More: new tab" 'tab 2/2'; ctrl w
 press more; row "Select All"; says "More: Select All" 'picked ([0-9]{2}|[5-9]) '
@@ -257,6 +266,11 @@ for s in sys.stdin.read().split(";"):
 fi
 
 if [ "$look" = Skylight ]; then
+  echo "the Details key"
+  press details; says "Details turns the pane on" 'pane <[^>]'; shot details-key
+  press details; sleep 0.5
+  files | grep -q 'pane <' && fail "Details leaves the pane" || echo "  ok: and off"
+  on file:alpha.txt && { grep '^menu:' "$now" | tail -1 | grep -q '\[row Cut ' && grep '^menu:' "$now" | tail -1 | grep -q '\[row Share ' && echo "  ok: the keys over the file's menu" || fail "no keys over the file's menu"; shot menu-keys; key Escape; }
   echo "the Home page"
   press file:bravo.txt; ctrl o
   press side:start; says "Home page" 'folder <start:>'
@@ -304,6 +318,25 @@ ctrl 1; says "icons, still grouped" ' view icons .*groups <Today'; shot group-ic
 ground file:sunset.png; subrow "Group by" Size; says "by size" 'groups <Under 1 MB'
 ground file:sunset.png; subrow "Group by" None; ctrl 2; sleep 0.5
 files | grep -q 'groups <' && fail "None leaves headings" || echo "  ok: None"
+
+if [ "$look" = Glass ]; then
+  echo "tags from the window"
+  tagged() { [ "$(python3 -I -c 'import os,sys; print(os.getxattr(sys.argv[1], "user.xdg.tags").decode())' "$1" 2>/dev/null)" = "$2" ]; }
+  dot() { # a dot of the menu, by its tag
+    local x y
+    for _ in $(seq 20); do read -r x y <<<"$(rowat "$1")"; [ -n "${x:-}" ] && break; sleep 0.1; done
+    [ -n "${x:-}" ] || { fail "no dot $1: $(grep '^menu:' "$now" | tail -1 | cut -c1-600)"; key Escape; return 1; }
+    click "$x" "$y"; sleep 0.3
+  }
+  was=$(stat -c '%y %s' "$D/bravo.txt")
+  on file:bravo.txt; shot tag-menu; dot Red; until_ "a dot of the file's menu puts the tag on" tagged "$D/bravo.txt" Red
+  on file:bravo.txt; dot Blue; until_ "and another beside it" tagged "$D/bravo.txt" Red,Blue
+  shot tag-dots
+  ctrl z; until_ "Undo takes it back" tagged "$D/bravo.txt" Red
+  press file:bravo.txt; press tag; shot tag-key; dot Red; until_ "the tag key takes it off" tagged "$D/bravo.txt" ""
+  ctrl z; until_ "and undone" tagged "$D/bravo.txt" Red
+  until_ "nothing else of the file changes" sh -c "[ \"\$(stat -c '%y %s' '$D/bravo.txt')\" = '$was' ] && grep -qx bravo '$D/bravo.txt'"
+fi
 
 else
 echo "the preview pane"
