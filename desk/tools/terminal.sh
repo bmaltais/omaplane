@@ -190,6 +190,10 @@ typed 'seq 200'
 ctrls k
 says "Ctrl+Shift+K drops what went by" ' back 0 at 0'
 typed 'clear'
+# the right button's menu, with the key of each row
+point "to $((x + 20 * cell)) $((y + 2 * high))"; point rdown; point rup; sleep 0.6
+shot menu
+wtype -k Escape; sleep 0.5
 # a bigger window: more letters, and the shell is told
 act "app.resize app=$APP width=1300 height=720"
 sleep 0.8
@@ -212,6 +216,9 @@ typed "python3 ~/confetti.py ~/out9"
 sleep 1.2; shot confetti
 # and while the window changes its size
 for size in "500 300" "1300 760" "700 700" "1380 400" "900 560"; do act "app.resize app=$APP width=${size% *} height=${size#* }"; sleep 0.3; done
+# and faster than it can follow
+for i in $(seq 24); do timeout 5 build/desk "do" "app.resize app=$APP width=$((420 + i * 97 % 900)) height=$((260 + i * 61 % 420))" >/dev/null 2>&1; sleep 0.05; done
+timeout 20 build/desk settled >/dev/null 2>&1
 has "a colour for every letter" out9 cells
 typed 'clear; echo after > out10'
 has "and the desk goes on" out10 after
