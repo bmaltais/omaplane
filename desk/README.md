@@ -886,7 +886,8 @@ arguments) for editing, and `tools/viewer-pdf.sh` on made-up PDFs, in a hidden s
 
 An app of omaplane's own is one file, `Name.omaplane`, in `~/Applications`. It is listed in the search by its own name
 and icon (other files there are left alone), and opens with `omaplane.app file=…` or a double click in the Files
-window. It is a first version.
+window. It is a first version. A release brings the everyday ones along, in `apps-included/` beside the program
+(`tools/package.sh` names them); the person's own copy in `~/Applications`, known by its id, goes before one of those.
 
 - **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `["files"]`, `["folder"]` or rights (below), `opens`, `page = true` for an app that shows a page, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
@@ -897,6 +898,17 @@ window. It is a first version.
   `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`, `link`, `slide`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
+- **The person's region.** `start` says `"locale":{"decimal", "group", "offset", "region", "short_date",
+  "month_first", "hours", "week_starts"}`: the marks of numbers; `offset`, the minutes the clock is ahead of UTC;
+  `region` (`en_US`; by `LC_ALL`, `LC_TIME` or `LANG`, "" for none); `short_date`, how it writes a date in numbers
+  (`M/d/yyyy`, `dd/MM/yyyy`, …); `month_first` (true: "December 30", else "30 December"); `hours`, 12 or 24 (the
+  person's setting, else the region's); `week_starts`, `sunday` or `monday` (Settings). When any of it changes while
+  the app runs (the clock's settings, summer time) it hears `{"locale":{…}}`, the same object. Fields are only ever
+  added: an app takes what it knows and leaves the rest. (An app with an interface of its own, `ui = "own"`, is not told.)
+- **Keys over keys.** Where parts of an app's window that take a press lie one over another, the one listed last is
+  on top: it is drawn over the others, and it takes the press and the pointer. A canvas `under` the ink gives way.
+- **Limits an app meets.** What it keeps (`state` in an answer): 64 KB. A window: 256 parts. The app's own state
+  struct (`oa_state_size`): 64 KB.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
   `../runner/fetch.sh` fetches, pinned by SHA-256, into `~/.cache/omaplane-wasmtime`. `tools/build.sh` builds it; a
   desk without it starts as ever and says of an app that it cannot be run here. It adds about 14 MB.
@@ -921,7 +933,8 @@ window. It is a first version.
     ">>"), `lines = true` (a hairline between its parts, as a card of rows has), `pop = [w, h]` (not of a box: the
     menu of that id, or a sheet, opens as a popover of that room, its rows laid out by `[place.ID]`), `scroll = true`
     (a column moved by the wheel in the room left to it, cut at its edges, with a bar in its right margin when there is
-    more; a slider or switch shows only whole).
+    more; a slider or switch shows only whole), `float = true` (a box in a column that takes no room of it and lies
+    over what follows, at the right, `width` wide; its ground is the role `popup`'s).
   - `[place.BOX]`: `ID = [col, row, wide, high]`, `hide`.
   - `[role.NAME]`: `shape`, `radius`, `size`, `weight`, `align`, `inset` (of words; a box's ground stands in by it), `high` (a lower ground in the middle of its room), `shadow` (a soft
     one round a box or a canvas), `mark` (`arrows`: a pop-up key, whose list opens with the chosen row over it;
@@ -958,11 +971,19 @@ window. It is a first version.
     where the letters are; drawing is by word. A new `serial` replaces the text;
     the same one, also after the app or the desk starts again, leaves what was written since.
   - What the app hears, at most four times a second: `{"edited":{"id","bytes","line","column","selected","chars",
-    "words","differs"}}`, `differs` from the text that was set, and `found` (true or false) after a search.
-  - What it asks, in `asks`: `{"find":{"id","text","back","with","all"}}` (choose the next or the former place,
-    capital or small letters alike; with `with` replace the chosen one, or `all`), `{"text":{"id"}}` (answered by
+    "words","differs"}}`, `differs` from the text that was set, and `found` (true or false) after a search. While a
+    search marks its places also `match` (the chosen one's number, from 1; 0: none of them), `matches` (counted to
+    10,000) and `more` (there are more than that).
+  - What it asks, in `asks`: `{"find":{"id","text","back","with","all"}}` (choose the next or the former place, going
+    round at the ends, capital or small letters alike; with `with` replace the chosen one, or `all` as one step of
+    Undo). It may also say `case`, `word` (whole words), `mark` (every place is marked and counted until a search
+    without it; `text` "" takes the marks away) and `stay` (begin where the choice begins, for a search as one
+    types). The marks' colours are the part's role's `found` and `found_now` by day and night. Then
+    `{"chosen":{"id"}}` (answered by `{"chosen":{"id","value"}}`: the chosen words, "" for none, several lines or over
+    400 letters), `{"text":{"id"}}` (answered by
     `{"text":{"id","value"}}`, or `{"text":{"id","long":true}}` for one over 500 KB as JSON: never a part of it), and
-    `{"focus":{"id"}}` (a field's id: it has the keys; the box's: the box), and `{"fonts":{"find"}}`, answered by
+    `{"focus":{"id"}}` (a field's id: it has the keys, and with `all` its words are chosen, so that typing takes their
+    place; the box's: the box). A `field` with `"escape":true` tells the app of `Escape` as it is left. And `{"fonts":{"find"}}`, answered by
     `{"fonts":{"names"}}`: at most eight installed families (`fc-list`, scalable ones) with `find` in their name.
   - The text lies in `~/.local/state/omaplane/apps/ID.text`, written half a second after the last change, at the
     latest after two, and when the window or the desk closes. Agents are not told it by `see`. No copy is kept of a
@@ -2370,7 +2391,9 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
   `{day}` and `{time}` (as the clock says them: 12 or 24 hours, seconds), `{time:FORM}` (`yyyy MMMM MMM MM M dddd
   ddd dd d HH H hh h mm AP`), `{time:date}` (the date in short as the person's region writes it, by `LC_ALL`,
   `LC_TIME` or `LANG`: 1/2/2027 in `en_US`, 02/01/2027 in `en_GB`, 2027-01-02 where the region is not known), `{time:day-date}` and `{time:long-date}` (the long date without and with
-  the year, day before month where the region says so).
+  the year, day before month where the region says so). Dates in words (Files' list, its preview, Get Info, Quick
+  Look, the tooltips, the clock's tab) go by the same region: "December 30, 2026 at 4:42 PM" in `en_US`, "30 December
+  2026 at 16:42" in `en_GB`, with the month in short ("Dec") where the long date has no room in its column.
 - `key`: a sign, `strokes = x y x y | x y ...` (lines in a box of 32) or `sign = {sound.sign}` / `{models.sign}`
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
   box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the

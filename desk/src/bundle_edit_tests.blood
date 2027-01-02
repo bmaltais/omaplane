@@ -213,3 +213,130 @@ test "a ground at the window's foot is rounded at the window's corners and nowhe
         "ab:1:above 0 0 400 260 0", "ab:1:round 0 200 400 100 6",
     ]
 }
+
+priv fn marking(text: str, case: bool = false, word: bool = false) -> BFind { BFind { id: "t", text: text.clone(), back: false, with: .None, all: false, case, word, mark: true, stay: true } }
+
+test "match case and whole word; the chosen place is counted, and a search that stays takes it again" {
+    let e = edit_box("cat Cat concat cat", 40, 10)
+    e.find(marking("ca"))
+    assert e.doc.sel == scarlet.text.Sel { anchor: 0, caret: 2 } && (e.count() ?? (0u64, 0u64, false)) == (1u64, 4u64, false)
+    e.find(marking("cat"))
+    assert e.doc.sel == scarlet.text.Sel { anchor: 0, caret: 3 }
+    e.find(marking("cat", true))
+    assert (e.count() ?? (0u64, 0u64, false)).1 == 3
+    e.find(marking("cat", false, true))
+    assert (e.count() ?? (0u64, 0u64, false)) == (1u64, 3u64, false)
+    e.find(marking("Cat", true, true))
+    assert e.doc.sel.from() == 4 && (e.count() ?? (0u64, 0u64, false)) == (1u64, 1u64, false)
+    // on from the last it goes round to the first (the chosen one is the second of four)
+    e.find(sought("cat", false, .None, false))
+    e.find(sought("cat", false, .None, false))
+    assert e.doc.sel.from() == 15
+    e.find(sought("cat", false, .None, false))
+    assert e.doc.sel.from() == 0
+    // and back from the first to the last
+    e.doc.place(0, false)
+    e.find(sought("cat", true, .None, false))
+    assert e.doc.sel.from() == 15
+    // a search that does not mark takes the marks away, and an empty one leaves what is chosen
+    assert e.count().is_none()
+    e.find(marking("cat"))
+    let chosen = e.doc.sel
+    e.find(sought("", false, .None, false))
+    assert e.count().is_none() && e.doc.sel == chosen && !e.edited(1).contains("matches")
+}
+
+test "the count follows the text, is told with `edited`, and is none's when the chosen place is another" {
+    let e = edit_box("ox ox", 40, 10)
+    e.find(marking("ox"))
+    assert e.edited(1).contains("\"found\":true,\"match\":1,\"matches\":2,\"more\":false}")
+    e.doc.place(5, false)
+    assert e.untold() && e.edited(2).contains("\"match\":0,\"matches\":2")
+    written(mut e, " ox")
+    assert e.edited(3).contains("\"matches\":3")
+}
+
+test "what is chosen is given to a field when it is one line of a field's length" {
+    let e = edit_box("one two\nthree", 40, 10)
+    assert e.chosen_words() == ""
+    e.doc.select(scarlet.text.Sel { anchor: 4, caret: 7 })
+    assert e.chosen_words() == "two"
+    e.doc.select(scarlet.text.Sel { anchor: 4, caret: 10 })
+    assert e.chosen_words() == ""
+}
+
+test "2 MB with 100,000 places and more: counted to a bound, and every one replaced in one step (times with --show-output)" {
+    let big: str = ""
+    for _ in 0..(EDIT_MOST / 16) { big.push("ab cd ab cd efg\n") }
+    let e = edit_box(big, 80, 40)
+    let t0 = std.perf.now_ns()
+    e.find(marking("ab"))
+    let c = e.count() ?? (0u64, 0u64, false)
+    let t1 = std.perf.now_ns()
+    assert c == (1u64, EDIT_COUNT_MOST, true) && e.hits.len() == EDIT_COUNT_MOST + 1
+    let marks = e.marks(0, 15, 0, 15)
+    let t2 = std.perf.now_ns()
+    assert marks.len() == 2
+    // one far past what was counted is still gone to
+    e.doc.place(EDIT_MOST - 16, false)
+    e.find(sought("ab", false, .None, false))
+    assert e.doc.sel.from() == EDIT_MOST - 16
+    let t3 = std.perf.now_ns()
+    e.find(sought("ab", false, .Some("x"), true))
+    let t4 = std.perf.now_ns()
+    assert e.doc.buf.len() == EDIT_MOST - EDIT_MOST / 16 * 2 && e.doc.buf.find_all(scarlet.text.Query { text: "ab" }, 1).is_empty()
+    e.order("undo")
+    assert e.doc.text() == big && !e.doc.is_changed()
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("2 MB, 262,144 places: counted in ${(t1 - t0) / 1000} us, marks of a row ${(t2 - t1) / 1000} us, next ${(t3 - t2) / 1000} us, replace all ${(t4 - t3) / 1000} us") }
+}
+
+test "every place is marked where it is seen, the chosen one more strongly, by the look's colours" {
+    let e = edit_box("ox box ox\nfox", 40, 10)
+    e.find(marking("ox"))
+    let theme = BundleTheme {}
+    let said: Vec<str> = []
+    theme.read(2, "[day.role.page]\nfound = \"#ffee00\"\nfound_now = \"#ff8800\"\n", mut said)
+    assert said.is_empty()
+    let boxed: Vec<EditBox> = [move e]
+    let l = Laid { mark: "ab", parts: [], x: 0.0, y: 0.0, id: 1 }
+    let part = BPart { id: "t", kind: B_EDIT, role: "page" }
+    bundle_edit_draw(mut boxed, mut l, theme, EditShown { night: false, typing: false, mark: .None }, part, 0.0, 0.0, 400.0, 200.0)
+    let marks: Vec<u32> = []
+    let chosen: u64 = 0
+    for p in l.parts {
+        if p.name.contains(":m~") { marks.push(p.icon) }
+        if p.name.contains(":s~") { chosen += 1 }
+    }
+    assert marks.len() == 4 && chosen == 0
+    assert marks[0] != marks[1] && marks[1] == marks[2] && marks[2] == marks[3]
+}
+
+test "what an answer asks of a search, a field and the keys is read, and a box may float at the right" {
+    let said = bundle_said(r#"{"parts":[{"id":"f","kind":"field","escape":true}],"asks":[{"find":{"id":"t","text":"","mark":false}},{"find":{"id":"t","text":"a","case":true,"word":true,"mark":true,"stay":true}},{"chosen":{"id":"t"}},{"focus":{"id":"f","all":true}}]}"#)
+    assert said.why.is_empty() && said.parts[0].escape && bundle_copy(said.parts[0]).escape
+    assert said.finds.len() == 2 && said.finds[0].text.is_empty() && !said.finds[0].mark
+    let f = said.finds[1].clone()
+    assert f.case && f.word && f.mark && f.stay
+    assert (said.chosen_of ?? "") == "t" && (said.focus ?? "") == "f" && said.focus_all
+    let theme = BundleTheme {}
+    let wrong: Vec<str> = []
+    theme.read(2, "[box.over]\nfloat = true\nwidth = 100\n", mut wrong)
+    assert wrong.is_empty()
+    let parts: Vec<BPart> = [
+        BPart { id: "over", kind: B_BOX }
+        BPart { id: "in", kind: B_WORDS, of: "over" }
+        BPart { id: "t", kind: B_EDIT }
+    ]
+    let (placed, _) = bundle_lay(parts.view_of(), theme, 300.0, 300.0, 200.0, .None, [])
+    // the text has all the room, and the box is drawn after it, over its upper right corner
+    assert placed[0].at == 2 && placed[0].y == 0.0 && placed[0].h == 200.0
+    assert placed[1].at == 0 && placed[1].x == 200.0 && placed[1].y == 0.0 && placed[1].w == 100.0
+}
+
+test "what lies over the text is met before it" {
+    let l = Laid { mark: "ab", parts: [], x: 10.0, y: 10.0, id: 1 }
+    let _ = l.hit("p~text", 0.0, 0.0, 200.0, 200.0, 0u32)
+    let _ = l.hit("p~aside", 0.0, 220.0, 20.0, 20.0, 0u32)
+    l.beneath([100.0, 0.0, 100.0, 60.0])
+    assert l.parts[0].rank == 2 && l.parts[1].rank == 0
+}

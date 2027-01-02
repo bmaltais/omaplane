@@ -1,4 +1,4 @@
-/// Apps of one file (`Name.omaplane`): those of `~/Applications`, and a window of the desk's own for each one that
+/// Apps of one file (`Name.omaplane`): those of `~/Applications`, those that came with omaplane, and a window of the desk's own for each one that
 /// is open (`Phase.Own`), drawn from its parts (bundle_draw.blood). The loop never waits for any of it.
 namespace desk.app
 
@@ -52,6 +52,8 @@ struct BundleWin {
     saves_name: str = ""
     saves_types: Vec<str> = []
     focus: str = ""
+    /// The field's words are all chosen: the next letter takes their place.
+    whole: bool = false
     menu: str = ""
     /// The menus the app says of itself (bundle_menus.blood).
     menus: Vec<BMenu> = []
@@ -72,6 +74,8 @@ struct BundleWin {
     flashed: u64 = 0
     /// Whether it was told that it is the wallpaper, or is not (bundle_wall.blood); none yet.
     told_wall: Option<bool> = .None
+    /// The `locale` it was last told, to tell it a changed one; "": none (an interface of its own hears none).
+    told_locale: str = ""
     /// What it says for the bar (bundle_bar.blood).
     bar: BarSaid = BarSaid {}
     /// The size last asked for, by the boxes that show.
@@ -137,6 +141,9 @@ fn bundle_home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "" }
 
 fn bundle_folder() -> str needs { std.sys.Env } { "${bundle_home()}/Applications" }
 
+/// The apps that came with omaplane, beside the program (tools/package.sh); a build from source has none.
+fn bundle_shipped() -> str needs { std.sys.Fs } { "${own_folder()}/apps-included" }
+
 /// Where the apps' icons are put; "" for nowhere.
 fn bundle_icons() -> str needs { std.sys.Env, desk.ffi.Proc } {
     let runtime: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
@@ -152,7 +159,9 @@ fn Page.bundle_scan(mut p: Page, open: str) needs { desk.ffi.Proc, launch.Posix,
     let what: str = if open.is_empty() { bundle_folder() } else { open.clone() }
     let run = Piped {}
     let why: str = ""
-    run.start(["/proc/self/exe", "--bundles", bundle_icons(), what], false, mut why)
+    let args: Vec<str> = ["/proc/self/exe", "--bundles", bundle_icons(), what]
+    if open.is_empty() { args.push(SHIPPED.clone()) }
+    run.start(args, false, mut why)
     if run.pid == 0 {
         p.looks_show(["the apps cannot be read: $why"])
         return
@@ -192,7 +201,7 @@ fn Page.bundle_open(mut p: Page, asked: str) -> desk.act.Answer needs { desk.ffi
         for a in p.plane.bundles.apps {
             if std.text.ascii_lower_str(a.name) == low || a.id == path { return p.bundle_open(a.path.clone()) }
         }
-        return desk.act.no("there is no app called '${bundle_words(asked, 64)}' in ~/Applications")
+        return desk.act.no("there is no app called '${bundle_words(asked, 64)}'")
     }
     if !path.ends_with(".omaplane") { return desk.act.no("an app of one file is called Name.omaplane") }
     // an app with a terminal opens one more window each time, each with its shell
@@ -256,6 +265,19 @@ fn bundle_locale() -> (str, str) needs { std.sys.Env } {
     else { (".", ",") }
 }
 
+/// The `locale` an app is told: its numbers' marks, the minutes its clock is ahead of UTC, and how the person's dates
+/// and times are written (their region's, and their own settings over it). Added to, never changed.
+fn locale_json(h: desk.editor.Habit, decimal: str, group: str, offset: i64) -> str {
+    let hours: u32 = if h.clock_twelve { 12 } else { 24 }
+    let first: str = if h.clock_sunday { "sunday" } else { "monday" }
+    "{\"decimal\":${quoted_json(decimal)},\"group\":${quoted_json(group)},\"offset\":$offset,\"region\":${quoted_json(h.region_name)},\"short_date\":${quoted_json(h.short_date)},\"month_first\":${h.month_first},\"hours\":$hours,\"week_starts\":\"$first\"}"
+}
+
+fn Page.locale_told(p: Page) -> str needs { std.sys.Env, std.sys.Clock } {
+    let (decimal, group) = bundle_locale()
+    locale_json(p.settings.habit, decimal, group, bundle_offset())
+}
+
 /// A text as JSON writes it.
 fn quoted_json(text: str) -> str {
     let words: str = text.clone()
@@ -282,7 +304,7 @@ fn kept_aside(file: str) needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 /// Whether an app takes over an id: only when no app that is there holds it, and then an installed one (in
-/// ~/Applications), or any while nothing is kept under the id.
+/// ~/Applications, or one that came with omaplane), or any while nothing is kept under the id.
 priv fn kept_taken(owned: bool, installed: bool, kept: bool) -> bool { !owned && (installed || !kept) }
 
 /// What the kept text and state of app `id` at `path` are named under apps/. The id is the app's own claim, so they
@@ -293,7 +315,7 @@ fn bundle_kept_stem(id: str, path: str) -> str needs { std.sys.Env, std.sys.Fs, 
     let owner: str = said_in(home) ?? ""
     if owner == path { return id.clone() }
     let kept = edit_kept_file(id) is .Some(text) && there(text) || bundle_state_file(id) is .Some(state) && there(state)
-    if kept_taken(!owner.is_empty() && there(owner), path.starts_with("${bundle_folder()}/"), kept) {
+    if kept_taken(!owner.is_empty() && there(owner), path.starts_with("${bundle_folder()}/") || path.starts_with("${bundle_shipped()}/"), kept) {
         let why = write_whole(home, path)
         if why.is_empty() { return id.clone() }
     }
@@ -488,6 +510,7 @@ fn Page.bundle_start(mut p: Page, k: u64) needs { std.sys.Stdio, desk.ffi.Proc, 
     p.plane.bundles.wins[k].why = ""
     p.plane.bundles.wins[k].answered = false
     p.plane.bundles.wins[k].told_wall = .None
+    p.plane.bundles.wins[k].told_locale = ""
     p.plane.bundles.wins[k].bar = BarSaid {}
     p.plane.bundles.wins[k].unsaved = false
     p.plane.bundles.wins[k].focus = ""
@@ -531,11 +554,12 @@ fn Page.bundle_start(mut p: Page, k: u64) needs { std.sys.Stdio, desk.ffi.Proc, 
     if bundle_state_file(p.plane.bundles.wins[k].kept) is .Some(file) {
         state = bundle_state_read(file)
     }
-    let (decimal, group) = bundle_locale()
+    let locale = p.locale_told()
+    p.plane.bundles.wins[k].told_locale = locale.clone()
     let view = p.plane.bundles.wins[k].view
     let values: str = if p.plane.bundles.wins[k].values.is_empty() { "{}" } else { p.plane.bundles.wins[k].values.clone() }
     let rights: str = if right_asks(p.plane.bundles.wins[k].info) { ",\"rights\":${p.net_rights(k)}" } else { "" }
-    p.bundle_send(k, "{\"start\":{\"abi\":1,\"state\":${quoted_json(state)},\"view\":{\"w\":${view[0]},\"h\":${view[1]}}$rights,\"locale\":{\"decimal\":${quoted_json(decimal)},\"group\":${quoted_json(group)},\"offset\":${bundle_offset()}},\"now_ms\":${wall_now_ms()},\"still\":${p.appwall_still()},\"values\":$values}}", false)
+    p.bundle_send(k, "{\"start\":{\"abi\":1,\"state\":${quoted_json(state)},\"view\":{\"w\":${view[0]},\"h\":${view[1]}}$rights,\"locale\":$locale,\"now_ms\":${wall_now_ms()},\"still\":${p.appwall_still()},\"values\":$values}}", false)
     p.bundle_files_started(k)
     p.folder_start(k)
 }
@@ -627,6 +651,7 @@ fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, laun
     if said.pick_colour { p.bundle_pick_asked(k, by_hand) }
     if said.focus is .Some(id) {
         p.plane.bundles.wins[k].focus = if p.plane.bundles.wins[k].parts.any({ part => part.id == id && part.kind == B_FIELD }) { id.clone() } else { "" }
+        p.plane.bundles.wins[k].whole = said.focus_all
     }
     if said.title is .Some(title) {
         p.plane.bundles.wins[k].title = title.clone()
@@ -733,6 +758,8 @@ fn Page.bundle_turn(mut p: Page) needs { DeskWatch, host.wire.Wire, host.wire.Se
     }
     p.plane.bundles.scans.retain { s => s.run.from >= 0 }
     for h in heard { p.bundle_listed(h.0, h.1) }
+    // what a running app is told when the clock's settings or the offset change
+    let locale: str = if p.plane.bundles.wins.any({ w => !w.told_locale.is_empty() }) { p.locale_told() } else { "" }
     for k in 0..p.plane.bundles.wins.len() {
         p.bundle_relook(k)
         p.bundle_edit_turn(k)
@@ -775,6 +802,11 @@ fn Page.bundle_turn(mut p: Page) needs { DeskWatch, host.wire.Wire, host.wire.Se
         else if p.plane.bundles.wins[k].timer != 0 && now >= p.plane.bundles.wins[k].timer {
             p.plane.bundles.wins[k].timer = 0
             p.bundle_send(k, "{\"tick\":{\"now_ms\":${wall_now_ms()}}}", false)
+        }
+        let told: str = p.plane.bundles.wins[k].told_locale.clone()
+        if !told.is_empty() && !locale.is_empty() && told != locale && p.plane.bundles.wins[k].why.is_empty() {
+            p.plane.bundles.wins[k].told_locale = locale.clone()
+            p.bundle_send(k, "{\"locale\":$locale}", false)
         }
         if p.plane.bundles.wins[k].flashed != 0 && now >= p.plane.bundles.wins[k].flashed {
             p.plane.bundles.wins[k].flashed = 0
