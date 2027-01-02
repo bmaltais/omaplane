@@ -726,7 +726,13 @@ folder). The dock's file key and the person's default file manager are as they w
   that stops it (`files.do what=stop-copy`). What was copied whole stays and Undo takes it back; of the one under way
   nothing is left under its name. A copy made with no Files window open shows nothing, as before.
 - **Files are safe.** Renaming, moving and copying never write over a file (a taken name gets another one), "Delete"
-  goes to the Trash, and each step is undone as the desktop's own are. Inside the Trash nothing is changed.
+  goes to the Trash, and each step is undone as the desktop's own are. Inside the Trash nothing is changed
+  (files leave it only by Put Back, Undo or Empty).
+- **The bin's window** (`src/browse_bin.blood`). Over the files: Put Back (Skylight: Restore) and Empty, which are in
+  the menus too and are `files.do what=put-back` and `empty-bin`. Put Back moves what is chosen to where its note says
+  it was, making the folder again if it is gone; where that name is taken, nothing moves and it is said. Undo sends it
+  to the bin again. Empty asks first ("deleted for good. This cannot be undone") and nothing else deletes anything.
+- **The side column** scrolls under the pointer where its places do not all fit (many drives, a low window).
 - **Drives** (`src/browse_drives.blood`). Those mounted under `/run/media` and `/mnt` are in the column, and so are
   the drives plugged in and mounted nowhere, in muted ink, by their label or else their size ("250 GB drive"). A
   press mounts one (`udisksctl mount`) and opens it. A drive inside the computer asks for an administrator's password
