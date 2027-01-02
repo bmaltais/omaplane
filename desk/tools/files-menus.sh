@@ -332,6 +332,8 @@ if [ "$look" = Glass ]; then
   on file:bravo.txt; shot tag-menu; dot Red; until_ "a dot of the file's menu puts the tag on" tagged "$D/bravo.txt" Red
   on file:bravo.txt; dot Blue; until_ "and another beside it" tagged "$D/bravo.txt" Red,Blue
   shot tag-dots
+  press file:bravo.txt; says "the chosen row's two dots each have a ring" 'rings 2'; shot tag-rings
+  press file:alpha.txt; sleep 0.3; files | grep -q ' rings ' && fail "a ring stays off the chosen row" || echo "  ok: and no other row's"
   ctrl z; until_ "Undo takes it back" tagged "$D/bravo.txt" Red
   press file:bravo.txt; press tag; shot tag-key; dot Red; until_ "the tag key takes it off" tagged "$D/bravo.txt" ""
   ctrl z; until_ "and undone" tagged "$D/bravo.txt" Red

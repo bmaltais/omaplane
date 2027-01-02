@@ -669,7 +669,7 @@ folder). The dock's file key and the person's default file manager are as they w
 
 - **Looks.** `../looks/files/NAME.toml` lays it out, NAME as the look names its settings pages, `plain` otherwise:
   the column and its sections (`column_signs`: line signs in the accent; `pinned`), the toolbar's keys and which are
-  drawn as signs (`signs`, `labelled`, `search_wide`), the views (`icons`, `list`, `columns`, `col_wide`), the
+  drawn as signs (`signs`, `labelled`, `search_wide`), the views (`icons`, `list`, `columns`, `gallery`, `col_wide`), the
   list's columns and what they say (`head_modified`, `head_kind`, `dates_short`, `sizes_kb`, `folder_kind`), where
   the tabs stand (`tabs_title`, `tab_row`, `tab_here`), sizes, colours, whether the window has a title bar, what
   `Enter` does. Glass is laid out as a Mac user expects, Skylight as a Windows user does. The line signs are the
@@ -754,7 +754,11 @@ folder). The dock's file key and the person's default file manager are as they w
   when there are two or more (9: the last).
 - **Tags**: a look that offers tags (`[tags]`) shows their dots beside the names here as on the desktop. A file's
   menu ends with a row of them, and the tag key shows the same: one is put on what is chosen, or taken off where all
-  have it (`files.do what=tag tag=NAME`), and Undo takes it back. Only the tags' attribute is written.
+  have it (`files.do what=tag tag=NAME`), and Undo takes it back. Only the tags' attribute is written. On a row or
+  name chosen in the accent each dot has a light ring (`tag_ring`).
+- **Gallery** (`src/browse_gallery.blood`; a look that names it in `views`, Glass: `Ctrl+4`). The chosen file large
+  with its name, over a strip of small ones the arrows go along, the preview pane beside them. Its pictures are the
+  thumbnails (kept 256 px), asked for the large one and for those in sight. Sizes (`gallery_*`) from memory.
 - **Recents** (`src/browse_recents.blood`; a place the look's `[column]` names, Glass): what was opened from a Files
   window, the last first, as a list in `$XDG_STATE_HOME/omaplane/files-recent`. A file that is gone drops out. Files
   are not made, pasted or renamed there; the menu has Show in Enclosing Folder.
