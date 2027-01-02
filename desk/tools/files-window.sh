@@ -134,6 +134,19 @@ wtype -M ctrl -k Tab -m ctrl; sleep 0.2
 says "Ctrl+Tab goes on" "tab 2/2"
 ctrl w; says "Ctrl+W closes the tab, not the window" "folder <$H/Documents> size"
 if [ "$look" = Glass ]; then
+  # at its least width the side column is away, and the toolbar starts after the window's three lights
+  read -r ww wh wx wy <<<"$(files | sed -E 's/.* size ([0-9]+)x([0-9]+) at (-?[0-9]+),(-?[0-9]+).*/\1 \2 \3 \4/')"
+  corner() { point "to $1 $2"; point down; point "to $3 $2"; point "to $4 $2"; point up; sleep 0.8; }
+  corner $((wx + ww + 2)) $((wy + wh + 2)) $((wx + ww - 40)) $((wx + 200))
+  says "dragged to its least width" ' size 460x'
+  read -r x y <<<"$(at back)"
+  # (the third light is 70 from the window's left, and Back's press is 30 across)
+  if [ "${x:-0}" -ge $((wx + 95)) ]; then echo "  ok: Back stands clear of the lights ($((x - wx)) in)"; else fail "Back lies under the lights: $x in a window at $wx"; fi
+  shot day-narrow
+  press back; says "and Back goes back there" "folder <[^>]*> size 460x"
+  press forward
+  corner $((wx + 462)) $((wy + wh + 2)) $((wx + 500)) $((wx + ww + 2))
+  says "and wide again" " size ${ww}x"
   for n in $(seq 40); do : >"$H/zz $n.txt"; done
   ctrl 3; says "columns" ' view columns '
   read -r x y <<<"$(at "col:0:2")"
