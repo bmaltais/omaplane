@@ -58,49 +58,60 @@ clipboard() { timeout 5 wl-paste -n 2>/dev/null; }
 : >"$log"
 start
 act 'omaplane.app file=Characters'
-says 'Rightwards arrow'
+says '"←"'
 shot opened
 seen >"$out/$name-see.txt"
 # the search field has the keys: a search, the next sign and back, and Enter copies
 hand type 'euro'
 settle
-says 'Euro sign'
+says '"€"'
 shot search
 hand key Enter
 settle
-says 'Copied'
 got=$(clipboard)
 [ "$got" = "€" ] || fail "the clipboard holds \"$got\", not €"
+# a sign pressed twice is copied; one chosen by a press is copied by Ctrl+C
+hand press '₠'
+hand press '₠'
+settle
+got=$(clipboard)
+[ "$got" = "₠" ] || fail "after two presses the clipboard holds \"$got\", not ₠"
+hand press '€'
+hand key Ctrl+C
+settle
+got=$(clipboard)
+[ "$got" = "€" ] || fail "after Ctrl+C the clipboard holds \"$got\", not €"
 hand key Ctrl+D
 settle
-says 'Added to favourites'
+says '★ Favourite'
 act 'night on=true'
 sleep 1
 shot night-search
 act 'night on=false'
 
-# closed and opened again
+# closed and opened again, and then after the desk starts anew: the sign copied is among the recently used
+recent() {
+  hand press 'Recently used'
+  settle
+  says '"€"'
+}
 act 'app.close Characters'
 act 'omaplane.app file=Characters'
-says 'Recently used'
-# and after the desk starts anew
+recent
 stop
 start
 seen | grep -q 'Recently used' || act 'omaplane.app file=Characters'
-says 'Recently used'
-hand press 'Recently used'
-settle
-says 'Euro sign'
+recent
 shot recent
 act 'night on=true'
 sleep 1
 shot night-recent
-hand press 'Faces and hands'
+hand press 'Symbols'
 settle
 sleep 1
-shot night-faces
+shot night-symbols
 act 'night on=false'
-shot faces
+shot symbols
 grep -h 'stopped:\|panicked' "$log" && fail "see $log"
 echo "characters-app: $name $([ "$failed" = 0 ] && echo ok || echo FAILED)"
 exit "$failed"

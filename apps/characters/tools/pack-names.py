@@ -6,7 +6,8 @@ import os
 import sys
 import unicodedata
 
-# (id, title, ranges and single code points); a sign stands in the first group that names it
+# (id, title, ranges and single code points); a sign stands in the first group that names it. No emoji beyond the
+# first plane: omaplane draws no colour glyphs, so they would be empty squares
 GROUPS = [
     ("arrows", "Arrows", [(0x2190, 0x21FF), (0x27F0, 0x27FF), (0x2B00, 0x2B11), (0x2900, 0x297F)]),
     ("maths", "Maths", [0x2B, 0x3C, 0x3D, 0x3E, 0x7C, 0x7E, 0xAC, 0xB1, 0xD7, 0xF7, 0x2044, (0x2200, 0x22FF), (0x27C0, 0x27EF), (0x2A00, 0x2AFF)]),
@@ -20,8 +21,6 @@ GROUPS = [
     ("shapes", "Shapes", [(0x25A0, 0x25FF), (0x2B12, 0x2B2F), (0x2B50, 0x2B55)]),
     ("keys", "Keys and technical", [(0x2300, 0x23FF)]),
     ("symbols", "Symbols", [(0x2600, 0x26FF), (0x2700, 0x27BF)]),
-    ("faces", "Faces and hands", [(0x1F600, 0x1F64F), (0x1F910, 0x1F92F), (0x1F970, 0x1F97A), (0x1FAE0, 0x1FAF8), (0x1F440, 0x1F450)]),
-    ("emoji", "Emoji", [(0x1F300, 0x1F5FF), (0x1F680, 0x1F6FF), (0x1F900, 0x1F9FF), (0x1FA70, 0x1FADF)]),
 ]
 
 
@@ -32,7 +31,7 @@ def signs(ranges, taken):
             c = chr(code)
             name = unicodedata.name(c, "")
             # a mark, a space or a control shows nothing of its own in a key
-            if not name or code in taken or unicodedata.category(c)[0] in "MZC" or 0x1F3FB <= code <= 0x1F3FF:
+            if not name or code in taken or unicodedata.category(c)[0] in "MZC":
                 continue
             taken.add(code)
             yield "%X %s" % (code, name.lower())
