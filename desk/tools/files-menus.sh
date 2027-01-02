@@ -294,6 +294,17 @@ take file:echo.txt; over file:Projects; says "held over in the icons, it opens" 
 press side:documents; says "documents" "folder <$D>"
 ctrl 2; says "list" ' view list '
 
+echo "Group by"
+touch -d '3 days ago' "$D/alpha.txt" "$D/bravo.txt"
+touch -d '400 days ago' "$D/charlie.txt"
+ground file:sunset.png; subrow "Group by" Kind; says "by kind" 'groups <Folder\|'; shot group-kind
+ground file:sunset.png; subrow "Group by" "Date Modified"; says "by date" 'groups <Today\|Previous 7 Days\|[0-9]{4}>'; shot group-date
+press file:sunset.png; key Down; if [ -n "$mac" ]; then key Return; else key F2; fi; says "Down crosses a heading" 'renaming <alpha\.txt>'; key Escape
+ctrl 1; says "icons, still grouped" ' view icons .*groups <Today'; shot group-icons
+ground file:sunset.png; subrow "Group by" Size; says "by size" 'groups <Under 1 MB'
+ground file:sunset.png; subrow "Group by" None; ctrl 2; sleep 0.5
+files | grep -q 'groups <' && fail "None leaves headings" || echo "  ok: None"
+
 fi
 [ "$failed" = 0 ] && echo "files-menus: $name $part ok" || echo "files-menus: $name $part FAILED"
 exit "$failed"
