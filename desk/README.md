@@ -3560,7 +3560,9 @@ desktop entry, app id or name. It is one component of the HUD (below).
   most five lines, the list at most 40 rows. The arrows go through both. The key's right press has "Sort by" (Name,
   Date Added: when the file came into the folder, Date Modified, Kind), "View content as" (Grid, List, Automatic: a
   list up to six things, else the grid) and "Open "Downloads""; both choices are settings (`dock.stack_sort`,
-  `dock.stack_view`). The folder is read when the stack opens. The Mac's fan is not there.
+  `dock.stack_view`). The folder is read when the stack opens, by the Files windows' readers: the pane opens at
+  once with what was read before (nothing the first time, "…" beside "Open in Files") and is filled when the answer
+  comes. The Mac's fan is not there.
 - **Drag** a key to order the row; drop an open app among the kept ones to keep it.
 - **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them
   (not its windows in a look with `[window] ring = 0`, as Glass).

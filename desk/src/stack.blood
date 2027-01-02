@@ -3,7 +3,6 @@
 /// one of a Files window. The dock's file says the grid (`stack`); the person's sort and view are settings.
 namespace desk.app
 
-const STACK_MOST: u64 = 3000
 const STACK_LIST_MOST: u64 = 40
 /// Who a drag out of a stack is from: no window.
 const STACK_DRAG: u32 = 4294967295
@@ -11,35 +10,76 @@ const STACK_DRAG: u32 = 4294967295
 /// The words of `dock.option` for each choice, by the choice's place in the file's `choices`.
 fn stack_words(what: str) -> Vec<str> { if what == "sort" { ["name", "added", "modified", "kind"] } else { ["grid", "list", "automatic"] } }
 const STACK_AUTO_LIST: u64 = 6
+/// The menu that is the stack itself, and the one of its choices (a right press on the key).
+const STACK_MENU: str = "stack"
+const STACK_CHOICES: str = "stack_choices"
 
-/// One thing in the folder: when it came there (its change of status, which a move into a folder sets) and when it was
-/// written, s.
-struct Held { file: str, path: str, dir: bool = false, kind: str = "", added: i64 = 0, modified: i64 = 0 }
-
-/// Sorted as `by` says (the places of STACK_SORTS): names in order, the dates newest first, the kinds by kind.
-fn stack_sorted(move all: Vec<Held>, by: u32) -> Vec<Held> {
+/// Sorted as `by` says (the places of `stack_words`): names in order, the dates newest first, the kinds by kind.
+fn stack_sorted(move all: Vec<FileEntry>, by: u32) -> Vec<FileEntry> {
     all.sort_by { a, b => {
         if by == 1 && a.added != b.added { return b.added.cmp(a.added) }
         if by == 2 && a.modified != b.modified { return b.modified.cmp(a.modified) }
-        if by == 3 && a.kind != b.kind { return a.kind.cmp(b.kind) }
+        if by == 3 && entry_kind(a) != entry_kind(b) { return entry_kind(a).cmp(entry_kind(b)) }
         name_order(a.file, b.file)
     } }
     all
 }
 
-/// What is in `folder`, the hidden ones left out.
-fn stack_held(folder: str) -> Vec<Held> needs { std.sys.Fs } {
-    let (found, _, _) = folder_read(folder, STACK_MOST)
-    let out: Vec<Held> = []
-    for e in found {
-        if e.file.starts_with(".") { continue }
-        let item = Held { file: e.file.clone(), path: "$folder/${e.file}", dir: e.dir, kind: entry_kind(e), modified: e.modified }
-        try {
-            item.added = std.i64.div_floor(std.sys.Fs.stat(item.path)?.changed.ns, 1000000000)
-        } catch { std.sys.IoError { .. } => { item.added = e.modified } }
-        out.push(move item)
+/// The folder of the stack as last read, by the Files windows' readers so that the desk never waits for a drive.
+/// `serial`: what it was last asked; `got`: what was last answered. `known`: `entries` and `failed` say what is there
+/// (from before, while it is read again). `fresh`: they changed and an open stack does not show it yet.
+struct StackRead { folder: str = "", serial: u64 = 0, got: u64 = 0, asked: u64 = 0, known: bool = false, fresh: bool = false, entries: Vec<FileEntry> = [], failed: str = "" }
+
+/// The folder is asked for, unless it is under way.
+fn Page.stack_ask(mut p: Page, folder: str) {
+    if p.plane.browse.stack.folder != folder { p.plane.browse.stack = StackRead { folder: folder.clone() } }
+    if p.stack_waits() { return }
+    p.plane.browse.serial += 1
+    let serial = p.plane.browse.serial
+    p.plane.browse.stack.serial = serial
+    p.plane.browse.stack.asked = std.perf.now_ns()
+    p.plane.browse.jobs.push(BrowseJob { serial, folder: folder.clone(), watch: -1 })
+}
+
+fn Page.stack_waits(p: Page) -> bool { p.plane.browse.stack.serial != p.plane.browse.stack.got }
+
+/// A reading that the stack waits for.
+fn Page.stack_got(mut p: Page, got: BrowseRead) {
+    if p.plane.browse.stack.serial != got.serial || p.plane.browse.stack.folder != got.folder { return }
+    p.plane.browse.stack.got = got.serial
+    let was: Vec<FileEntry> = p.plane.browse.stack.entries.clone()
+    let same = p.plane.browse.stack.known && p.plane.browse.stack.failed == got.failed && was.len() == got.entries.len()
+    if same {
+        for i in 0..was.len() {
+            if was[i].file != got.entries[i].file || was[i].modified != got.entries[i].modified || was[i].added != got.entries[i].added { same = false }
+        }
     }
-    out
+    if same { return }
+    p.plane.browse.stack.entries = got.entries.clone()
+    p.plane.browse.stack.failed = got.failed.clone()
+    p.plane.browse.stack.known = true
+    p.plane.browse.stack.fresh = true
+}
+
+/// The answer fills the stacks that are open. One that was closed meanwhile stays closed.
+fn Page.stack_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if !p.plane.browse.stack.fresh { return }
+    p.plane.browse.stack.fresh = false
+    let here = p.at
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        if !p.menu_open_now() || p.v.front.menu.kind != STACK_MENU { continue }
+        let .Some(it) = p.dock_item(p.v.dock.menu_of) else { continue }
+        let lit = (p.v.front.keys, p.v.front.menu.unlit, p.v.front.menu.turn)
+        p.stack_lay(it)
+        // the keys stay where they were
+        p.v.front.keys = lit.0
+        if !lit.1 && !p.v.front.menu.rows.is_empty() {
+            p.v.front.menu.unlit = false
+            p.v.front.menu.turn = lit.2
+        }
+    }
+    p.turn_to(here)
 }
 
 /// The grid the dock's file says: how many side by side, a cell's width and height, and its picture; none: no stack.
@@ -60,21 +100,33 @@ fn Page.stack_choice(p: Page, what: str) -> u32 {
     std.f32.max(p.settings.value(i), 0.0).to_u32()
 }
 
-fn Page.stack_row(p: Page, h: Held, group: u32) -> desk.scene.MenuRow {
-    let open = if h.dir { desk.act.call("files.open").word("folder", h.path) } else { desk.act.call("app.start").word("what", "xdg-open ${shell_quoted(h.path)}") }
-    let r = desk.scene.row(group, shown_name(h.file), open)
+fn Page.stack_row(p: Page, h: FileEntry, path: str) -> desk.scene.MenuRow {
+    let open = if h.dir { desk.act.call("files.open").word("folder", path) } else { desk.act.call("app.start").word("what", "xdg-open ${shell_quoted(path)}") }
+    let r = desk.scene.row(0, shown_name(h.file), open)
     let plain: str = if h.dir { "folder" } else { kind_icon(h.file) }
     r.icon = plain.clone()
     r.signed = false
-    r.file = h.path.clone()
+    r.file = path.clone()
     r.words = p.look.chrome.row_sign_x + 16.0
     r
 }
 
-/// The stack of Downloads, over its key.
-fn Page.stack_open(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.sys.Fs, std.Unsafe } {
-    let .Some(tile) = p.stack_says() else { return desk.act.no("this dock has no stack") }
-    let all = stack_sorted(stack_held(p.v.dock.downloads), p.stack_choice("sort"))
+/// The stack of Downloads, over its key: at once with what is known, and filled when the folder has been read.
+fn Page.stack_open(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.stack_says() is .None { return desk.act.no("this dock has no stack") }
+    p.stack_ask(p.v.dock.downloads.clone())
+    p.plane.browse.stack.fresh = false
+    p.stack_lay(it)
+    desk.act.done()
+}
+
+/// The open stack as the folder was last read.
+fn Page.stack_lay(mut p: Page, it: desk.dock.Item) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let .Some(tile) = p.stack_says() else { return }
+    let folder: str = p.plane.browse.stack.folder.clone()
+    let there: Vec<FileEntry> = []
+    for e in p.plane.browse.stack.entries.clone() { if !e.file.starts_with(".") { there.push(e.clone()) } }
+    let all = stack_sorted(move there, p.stack_choice("sort"))
     let view = p.stack_choice("view")
     let grid = view == 0 || (view == 2 && all.len() > STACK_AUTO_LIST)
     let r = if p.target_of(it.key) is .Some(i) { p.v.dock.targets[i].r } else { p.v.hud.trays[desk.hud.DOCK].panel }
@@ -85,25 +137,33 @@ fn Page.stack_open(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { h
     let rows: Vec<desk.scene.MenuRow> = []
     for i in 0..std.num.min(all.len(), most) {
         let h = all[i].clone()
-        let row = p.stack_row(h, 0)
+        let path = "$folder/${h.file}"
+        let row = p.stack_row(h, path)
         if grid {
             row.tile = .Some(tile)
             if thumbs && !h.dir && thumb_kind(h.file) {
                 row.fall = row.icon.clone()
-                row.icon = thumb_name(p.thumb_style(tile.icon), h.modified, h.path)
+                row.icon = thumb_name(p.thumb_style(tile.icon), h.modified, path)
             }
         }
         rows.push(move row)
     }
+    let failed: str = p.plane.browse.stack.failed.clone()
+    if !failed.is_empty() {
+        let why = desk.scene.row(0, failed, desk.act.call(""))
+        why.on = false
+        rows.push(move why)
+    }
     let open = desk.scene.row(1, "Open in Files", desk.act.call("apps.place").word("which", "downloads"))
     if all.len() > rows.len() { open.note = "+${all.len() - rows.len()}" }
+    // not read yet: an empty stack looks otherwise
+    if !p.plane.browse.stack.known { open.note = "…" }
     rows.push(move open)
-    p.stack_show(it, move rows, r)
-    desk.act.done()
+    p.stack_show(it, STACK_MENU, move rows, r)
 }
 
 /// A menu of the dock over the key at `r`, with its tail.
-fn Page.stack_show(mut p: Page, it: desk.dock.Item, move rows: Vec<desk.scene.MenuRow>, r: engine.geom.Rect) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.stack_show(mut p: Page, it: desk.dock.Item, kind: str, move rows: Vec<desk.scene.MenuRow>, r: engine.geom.Rect) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let panel = p.dock_extent()
     let place = p.v.hud.trays[desk.hud.DOCK].place
     let (_, down) = kit.tab.side(place)
@@ -111,7 +171,7 @@ fn Page.stack_show(mut p: Page, it: desk.dock.Item, move rows: Vec<desk.scene.Me
     let x = p.dock_along([r.cx(), r.cy()])
     let to: [f32; 2] = if side > 0.0 { [panel.x + panel.w + 4.0, x] } else if side < 0.0 { [panel.x - 4.0, x] } else { [x, if down < 0.0 { panel.y + panel.h + 4.0 } else { panel.y - 4.0 }] }
     p.v.dock.menu_of = it.key.clone()
-    p.menu_show("stack", it.name, move rows, to[0], to[1])
+    p.menu_show(kind, it.name, move rows, to[0], to[1])
     if p.menu_open_now() {
         p.v.front.menu.over = .Some(panel)
         p.v.front.menu.tail = p.dock_style().menu_tail
@@ -121,7 +181,10 @@ fn Page.stack_show(mut p: Page, it: desk.dock.Item, move rows: Vec<desk.scene.Me
     p.dock_marked()
 }
 
-/// A right press on the key: the Mac's rows of a stack, sort and view, and the folder itself.
+/// A right press on the key: the stack's choices.
+fn Page.stack_choices(mut p: Page, it: desk.dock.Item, r: engine.geom.Rect) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } { p.stack_show(it, STACK_CHOICES, p.stack_rows(), r) }
+
+/// The Mac's rows of a stack, sort and view, and the folder itself.
 fn Page.stack_rows(p: Page) -> Vec<desk.scene.MenuRow> {
     let rows: Vec<desk.scene.MenuRow> = []
     let groups: [(str, str, [str])] = [
