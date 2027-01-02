@@ -1,0 +1,153 @@
+/// A folder of the dock as the Mac's stack: a press on the Downloads key opens what is in it over the dock, as a
+/// grid or a list, newest first, with "Open in Files" at the end. A file opens by a press and may be dragged out, as
+/// one of a Files window. The dock's file says the grid (`stack`); the person's sort and view are settings.
+namespace desk.app
+
+const STACK_MOST: u64 = 3000
+const STACK_LIST_MOST: u64 = 40
+/// Who a drag out of a stack is from: no window.
+const STACK_DRAG: u32 = 4294967295
+
+/// The words of `dock.option` for each choice, by the choice's place in the file's `choices`.
+fn stack_words(what: str) -> Vec<str> { if what == "sort" { ["name", "added", "modified", "kind"] } else { ["grid", "list", "automatic"] } }
+const STACK_AUTO_LIST: u64 = 6
+
+/// One thing in the folder: when it came there (its change of status, which a move into a folder sets) and when it was
+/// written, s.
+struct Held { file: str, path: str, dir: bool = false, kind: str = "", added: i64 = 0, modified: i64 = 0 }
+
+/// Sorted as `by` says (the places of STACK_SORTS): names in order, the dates newest first, the kinds by kind.
+fn stack_sorted(move all: Vec<Held>, by: u32) -> Vec<Held> {
+    all.sort_by { a, b => {
+        if by == 1 && a.added != b.added { return b.added.cmp(a.added) }
+        if by == 2 && a.modified != b.modified { return b.modified.cmp(a.modified) }
+        if by == 3 && a.kind != b.kind { return a.kind.cmp(b.kind) }
+        name_order(a.file, b.file)
+    } }
+    all
+}
+
+/// What is in `folder`, the hidden ones left out.
+fn stack_held(folder: str) -> Vec<Held> needs { std.sys.Fs } {
+    let (found, _, _) = folder_read(folder, STACK_MOST)
+    let out: Vec<Held> = []
+    for e in found {
+        if e.file.starts_with(".") { continue }
+        let item = Held { file: e.file.clone(), path: "$folder/${e.file}", dir: e.dir, kind: entry_kind(e), modified: e.modified }
+        try {
+            item.added = std.i64.div_floor(std.sys.Fs.stat(item.path)?.changed.ns, 1000000000)
+        } catch { std.sys.IoError { .. } => { item.added = e.modified } }
+        out.push(move item)
+    }
+    out
+}
+
+/// The grid the dock's file says: how many side by side, a cell's width and height, and its picture; none: no stack.
+fn Page.stack_says(p: Page) -> Option<desk.scene.Tile> {
+    let .Some(said) = p.dock_says("stack") else { return .None }
+    let n: Vec<f32> = []
+    for w in std.text.split(said.trim(), " ") { n.push(std.num.parse_f32(w) catch { std.Malformed { .. } => 0.0f32 }) }
+    if n.len() != 4 || n[0] < 1.0 || n[1] < 32.0 || n[2] < 32.0 || n[3] < 16.0 { return .None }
+    .Some(desk.scene.Tile { cols: std.f32.min(n[0], 12.0).to_u64(), wide: std.f32.min(n[1], 240.0), high: std.f32.min(n[2], 240.0), icon: std.f32.min(n[3], 128.0) })
+}
+
+/// Whether the key `it` opens as a stack here.
+fn Page.stacks(p: Page, it: desk.dock.Item) -> bool { it.place == "downloads" && !p.v.dock.downloads.is_empty() && p.stack_says().is_some() }
+
+/// The choice `dock.stack_$what` by the file's word for it, the first where there is no such setting.
+fn Page.stack_choice(p: Page, what: str) -> u32 {
+    let .Some(i) = p.settings.table.find("dock.stack_$what") else { return 0 }
+    std.f32.max(p.settings.value(i), 0.0).to_u32()
+}
+
+fn Page.stack_row(p: Page, h: Held, group: u32) -> desk.scene.MenuRow needs { std.sys.Fs } {
+    let open = if h.dir { desk.act.call("files.open").word("folder", h.path) } else { desk.act.call("app.start").word("what", "xdg-open ${shell_quoted(h.path)}") }
+    let r = desk.scene.row(group, shown_name(h.file), open)
+    let plain: str = if h.dir { "folder" } else { kind_icon(h.file) }
+    r.icon = plain.clone()
+    r.signed = false
+    r.file = h.path.clone()
+    r.words = p.look.chrome.row_sign_x + 16.0
+    r
+}
+
+/// The stack of Downloads, over its key.
+fn Page.stack_open(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.sys.Fs, std.Unsafe } {
+    let .Some(tile) = p.stack_says() else { return desk.act.no("this dock has no stack") }
+    let all = stack_sorted(stack_held(p.v.dock.downloads), p.stack_choice("sort"))
+    let view = p.stack_choice("view")
+    let grid = view == 0 || (view == 2 && all.len() > STACK_AUTO_LIST)
+    let r = if p.target_of(it.key) is .Some(i) { p.v.dock.targets[i].r } else { p.v.hud.trays[desk.hud.DOCK].panel }
+    // the grid's rows that fit over the dock, its last line being the way into Files
+    let tall = std.f32.max((p.above_dock() - 80.0) / tile.high, 1.0).to_u64()
+    let most: u64 = if grid { tile.cols * std.num.min(tall, 5u64) } else { STACK_LIST_MOST }
+    let thumbs = p.settings.desk_value(kit.hold.THUMBS, 0.0) > 0.0
+    let rows: Vec<desk.scene.MenuRow> = []
+    for i in 0..std.num.min(all.len(), most) {
+        let h = all[i].clone()
+        let row = p.stack_row(h, 0)
+        if grid {
+            row.tile = .Some(tile)
+            if thumbs && !h.dir && thumb_kind(h.file) {
+                row.fall = row.icon.clone()
+                row.icon = thumb_name(p.thumb_style(tile.icon), h.modified, h.path)
+            }
+        }
+        rows.push(move row)
+    }
+    let open = desk.scene.row(1, "Open in Files", desk.act.call("apps.place").word("which", "downloads"))
+    if all.len() > rows.len() { open.note = "+${all.len() - rows.len()}" }
+    rows.push(move open)
+    p.stack_show(it, move rows, r)
+    desk.act.done()
+}
+
+/// A menu of the dock over the key at `r`, with its tail.
+fn Page.stack_show(mut p: Page, it: desk.dock.Item, move rows: Vec<desk.scene.MenuRow>, r: engine.geom.Rect) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let panel = p.dock_extent()
+    let place = p.v.hud.trays[desk.hud.DOCK].place
+    let (_, down) = kit.tab.side(place)
+    let side = kit.tab.beside(place, panel)
+    let x = p.dock_along([r.cx(), r.cy()])
+    let to: [f32; 2] = if side > 0.0 { [panel.x + panel.w + 4.0, x] } else if side < 0.0 { [panel.x - 4.0, x] } else { [x, if down < 0.0 { panel.y + panel.h + 4.0 } else { panel.y - 4.0 }] }
+    p.v.dock.menu_of = it.key.clone()
+    p.menu_show("stack", it.name, move rows, to[0], to[1])
+    if p.menu_open_now() {
+        p.v.front.menu.over = .Some(panel)
+        p.v.front.menu.tail = p.dock_style().menu_tail
+        p.v.front.menu.side = side
+        p.v.front.menu.rise = p.dock_style().menu_over
+    }
+    p.dock_marked()
+}
+
+/// A right press on the key: the Mac's rows of a stack, sort and view, and the folder itself.
+fn Page.stack_rows(p: Page) -> Vec<desk.scene.MenuRow> {
+    let rows: Vec<desk.scene.MenuRow> = []
+    let groups: [(str, str, [str])] = [
+        ("Sort by", "sort", ["Name", "Date Added", "Date Modified", "Kind"])
+        ("View content as", "view", ["Grid", "List", "Automatic"])
+    ]
+    let group: u32 = 0
+    for g in groups {
+        let head = desk.scene.row(group, g.0, desk.act.call(""))
+        head.on = false
+        rows.push(move head)
+        let now = p.stack_choice(g.1)
+        let words = stack_words(g.1)
+        for i in 0..g.2.len() {
+            let r = desk.scene.row(group, g.2[i], desk.act.call("dock.option").word("what", g.1).word("to", words[i]))
+            r.mark = i.to_u32() == now
+            rows.push(move r)
+        }
+        group += 1
+    }
+    rows.push(desk.scene.row(group, "Open \"Downloads\"", desk.act.call("apps.place").word("which", "downloads")))
+    rows
+}
+
+/// A file of a stack taken up: the menu goes and the drag is one of Files' own.
+fn Page.stack_drag(mut p: Page, path: str, from: [f32; 2]) {
+    p.menu_close()
+    p.plane.browse.drag = .Some(FilesDrag { from: STACK_DRAG, folder: folder_of(path), paths: [path.clone()], start: from, file: path.clone() })
+}

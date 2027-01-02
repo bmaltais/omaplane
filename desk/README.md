@@ -3553,6 +3553,14 @@ desktop entry, app id or name. It is one component of the HUD (below).
   alone, and they are not dragged, kept or removed. An opener (`xdg-open`, here or from anywhere
   else) is no app: nothing of it is in the dock while it works, and one that ended well leaves no empty window. The trash shows full while the home trash has anything in it
   (the kernel's watch says so; nothing is drawn meanwhile). Emptying is the file manager's.
+- **The Downloads stack** (the Mac's; Glass, `stack = 5 104 100 56` of the bar's `apps`: cells side by side, a cell's
+  width and height, its picture): a press on Downloads opens what is in the folder over the dock instead of the file
+  manager, with "Open in Files" at the end (and how many more there are). A press on a file opens it (`xdg-open`; a
+  folder in Files); a file dragged out is a Files drag, so it moves (or copies) as there, with Undo. The grid is at
+  most five lines, the list at most 40 rows. The arrows go through both. The key's right press has "Sort by" (Name,
+  Date Added: when the file came into the folder, Date Modified, Kind), "View content as" (Grid, List, Automatic: a
+  list up to six things, else the grid) and "Open "Downloads""; both choices are settings (`dock.stack_sort`,
+  `dock.stack_view`). The folder is read when the stack opens. The Mac's fan is not there.
 - **Drag** a key to order the row; drop an open app among the kept ones to keep it.
 - **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them
   (not its windows in a look with `[window] ring = 0`, as Glass).
