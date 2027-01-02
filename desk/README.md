@@ -1280,7 +1280,7 @@ part fw:1:item:0 "notes.txt" 466,223 104x100
 A window's line has the place of what is seen of it, and what is in it follows. Words that are the name are not said
 twice; a name that stands twice ends in `#2`. Where one name or word is in two windows, `WINDOW/THING` says which:
 `WINDOW` is the window's name, its app or its title. `see` with no NAME leaves out what is off the screen (the window
-says `off screen`: `see window NAME` still tells what is in it, and `do app.go slab.1` brings it) and the map's blocks.
+says `on another screen`, or `off screen` when it is on none: `see window NAME` still tells what is in it, and `do app.go slab.1` brings it) and the map's blocks.
 
 `see`, `wait`, the hand and `steps` print words and `--json` gives `see` as data; `hello`, `do`, `list`, `actions`,
 `settled` and `picture` print one line of JSON. All exit 0 when done (2: no desk to speak to). With more than one desk
