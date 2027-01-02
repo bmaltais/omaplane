@@ -663,7 +663,7 @@ folder). The dock's file key and the person's default file manager are as they w
   toolbar from two on. Up to 12; none is dragged out or reordered.
 - **Columns** (`src/browse_cols.blood`, Glass: `Ctrl+3`). A column for each folder from the home (or the top) down,
   and beside the last what the chosen file is. A press on a folder shows it in the next column; the arrows walk
-  them. A folder is not dragged from a column view (the press goes into it), and a wheel moves the last column only.
+  them. A folder is not dragged from a column view (the press goes into it).
 - **Keys.** Arrows (`Shift` extends), `Enter` (opens; in Glass renames), `Ctrl+O` or `Ctrl+Down` opens,
   `Backspace`, `Alt+Up` up, `Alt+Left` and `Alt+Right` (or `Ctrl+[` and `Ctrl+]`) back and forward, `F2` rename,
   `Del` (Glass also `Ctrl+Backspace`) to the Trash, `Space` Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D`
@@ -1178,7 +1178,8 @@ names and titles of your apps, and an app's title is its own words: data for an 
 
 The socket is `$XDG_RUNTIME_DIR/omaplane-agents/PID.sock` (folder 0700, socket 0600, and whoever connects must be your
 user); without `XDG_RUNTIME_DIR` there is none. A restart of omaplane turns the connection off: `--agents` is not
-carried over, and neither is the search's row. `hello` tells the version of the asks; within a version things are only added.
+carried over, and neither is the search's row. The setting *Let agents connect when omaplane starts* (`agents.start`, off as
+shipped) opens a safe one at every start; no connection can turn it on. `hello` tells the version of the asks; within a version things are only added.
 One JSON object a line, both ways: `{"id":1,"ask":"do","line":"view.all"}`
 answers `{"id":1,"done":true,...}` or `{"id":1,"done":false,"why":"..."}`. A safe connection has no hand, and its `see` tells only what `list` does.
 A line over 64 KiB or one that is no JSON
