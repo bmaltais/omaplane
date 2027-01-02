@@ -5,6 +5,10 @@ in one file"). `desk/tools/pack-app.sh apps/paint OUT` makes `OUT/Paint.omaplane
 
 The keys show drawings (`src/signs.blood`, our own); the name comes under the pointer.
 
+It has three faces (`looks/`): Skylight's ribbon, the plain one, and in Glass a toolbar in the title row (value
+`bar = "toolbar"`): groups of keys as capsules, shapes, colours and widths in popovers, what does not fit behind
+">>", the zoom at the foot. There New, Open and Save are the menu's and the keys' alone.
+
 | Tool | Key | |
 |---|---|---|
 | Pencil | `P` | hard pixels |

@@ -112,6 +112,9 @@ fn Page.bundle_corner(p: Page, theme: BundleTheme, part: BPart, w: f32, h: f32) 
 fn Laid.framed(mut l: Laid, theme: BundleTheme, part: BPart, night: bool, x: f32, y: f32, w: f32, h: f32, fill: Fill, corner: f32) {
     let .Some(line) = theme.colour(part, night, "border") else {
         l.fill("g~${part.id}", x, y, w, h, fill, corner)
+        // an edge said without a line round it is a hairline there
+        if theme.colour(part, night, "border_top") is .Some(n) { l.fill("bt~${part.id}", x, y, w, 1.0, fill_of(n), 0.0) }
+        if theme.colour(part, night, "border_bottom") is .Some(n) { l.fill("bb~${part.id}", x, y + h - 1.0, w, 1.0, fill_of(n), 0.0) }
         return
     }
     let bottom: Option<str> = theme.colour(part, night, "border_bottom")
@@ -124,9 +127,18 @@ fn Laid.framed(mut l: Laid, theme: BundleTheme, part: BPart, night: bool, x: f32
     l.fill("g~${part.id}", x + 1.0, y + 1.0, w - 2.0, h - 2.0, fill, std.f32.max(corner - 1.0, 0.0))
 }
 
-/// One part where it lies. `live`: it can be pressed now.
-priv fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, x: f32, y: f32, w: f32, h: f32, live: bool, focused: bool, flashed: bool, hovered: bool) {
+/// How a part is drawn now. `live`: it can be pressed.
+@derive(Copy)
+struct Marks { live: bool, focused: bool, flashed: bool, hovered: bool }
+
+/// One part where it lies.
+fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, x: f32, room_y: f32, w: f32, room_h: f32, marks: Marks) {
+    let Marks { live, focused, flashed, hovered } = marks
+    let sized: [f32; 4] = if p.bundle_index(l.id) is .Some(k) { p.plane.bundles.wins[k].switch } else { [0.0; 4] }
     let k = part.kind
+    // one with a height of its own stands in the middle of its room
+    let own_high = browse_number(theme.of(part, "high") ?? "", 0.0)
+    let (y, h) = if own_high > 0.0 && own_high < room_h { (std.f32.round(room_y + (room_h - own_high) * 0.5), own_high) } else { (room_y, room_h) }
     let name = "g~${part.id}"
     let role: str = part.role.clone()
     let themed: Option<Fill> = match theme.colour(part, p.night, "fill") {
@@ -190,20 +202,35 @@ priv fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, 
         }
         let ink = if !part.enabled { engine.palette.MUTE } else if chosen && own.is_none() && themed.is_none() && !bare { engine.palette.ON_FILL } else { asked ?? if plain { engine.palette.INK } else { bundle_ink(fill, p.night) } }
         // a menu of one sign alone says no more, nor one of a bar of menus
-        let text: str = if k == B_MENU && !bundle_one(part.words) && !part.opens { "${part.words}  ▾" } else { part.words.clone() }
+        let mark: str = theme.of(part, "mark") ?? ""
+        let arrows = k == B_MENU && mark == "arrows"
+        let text: str = if k == B_MENU && !bundle_one(part.words) && !part.opens && mark.is_empty() { "${part.words}  ▾" } else { part.words.clone() }
         let align = align_of(theme.of(part, "align") ?? "", if row { 0.0 } else { 1.0 })
-        let hint: f32 = if row && !part.hint.is_empty() { std.f32.min(browse_wide(part.hint, size - 2.0) + 8.0, w * 0.45) } else { 0.0 }
+        // its words end short of a pop-up key's arrows
+        let wide = if arrows { w - 20.0 } else { w }
+        if arrows { l.arrows("a~${part.id}", x + wide, cy, ink) }
+        let hint: f32 = if row && !part.hint.is_empty() { std.f32.min(browse_wide(part.hint, size - 2.0) + 8.0, wide * 0.45) } else { 0.0 }
         // centred words may spread past the key by a little, so that they are made smaller before they are cut
-        let side: f32 = if align == 1.0 { -4.0 } else { std.f32.min(8.0, w * 0.06) }
-        let fits = (w - 4.0 - hint) / std.f32.max(bundle_wide(text), 0.1)
-        if !part.sign.is_empty() { l.key_sign("s~${part.id}", x, y, w, h, part.sign.view_of(), ink) }
+        let side: f32 = if align == 1.0 { -4.0 } else { std.f32.min(8.0, wide * 0.06) }
+        let fits = (wide - 4.0 - hint) / std.f32.max(bundle_wide(text), 0.1)
+        // a well of paint says nothing on itself
+        if k == B_MENU && part.swatch != 0 {}
+        else if !part.sign.is_empty() && mark != "sign" { l.key_sign("s~${part.id}", x, y, wide, h, part.sign.view_of(), ink) }
+        else if !part.sign.is_empty() {
+            // the sign and the words beside it, in the middle together
+            let said = std.f32.min(browse_wide(text, size), wide - 30.0)
+            let from = std.f32.round(x + (wide - said - 24.0) * 0.5)
+            l.key_sign("s~${part.id}", from, cy - 9.0, 18.0, 18.0, part.sign.view_of(), ink)
+            let at = l.said("w~${part.id}", from + 24.0, cy, said + 4.0, text, size, ink, weight, 0.0)
+            if part.enabled && ink == (asked ?? ink) { l.parts[at].icon = colour }
+        }
         else {
-            let at = l.said("w~${part.id}", x + side, cy, w - 2.0 * side - hint, text, std.f32.max(std.f32.min(std.f32.min(size, h * 0.8), fits), 9.0), ink, weight, align)
+            let at = l.said("w~${part.id}", x + side, cy, wide - 2.0 * side - hint, text, std.f32.max(std.f32.min(std.f32.min(size, h * 0.8), fits), 9.0), ink, weight, align)
             if part.enabled && ink == (asked ?? ink) { l.parts[at].icon = colour }
             // a key that cannot act: its words half way into its ground
             if !part.enabled && colour != 0 && fill.token.is_none() && fill.rgb != 0 { l.parts[at].icon = bundle_half(colour, fill.rgb) }
         }
-        if hint > 0.0 { let _ = l.said("h~${part.id}", x + w - hint - 8.0, cy, hint, part.hint, size - 2.0, if chosen { ink } else { engine.palette.MUTE }, 400u32, 2.0) }
+        if hint > 0.0 { let _ = l.said("h~${part.id}", x + wide - hint - 8.0, cy, hint, part.hint, size - 2.0, if chosen { ink } else { engine.palette.MUTE }, 400u32, 2.0) }
     } else if k == B_WORDS {
         if themed is .Some(f) { l.fill(name, x, y, w, h, f, corner) }
         let other: u32 = if themed is .Some(f) { bundle_ink(f, p.night) } else if role == "expression" || role == "hint" { engine.palette.MUTE } else { engine.palette.INK }
@@ -211,6 +238,10 @@ priv fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, 
         let fits = (w - 2.0 * inset) / std.f32.max(browse_wide(part.words, 1.0), 0.1)
         let small = std.f32.max(std.f32.min(size, fits), 11.0)
         let align = align_of(theme.of(part, "align") ?? "", if role == "display" || role == "expression" { 2.0 } else { 0.0 })
+        // words on a picture keep a shade behind them
+        if browse_number(theme.of(part, "shadow") ?? "", 0.0) > 0.0 {
+            let _ = l.said("s~${part.id}", x + inset, cy + 1.0, w - 2.0 * inset, part.words, small, engine.palette.DESK_SHADE, weight, align)
+        }
         let at = l.said("w~${part.id}", x + inset, cy, w - 2.0 * inset, part.words, small, asked ?? other, weight, align)
         l.parts[at].icon = colour
         // pale words that go on after them, as a bracket still open
@@ -224,6 +255,20 @@ priv fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, 
         let empty = part.words.is_empty() && !focused
         let text: str = if focused { "${part.words}|" } else if empty { part.hint.clone() } else { part.words.clone() }
         let _ = l.said("w~${part.id}", x + 10.0, cy, w - 20.0, text, size, if empty { engine.palette.MUTE } else { asked ?? engine.palette.INK }, weight, align_of(theme.of(part, "align") ?? "", 0.0))
+    } else if k == B_SLIDER {
+        p.bundle_slider_draw(mut l, theme, part, x, y, w, h, live)
+    } else if k == B_SWITCH && sized[0] > 0.0 {
+        // the settings window's switch, at the far end of its room
+        let _ = l.said("w~${part.id}", x + 2.0, cy, w - sized[0] - 12.0, part.words, size, asked ?? engine.palette.INK, weight, 0.0)
+        let r = engine.geom.rect(l.x + x + w - sized[0], l.y + std.f32.round(cy - sized[1] * 0.5), sized[0], sized[1])
+        let sw = desk.scene.part(desk.scene.SWITCH, "${l.mark}:${l.id}:${if live && part.enabled { "p~" } else { "x~" }}${part.id}", r, desk.scene.ON_WINDOW)
+        sw.role = l.id
+        sw.fixed = if part.on { 1.0 } else { 0.0 }
+        sw.extra = 1.0
+        sw.at = [sized[2], sized[3]]
+        if !part.enabled { sw.held = desk.scene.HELD_DISABLED }
+        l.parts.push(move sw)
+        return
     } else if k == B_SWITCH {
         if flashed { let _ = l.shade("f~${part.id}", x, y, w, h, 0.07, corner) }
         let _ = l.said("w~${part.id}", x + 2.0, cy, w - 52.0, part.words, size, asked ?? engine.palette.INK, weight, 0.0)
@@ -237,6 +282,8 @@ priv fn Page.bundle_draw(p: Page, mut l: Laid, theme: BundleTheme, part: BPart, 
     } else if themed is .Some(f) {
         // a box's ground may stand in from its room
         let by: f32 = browse_number(theme.of(part, "inset") ?? "", 0.0)
+        let shadow = browse_number(theme.of(part, "shadow") ?? "", 0.0)
+        if shadow > 0.0 { l.soft("s~${part.id}", x + by, y + by, w - 2.0 * by, h - 2.0 * by, corner, shadow) }
         l.framed(theme, part, p.night, x + by, y + by, w - 2.0 * by, h - 2.0 * by, f, corner)
     }
     if live && part.enabled && (k == B_KEY || k == B_MENU || k == B_ROW || k == B_SWITCH || k == B_FIELD) {
@@ -272,10 +319,6 @@ fn Page.bundle_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
         l.key("~again", m[0] + (w - 130.0) * 0.5, cy + 52.0, 130.0, 32.0, "Start again", 14.0, true, 0.08, std.f32.clamp(desk.scene.window_corner(p.look) * 0.55, 4.0, 16.0))
     } else {
         let side: str = if p.night { "night" } else { "day" }
-        if p.plane.bundles.wins[k].theme.get(side, "ground") is .Some(ground) {
-            let bar: f32 = if p.bundle_merged(k) { p.bundle_round(k) } else { 0.0 }
-            l.fill("ground", 0.0, 0.0, wide, tall, fill_of(ground), bar)
-        }
         // the box of text is drawn from itself, which the drawing brings up to date
         let typing = p.v.hands.keys == id && p.bundle_typing(k)
         let boxed: Vec<EditBox> = std.mem.take(mut p.plane.bundles.wins[k].edit)
@@ -288,11 +331,34 @@ fn Page.bundle_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
         let focus: str = win.focus.clone()
         let flash: str = win.flash.clone()
         let parts = win.parts
-        let placed = bundle_lay(parts, win.theme, w, w, h, title, win.scrolls.view_of())
+        let (placed, spilled) = bundle_lay(parts, win.theme, w, w, h, title, win.scrolls.view_of())
+        if win.theme.get(side, "ground") is .Some(ground) {
+            let bar: f32 = if p.bundle_merged(k) { p.bundle_round(k) } else { 0.0 }
+            // a picture under the ink is not to be covered by the window's ground, which starts below it
+            let from: f32 = 0.0
+            for spot in placed {
+                let part = parts[spot.at]
+                if part.kind == B_CANVAS && (win.theme.of(part, "under") ?? "") == "true" { from = std.f32.clamp(m[1] + top + spot.y + spot.h, 0.0, tall) }
+            }
+            l.fill("ground", 0.0, from, wide, tall - from, fill_of(ground), if from > 0.0 { 0.0 } else { bar })
+        }
+        // what a scrolled box holds can be scrolled no further than its end
+        let ends: Vec<(str, f32)> = []
+        for spot in placed {
+            let part = parts[spot.at]
+            if part.kind != B_BOX || !win.theme.flag("box.${part.id}", "scroll", false) { continue }
+            let off = bundle_scrolled(win.scrolls.view_of(), part.id)
+            let end: f32 = spot.y
+            for inner in placed { if parts[inner.at].of == part.id { end = std.f32.max(end, inner.y + inner.h) } }
+            let most = std.f32.max(end + off + win.theme.margin(part.id, 0.0)[3] - spot.y - spot.h, 0.0)
+            if off > most { ends.push((part.id.clone(), most)) }
+        }
         let dropped: Option<Placed> = .None
         let pointed: str = win.pointed.clone()
         let canvas: Option<[f32; 4]> = .None
         let covered: Option<[f32; 4]> = .None
+        // under a sheet or a question the picture is dimmed as the rest is
+        let dim = false
         for spot in placed {
             let part = parts[spot.at]
             let from = l.parts.len()
@@ -304,17 +370,42 @@ fn Page.bundle_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
             let right = std.f32.min(m[0] + spot.x + spot.w, wide)
             let under = std.f32.min(m[1] + top + spot.y + spot.h, tall)
             if right <= left || under <= over { continue }
+            // nothing is drawn or pressed of what is scrolled out of sight; a knob, which is solid, only when whole
+            if spot.to > spot.from {
+                let up = m[1] + top + spot.from
+                let down = m[1] + top + spot.to
+                let solid = part.kind == B_SLIDER || part.kind == B_SWITCH
+                if under <= up || over >= down || (solid && (over < up || under > down)) { continue }
+            }
             if part.kind == B_EDIT { bundle_edit_draw(mut boxed, mut l, win.theme, EditShown { night: p.night, typing }, part, left, over, right - left, under - over) }
             else if part.kind == B_PAGE { bundle_page_draw(mut pages, mut l, win.theme, p.night, part, left, over, right - left, under - over) }
             else if part.kind == B_TERM { term_draw(mut term, mut l, win.theme, rights, part, left, over, right - left, under - over) }
             else if part.kind == B_CANVAS {
                 canvas = .Some([left, over, right - left, under - over])
                 bundle_canvas_draw(mut l, win.theme, CanvasShown { night: p.night, live: menu.is_empty() }, part, left, over, right - left, under - over)
-            } else { p.bundle_draw(mut l, win.theme, part, left, over, right - left, under - over, menu.is_empty() || part.id == menu, part.id == focus, part.id == flash, part.id == pointed) }
+            } else { p.bundle_draw(mut l, win.theme, part, left, over, right - left, under - over, Marks { live: menu.is_empty() || part.id == menu, focused: part.id == focus, flashed: part.id == flash, hovered: part.id == pointed }) }
             if spot.to > spot.from { l.clipped(from, m[1] + top + spot.from, m[1] + top + spot.to) }
         }
+        bundle_lines(mut l, parts.view_of(), win.theme, placed.view_of(), m[0], m[1] + top, tall)
+        // what a toolbar could not hold is behind ">>" at its end
+        let more: [f32; 4] = [0.0; 4]
+        if !spilled.is_empty() {
+            let of: str = parts[spilled[0]].of.clone()
+            for spot in placed {
+                if parts[spot.at].id != of { continue }
+                more = [m[0] + spot.x + spot.w - 30.0, m[1] + top + spot.y + (spot.h - 28.0) * 0.5, 30.0, 28.0]
+                let _ = l.said("more", more[0], more[1] + 13.0, more[2], "»", 18.0, engine.palette.INK, 600u32, 1.0)
+                let _ = l.hit("p~~more", more[0], more[1], more[2], more[3], 0u32)
+            }
+        }
+        if menu == MORE_MENU && !spilled.is_empty() { covered = p.bundle_popover(mut l, win, spilled.view_of(), more, wide, tall) }
+        if dropped is .Some(spot) && bundle_pop_room(win.theme, menu).is_some() {
+            let key: [f32; 4] = [m[0] + spot.x, m[1] + top + spot.y, spot.w, spot.h]
+            covered = p.bundle_popover(mut l, win, spilled.view_of(), key, wide, tall)
+            dropped = .None
+        }
         // a menu asked for with the right button hangs from the part it is about, any other from its own
-        if !menu.is_empty() && dropped.is_none() {
+        if !menu.is_empty() && dropped.is_none() && bundle_pop_room(win.theme, menu).is_none() {
             for spot in placed {
                 if parts[spot.at].id == win.about { dropped = .Some(Placed { at: spot.at, x: spot.x, y: spot.y, w: spot.w, h: spot.h }) }
             }
@@ -328,6 +419,12 @@ fn Page.bundle_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
                 let mx = std.f32.clamp(m[0] + spot.x, 4.0, std.f32.max(wide - mw - 4.0, 4.0))
                 let below = m[1] + top + spot.y + spot.h + 4.0
                 let my = if below + high < tall { below } else { std.f32.max(m[1] + top + spot.y - high - 4.0, 0.0) }
+                // a pop-up key's list opens with the chosen row over the key
+                for n in 0..rows.len() {
+                    if parts[rows[n]].chosen && (win.theme.of(parts[spot.at], "mark") ?? "") == "arrows" {
+                        my = std.f32.clamp(m[1] + top + spot.y + spot.h * 0.5 - 19.0 - n.to_f32() * 32.0, 4.0, std.f32.max(tall - high - 4.0, 4.0))
+                    }
+                }
                 // a look may colour the ground of a menu: its role `popup`
                 let section = "${if p.night { "night" } else { "day" }}.role.popup"
                 let ground: Fill = match win.theme.get(section, "fill") {
@@ -335,14 +432,21 @@ fn Page.bundle_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
                     .None => Fill { token: .Some(engine.palette.RAISED), rgb: 0 }
                 }
                 covered = .Some([mx, my, mw, high])
+                l.bare([mx, my, mw, high])
                 l.fill("pop", mx, my, mw, high, ground, 8.0)
                 let edge = l.put(desk.scene.SET_EDGE, "popedge", mx, my, mw, high, "")
                 l.parts[edge].extra = 8.0
-                for n in 0..rows.len() { p.bundle_draw(mut l, win.theme, parts[rows[n]], mx + 4.0, my + 4.0 + n.to_f32() * 32.0, mw - 8.0, 30.0, true, false, false, parts[rows[n]].id == pointed) }
+                for n in 0..rows.len() { p.bundle_draw(mut l, win.theme, parts[rows[n]], mx + 4.0, my + 4.0 + n.to_f32() * 32.0, mw - 8.0, 30.0, Marks { live: true, focused: false, flashed: false, hovered: parts[rows[n]].id == pointed }) }
             }
         }
+        for i in 0..parts.len() {
+            if !bundle_sheet(parts.view_of(), win.theme, i) { continue }
+            let round: f32 = if p.bundle_merged(k) { p.bundle_round(k) } else { 0.0 }
+            covered = p.bundle_sheet_draw(mut l, win, i, wide, tall, m[1] + top + 8.0, round)
+            dim = true
+        }
         // the name of the sign under the pointer
-        if menu.is_empty() {
+        if menu.is_empty() && !dim {
             for spot in placed {
                 let part = parts[spot.at]
                 if part.id != pointed || part.sign.is_empty() || part.words.is_empty() { continue }
@@ -352,8 +456,12 @@ fn Page.bundle_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
         p.plane.bundles.wins[k].edit = move boxed
         p.plane.bundles.wins[k].term = move term
         p.plane.bundles.wins[k].page = move pages
-        if p.file_card_room(id, wide, tall) is .Some(card) { covered = .Some(card) }
-        p.bundle_canvas_lay(k, canvas, covered)
+        for end in ends { p.plane.bundles.wins[k].scrolls = p.bundle_scrolls_to(k, end.0, end.1) }
+        if p.file_card_room(id, wide, tall) is .Some(card) {
+            covered = .Some(card)
+            dim = true
+        }
+        p.bundle_canvas_lay(k, canvas, covered, dim)
     }
     p.bundle_sign(k, mut l, wide)
     if p.plane.slab_index(id) is .Some(i) {

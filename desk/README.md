@@ -771,7 +771,7 @@ window. It is a first version.
   `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/paint` a larger one on it, `apps/markdown` one with a page; `apps/calculator` and `apps/text-editor` larger ones.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
-  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`, `link`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
+  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`, `link`, `slide`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
@@ -793,11 +793,18 @@ window. It is a first version.
   - `[window.BOX]`: `width`, `height`, `add_width`, while box BOX shows.
   - `[box.BOX]` (`root` is the window): `gap`, `margin`, `row_height` (also of one part: `[box.ID]`), `width`,
     `width_share` (of the window, as `0.43`), `max_width`, `from`, `radius`, `in_title = true` (in the row of the
-    window's keys, with a merged title).
+    window's keys, with a merged title), `more = true` (a row box too narrow for its boxes puts the last ones behind
+    ">>"), `lines = true` (a hairline between its parts, as a card of rows has), `pop = [w, h]` (not of a box: the
+    menu of that id, or a sheet, opens as a popover of that room, its rows laid out by `[place.ID]`), `scroll = true`
+    (a column moved by the wheel in the room left to it, cut at its edges; a slider or switch shows only whole).
   - `[place.BOX]`: `ID = [col, row, wide, high]`, `hide`.
-  - `[role.NAME]`: `shape`, `radius`, `size`, `weight`, `align`, `inset` (of words; a box's ground stands in by it).
+  - `[role.NAME]`: `shape`, `radius`, `size`, `weight`, `align`, `inset` (of words; a box's ground stands in by it), `high` (a lower ground in the middle of its room), `shadow` (a soft
+    one round a box or a canvas), `mark` (`arrows`: a pop-up key, whose list opens with the chosen row over it;
+    `none`: no ▾; `sign`: a key's sign beside its words), `sheet` (a box shown over the window, the rest dimmed and not
+    pressed), `under` (a canvas drawn under the window's words and keys, up to its top where it has no title bar;
+    not in a maximised window, where it lies over them), `shadow` on words: a shade behind them.
   - `[day]`, `[night]`: `ground`; `[day.role.NAME]`: `fill`, `hover`, `pressed`, `on`, `chosen`, `words`, `border`,
-    `border_top`, `border_bottom`.
+    `border_top`, `border_bottom` (without a `border`: a hairline along that edge).
 
   Files, the first winning: `~/.config/omaplane/looks/apps/ID/LOOK.toml`, `looks/apps/ID/LOOK.toml` beside the
   shipped looks, the app's own `looks/LOOK.toml`; LOOK is `glass`, `skylight`, …, else `plain`. A wrong value is
@@ -904,6 +911,12 @@ window. It is a first version.
 {"parts":[{"id":"c","kind":"canvas","w":320,"h":200,"zoom":2}],"paint":{"id":"c","w":320,"h":200,"rect":[0,0,320,200]}}
 ```
 
+- **A slider** (`"kind":"slider"`, `apps/ebb`): `value`, `min`, `max` (whole numbers, 0 to 100 unless said),
+  `steps` (0 to 64 places it is marked at and stops on), `low` and `high` (a sign at each end, as a key's), `words`
+  (its value as the app says it) and `enabled`. It is drawn as the settings window's, and sends
+  `{"slide":{"id","value"}}` while it is dragged (its role's colours by day and night: `knob`, as `white`, `way`
+  gone and `rest`), the next one when the app has answered. A `switch` is drawn as the
+  settings window's too, where the look gives that a size.
 - **A colour of the app's own.** A `key` may say `"swatch":"#rrggbb"`: a well of paint, drawn in that colour in every
   look, with the theme's `border` and, when `on` or `chosen`, a ring of the ink (`apps/paint`). With the theme's
   `shape = "round"` it is a circle in the middle of its room.
@@ -948,6 +961,9 @@ window. It is a first version.
     `{"wallpaper":{"w":240,"h":135,"ms":N}}`, `ms` the time gone by, and `state` when the window's app kept another.
     It answers with `paint` of a canvas `wallpaper` of that size, whole, and `oa_paint` paints it. A `timer` ask says
     when the next picture is worth asking; with no `paint` the last one stays.
+  - An answer with no window may also say `"weather":{"kind":"rain"|"snow"|"none","amount":0..100}`: it falls over
+    the picture while the app is the wallpaper (the desk draws it, as `OMAPLANE_SKY` does; `--stats` ends
+    `sky KIND AMOUNT`). Ebb has it as a choice made by hand: nothing goes online.
   - At most 12 pictures a second, and fewer the slower it moves: the next waits by how far the last was from the
     one before (a step of about 4 levels of 255 is aimed at), 5 a second at the least. On a battery
     (`wallpaper.battery`, "On battery": Slower, As plugged in, Rest) at most 8, with steps of about 6; Rest keeps it
