@@ -711,6 +711,10 @@ folder). The dock's file key and the person's default file manager are as they w
   opens it where it stands; `Right` opens, `Left` closes or goes to the folder above. Choosing, dragging, renaming,
   sorting and the rest go on in what is open. Several files of open folders are not renamed or resized together, and
   Compress takes files of one folder.
+- **Home page** (`src/browse_start.blood`; where the look's `[column]` names `start`, Skylight): a place of its own
+  called Home, the pinned folders as tiles (a press goes there, a dragged file is taken) over the recent files, which
+  behave as in Recents. The home folder stays a place beside it (`home_called`: "Home folder"). A window still opens
+  on the home folder. The bin is called by the look's `bin_called` in the column, the title and the path (Recycle Bin).
 - **Recents** (`src/browse_recents.blood`; a place the look's `[column]` names, Glass): what was opened from a Files
   window, the last first, as a list in `$XDG_STATE_HOME/omaplane/files-recent`. A file that is gone drops out. Files
   are not made, pasted or renamed there; the menu has Show in Enclosing Folder.
@@ -761,6 +765,7 @@ folder). The dock's file key and the person's default file manager are as they w
   other programs (the apps of one file have theirs, under "An app's files").
 
 The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.
+Every row of its menus: `tools/files-menus.sh [OUT [glass|sky|plain [1|2]]]`.
 
 ## Viewer
 
