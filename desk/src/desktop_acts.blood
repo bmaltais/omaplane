@@ -22,8 +22,9 @@ struct DeskDone { from: str = "", to: str = "", bin: Option<Binned> = .None, ino
 
 /// What one action did, as the history knows it: by its number. `made`: new files (a folder, copies). A `holder`
 /// among the items is a folder made round the others, which were moved into it. `places`: icons put elsewhere
-/// (Sort By, Clean Up), each where it was and where it went; no file is touched by those.
-struct DeskStep { id: u64, made: bool, items: Vec<DeskDone>, places: Vec<(Place, Place)> = [] }
+/// (Sort By, Clean Up), each where it was and where it went; no file is touched by those. `together`: names changed at
+/// once, which go back and forth all or none.
+struct DeskStep { id: u64, made: bool, items: Vec<DeskDone>, places: Vec<(Place, Place)> = [], together: bool = false }
 
 /// How it went to take a step back or do it again: done; nothing known of it; nothing left of it, and why (it is
 /// forgotten, and no other step is taken in its place); or it has to wait, and why.
@@ -116,6 +117,30 @@ fn Page.desktop_renamed(mut p: Page, was: str, now: str) needs { std.os.Libc } {
     p.desktop_redraw()
 }
 
+/// Many have other names at once: each icon keeps its place, though names may have gone from one to another.
+fn Page.desktop_renamed_many(mut p: Page, pairs: [(str, str)]) needs { std.os.Libc } {
+    let to: Map<str, str> = Map.new()
+    let got: Map<str, bool> = Map.new()
+    for r in pairs {
+        to.insert(r.0.clone(), r.1.clone())
+        got.insert(r.1.clone(), true)
+    }
+    p.desktop.places.retain { at => !got.contains(at.file) || to.contains(at.file) }
+    for i in 0..p.desktop.places.len() {
+        if to.lookup(p.desktop.places[i].file) is .Some(now) { p.desktop.places[i] = Place { file: now, col: p.desktop.places[i].col, row: p.desktop.places[i].row } }
+    }
+    for i in 0..p.desktop.listing.items.len() {
+        if to.lookup(p.desktop.listing.items[i].file) is .Some(now) {
+            p.desktop.listing.items[i].name = shown_name(now)
+            p.desktop.listing.items[i].file = now
+        }
+    }
+    for i in 0..p.desktop.selected.len() { if to.lookup(p.desktop.selected[i]) is .Some(now) { p.desktop.selected[i] = now } }
+    p.desktop.stale = true
+    let _ = p.desktop_keep()
+    p.desktop_redraw()
+}
+
 // Taking back.
 
 /// Makes a step of what was done, in the history's line with all the rest.
@@ -123,6 +148,11 @@ fn Page.desktop_record(mut p: Page, made: bool, move items: Vec<DeskDone>) needs
     if items.is_empty() { return }
     for d in mut items { if d.ino == 0 { d.ino = which_file(if d.bin is .Some(b) { b.slot.clone() } else { d.to.clone() }) } }
     p.desktop_remember(DeskStep { id: 0, made, items })
+}
+
+/// A step of names changed at once.
+fn Page.desktop_record_together(mut p: Page, move items: Vec<DeskDone>) {
+    if !items.is_empty() { p.desktop_remember(DeskStep { id: 0, made: false, items, together: true }) }
 }
 
 /// Puts a step into the history's line, under a number of its own.
@@ -210,7 +240,8 @@ priv fn steps_over(move items: Vec<DeskDone>, made: bool, again: bool, trash: st
             } else if !d.holder && !holder.is_empty() && again && which_file(holder) != inode {
                 "the folder is not the one it was"
             } else {
-                done_over(mut d, made || d.holder, again, trash, zone)
+                // (one with no `from` was made, as a picture made smaller beside the one that went to the trash)
+                done_over(mut d, made || d.holder || d.from.is_empty(), again, trash, zone)
             }
             if said.is_empty() {
                 d.undone = !again
@@ -236,6 +267,24 @@ priv fn steps_over(move items: Vec<DeskDone>, made: bool, again: bool, trash: st
     over
 }
 
+/// Names changed at once are taken back or done again at once, or not at all.
+priv fn names_over(move items: Vec<DeskDone>, again: bool) -> DeskOver needs { desk.ffi.Proc, std.sys.Fs } {
+    let verb: str = if again { "done again" } else { "taken back" }
+    let moves: Vec<NameMove> = []
+    for d in items { moves.push(if again { NameMove { from: d.from.clone(), to: d.to.clone(), ino: d.ino } } else { NameMove { from: d.to.clone(), to: d.from.clone(), ino: d.ino } }) }
+    let got = names_moved(moves.view_of())
+    if got.why.is_empty() {
+        for d in mut items { d.undone = !again }
+        let renamed: Vec<(str, str)> = []
+        for m in moves { renamed.push((last_name(m.from), last_name(m.to))) }
+        return DeskOver { kept: move items, renamed }
+    }
+    let why = "not $verb: ${names_said(got)}"
+    // a taken name can be freed, and it is tried again; anything else holds up nothing before it
+    if got.waits { return DeskOver { kept: move items, why } }
+    DeskOver { kept: [], lost: why }
+}
+
 /// The step `id` of the history, taken back or with `again` done once more.
 fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { desk.ffi.Proc, std.sys.Fs, std.os.Libc } {
     let at: Option<u64> = .None
@@ -255,9 +304,14 @@ fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { de
     let made = p.desktop.files.steps[k].made
     let items = p.desktop.files.steps[k].items.clone()
     let trash: str = p.desktop.trash.clone()
-    let over = steps_over(move items, made, again, trash, p.desktop.zone)
+    let together = p.desktop.files.steps[k].together
+    let over = if together { names_over(move items, again) } else { steps_over(move items, made, again, trash, p.desktop.zone) }
     let folder: str = p.desktop.listing.folder.clone()
-    if p.desktop.files.steps[k].items.any({ d => folder_of(d.from) == folder }) { for r in over.renamed { p.desktop_renamed(r.0, r.1) } }
+    if together {
+        let of: str = folder_of(p.desktop.files.steps[k].items[0].from)
+        p.browse_renamed(of, over.renamed.view_of())
+        if of == folder { p.desktop_renamed_many(over.renamed.view_of()) }
+    } else if p.desktop.files.steps[k].items.any({ d => folder_of(d.from) == folder }) { for r in over.renamed { p.desktop_renamed(r.0, r.1) } }
     p.desktop_reread()
     let gone = over.kept.is_empty()
     p.desktop.files.steps[k].items = over.kept.clone()
@@ -1082,6 +1136,7 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
 
 /// The copy under way is ended and those waiting are dropped; what was copied before stays, and Undo takes it back.
 fn Page.copies_stop(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    p.size_stop()
     p.desktop.files.queue.clear()
     if std.mem.take(mut p.desktop.files.copying) is .Some(c) {
         let copy = c
@@ -1091,6 +1146,9 @@ fn Page.copies_stop(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
 
 /// What is copied now, in words, and how far the one under way is (under 0: not known). "": nothing worth saying.
 fn Page.copy_said(p: Page) -> (str, f32) {
+    // pictures being resized are said where a copy is, and stopped by the same key
+    let sizing = p.size_said()
+    if !sizing.0.is_empty() { return (sizing.0.clone(), sizing.1) }
     let .Some(c) = p.desktop.files.copying else { return ("", -1.0) }
     if c.stopped || std.perf.now_ns() < c.since + COPY_QUIET_NS { return ("", -1.0) }
     let share: f32 = if c.total == 0 { -1.0 } else { std.f32.min(c.done.to_f32() / c.total.to_f32(), 1.0) }
