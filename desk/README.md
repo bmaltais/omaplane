@@ -962,7 +962,7 @@ window. It is a first version.
     chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
   - The check: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`.
 
-  What Ebb costs on an RTX 3090 (processor: the desk's `task-clock`, as a share of one core; the runner is about
+  What Ebb costs on a fast desktop card (processor: the desk's `task-clock`, as a share of one core; the runner is about
   1.5 % more at 12 a second). Before: every picture built every list and laid out every word.
 
   | Ebb moving, plugged in | desk before | desk now |
