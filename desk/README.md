@@ -2829,7 +2829,8 @@ It shows the one table of settings (`--list`) as the look would have it: which p
 boxes on them and the rows in a box. The look names a file above its first section, `settings = glass`; without the
 line it is `plain`. The files are `looks/settings/NAME.toml`, or your own in `$XDG_CONFIG_HOME/omaplane/settings/`,
 with the lines of a bar's file: `base = NAME` lays one over another, one of yours named as a shipped file needs none,
-and they are taken up while the desk runs.
+and they are taken up while the desk runs. `american` lies between `plain` and both `glass` and `skylight`: the words
+the two would else say the British way.
 
 | Section | Says |
 |---|---|
