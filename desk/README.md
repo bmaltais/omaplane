@@ -3713,7 +3713,8 @@ In a look with a bar along the top edge (Glass, see "Bars") the clock, the sound
 bar, and what a tab opens hangs under its key instead. So it is with a bar over the whole width that has them
 (Skylight: "A pane of tiles", "The month as a pane", "The AI models as a pane").
 
-**The clock** says the day and the time (`clock.hours`: 24, as shipped, or 12; names in English), in the machine's
+**The clock** says the day and the time (`clock.hours`: by region, as shipped, or 24 or 12; by region is 12 hours
+with AM and PM where the C library's `t_fmt` has them for `LC_TIME`, as under en_US; names in English), in the machine's
 time zone, with `clock.seconds` also the seconds. Shipped shown always at the top middle, also over a maximised app. There it is a **tab**: the screen's
 top edge pushed down, 26 px high, with the material and light of the look (`src/clock_draw.blood`;
 its outline is `../kit/src/tab.blood`, its words and calendar `src/clock.blood`). The title of a maximised window is cut before it, the bar's keys
