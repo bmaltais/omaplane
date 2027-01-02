@@ -1897,7 +1897,8 @@ when a file of the menu has changed, so what Omarchy adds or changes is here the
 **Browsed** as well as searched, as deep as Omarchy's menu goes, in Omarchy's order:
 
 - **Glass:** "Omarchy" in the menu under the paper plane, submenus to the side; there too, in the Mac's order, Sleep,
-  Restart…, Shut Down…, Lock Screen and Log Out, which are Omarchy's own rows.
+  Restart…, Shut Down…, Lock Screen and Log Out, which are Omarchy's own rows. Lock Screen says its key, as Hyprland has it bound
+  (`hyprctl binds`, "Lock system"); where it has none, and for the others, no key is said.
 - **Skylight:** "Omarchy" above the apps of Start, each submenu a page in place with Back (`Right` or `Enter` goes in,
   `Left` or `Esc` comes back); the same in the menu of a right click on the Start button; the power key's rows.
 - **The neumorphic looks:** "Omarchy" in the ground's menu, after Settings. A sun has one ring, so there the row
@@ -2839,7 +2840,8 @@ It shows the one table of settings (`--list`) as the look would have it: which p
 boxes on them and the rows in a box. The look names a file above its first section, `settings = glass`; without the
 line it is `plain`. The files are `looks/settings/NAME.toml`, or your own in `$XDG_CONFIG_HOME/omaplane/settings/`,
 with the lines of a bar's file: `base = NAME` lays one over another, one of yours named as a shipped file needs none,
-and they are taken up while the desk runs.
+and they are taken up while the desk runs. `american` lies between `plain` and both `glass` and `skylight`: the words
+the two would else say the British way.
 
 | Section | Says |
 |---|---|
@@ -3725,7 +3727,8 @@ In a look with a bar along the top edge (Glass, see "Bars") the clock, the sound
 bar, and what a tab opens hangs under its key instead. So it is with a bar over the whole width that has them
 (Skylight: "A pane of tiles", "The month as a pane", "The AI models as a pane").
 
-**The clock** says the day and the time (`clock.hours`: 24, as shipped, or 12; names in English), in the machine's
+**The clock** says the day and the time (`clock.hours`: by region, as shipped, or 24 or 12; by region is 12 hours
+with AM and PM where the C library's `t_fmt` has them for `LC_TIME`, as under en_US; names in English), in the machine's
 time zone, with `clock.seconds` also the seconds. Shipped shown always at the top middle, also over a maximised app. There it is a **tab**: the screen's
 top edge pushed down, 26 px high, with the material and light of the look (`src/clock_draw.blood`;
 its outline is `../kit/src/tab.blood`, its words and calendar `src/clock.blood`). The title of a maximised window is cut before it, the bar's keys
