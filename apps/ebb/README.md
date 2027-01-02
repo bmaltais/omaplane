@@ -7,17 +7,34 @@ wallpaper). Make it: `../../desk/tools/pack-app.sh ../apps/ebb` from `desk/`, an
 It plays in its own window until **Use as wallpaper** is pressed: the live picture across the head with the name on
 it, then the choices in three groups, which scroll when the window is low, and the keys at the foot.
 
-- **Colour**: nine palettes, or one of its own made by the spark key; **Blend** goes slowly from one palette to the
-  next (40 s each); **Weather** puts rain on the glass, or snow, over the wallpaper, as much as the slider says: chosen by hand,
-  nothing goes online.
+- **Colour**: nine palettes, and up to twelve of one's own, each made by the spark key and listed under **My
+  palettes**; **Blend** goes slowly from one palette to the next (40 s each); **Weather** puts rain on the glass, or
+  snow, over the wallpaper, as much as the slider says: chosen by hand, nothing goes online.
 - **Motion**: speed, and Rest & drift (still for 30 s, drifting for 30 s).
 - **Shape**: grain, and 2 to 8 pools.
 
 Turn on **Show in Menu Bar** (Skylight: **Show on the taskbar**) in its menu for a sign in the bar: palettes, next
 palette, pause, shuffle, speed and a key to the window, also with the window closed while it is the wallpaper.
 
+The app's menu (the top bar in Glass; the sign of three lines in the title bar in Skylight) has the rest:
+
+- **Save Picture**: the wallpaper as it is at that moment, as a PNG 1920 across, in the shape of a wide (16:9),
+  16:10 or 3:2 screen, to a place chosen in omaplane's own chooser. An app is not told the screen's shape, so it is
+  chosen here. Rain and snow are the desk's and are not in the picture.
+- **Delete “Own mix 3”**: the palette of one's own that is in use; a shipped one takes its place, and **Put Back**
+  returns it.
+- **Reset Settings**: every setting as at first, one's own palettes kept; **Undo Reset** brings them back. Both ways
+  back last as long as the window is open.
+- **About Ebb**.
+
 Pause (also Space) and shuffle are at the foot. It draws a picture of 240 by 135 on the processor, which the desk
-lays over every screen, so the grain is coarse there. `looks/` has its three faces.
+lays over every screen. The grain is not in it, as it would be stretched into blotches: Ebb says how much it wants
+(`grain` in its answer) and the desk lays it by the screen's own pixels, fine and nearly grey, as on film. `looks/` has
+its three faces.
+
+A saved picture is the same formula at the larger size, rounded up or down by chance so that it has no bands. One
+call's fuel is not enough for it, so its upper half is worked out when saving is chosen, the lower half when the
+place is, and the file is packed after that. With grain the file is not packed (about 6 MB, else about 2 MB).
 
 The idea is from Drift for the Mac (driftwallpaper.com); no code or artwork of it. The formula is from the
 `omarchy-drift` plugin.
