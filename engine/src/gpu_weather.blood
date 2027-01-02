@@ -8,19 +8,25 @@ namespace engine.ffi
 pub struct WeatherDraw { count: u32, v: [f32; 16] }
 
 const WEATHER_BYTES: u32 = 64
+/// A mark is one drop of water or one piece of a wet trail (weather.wgsl: `Mark`): 12 numbers, drawn all at once.
+pub const MARK_WORDS: u64 = 12
+const MOST_MARKS: u64 = 4096
+const MARKS_BYTES: u64 = MOST_MARKS * MARK_WORDS * 4
 
 /// The card's: the set that reads the ground, and the pipeline.
 @derive(Copy)
 struct WeatherKit { set_layout: u64, layout: u64, pipe: u64 }
 
 /// A target's: what falls in its view, whether that is other than last drawn, whether the ground's light is
-/// among it (the see-through panes are then made anew), and the set reading its solid layer.
-struct Weathered { draws: Vec<WeatherDraw> = [], new: bool = false, glass: bool = false, pool: u64 = 0, set: u64 = 0, reads: u64 = 0 }
+/// among it (the see-through panes are then made anew), the set reading its solid layer, and the marks with the
+/// buffer the card reads them from.
+struct Weathered { draws: Vec<WeatherDraw> = [], new: bool = false, glass: bool = false, pool: u64 = 0, set: u64 = 0, reads: u64 = 0, marks: Vec<f32> = [], buffer: u64 = 0, memory: u64 = 0, mapped: u64 = 0 }
 
 fn Card.weather_kit(mut c: Card) -> WeatherKit needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
-    let binding = keep(c.pad, SetLayoutBinding { binding: 0, descriptorType: 2, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 })
-    let info = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 1, pBindings: binding })
+    // the ground's picture for the fragments (16), the marks for the vertices (1)
+    let bindings = keep(c.pad, [SetLayoutBinding { binding: 0, descriptorType: 2, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 }, SetLayoutBinding { binding: 1, descriptorType: 7, descriptorCount: 1, stageFlags: 1, pImmutableSamplers: 0 }])
+    let info = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 2, pBindings: bindings })
     let set_layout: u64 = 0
     check(Vk.create_set_layout(c.device, info, 0, mut set_layout), "vkCreateDescriptorSetLayout")
     reset(c.pad)
@@ -47,13 +53,15 @@ fn same_draws(a: [WeatherDraw], b: [WeatherDraw]) -> bool {
     true
 }
 
-/// What falls in the view of the chosen target from now on; `glass`: the light of the ground is not as it was.
-fn Card.set_weather(mut c: Card, draws: [WeatherDraw], glass: bool) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    if same_draws(draws, c.t.weather.draws.view_of()) { return }
+/// What falls in the view of the chosen target from now on, and the marks its draw of marks reads; `glass`: the
+/// light of the ground is not as it was.
+fn Card.set_weather(mut c: Card, draws: [WeatherDraw], marks: [f32], glass: bool) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if same_draws(draws, c.t.weather.draws.view_of()) && marks == c.t.weather.marks.view_of() { return }
     if !draws.is_empty() && c.weather.is_none() { c.weather = .Some(c.weather_kit()) }
     let kept: Vec<WeatherDraw> = []
     for d in draws { kept.push(d) }
     c.t.weather.draws = move kept
+    c.t.weather.marks = marks[0..std.num.min(marks.len(), MOST_MARKS * MARK_WORDS)].to_vec()
     c.t.weather.new = true
     if glass { c.t.weather.glass = true }
 }
@@ -64,15 +72,29 @@ fn Card.draw_weather(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     if c.t.weather.draws.is_empty() { return }
     if c.t.weather.pool == 0 {
         reset(c.pad)
-        let size = keep(c.pad, DescriptorPoolSize { r#type: 2, descriptorCount: 1 })
-        let pooled = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 1, pPoolSizes: size })
+        let sizes = keep(c.pad, [DescriptorPoolSize { r#type: 2, descriptorCount: 1 }, DescriptorPoolSize { r#type: 7, descriptorCount: 1 }])
+        let pooled = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 2, pPoolSizes: sizes })
         let pool: u64 = 0
         if !c.made(c.vk_pool(pooled, mut pool), "vkCreateDescriptorPool") { return }
         c.t.weather.pool = pool
         c.t.weather.set = c.new_set(pool, kit.set_layout)
         c.t.weather.reads = 0
+        // storage (32), in memory the processor writes (gpu.blood: `make_buffer`)
+        reset(c.pad)
+        let .Some(made) = c.mapped_buffer(MARKS_BYTES, 32, 7, 6) else { return }
+        c.t.weather.buffer = made.0
+        c.t.weather.memory = made.1
+        c.t.weather.mapped = made.2
+        reset(c.pad)
+        let whole = keep(c.pad, DescriptorBufferInfo { buffer: made.0, offset: 0, range: MARKS_BYTES })
+        let write = keep(c.pad, WriteDescriptorSet { sType: 35, pNext: 0, dstSet: c.t.weather.set, dstBinding: 1, dstArrayElement: 0, descriptorCount: 1, descriptorType: 7, pImageInfo: 0, pBufferInfo: whole, pTexelBufferView: 0 })
+        Vk.update_sets(c.device, 1, write, 0, 0)
     }
-    if c.t.weather.set == 0 { return }
+    if c.t.weather.set == 0 || c.t.weather.mapped == 0 { return }
+    // (the card is done with the last picture of this target: the marks may be written over)
+    if !c.t.weather.marks.is_empty() {
+        let _ = Mem.from_f32(c.t.weather.mapped, c.t.weather.marks.view_of(), c.t.weather.marks.len() * 4)
+    }
     // (the card is done with the last picture of this target: the set may be pointed anew)
     if c.t.weather.reads != c.t.still.view {
         c.point_image(c.t.weather.set, 0, c.t.still.view)
@@ -92,6 +114,14 @@ fn Card.draw_weather(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
     let desk = keep(c.pad, [c.t.set])
     Vk.bind_sets(c.t.cb, 0, c.layout, 0, 1, desk, 0, 0)
+}
+
+/// A target's own of it.
+fn Card.drop_weathered(c: Card) needs { Vk } {
+    Vk.destroy_descriptor_pool(c.device, c.t.weather.pool, 0)
+    if c.t.weather.buffer == 0 { return }
+    Vk.destroy_buffer(c.device, c.t.weather.buffer, 0)
+    Vk.free_memory(c.device, c.t.weather.memory, 0)
 }
 
 fn Card.drop_weather(c: Card) needs { Vk } {

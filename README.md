@@ -282,11 +282,13 @@ In both you can have several desktops, work with the files on the desktop, and r
 (`Super+Space` on its desktop) from the search and the settings. They are not exact copies, and both are still being
 worked on.
 
-**Weather on the wallpaper (a first trial, not in Settings).** Drops of water on the glass, snow, and the slow
-lift of the light in a thunderstorm can be drawn over any wallpaper, under the windows. It is off, and nothing is
-fetched: start the program with `OMAPLANE_SKY=rain`, `snow`, or `KIND:AMOUNT:WIND:thunder` with the numbers from 0 to 1
-(`rain:1:0.3:thunder`). Only what moves asks for pictures (24 a second while a drop runs or snow falls, 4 while new drops
-come), none under a maximised window, and none with reduced motion, where the drops stand.
+**Weather on the wallpaper (a first trial, not in Settings).** Rain on the glass, snow, and the slow lift of the
+light in a thunderstorm can be drawn over any wallpaper, under the windows. Drops that touch run together, heavy
+ones slide down, pushed by the wind too, and leave a wet trail that breaks into beads. It is off, and nothing is
+fetched: start the program with `OMAPLANE_SKY=rain`, `snow`, `wetsnow`, `pellets`, `petals`, or `KIND:AMOUNT:WIND:thunder`
+with the numbers from 0 to 1 (`rain:1:0.3:thunder`). Only what moves asks for pictures (20 a second while a drop
+slides, 24 while snow falls, 4 while all drops stand), none under a maximised window, and none with reduced motion, where
+the picture stands.
 
 ## Omarchy's keys
 
