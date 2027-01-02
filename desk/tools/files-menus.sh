@@ -87,7 +87,8 @@ on() { # part: the menu of that file
 ground() { # the menu of the bare ground, under the last row
   sleep 0.35
   spot "$1" || return 1
-  point "to $X $((Y + 170))"; point rdown; point rup
+  Y=$(files | python3 -I -c 'import re,sys; m=re.search(r"size \d+x(\d+) at -?\d+,(-?\d+)", sys.stdin.read()); print(int(m[2]) + int(m[1]) - 70)')
+  point "to $X $Y"; point rdown; point rup
   for _ in $(seq 30); do menu_open && { sleep 0.35; return; }; sleep 0.1; done
   fail "no menu on the ground"
 }
@@ -107,7 +108,7 @@ trash=$XDG_DATA_HOME/Trash/files
 mac=; [ "$look" = Skylight ] || mac=1
 w() { [ -n "$mac" ] && echo "$1" || echo "$2"; } # the look's word
 
-OMAPLANE_FILES_MOUNTS=$S/mounts build/desk --demo-sound --stats --app-wait 2 --preset "$look" --do 'app.close console' --do "files.open $D" >"$now" 2>&1 &
+OMAPLANE_FILES_MOUNTS=$S/mounts build/desk --demo-sound --stats --app-wait 2 --preset "$look" ${NIGHT:+--night} --do 'app.close console' --do "files.open $D" >"$now" 2>&1 &
 desk=$!
 says "it opens" ' ready view '
 sleep 0.5
