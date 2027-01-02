@@ -19,10 +19,12 @@ struct Push {
     head: vec4f,
     // what falls and the lift: the area they are in (left, top, wide, tall)
     a: vec4f,
-    // what falls: its row of the table, how many of them go on falling, and when the others stopped coming (s).
-    // The lift: how far it is. The grain: how much, 0..1 (its `t` is the number of the film's picture)
+    // what falls: its row of the table, how many of them go on falling, when the others stopped coming (s), and
+    // how many were there before the newest came. The lift: how far it is. The grain: how much, 0..1 (its `t` is
+    // the number of the film's picture)
     b: vec4f,
-    // wind 0..1, the ground's height, how far the steady wind has carried (px of a window 1080 high)
+    // wind -1..1, the ground's height, how far the steady wind has carried (px of a window 1080 high), and when the
+    // newest of what falls began to come (s)
     c: vec4f,
 }
 var<immediate> m: Push;
@@ -81,29 +83,45 @@ struct Falling {
     size: vec2f,
     speed: vec2f,
     // how far it sways as it falls, how much it turns over, how far the wind takes it; its shape: 0 a six-armed
-    // star, 1 a ragged clump, 2 a hard pellet, 3 a petal
+    // star, 1 a ragged clump, 2 a hard pellet, 3 a petal, 4 a maple leaf, 5 oak, 6 birch, 7 ginkgo, 8 willow,
+    // 9 a mote of dust or pollen
     flutter: f32,
     tumble: f32,
     carry: f32,
     shape: f32,
-    // by day and by night
+    // by day and by night. A leaf: still green, turning, and turned
     colour: vec3f,
     night: vec3f,
+    late: vec3f,
+    // of the plates (petals and leaves), the share that tumbles over and over; the others flutter
+    tumbles: f32,
 }
 
 fn kind_of(row: u32) -> Falling {
-    var kinds = array<Falling, 4>(
+    var kinds = array<Falling, 10>(
         // Snow in the cold: single crystals, all much alike. Their speed hardly grows with their size (Locatelli
         // and Hobbs 1974: 0.8 D^0.16)
-        Falling(vec2f(3.6, 7.5), vec2f(0.8, 0.16), 1.1, 0.4, 1.0, 0.0, vec3f(0.95, 0.97, 1.0), vec3f(0.74, 0.8, 0.92)),
+        Falling(vec2f(3.6, 7.5), vec2f(0.8, 0.16), 1.1, 0.4, 1.0, 0.0, vec3f(0.95, 0.97, 1.0), vec3f(0.74, 0.8, 0.92), vec3f(0.0), 0.0),
         // wet snow: heavy clumps that hardly sway
-        Falling(vec2f(4.0, 11.0), vec2f(1.15, 0.2), 0.45, 0.3, 0.65, 1.0, vec3f(0.92, 0.95, 1.0), vec3f(0.7, 0.76, 0.9)),
+        Falling(vec2f(4.0, 11.0), vec2f(1.15, 0.2), 0.45, 0.3, 0.65, 1.0, vec3f(0.92, 0.95, 1.0), vec3f(0.7, 0.76, 0.9), vec3f(0.0), 0.0),
         // pellets of ice: small, round, fast and straight
-        Falling(vec2f(1.3, 2.8), vec2f(2.8, 0.3), 0.08, 0.0, 0.35, 2.0, vec3f(0.9, 0.95, 1.0), vec3f(0.68, 0.76, 0.93)),
+        Falling(vec2f(1.3, 2.8), vec2f(2.8, 0.3), 0.08, 0.0, 0.35, 2.0, vec3f(0.9, 0.95, 1.0), vec3f(0.68, 0.76, 0.93), vec3f(0.0), 0.0),
         // petals off a blossoming tree: light, so they turn over and over and go where the wind does
-        Falling(vec2f(4.5, 8.0), vec2f(0.5, 0.2), 2.2, 0.75, 1.4, 3.0, vec3f(1.0, 0.76, 0.84), vec3f(0.72, 0.52, 0.66)),
+        Falling(vec2f(4.5, 8.0), vec2f(0.5, 0.2), 2.2, 0.75, 1.4, 3.0, vec3f(1.0, 0.76, 0.84), vec3f(0.72, 0.52, 0.66), vec3f(0.0), 0.22),
+        // maple: wide and lobed, glides far and now and then spins; green, orange, red
+        Falling(vec2f(9.0, 13.0), vec2f(0.72, 0.1), 2.0, 0.6, 1.2, 4.0, vec3f(0.42, 0.58, 0.2), vec3f(0.95, 0.52, 0.12), vec3f(0.74, 0.16, 0.1), 0.18),
+        // oak: long with round lobes, stiff and slow to turn; green, ochre, bronze
+        Falling(vec2f(9.0, 12.0), vec2f(0.8, 0.1), 1.7, 0.6, 1.0, 5.0, vec3f(0.34, 0.48, 0.18), vec3f(0.72, 0.52, 0.16), vec3f(0.52, 0.3, 0.12), 0.12),
+        // birch: small and pointed, light, turns over often; green to clear yellow
+        Falling(vec2f(6.0, 8.5), vec2f(0.6, 0.1), 2.4, 0.7, 1.45, 6.0, vec3f(0.46, 0.62, 0.22), vec3f(0.84, 0.76, 0.2), vec3f(0.94, 0.7, 0.1), 0.45),
+        // ginkgo: a broad fan that rocks widely as it comes down; green to gold
+        Falling(vec2f(8.0, 11.0), vec2f(0.68, 0.1), 2.6, 0.65, 1.15, 7.0, vec3f(0.55, 0.68, 0.26), vec3f(0.9, 0.82, 0.22), vec3f(0.98, 0.78, 0.08), 0.06),
+        // willow: a narrow blade that mostly spins about its length; pale green to straw
+        Falling(vec2f(9.0, 13.0), vec2f(0.7, 0.1), 1.6, 0.8, 1.3, 8.0, vec3f(0.54, 0.66, 0.34), vec3f(0.78, 0.74, 0.3), vec3f(0.82, 0.66, 0.26), 0.62),
+        // motes of dust and pollen: they hardly fall, but float and drift, and catch the light
+        Falling(vec2f(0.7, 1.7), vec2f(0.07, 0.3), 3.2, 0.0, 1.5, 9.0, vec3f(1.0, 0.9, 0.62), vec3f(0.62, 0.62, 0.6), vec3f(0.0), 0.0),
     );
-    return kinds[min(row, 3u)];
+    return kinds[min(row, 9u)];
 }
 
 // The strength of gust number `n`, 0..1, and where gusts `long` s apart have the air at `t`: the ones that push
@@ -121,7 +139,7 @@ fn gust_pos(t: f32, long: f32) -> f32 {
 }
 
 // The wind all of them share: how far it has carried by `t`, at a height `y` on the screen (the gusts pass down
-// over it), for one at arm's length. `way` is the steady part's share (sky_water.blood: `sky_wind_way`).
+// over it), for one at arm's length. `way` is the steady part's share (sky.blood: `sky_way`).
 fn gust_way(t: f32, y: f32, way: f32) -> f32 {
     let at = t - y / 500.0;
     return way + 110.0 * (gust_pos(at, 5.0) - 0.5) + 28.0 * (gust_pos(at, 1.9) - 0.5);
@@ -184,24 +202,34 @@ fn grain_over(c: vec3f, px: vec2f, n: u32, much: f32) -> vec4f {
     if what == 1u {
         let kind = kind_of(u32(m.b.x));
         // how far off it is, most of them far: the near are larger, faster and out of focus
-        let far = mix(0.8, 4.6, pow(hash(i, 3u, 7u), 0.48));
+        // petals and leaves are plates; a mote is a speck that floats
+        let plate = kind.shape > 2.5 && kind.shape < 8.5;
+        let leafy = kind.shape > 3.5 && plate;
+        let mote = kind.shape > 8.5;
+        var far = mix(0.8, 4.6, pow(hash(i, 3u, 7u), 0.48));
+        // (a leaf close to the eye would be a large blot)
+        if leafy { far = max(far, 1.25 + 0.5 * hash(i, 16u, 7u)); }
         let size = mix(kind.size.x, kind.size.y, pow(hash(i, 2u, 7u), 1.7));
-        let r = size * 3.0 / far * unit;
+        var r = size * 3.0 / far * unit;
+        if mote { r = max(r, 1.7 * unit); }
         // px a second of a window 1080 high for a metre a second, at arm's length
         let speed = kind.speed.x * pow(size, kind.speed.y) * 78.0 / far * (0.82 + 0.36 * hash(i, 4u, 7u));
         let room = m.a.zw + 80.0 * unit;
         let w1 = 0.7 + 1.3 * hash(i, 5u, 7u);
         let w2 = 1.9 + 1.4 * hash(i, 6u, 7u);
         let phase = 6.283 * hash(i, 9u, 7u);
-        // A flake falls now a little faster and now slower, and never back. A petal is a light plate, and does one of
+        // A flake falls now a little faster and now slower, and never back. A petal or a leaf is a light plate, and does one of
         // two things (Andersen, Pesavento and Wang 2005; which, by its weight and size: Field and others 1997): most
         // flutter, gliding from side to side, turning sharply at each end, where they stall and lift a little; some
         // tumble, over and over, and drift off to one side
-        let petal = kind.shape > 2.5;
-        let tumbles = petal && hash(i, 14u, 7u) < 0.22;
-        let swing = select(w1, 2.4 * w1, petal) * t + phase;
+        let tumbles = plate && hash(i, 14u, 7u) < kind.tumbles;
+        // (a large leaf swings more slowly than a petal)
+        let pace = select(2.4, 1.6, leafy) * w1;
+        let swing = select(w1, pace, plate) * t + phase;
         var bob = kind.flutter * speed * 0.22 / w1 * sin(w1 * t + phase);
-        if petal { bob = select(1.25 * speed / (4.8 * w1) * sin(2.0 * swing), 0.0, tumbles); }
+        if plate { bob = select(1.25 * speed / (2.0 * pace) * sin(2.0 * swing), 0.0, tumbles); }
+        // a mote rises and sinks on the air
+        if mote { bob = 26.0 * sin(0.33 * w1 * t + phase) + 9.0 * sin(0.9 * w2 * t + 2.0 * phase); }
         let fallen = hash(i, 11u, 7u) * room.y + (speed * t + bob) * unit;
         // each time through it comes in at a place of its own
         let lap = floor(fallen / room.y);
@@ -211,13 +239,14 @@ fn grain_over(c: vec3f, px: vec2f, n: u32, much: f32) -> vec4f {
         let column = hash(i, 100u + u32(lap) % 100000u, 11u) * room.x;
         var sway = kind.flutter * (13.0 / sqrt(far)) * (sin(w1 * t + phase) + 0.45 * sin(w2 * t + 2.1 * phase));
         // a glide as wide as its speed takes it; a tumbler goes one way
-        if petal { sway = select(1.1 * speed / (2.4 * w1) * sin(swing), select(-0.6, 0.6, hash(i, 15u, 7u) < 0.5) * speed * t, tumbles); }
+        if plate { sway = select(1.1 * speed / pace * sin(swing), select(-0.6, 0.6, hash(i, 15u, 7u) < 0.5) * speed * t, tumbles); }
+        if mote { sway = kind.flutter * (14.0 / sqrt(far)) * (sin(0.23 * w1 * t + phase) + 0.5 * sin(0.4 * w2 * t + 2.1 * phase)); }
         let blown = kind.carry * gust_way(t, y / unit, m.c.z) / far * 1.6;
         let x = column + (sway + blown) * unit;
         let mid = m.a.xy - 40.0 * unit + vec2f(x - floor(x / room.x) * room.x, y);
         var turn = phase + (hash(i, 13u, 7u) - 0.5) * 2.4 * kind.tumble * 3.0 * t;
         var flat_seen = 1.0 - kind.tumble * (0.5 + 0.5 * cos(w2 * 0.8 * t + 1.3 * phase));
-        if petal {
+        if plate {
             if tumbles {
                 turn = phase;
                 flat_seen = abs(cos(1.5 * w2 * t + phase));
@@ -230,7 +259,11 @@ fn grain_over(c: vec3f, px: vec2f, n: u32, much: f32) -> vec4f {
         // out of focus near, and thin far off
         let near = 1.0 - smoothstep(1.0, 1.7, far);
         let soft = mix(0.42, 0.9, near);
-        let opaque = mix(mix(0.95, 0.55, smoothstep(1.6, 4.6, far)), 0.42, near);
+        var opaque = mix(mix(0.95, 0.55, smoothstep(1.6, 4.6, far)), 0.42, near);
+        // what is newly come grows in over some seconds; what is on its way out goes faint before it is no longer
+        // drawn, a mote at once as it would hardly fall out
+        if f32(i) >= m.b.w { opaque *= saturate((t - m.c.w) / 6.0); }
+        if f32(i) >= m.b.y { opaque *= saturate((select(90.0, 8.0, mote) - (t - m.b.z)) / 8.0); }
         let p = mid + c * r * 1.7;
         var clip = seen(p, floor_z + (30.0 + 260.0 / far) * unit);
         clip.z = ground_depth(clip, floor_z) * clip.w;
@@ -249,6 +282,49 @@ fn ground_at(at: vec2f) -> vec3f {
 
 // premultiplied by how much of the pixel it has
 fn veil(colour: vec3f, a: f32) -> vec4f { return vec4f(colour * a, a); }
+
+// How far a willow's blade is bent aside at `up`, and no other leaf's.
+fn leaf_bend(up: f32, shape: u32) -> f32 {
+    return select(0.0, 0.16 * up * up - 0.05, shape == 8u);
+}
+
+// How far outside a leaf's outline `p` is (y up, the tip at 1, the stalk below), about.
+fn leaf(p: vec2f, shape: u32) -> f32 {
+    let y = p.y;
+    let x = abs(p.x);
+    let stalk = max(abs(p.x - leaf_bend(y, shape)) - 0.045, max(y + 0.55, -1.3 - y));
+    let inside = max(1.0 - y * y, 0.0);
+    var d: f32;
+    if shape == 4u {
+        // maple: five pointed lobes round a middle a little under the leaf's, their rims toothed
+        let v = vec2f(x, y + 0.08);
+        let th = atan2(v.x, v.y);
+        let top = pow(saturate(1.0 - abs(th) / 0.52), 1.4);
+        let side = pow(saturate(1.0 - abs(th - 1.12) / 0.5), 1.4) * 0.86;
+        let low = pow(saturate(1.0 - abs(th - 2.15) / 0.48), 1.4) * 0.5;
+        let reach = 0.46 + 0.66 * max(top, max(side, low)) + 0.035 * sin(th * 26.0) - 0.2 * smoothstep(2.6, 3.14, th);
+        d = length(v) - reach;
+    } else if shape == 5u {
+        // oak: long, with round lobes, wider above the middle
+        let wide = 0.5 * sqrt(inside) * (1.0 + 0.34 * cos(y * 10.5 - 0.6)) * (0.9 + 0.18 * y);
+        d = max(x - wide, abs(y) - 1.08);
+    } else if shape == 6u {
+        // birch: egg-shaped to a point, finely toothed
+        let wide = 0.66 * pow(inside, 0.8) * (1.0 - 0.34 * y) + 0.028 * sin(y * 27.0) * inside;
+        d = max(x - wide, abs(y) - 1.0);
+    } else if shape == 7u {
+        // ginkgo: a fan off its stalk, waved at the rim and split in the middle
+        let v = vec2f(p.x, y + 0.7);
+        let rr = length(v);
+        let th = atan2(v.x, v.y);
+        let reach = 1.62 + 0.05 * sin(th * 12.0) - 0.4 * exp(-th * th * 90.0) - 0.16 * th * th;
+        d = max(rr - reach, (abs(th) - 1.08) * max(rr, 0.15));
+    } else {
+        // willow: a narrow blade, pointed at both ends, a little bent
+        d = max(abs(p.x - leaf_bend(y, shape)) - 0.22 * pow(inside, 0.75), abs(y) - 1.15);
+    }
+    return min(d, stalk);
+}
 
 // How far `p` is from the line from `a` to `b`.
 fn from_line(p: vec2f, a: vec2f, b: vec2f) -> f32 {
@@ -330,11 +406,25 @@ fn shape_of(f: Out, at: vec2f) -> vec3f {
         let kind = kind_of(u32(f.lean.x));
         // turned, and seen more or less flat
         let turned = vec2f(f.q.x * f.more.x + f.q.y * f.more.y, -f.q.x * f.more.y + f.q.y * f.more.x);
-        let q = turned * vec2f(1.0, 1.0 / max(f.more.z, 0.25));
+        // a leaf turns over about its midrib, the others about their width
+        let flat_way = select(vec2f(1.0, 1.0 / max(f.more.z, 0.25)), vec2f(1.0 / max(f.more.z, 0.25), 1.0), f.more.w > 3.5 && f.more.w < 8.5);
+        let q = turned * flat_way;
         let a = atan2(q.y, q.x);
         let r_px = f.look.y / step;
         var cover: f32;
-        if f.more.w < 0.5 {
+        if f.more.w > 8.5 {
+            // a mote: a soft speck of light that comes and goes
+            let glint = 0.62 + 0.38 * sin(m.head.y * (0.5 + 1.6 * fract(f.seed * 13.0)) + 40.0 * f.seed);
+            let d = saturate(1.0 - length(f.q / 1.7));
+            let a = d * d * glint * f.look.w;
+            if a <= 0.004 { discard; }
+            // more added than covered: it glows on the dark and is still seen on the light
+            return vec4f(mix(kind.colour, kind.night, night) * tone * a, 0.35 * a);
+        }
+        if f.more.w > 3.5 {
+            let soft = max(f.look.z * 0.25, min(step / f.look.y, 0.5));
+            cover = 1.0 - smoothstep(-soft, soft, leaf(vec2f(q.x, -q.y), u32(f.more.w + 0.5)));
+        } else if f.more.w < 0.5 {
             // a crystal: six arms, blurred when near; too small to show them it is a pale speck
             let edge = max(f.look.z * 0.28, 0.75 / r_px);
             let arms = 1.0 - smoothstep(-edge, edge, star(q, max(0.08, 0.65 / r_px), f.seed));
@@ -360,8 +450,19 @@ fn shape_of(f: Out, at: vec2f) -> vec3f {
         // a pellet is glassy: darker away from the light, with a glint
         if f.more.w > 1.5 && f.more.w < 2.5 { shade = 0.72 + 0.25 * saturate(dot(n, l)) + 0.5 * pow(saturate(dot(n, normalize(l + v))), 12.0); }
         var c = mix(kind.colour, kind.night, night) * tone * shade;
-        // a petal is pale where it held on, and no two are one pink
-        if f.more.w > 2.5 { c *= mix(vec3f(1.0, 1.0, 1.0), vec3f(0.96, 0.86, 0.9), saturate(q.y * 0.5 + 0.5)) * (0.94 + 0.08 * fract(f.seed * 9.0)); }
+        // a leaf has its own share of autumn, a midrib and veins off it
+        if f.more.w > 3.5 {
+            let age = smoothstep(0.1, 0.9, fract(f.seed * 7.31));
+            var own = mix(mix(kind.colour, kind.night, saturate(age * 2.0)), kind.late, saturate(age * 2.0 - 1.0));
+            own *= mix(vec3f(1.0), vec3f(0.6, 0.66, 0.82), night) * (0.9 + 0.2 * fract(f.seed * 23.0));
+            let up = -q.y;
+            let rib = abs(q.x - leaf_bend(up, u32(f.more.w + 0.5)));
+            let line = max(0.022, 0.6 * step / f.look.y);
+            let vein = abs(fract((up - 1.1 * rib) * 3.2) - 0.5);
+            let marked = max(1.0 - smoothstep(line, 2.0 * line, rib), 0.5 * (1.0 - smoothstep(0.03, 0.14, vein)) * smoothstep(0.02, 0.1, rib));
+            // lighter on the side the light comes from, and darker as it turns its edge to it
+            c = own * tone * (0.82 + 0.24 * saturate(dot(n, l))) * (0.8 + 0.2 * f.more.z) * (1.0 - 0.2 * marked) * (1.0 + 0.07 * sign(q.x) * sign(l.x));
+        } else if f.more.w > 2.5 { c *= mix(vec3f(1.0, 1.0, 1.0), vec3f(0.96, 0.86, 0.9), saturate(q.y * 0.5 + 0.5)) * (0.94 + 0.08 * fract(f.seed * 9.0)); }
         return veil(c, cover * f.look.w);
     }
     let px = f.clip.xy;
