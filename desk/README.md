@@ -1952,6 +1952,11 @@ is there where Omarchy's menu has its row `trigger.clipboard-history`, and does 
 clipboard history of its own. Where a look's app rows are of one line (`app_second = 0`), an open window's says no more either,
 unless two have one name.
 
+**Tab into a row** (with those keys, where `[search_words] tab` has a word; Glass): the chosen row of a found folder,
+or of Files, says "Search NAME" and a `tab` cap at its right, and Tab does that: the folder's own files, folders first
+(hidden ones left out; typing searches under it; Backspace in the empty field leaves), or the files. Once Tab is
+walking down the rows it goes on doing that, and Right still completes the name.
+
 ## The glowing cube
 
 A thing is an app that is not a window: it stands on the plane, here a cube that turns, goes from cube to ball
