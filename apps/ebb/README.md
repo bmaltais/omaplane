@@ -28,7 +28,9 @@ The app's menu (the top bar in Glass; the sign of three lines in the title bar i
 - **About Ebb**.
 
 Pause (also Space) and shuffle are at the foot. It draws a picture of 240 by 135 on the processor, which the desk
-lays over every screen, so the grain is coarse there; in a saved picture it is fine. `looks/` has its three faces.
+lays over every screen. The grain is not in it, as it would be stretched into blotches: Ebb says how much it wants
+(`grain` in its answer) and the desk lays it by the screen's own pixels, fine and nearly grey, as on film. `looks/` has
+its three faces.
 
 A saved picture is the same formula at the larger size, rounded up or down by chance so that it has no bands. One
 call's fuel is not enough for it, so its upper half is worked out when saving is chosen, the lower half when the

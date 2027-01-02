@@ -137,6 +137,10 @@ if [ "$screens" = 1 ]; then
   case "$(wall)" in *"sky 2 "*) ;; *) fail "the snow chosen in the window does not fall" ;; esac
   shot snow
   press weather-0
+  # the grain chosen in the window is laid over the wallpaper by the desk
+  press grain
+  case "$(wall)" in *" grain 0 "*) fail "the grain does not reach the wallpaper" ;; esac
+  shot grain
   case "$(wall)" in *"sky 2 "*) fail "the snow does not stop" ;; esac
   ebb=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
   act "app.close slab.$ebb"

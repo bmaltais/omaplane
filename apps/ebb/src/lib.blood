@@ -63,9 +63,9 @@ pub struct Still { chosen: Chosen, time: f32, mixing: f32, shape: u32 }
 /// All zero at first. `time` is the drift's own, `cycle` the seconds into Rest & drift, `mixing` the seconds of
 /// going from palette to palette, `wide` the window's width as it was last said. `gone` is the palette deleted last
 /// (0: none) and `gone_at` its place, `before` what was chosen before a reset (`undo`: there is one). `rows` is where
-/// the rows of the picture being saved are (0: none).
+/// the rows of the picture being saved are (0: none), `behind` is 1 in the run that is the wallpaper.
 @repr(C) @derive(Copy)
-pub struct State { chosen: Chosen, on: u32, time: f32, cycle: f32, mixing: f32, wide: u32, gone: u32, gone_at: u32, undo: u32, before: Chosen, still: Still, rows: u64 }
+pub struct State { chosen: Chosen, on: u32, time: f32, cycle: f32, mixing: f32, wide: u32, gone: u32, gone_at: u32, undo: u32, before: Chosen, still: Still, rows: u64, behind: u32 }
 
 @derive(std.Json)
 pub struct Part {
@@ -132,6 +132,8 @@ pub struct Answer {
     state: Option<str> = .None
     @std.Json(omit_empty) menus: Vec<Menu> = []
     @std.Json(omit_empty) weather: Option<Weather> = .None
+    /// As the wallpaper: how much film grain the desk lays over it, of 100.
+    @std.Json(omit_empty) grain: Option<u32> = .None
     @std.Json(omit_empty) bar: Option<Bar> = .None
 }
 
@@ -395,7 +397,7 @@ fn fall(z: f32) -> f32 {
 struct Field { n: u64, across: [f32; 8], tall: [f32; 8], rr: [f32; 8], rgb: [[f32; 3]; 8], ground: [f32; 3], grain: f32 }
 
 fn field(chosen: Chosen, time: f32, mixing: f32) -> Field {
-    let f = Field { n: chosen.blobs.to_u64(), across: [0.0; 8], tall: [0.0; 8], rr: [1.0; 8], rgb: [[0.0; 3]; 8], ground: [0.0; 3], grain: chosen.grain.to_f32() * 0.14 }
+    let f = Field { n: chosen.blobs.to_u64(), across: [0.0; 8], tall: [0.0; 8], rr: [1.0; 8], rgb: [[0.0; 3]; 8], ground: [0.0; 3], grain: chosen.grain.to_f32() * 0.39 }
     let t = time + chosen.jump.to_f32() * 97.31
     let hues = now(chosen, mixing)
     for i in 0..f.n {
@@ -419,8 +421,12 @@ fn chance(x: u64, y: u64) -> u32 {
     h ^ (h >> 16)
 }
 
-/// A number of its own, 0 to 1, for each place: the same grain in the same place, so that it does not crawl.
-fn speck(x: u64, y: u64) -> f32 { (chance(x, y) >> 8).to_f32() / 16777216.0 }
+/// A number of its own, -1 to 1 and mostly little, for each place: the same grain in the same place, so that it does
+/// not crawl.
+fn speck(x: u64, y: u64) -> f32 {
+    let two = chance(x, y)
+    ((two & 65535u32).to_f32() - (two >> 16).to_f32()) / 65535.0
+}
 
 /// A grid on the picture, whose height is 1 and width `ASPECT`: `wide` columns, the first at `from`, `step` apart.
 @derive(Copy)
@@ -464,8 +470,9 @@ fn line_of(f: Field, g: Grid, v: f32, cols: [f32], mut out: [f32]) {
 fn byte(c: f32, d: f32) -> u8 { std.f32.clamp(c + d, 0.0, 255.0).to_u8() }
 
 /// The small picture, `WIDE` by `HIGH` RGBA, the window's canvas and the wallpaper: the rows from `y0` on into `out`.
-/// The desk dithers it as it lays it over the screen.
-fn small(s: State, y0: u32, rows: u32, mut out: [u8]) {
+/// The desk dithers it as it lays it over the screen. `grained`: the window's, where a pixel is about one of the
+/// screen; the wallpaper is stretched over all of it, so the desk lays its grain (`Answer.grain`).
+fn small(s: State, grained: bool, y0: u32, rows: u32, mut out: [u8]) {
     let f = field(s.chosen, s.time, s.mixing)
     let g = Grid { from: ASPECT / 480.0, step: ASPECT / 240.0, wide: 240 }
     let cols: [f32; 1920] = [0.0; 1920]
@@ -477,7 +484,7 @@ fn small(s: State, y0: u32, rows: u32, mut out: [u8]) {
         for x in 0..240u64 {
             let at = (row * 240 + x) * 4
             let d: f32 = 0.5
-            if f.grain > 0.0 { d += (speck(x, y) * 2.0 - 1.0) * f.grain }
+            if grained && f.grain > 0.0 { d += speck(x, y) * f.grain }
             out[at] = byte(line[x * 3], d)
             out[at + 1] = byte(line[x * 3 + 1], d)
             out[at + 2] = byte(line[x * 3 + 2], d)
@@ -530,7 +537,10 @@ fn still(p: Still, from: u64, to: u64, mut bytes: [u8]) {
             // the difference of two chances: up to a step either way, mostly little
             let two = chance(x, y)
             let d = 32768 + (two & 65535u32).to_i32() - (two >> 16).to_i32()
-            if grain > 0 { d += (((chance(x + 7919, y) >> 16).to_i32() - 32768) * grain) >> 7 }
+            if grain > 0 {
+                let two = chance(x + 7919, y)
+                d += (((two & 65535u32).to_i32() - (two >> 16).to_i32()) * grain) >> 8
+            }
             let at = y * LONG + 1 + x * 3
             for c in 0..3u64 {
                 let v = (line[i + c] * (256 - on) + line[i + 3 + c] * on + d) >> 16
@@ -923,13 +933,14 @@ pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     // as the wallpaper: the time gone by, what was chosen meanwhile, and a picture
     let wall = member(v, "wallpaper")
     if wall is .Object { .. } {
+        s.behind = 1
         let told = member(wall, "state").as_str()
         if told is .Some(text) { read(text, mut s.chosen) }
         let said: Option<Bar> = if told is .Some(_) { .Some(bar(s)) } else { .None }
         drift(mut s, std.f64.clamp(member(wall, "ms").as_f64() ?? 0.0, 0.0, 60000.0).to_f32() * 0.001)
         let ms = next_ms(s)
         let asks: Vec<Ask> = if ms > 0 { [Ask { timer: .Some(Timer { ms }) }] } else { [] }
-        return put(Answer { parts: [], paint: painted("wallpaper"), asks, weather: .Some(sky(s.chosen)), bar: said }, mut out)
+        return put(Answer { parts: [], paint: painted("wallpaper"), asks, weather: .Some(sky(s.chosen)), grain: .Some(s.chosen.grain), bar: said }, mut out)
     }
     if member(v, "tick") is .Object { .. } {
         let was = doing(s)
@@ -979,7 +990,7 @@ pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
 /// The rows of the picture; the canvas and the wallpaper are the same one.
 @export("oa_paint")
 pub fn paint(mut s: State, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) {
-    if x == 0 && w == WIDE && y + h <= HIGH { small(s, y, h, mut out) }
+    if x == 0 && w == WIDE && y + h <= HIGH { small(s, s.behind == 0, y, h, mut out) }
 }
 
 /// The saved picture's file, a PNG. Never none: the desk would write an empty file in its place.
@@ -996,7 +1007,7 @@ pub fn data_out(mut s: State, mut room: [u8]) -> u32 {
 }
 
 fn untouched() -> State {
-    State { chosen: fresh(), on: 0, time: 0.0, cycle: 0.0, mixing: 0.0, wide: 0, gone: 0, gone_at: 0, undo: 0, before: fresh(), still: Still { chosen: fresh(), time: 0.0, mixing: 0.0, shape: 0 }, rows: 0 }
+    State { chosen: fresh(), on: 0, time: 0.0, cycle: 0.0, mixing: 0.0, wide: 0, gone: 0, gone_at: 0, undo: 0, before: fresh(), still: Still { chosen: fresh(), time: 0.0, mixing: 0.0, shape: 0 }, rows: 0, behind: 0 }
 }
 
 test "what was kept comes back, and a wrong number leaves its own" {
@@ -1045,7 +1056,7 @@ test "the picture has the palette's colours and no holes" {
     let s = untouched()
     s.time = 3.0
     let out: Vec<u8> = Vec.filled(240 * 2 * 4, 0u8)
-    small(s, 60, 2, mut out.items.slice_mut(0, 1920))
+    small(s, true, 60, 2, mut out.items.slice_mut(0, 1920))
     assert out[3] == 255u8 && out[0] > 0u8
 }
 
@@ -1123,7 +1134,7 @@ test "the saved picture is the wallpaper's, larger and of the screen's shape" {
     assert large.w == 1920 && large.h == 1200 && file.len() < 16777216
     let little: Vec<u8> = Vec.filled(240 * 4, 0u8)
     s.time = 3.0
-    small(s, 67, 1, mut little.items.slice_mut(0, 960))
+    small(s, true, 67, 1, mut little.items.slice_mut(0, 960))
     for i in 0..3u64 {
         let (a, b) = (little[120 * 4 + i].to_i32(), large.pixels[(600 * 1920 + 964) * 4 + i].to_i32())
         assert a - b < 4 && b - a < 4
@@ -1134,14 +1145,14 @@ test "the saved picture is the wallpaper's, larger and of the screen's shape" {
     }
 }
 
-test "a speck is between none and one, and unlike its neighbour" {
+test "a speck is between -1 and 1, and unlike its neighbour" {
     let sum = 0.0f32
     for x in 0..1000u64 {
         let v = speck(x, 7)
-        assert v >= 0.0 && v < 1.0 && v != speck(x + 1, 7)
+        assert v >= -1.0 && v <= 1.0 && v != speck(x + 1, 7)
         sum += v
     }
-    assert std.f32.abs(sum / 1000.0 - 0.5) < 0.05
+    assert std.f32.abs(sum / 1000.0) < 0.05
 }
 
 test "the panel's keys choose, and its sign is there" {

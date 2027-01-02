@@ -28,7 +28,7 @@ struct G {
     mats: array<vec4f, 64>, // 16 materials of 4: colour and 1 if it has one; roughness, highlight gain, metal,
                             // aniso; glow, falloff, white, grain; px per grain, its length, a second, round
     turns: array<vec4f, 8>, // 16 dials of 2: object (0: none) and the angle its pointer stands at
-    wall: vec4f,      // the ground's wallpaper: x 0 none, 1 a wash, 2 a picture; y: the wash's areas, w: how the picture is laid
+    wall: vec4f,      // the ground's wallpaper: x 0 none, 1 a wash, 2 a picture; y: the wash's areas, or how much film grain a picture has, 0 to 1; w: how the picture is laid
     washes: array<vec4f, 16>, // 8 areas of 2: x y (shares of the window), size, strength; the colour
     skins: array<vec4f, 32>,  // 16 materials of 2 (skin.wgsl): layer + 1, repeats a px across and down, turn;
                               // relief, calm, whether roughness and metal are pictured
