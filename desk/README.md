@@ -1008,7 +1008,8 @@ window. It is a first version.
     `{"wallpaper":{"w":240,"h":135,"ms":N}}`, `ms` the time gone by, and `state` when the window's app kept another.
     It answers with `paint` of a canvas `wallpaper` of that size, whole, and `oa_paint` paints it. A `timer` ask says
     when the next picture is worth asking; with no `paint` the last one stays.
-  - An answer with no window may also say `"weather":{"kind":"rain"|"snow"|"none","amount":0..100}`: it falls over
+  - An answer with no window may also say `"weather":{"kind":"rain"|"snow"|"wetsnow"|"pellets"|"petals"|
+    "none","amount":0..100}`: it falls over
     the picture while the app is the wallpaper (the desk draws it, as `OMAPLANE_SKY` does; `--stats` ends
     `sky KIND AMOUNT`). Ebb has it as a choice made by hand: nothing goes online.
   - At most 12 pictures a second, and fewer the slower it moves: the next waits by how far the last was from the
@@ -1039,6 +1040,31 @@ window. It is a first version.
     it can copy nothing, ask for no file and set no wallpaper. A run says `bar` again, whole, when it changes (also
     in its answer to a `wallpaper` line that told it a new `state`).
   - A sign is drawn again only when it changes, never with the wallpaper's pictures.
+
+  **The weather.** Nothing vanishes from one picture to the next: what is there dries, runs off the edge or falls
+  out, also when the amount is lowered or the kind changes (reduced motion clears it at once). There is one wind, a
+  slowly turning part with gusts at random, which pushes the drops and carries what falls.
+  - *Rain* is a small simulation of a pane in each window (`src/sky_water.blood`), in steps of 1/40 s, at most 1200
+    drops and 900 pieces of trail. A drop stands until its weight and the wind beat the grip of its edge, which
+    differs from drop to drop and from place to place on the glass; then it slides, faster when heavier, takes in
+    what it meets, leaves beads and a trail that breaks up, and stops when it has lost enough. Drops that touch
+    flow into one, keeping their water. New rain lands slanted in the wind, more on the side it comes from. Small
+    drops dry slowly. While the window is covered the pane stands still.
+  - *Snow, wet snow, ice pellets and blossom petals* keep no state: each flake is found from its number and the time, by one row of
+    a table in `engine/shaders/weather.wgsl` (size, speed, sway, turning, how the wind takes it, shape, colour). Far
+    ones are smaller and slower, near ones soft. Another thing that falls is another row and perhaps a shape.
+  - The ideas, no code: K.-C. Chen, P.-S. Chen and S.-K. Wong, *Real-time simulation of water drops and flows on
+    glass panes*, Computers & Graphics 37, 2013 (particles, merging, left drops); N. Nakata, M. Kakimoto and
+    T. Nishita, *Real-time animation of droplets on a hydrophobic windshield*, IPSJ CG-147, 2012 (contact angle
+    hysteresis, wind on the drops); K. Kaneda and others, 1993 (wet paths); Y. I. Frenkel, 1948, translated in
+    arXiv:physics/0503051 (when a drop slides, why its trail breaks); U. Thiele and others, *Sliding drops on an
+    inclined plane*, 2002; J. D. Locatelli and P. V. Hobbs, JGR 79, 1974 (how fast snow falls); K. Libbrecht's guide
+    to snow crystals (their shapes). Petals move as light plates do: A. Andersen, U. Pesavento and Z. J. Wang,
+    *Unsteady aerodynamics of fluttering and tumbling plates*, J. Fluid Mech. 541, 2005, and S. Field and others,
+    *Chaotic dynamics of falling disks*, Nature 388, 1997.
+  - What it costs, Ebb moving under it, Glass 1920x1080, nothing open, amount 60: rain has the desk run about 14 %
+    more instructions than the drops before it did (94 against 83 million a second), which had no state; snow the
+    same as before. The card takes no longer a picture.
 
   What Ebb costs on a fast desktop card (processor: the desk's `task-clock`, as a share of one core; the runner is about
   1.5 % more at 12 a second). Before: every picture built every list and laid out every word.
