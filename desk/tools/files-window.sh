@@ -221,6 +221,10 @@ ctrl v
 there "copied here" "$H/Downloads/money.xlsx"
 says "and listed" 'items 2 '
 press "file:money.xlsx"
+ctrl i; sleep 0.8; ctrl w; sleep 0.8
+ctrl 1; says "Info closed by key gives the keys back" ' view icons '
+ctrl 2; says "and they are the list's" ' view list '
+press "file:money.xlsx"
 ctrl d
 there "duplicated" "$H/Downloads/money copy.xlsx"
 echo outside >"$H/Downloads/from-outside.txt"
