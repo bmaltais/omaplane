@@ -3084,6 +3084,7 @@ quitting).
 | `radius` | 0 | the corner; 0: the floating things' |
 | `inset`, `title`, `title_y`, `text`, `text_y` | 22, 17, 36, 13, 62 | the words' distance from the sides, the title's size and baseline from the top, the words' size and first baseline |
 | `line` | 0 | from one line of those words to the next; 0: by their size |
+| `app_y` | 0 | `[notices]` only: the baseline of a line over the title that names the desk; 0: none (`title_y`, `text_y` leave it room) |
 | `muted` | 1 | 0: the words under the title in ink |
 | `space`, `key_high`, `bottom` | 24, 32, 20 | above the keys, their height, under them |
 | `key_wide`, `key_gap`, `side` | 0, 16, 24 | a key's width (0: 82, 110 on a wider card, 154 before a quit), between the two, and from the card's sides |
