@@ -572,8 +572,9 @@ anomalyco, under the MIT licence. The compiler carries them (`source: .Blood` in
 no copy lies here.
 
 Many of the calculator's tests of behaviour follow the cases of the tests of
-[Microsoft's calculator](https://github.com/microsoft/calculator) (MIT; the notice stands in
-`apps/calculator/src/facts_tests.blood`). None of its code is in omaplane.
+[Microsoft's calculator](https://github.com/microsoft/calculator), and its converters' choice of units and rounding
+follow that project's tables (MIT; the notice stands in `apps/calculator/src/LICENSE-microsoft-calculator.txt`). None
+of its code is in omaplane.
 
 The picture with objects over it that Paint ([apps/paint](apps/paint/README.md)) draws with (`apps/paint/shot/`: pen,
 shapes, arrows and text as objects) is taken from [Bloodshot](https://github.com/eduardozf/bloodshot) by eduardozf,
