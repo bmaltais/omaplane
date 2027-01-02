@@ -3106,6 +3106,7 @@ quitting).
 | `middle` | 0 | 1: the question stands in the middle of the window, not by what it asks about |
 | `accent_first` | 0 | 1: the key Enter takes stands first, at the left |
 | `sheet` | 0 | over 0 (`[dialogs]`, Glass 0.22): a question about a window comes from under its title bar, over its middle, and the window is dimmed by this share of black (the title bar is not). Keys and answers are a card's. A window that is folded, or not seen whole enough for the card, gets the card |
+| `sheet_middle` | 0 | 1: that sheet stands in the middle of its window, which is dimmed whole (Glass) |
 | `foot`, `foot_day`, `foot_night` | 0, 0, 0 | over 0: the keys stand in a strip this high at the card's foot, darker than the card by this share of black, with a line over it |
 
 | `[notices]` alone | default | |
