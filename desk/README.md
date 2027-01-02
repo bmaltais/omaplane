@@ -669,11 +669,14 @@ folder). The dock's file key and the person's default file manager are as they w
 
 - **Looks.** `../looks/files/NAME.toml` lays it out, NAME as the look names its settings pages, `plain` otherwise:
   the column and its sections (`column_signs`: line signs in the accent; `pinned`), the toolbar's keys and which are
-  drawn as signs (`signs`, `labelled`, `search_wide`), the views (`icons`, `list`, `columns`, `col_wide`), the
+  drawn as signs (`signs`, `labelled`, `search_wide`), the views (`icons`, `list`, `columns`, `gallery`, `col_wide`), the
   list's columns and what they say (`head_modified`, `head_kind`, `dates_short`, `sizes_kb`, `folder_kind`), where
   the tabs stand (`tabs_title`, `tab_row`, `tab_here`), sizes, colours, whether the window has a title bar, what
   `Enter` does. Glass is laid out as a Mac user expects, Skylight as a Windows user does. The line signs are the
   desk's own (`src/browse_glyphs.blood`), or, by name, glyphs of the icon font: `glyphs = back @f184 cut @f038c`.
+- **Capsules and the group key** (Glass: `capsules`, `capsule_high` and its other measures): keys that belong together
+  stand on one floating capsule; a row too narrow leaves out what `bar_drop` names. The group key opens Group by, with
+  Sort by under it.
 - **Signs that are glyphs.** Wherever a look's file draws a sign in strokes (`[signs]` of a settings file, `strokes`
   of a bar's), `@hex` is instead a glyph of the Fluent System Icons (`../looks/icons/fluent/`, whose `codes.txt` names
   the codes): the regular one, filled where the key is the chosen one; `@hex!` filled at rest too.
@@ -749,13 +752,19 @@ folder). The dock's file key and the person's default file manager are as they w
   Skylight: its View menu), kept per look (`$XDG_STATE_HOME/omaplane/files-icons-*`). Where `Enter` does not rename,
   `Ctrl+Shift+1..8` are Explorer's views (its tiles are icons here, its content a list) and `Ctrl+1..9` go to a tab
   when there are two or more (9: the last).
-- **Tags**: a look that offers tags (`[tags]`) shows their dots beside the names here as on the desktop.
+- **Tags**: a look that offers tags (`[tags]`) shows their dots beside the names here as on the desktop. A file's
+  menu ends with a row of them, and the tag key shows the same: one is put on what is chosen, or taken off where all
+  have it (`files.do what=tag tag=NAME`), and Undo takes it back. Only the tags' attribute is written. On a row or
+  name chosen in the accent each dot has a light ring (`tag_ring`).
+- **Gallery** (`src/browse_gallery.blood`; a look that names it in `views`, Glass: `Ctrl+4`). The chosen file large
+  with its name, over a strip of small ones the arrows go along, the preview pane beside them. Its pictures are the
+  thumbnails (kept 256 px), asked for the large one and for those in sight. Sizes (`gallery_*`) from memory.
 - **Recents** (`src/browse_recents.blood`; a place the look's `[column]` names, Glass): what was opened from a Files
   window, the last first, as a list in `$XDG_STATE_HOME/omaplane/files-recent`. A file that is gone drops out. Files
   are not made, pasted or renamed there; the menu has Show in Enclosing Folder.
 - **Widths and places by dragging.** The list's column widths are kept for the windows to come
   (`$XDG_STATE_HOME/omaplane/files-columns-finder`, `-explorer`); in the column view the line at a column's right
-  widens it, in that window; a tab is dragged to another place among the tabs.
+  widens it, and that folder's column stays so (`files-column-view-finder`, the last 64 folders); a tab is dragged to another place among the tabs.
 - **New** (`src/browse_new.blood`; the look's `new_menu`, Skylight): the key asks Folder or Text Document. An empty
   `New Text Document.txt` is made under a name that is free, named at once, and taken back by Undo.
 - **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
@@ -795,6 +804,8 @@ folder). The dock's file key and the person's default file manager are as they w
 - **A slow drive.** Folders are read on three threads of the window's own, and rename, new folder, move and the
   Trash run on one more, so a folder that does not answer says "Still loading…" and can be left. Copies, undo, Get
   Info and Quick Look still ask a little of the drive on the desk's own loop, as the desktop's icons do.
+- **Details key** (Skylight, `details` in `commands`): at the right of the command bar, turns the pane below and is
+  lit while it is on.
 - **Preview pane** (`src/browse_pane.blood`): View > Show Preview (`Ctrl+Shift+P`, Glass) or Details pane
   (`Alt+Shift+P`, Skylight) shows what is chosen at the right of the icons or the list: picture, name, kind, size,
   date and tags; several by their number and size. Off at first, kept, and left out of a window too narrow for it. Its
@@ -3485,7 +3496,8 @@ after that has moved, turn it off and on. Check: `tools/login.sh`, with a system
   file the bars show until omaplane leaves full screen and comes back (`F` twice).
 - **From a text console** (Ctrl+Alt+F3, log in): `systemctl --user disable --now omaplane`.
 - **A desk that runs already** is left to run: the unit's start ends at once. Started by hand beside the unit's, a
-  second desk opens, as two started by hand do.
+  second desk opens, as two started by hand do. A checkout's own `build/desk` does not: over a desk that runs it
+  says so and ends, as it would write that one's files. Try it in a hidden session (`tools/headless.sh`).
 - **The apps** are kept by their host in a scope of its own, as for a desk started by hand: a crash, *Restart
   omaplane* and *Quit* with "Keep them running" leave them. Logout ends them, with user lingering on or off.
 

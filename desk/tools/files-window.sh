@@ -147,7 +147,34 @@ if [ "$look" = Glass ]; then
   key Down; key Up
   press "file:sunset.png"; shot day-columns-preview
   key Right
+  # a column's right edge dragged wider, and its width written down for the windows to come
+  press "file:Projects"; sleep 0.6
+  colwide() { files | python3 -I -c 'import re,sys; m=dict(re.findall(r"\[coledge:(\d+) (-?\d+),", sys.stdin.read())); print(int(m["1"]) - int(m["0"]) if "0" in m and "1" in m else 0)'; }
+  was_wide=$(colwide)
+  read -r x y <<<"$(at "coledge:1")"
+  point "to ${x:-0} ${y:-0}"; point down; point "to $((${x:-0} + 20)) ${y:-0}"; point "to $((${x:-0} + 70)) ${y:-0}"; point up; sleep 0.5
+  now_wide=$(colwide)
+  if [ "$now_wide" -ge $((was_wide + 40)) ]; then echo "  ok: a column is dragged wider ($was_wide to $now_wide)"; else fail "the column stayed $was_wide, $now_wide"; fi
+  if grep -q "Documents$" "$XDG_STATE_HOME/omaplane/files-column-view-finder"; then echo "  ok: and written down"; else fail "the column's width is not kept"; fi
+  key Left
   ctrl 2; says "list again" ' view list '
+  press "file:sunset.png"; ctrl 4
+  says "the gallery: the chosen one large, the pane beside it" ' view gallery .*picked 1 .*pane <sunset\.png\|Image'
+  sleep 0.5; shot day-gallery
+  key Left; says "an arrow goes along the strip" 'picked 1 .*pane <Report 10\.txt'
+  key Right; says "and back" 'pane <sunset\.png'
+  says "the last one is brought into sight in the strip" '\[file:sunset\.png '
+  key space
+  for _ in $(seq 40); do grep '^quick:' "$now" | tail -1 | grep -q 'sunset' && break; sleep 0.1; done
+  if grep "^quick:" "$now" | tail -1 | grep -q sunset; then echo "  ok: Quick Look in the gallery"; else fail "no Quick Look in the gallery"; fi
+  key Escape; sleep 0.5
+  read -r x y <<<"$(at big)"; point "to ${x:-0} ${y:-0}"; point rdown; point rup; sleep 0.6
+  if grep '^menu:' "$now" | tail -1 | grep -q 'open true.*\[row Quick Look'; then echo "  ok: the large picture has the file's menu"; else fail "no menu on the large picture"; fi
+  shot day-gallery-menu; key Escape
+  key F2; says "and is renamed under it" 'renaming <sunset\.png>'; key Escape
+  twice file:Projects; says "a double press in the strip goes in, the first chosen" ' view gallery items 1 picked 1 .*folder <[^>]*/Projects>'
+  press back; says "and back" "folder <$H/Documents>"
+  ctrl 2; says "list once more" ' view list '
 else
   ctrl l; says "Ctrl+L takes a typed path" "path <$H/Documents>"
   wtype "$H/Documents/Projects"; shot day-path; key Return
@@ -307,6 +334,16 @@ start night.log --night
 press "file:Report 10.txt"
 says "by night" 'picked 1 '
 shot night-files
+if [ "$look" = Glass ]; then
+  ctrl 3; says "columns by night" ' view columns '
+  press "file:Projects"; sleep 0.6
+  after=$(colwide)
+  if [ "$after" = "$now_wide" ]; then echo "  ok: a new start has the column as wide ($after)"; else fail "the column came back $after, not $now_wide"; fi
+  shot night-columns
+  key Left
+  press "file:sunset.png"; ctrl 4; says "the gallery by night" ' view gallery '
+  sleep 0.5; shot night-gallery
+fi
 ctrl 2; says "list by night" ' view list '
 shot night-list
 ctrl 1
