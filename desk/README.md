@@ -726,7 +726,13 @@ folder). The dock's file key and the person's default file manager are as they w
   that stops it (`files.do what=stop-copy`). What was copied whole stays and Undo takes it back; of the one under way
   nothing is left under its name. A copy made with no Files window open shows nothing, as before.
 - **Files are safe.** Renaming, moving and copying never write over a file (a taken name gets another one), "Delete"
-  goes to the Trash, and each step is undone as the desktop's own are. Inside the Trash nothing is changed.
+  goes to the Trash, and each step is undone as the desktop's own are. Inside the Trash nothing is changed
+  (files leave it only by Put Back, Undo or Empty).
+- **The bin's window** (`src/browse_bin.blood`). Over the files: Put Back (Skylight: Restore) and Empty, which are in
+  the menus too and are `files.do what=put-back` and `empty-bin`. Put Back moves what is chosen to where its note says
+  it was, making the folder again if it is gone; where that name is taken, nothing moves and it is said. Undo sends it
+  to the bin again. Empty asks first ("deleted for good. This cannot be undone") and nothing else deletes anything.
+- **The side column** scrolls under the pointer where its places do not all fit (many drives, a low window).
 - **Drives** (`src/browse_drives.blood`). Those mounted under `/run/media` and `/mnt` are in the column, and so are
   the drives plugged in and mounted nowhere, in muted ink, by their label or else their size ("250 GB drive"). A
   press mounts one (`udisksctl mount`) and opens it. A drive inside the computer asks for an administrator's password
@@ -893,6 +899,13 @@ window. It is a first version.
     app's path too, noted in `apps/ID.home`. Another app with the id keeps its own (`ID@HASH`). An id noted for no one,
     or for an app that is gone, is taken over by one in `~/Applications`, or by any while nothing is kept. Two apps
     with one id are not open at once.
+- **Asking later** (`ask_later = true` in `app.toml`, beside `asks` with `net`, `local` or `sound`): the desk does not
+  put the question when the window opens. The app asks for it with `{"rights":{"ask":true}}` in `asks`, in the answer
+  to a press or a key, when what needs it is turned on, and hears `{"rights":…}` once it is answered.
+- **The wallpaper's run and the net.** An app that is the wallpaper and may use the net has `rights` in its `start`, may
+  `fetch` (nothing else) from the answers to `wallpaper` lines, and hears `fetched` and `rights` between pictures. A
+  `state` it answers with is kept; a window of it then hears `{"wallpaper_kept":{"state":…}}` and keeps it with its own
+  choices (`apps/ebb`: the weather follows with the window closed).
 - **An app's files** (`asks = ["files"]`). The app asks, the person chooses in omaplane's own chooser (the Files
   window in another dress), and that choice is the leave for that one file. The app is told a handle and the file's
   name, never a path, and reaches no other file or folder.
@@ -1061,7 +1074,8 @@ window. It is a first version.
     answers wrongly leaves its last picture, or the wallpaper there was if it had none.
   - It comes back after a restart. Only an app in `~/Applications` can be one. Turned off, or with another wallpaper
     chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
-  - The check: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`.
+  - The checks: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`, and `tools/ebb-weather.sh [OUT [glass|sky|plain]]`
+    for real weather, against a made-up service on this computer.
 - **An app's sign in the bar** (`apps/ebb`). Any app may say one; none has to. An answer may carry
   `"bar":{"sign":[…],"parts":[…]}`: the sign drawn as a key's, and the parts of a small panel.
   - Off at first. The person turns it on in the app's menu ("Show in Menu Bar", in the words of the look), and off
@@ -1220,7 +1234,11 @@ person's yes. `apps/radio` is the sample.
 - **Sound.** `{"sound":{"play":url}}`, `pause`, `resume`, `stop`, `volume` 0 to 100; the app hears `playing`, `time`,
   `title` (a stream's own), `ended` or `failed`. MP3, AAC, Ogg, FLAC or WAV, not lists of pieces (HLS). One sound a
   window. It goes on with the window minimised, and stops when the window closes or the app or the desk ends. In the
-  sound settings it has the app's name. Needs `ffmpeg`.
+  sound settings it has the app's name. Needs `ffmpeg`. An Ogg stream's title is read from its own comments.
+- **Bars.** A part `{"id":…,"kind":"bars"}` shows how loud what the window plays is, in 32 bands (16 or 8 where it is
+  narrow), in the `fill` of its role (`rest`: at rest). The desk draws it; the app hears nothing of it. The process
+  that plays works the bands out, about 25 times a second, only while the window is seen (not minimised, not on
+  another desktop, not behind a large window) and never with reduced motion.
 - **Sound of a file.** `{"sound":{"file":name,"seek":seconds}}` plays a file of the app's folder (below), and
   `{"sound":{"handle":n}}` one the person chose (`files`). It needs `sound` only, never the net. The app also hears
   `length` in seconds. M4A with AAC or ALAC plays too.
