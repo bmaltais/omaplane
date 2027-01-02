@@ -340,13 +340,14 @@ The files and folders of the desktop folder lie on the bare ground of a flat des
 The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_icons=2`): As the look, Off, On.
 
 - The folder is `XDG_DESKTOP_DIR` of `user-dirs.dirs`, else `~/Desktop`. Where it is not there there are no icons, and
-  it is not made; one that names the home folder switches it off. Hidden files are left out.
+  it is made by the first thing put there (a drop, a paste, New Folder); where that file names the home itself (it says so that there is no
+  desktop, and Omarchy's does) it is `~/Desktop` too. Hidden files are left out.
 - They are on the first screen, from the look's corner down a column and then the next. Each has the look's or the
   icon theme's picture for its kind (a trusted `.desktop` file its own icon and name, below) and its name on at most two lines, cut in the middle.
 - A press selects, with `Ctrl` or `Shift` adds; a drag over bare ground frames what it selects; a press on bare
   ground lets go.
 - A double click opens: a `.desktop` file is started as an app of the dock is, a PNG, JPEG, WebP or BMP picture in
-  the viewer ("Viewer", below), anything else by the person's default program (`xdg-open`). No file is run for being executable. An app started so, or by a menu's row, has the keys
+  the viewer ("Viewer", below), anything else by the person's default program (`xdg-open`). No file is run for being executable, but an AppImage that may run is an app and is started (`appimage_runs`: its name, its mark and the right to run), here, in Files and from the search. An app started so, or by a menu's row, has the keys
   when its window comes, as one started from the search or the dock; one a script starts does not.
 - A `.desktop` file is a stranger's until its owner has made it executable (`chmod +x`), or it is a link into one of
   the folders of installed apps. Until then it is an ordinary file: its own file name, a text file's picture, opened
@@ -690,7 +691,10 @@ folder). The dock's file key and the person's default file manager are as they w
   of its own with all it keeps; `Escape` puts it back.
 - **Columns** (`src/browse_cols.blood`, Glass: `Ctrl+3`). A column for each folder from the home (or the top) down,
   and beside the last what the chosen file is. A press on a folder shows it in the next column; the arrows walk
-  them. A folder is not dragged from a column view (the press goes into it).
+  them. A folder is not dragged from a column view (the press goes into it). A folder that is chosen and not yet gone
+  into (chosen in another view, typed to, `Home`, `End`) has what is in it in the next column too.
+- **A name that cannot be** (a `/`, `.` or `..`, none, too long, one that is there already) stays in its box on
+  `Enter`, and why is said. A press elsewhere gives it up and says why.
 - **Several names at once** (`src/rename_many*.blood`). Rename with more than one file chosen (the menus, `F2`, in
   Glass `Enter`) lists every old and new name before anything is done, what changes marked, and beside one that cannot
   be done why: two files with one name, one that is there already, an empty name, a `/`, a name too long, a file that
@@ -726,7 +730,8 @@ folder). The dock's file key and the person's default file manager are as they w
   hidden files, `Ctrl+1` icons, `Ctrl+2` list, `Ctrl+I` or `Alt+Enter` Get Info, `Ctrl+N` another window,
   `Ctrl+Z` undo, `F5` read again. `Ctrl+Shift+H D O` go to the home, Desktop and Documents. `Ctrl+Shift+G` (Skylight
   also `Ctrl+L`, `Alt+D`, or a press on the path's bed) takes a typed path. `Ctrl+F` (Skylight also `F3`, `Ctrl+E`)
-  searches. Typing goes to a name. `files.do what=…` does the same in the window last used.
+  searches. Typing goes to a name. With nothing chosen `Home` is the first file and `End` the last.
+  `files.do what=…` does the same in the window last used.
 - **The pointer.** A box drawn over bare ground chooses what it touches (with `Ctrl` or `Shift`, adds). A list
   heading's press sorts; its left edge dragged shares the room with the column beside it (for that window, until
   it is closed). A file's menu has Open With, Open in New Tab (a folder), Compress, an alias, its path and Share
@@ -774,10 +779,20 @@ folder). The dock's file key and the person's default file manager are as they w
   left with it held) ends what it began, so the wheel is not kept from the lists (`buttons_heard`, `src/hands.blood`).
 - **Get Info closed** gives the keys back to the window that had them.
 - **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
-  Trash too), a crumb of the path, another Files window or the desktop, and the desktop's icons onto a window. A drag
+  Trash too), a name of the path, the Up key, a column beside the window's own, another Files window or the desktop, and the desktop's icons onto a window. They go over
+  a screen's edge as a window does, and the bare ground of every screen is the desktop (the icons stay on the first). Of the dock only its
+  Trash takes them; an app's icon does not yet. A drag
   moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
   another of the column's drives. What takes them is marked (`drop`) and the pointer says copy or no; `Esc` ends it.
-  It is one step of Undo. No picture of the files follows the pointer, and nothing is dragged to or from another app.
+  It is one step of Undo. Nothing is dragged to or from another app.
+- **What is in the hand** (`src/carried.blood`). A see-through picture follows the pointer until the files are let go,
+  over every window, the dock and the bar, and it takes no press. In Glass, as Finder: the file's icon, or its
+  thumbnail as the window shows it, with its name, held where it was pressed (a press far along a row of a list holds
+  it near the icon), up to three fanned with a red count for several. In Skylight, as Explorer (from memory, not
+  measured): a large icon over the pointer with a square count in its middle, and under it, in a solid box, "Move to NAME" or "Copy to
+  NAME", nothing where nothing takes it. The desktop's own icons follow the pointer on the desktop and are pictured
+  this way over a window, the dock or the bar. The form, sizes, how much is seen and the count's colour are the look's
+  files window file (`carried*`).
 - **Apps of one file** (`src/file_icons.blood`). A `Name.omaplane` shows the icon it carries, in Files and among the
   desktop's icons; without one, or a broken one, the look's general app icon. Glass and Skylight show the name without
   `.omaplane` (`hide_app_ending` of the look's file), and a rename keeps it. One lying outside `~/Applications` is read
@@ -797,7 +812,17 @@ folder). The dock's file key and the person's default file manager are as they w
 - **The bin's window** (`src/browse_bin.blood`). Over the files: Put Back (Skylight: Restore) and Empty, which are in
   the menus too and are `files.do what=put-back` and `empty-bin`. Put Back moves what is chosen to where its note says
   it was, making the folder again if it is gone; where that name is taken, nothing moves and it is said. Undo sends it
-  to the bin again. Empty asks first ("deleted for good. This cannot be undone") and nothing else deletes anything.
+  to the bin again. Empty asks first ("deleted for good. This cannot be undone"); the only other delete is the key below.
+- **Delete for good** (`src/browse_bin.blood`; the look's `delete_now`: Skylight `Shift+Delete`, Glass
+  `Ctrl+Alt+Backspace`, as the Finder's Option+Command+Delete; the plain look none). The chosen files, not by way of
+  the Trash, after the same card as Empty's, with the file or the count named and Cancel chosen. Only the key comes to
+  it: it is no `files.do`, no button and no menu row, and a `safe` agent connection has no keys. It is refused, whole,
+  where a drive is mounted at or inside one of them, in the Trash, in Recents, for the home or what holds it, and for
+  a file seen through a link that leads out of the window's folder (a link itself is deleted, never what it leads
+  to). What changed or was mounted while the card stood is not deleted. What a card names is its own: with one up on
+  two screens, each answers for its own files. Each file is looked at once more when the card is answered, all of them
+  before the first goes: one saved anew under a chosen name while a large folder before it is being deleted goes too.
+  There is no Undo.
 - **The side column** scrolls under the pointer where its places do not all fit (many drives, a low window).
 - **Drives** (`src/browse_drives.blood`). Those mounted under `/run/media` and `/mnt` are in the column, and so are
   the drives plugged in and mounted nowhere, in muted ink, by their label or else their size ("250 GB drive"). A
@@ -1191,7 +1216,7 @@ window. It is a first version. A release brings the everyday ones along, in `app
     each, with other windows over it or not; another program over omaplane; screens asleep); with reduced motion only a still one.
   - It lies over the wallpaper as a picture that fills the screen, dithered at full size. One that ends, hangs or
     answers wrongly leaves its last picture, or the wallpaper there was if it had none.
-  - It comes back after a restart. Only an app in `~/Applications` can be one. Turned off, or with another wallpaper
+  - It comes back after a restart. It stays through a change of look, whatever wallpaper that look has. Turned off, or with another wallpaper
     chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
   - The checks: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`, and `tools/ebb-weather.sh [OUT [glass|sky|plain]]`
     for real weather, against a made-up service on this computer.
@@ -1481,7 +1506,7 @@ omaplane steps --file my.steps        # a step a line
 
 `steps` uses one connection, lets each thing settle, and stops at the first that fails with `see` and a picture of that
 moment (`omaplane-failed.png`). The hand refuses a thing that is not there (saying what is) or is covered, and while
-a password, a pairing or a question of Omarchy's is up it can only press Escape. Lines of `see` read `kind name "words" [state] x,y WxH`:
+a password, a pairing, a question of Omarchy's or one before something is deleted for good is up (on any screen), it can only press Escape. Lines of `see` read `kind name "words" [state] x,y WxH`:
 
 ```
 bar top 0,0 1440x30

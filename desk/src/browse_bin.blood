@@ -1,5 +1,172 @@
-/// The bin's own window: a file goes back where it came from, and the bin is emptied, after the question.
+/// What is done for good: the bin's own window, where a file goes back where it came from and the bin is emptied, and
+/// the delete that does not go by the bin. Each asks first.
 namespace desk.app
+
+/// Whether `key` is the one `said` by the look for deleting for good (`delete_now`): one of two chords, so that no
+/// look makes a plain key of it.
+fn delete_now_key(said: str, key: u32, mods: u32) -> bool {
+    let held = mods & (outside.SHIFT | outside.CTRL | outside.ALT)
+    said == "shift+delete" && key == KEY_DELETE && held == outside.SHIFT || said == "ctrl+alt+backspace" && key == KEY_BACKSPACE && held == outside.CTRL | outside.ALT
+}
+
+/// Where each line of `mounts` (/proc/self/mounts) says something is mounted.
+fn mounted_at(mounts: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in std.text.split(mounts, "\n") {
+        let words = std.text.split(line, " ")
+        if words.len() >= 3 { out.push(mount_word(words[1])) }
+    }
+    out
+}
+
+/// Why `paths`, which are to lie under `folder`, are not deleted for good, "" where they may be. A drive mounted at
+/// one of them or inside it refuses them all.
+fn delete_refused(paths: [str], folder: str, home: str, mounts: str) -> str {
+    if paths.is_empty() { return "nothing is chosen" }
+    // (an empty one is a folder that was not found: nothing is read against the top for it)
+    if !folder.starts_with("/") { return "the folder is not there any more" }
+    if folder == "/" { return "nothing at the top of the drive is deleted here" }
+    let points = mounted_at(mounts)
+    for path in paths {
+        if !path.starts_with("$folder/") || std.text.split(path[1..path.len()].clone(), "/").any({ part => part.is_empty() || part == "." || part == ".." }) { return "only what is in this folder is deleted" }
+        if path == home || home.starts_with("$path/") { return "the home folder is not deleted" }
+        if points.any({ at => at == path || at.starts_with("$path/") }) { return "${shown_name(last_name(path))} is or holds another drive" }
+    }
+    ""
+}
+
+/// `path` with every link on the way followed ("": there is no such thing).
+fn real_path(path: str) -> str needs { desk.ffi.Proc } {
+    let to: Vec<u8> = Vec.filled(4096u64, 0u8)
+    if desk.ffi.Proc.realpath(c_path(path), mut to) == 0 { return "" }
+    let read: Vec<u8> = []
+    for b in to {
+        if b == 0u8 { break }
+        read.push(b)
+    }
+    std.text.from_utf8(read) ?? ""
+}
+
+/// The home with its links followed, as it is said where that cannot be.
+fn Page.home_lies(p: Page) -> str needs { desk.ffi.Proc } {
+    let lies = real_path(p.plane.browse.home)
+    if lies.is_empty() { p.plane.browse.home.clone() } else { lies }
+}
+
+/// The drives mounted now: the computer's own table, and the one the windows list their drives by. None: the
+/// computer's cannot be read, and then nothing is deleted.
+fn Page.mounts_now(p: Page) -> Option<str> needs { std.sys.Fs } {
+    let real = said_in("/proc/self/mounts") ?? ""
+    if real.is_empty() { return .None }
+    .Some("$real\n${said_in(p.plane.browse.mounts) ?? ""}")
+}
+
+/// The look's key for deleting for good (`Shift+Delete`): the chosen files, after the question. Only the key comes
+/// here: it is no action, so that neither `files.do` nor a look's button or menu has it.
+fn Page.browse_delete_ask(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, desk.ffi.Proc } {
+    let w: FilesWin = p.plane.browse.wins[k].brief()
+    if p.fpicking(w.id).is_some() || p.browse_asking(w.id) { return }
+    let chosen = p.browse_chosen(k)
+    let paths: Vec<str> = []
+    for file in chosen { paths.push(p.browse_path(k, file)) }
+    let why: str = if chosen.is_empty() { "nothing is chosen" }
+        else if w.got != w.serial && p.plane.browse.wins[k].all.is_empty() || !w.failed.is_empty() { "the folder has not been read" }
+        else if p.browse_trashed(w.folder) || paths.any({ path => p.browse_trashed(path) }) { "what is in the ${p.browse_bin_name()} is not changed here" }
+        else if virtual_folder(w.folder) { "not here; go to the file's folder" }
+        else if p.desktop.files.emptying.is_some() { "something is still being deleted" }
+        else { "" }
+    // as they lie: the folders on the way with their links followed, the last name as it is
+    let doomed = Doomed {}
+    let real: Vec<str> = []
+    let base = real_path(w.folder)
+    if why.is_empty() && base.is_empty() { why = "the folder is not there any more" }
+    if why.is_empty() {
+        for path in outermost(paths.view_of()) {
+            let parent = real_path(folder_of(path))
+            if parent != base && !parent.starts_with("$base/") {
+                why = "${shown_name(last_name(path))} lies behind a link that leads out of this folder"
+                break
+            }
+            let lies = "$parent/${last_name(path)}"
+            let number = which_file(lies)
+            if number == 0 {
+                why = "${shown_name(last_name(path))} is no longer there"
+                break
+            }
+            if p.browse_trashed(lies) {
+                why = "what is in the ${p.browse_bin_name()} is not changed here"
+                break
+            }
+            // (one chosen twice, by its folder and by a link to that folder, is one)
+            if real.contains(lies) { continue }
+            real.push(lies.clone())
+            doomed.files.push((lies, number))
+        }
+    }
+    if why.is_empty() {
+        why = match p.mounts_now() { .Some(mounts) => delete_refused(real.view_of(), base, p.home_lies(), mounts), .None => "the mounted drives cannot be read" }
+    }
+    if why.is_empty() {
+        let (question, means) = p.doom_words(real.view_of())
+        let answer = p.ask_delete(DOOM_QUESTION, question, means, "Delete", move doomed)
+        if !answer.done { why = answer.why.clone() }
+    }
+    if !why.is_empty() { p.looks_show(["not deleted: $why"]) }
+}
+
+/// The card's words: the file or the count, and that it is for good.
+fn Page.doom_words(p: Page, paths: [str]) -> (str, str) needs { std.sys.Fs } {
+    let bin = p.browse_bin_name()
+    if paths.len() != 1 {
+        let folders = false
+        for path in paths { if is_folder(path) { folders = true } }
+        let held: str = if folders { "They, and all in the folders among them, are" } else { "They are" }
+        return ("Delete these ${paths.len()} items?", "$held deleted for good, not moved to the $bin. This cannot be undone.")
+    }
+    let name = shown_name(last_name(paths[0]))
+    // a long one loses its middle: its ending tells what it is
+    let short: str = name.clone()
+    if name.len() > 48 {
+        let cut: u64 = 26
+        while !name.is_char_boundary(cut) { cut -= 1 }
+        let rest = name.len() - 18
+        while !name.is_char_boundary(rest) { rest += 1 }
+        short = "${name[0..cut]}…${name[rest..name.len()]}"
+    }
+    let held: str = if is_folder(paths[0]) { "The folder and all in it are" } else { "It is" }
+    ("Delete “$short”?", "$held deleted for good, not moved to the $bin. This cannot be undone.")
+}
+
+/// The card's "Delete": what was asked about, if each is still the same file in the same place and no drive has come
+/// to be mounted in one; else none of them.
+fn Page.browse_delete(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    let doomed: Doomed = std.mem.replace(mut p.desktop.files.doomed, Doomed {})
+    if doomed.files.is_empty() { return }
+    if p.desktop.files.emptying is .Some(_) {
+        p.looks_show(["not deleted: something is still being deleted"])
+        return
+    }
+    let paths: Vec<str> = []
+    let why: str = ""
+    let mounts = p.mounts_now()
+    for d in doomed.files {
+        if which_file(d.0) != d.1 || real_path(folder_of(d.0)) != folder_of(d.0) { why = "what was asked about has changed" }
+        else if mounts is .Some(m) { if why.is_empty() { why = delete_refused([d.0.clone()], folder_of(d.0), p.home_lies(), m) } }
+        else { why = "the mounted drives cannot be read" }
+        paths.push(d.0.clone())
+    }
+    if why.is_empty() {
+        let .Some(argv) = deleting(paths.view_of()) else { return }
+        match job_start(EMPTIER.clone(), move argv, [], 0u64, false) {
+            .Ok(job) => {
+                p.desktop.files.emptying = .Some(move job)
+                p.desktop.files.unfinished = "not all of it could be deleted"
+            }
+            .Err(said) => { why = said.clone() }
+        }
+    }
+    if !why.is_empty() { p.looks_show(["not deleted: $why"]) }
+}
 
 /// What a trash note (`[Trash Info]`) says the file's place was. None: it says none that can be gone to (not a whole
 /// path, one that steps up, or not UTF-8).

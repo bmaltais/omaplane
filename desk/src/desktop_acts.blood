@@ -39,8 +39,13 @@ struct Renaming { file: str, edit: desk.scene.Editor, box_: engine.geom.Rect = e
 struct CopyAsked { from: str, into: str, name: str, packed: Vec<str> = [], form: str = "zip", unpack: bool = false, single: bool = false, bare: bool = false }
 
 struct DeskFiles {
-    /// The Trash being emptied, beside the loop; asked for at the dock, and agreed to on the card.
+    /// The Trash being emptied, or files being deleted for good, beside the loop, and what is said if not all of it
+    /// goes. The Trash's is asked for at the dock, and agreed to on the card.
     emptying: Option<Job> = .None
+    unfinished: str = ""
+    /// What the card of a delete for good is about (browse_bin.blood), and that it was agreed to.
+    doomed: Doomed = Doomed {}
+    doom_agreed: bool = false
     asks: bool = false
     agreed: bool = false
     /// Presses and keys so far, and how many there had been when files were last asked to be made: what is made is
@@ -362,6 +367,14 @@ fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { de
 
 // The actions.
 
+/// The desktop's folder need not be there (Omarchy has none): it is made by the first thing put in it. Where it
+/// cannot be, that is said.
+fn Page.desktop_folder_made(mut p: Page) needs { std.sys.Fs } {
+    let folder: str = p.desktop.listing.folder.clone()
+    if folder.is_empty() || is_folder(folder) { return }
+    try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { .. } => { p.looks_show(["the desktop's folder could not be made"]) } }
+}
+
 /// `desktop.file`: what is done to the chosen icons, or to the desktop. `app`: the one "open-with" opens with.
 fn Page.desktop_file(mut p: Page, what: str, app: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if !p.desktop.on || p.desktop.listing.folder.is_empty() { return desk.act.no("there are no icons on a desktop here") }
@@ -370,6 +383,7 @@ fn Page.desktop_file(mut p: Page, what: str, app: str) -> desk.act.Answer needs 
     if asks { p.desktop.files.asked_at = p.desktop.files.acted }
     let alone = what == "new-folder" || what == "new-shortcut" || what == "paste" || what == "info" || what == "clean-up" || what.starts_with("sort-") || what == "new-file" || what == "window" || what == "terminal" || what == "refresh"
     if chosen.is_empty() && !alone { return desk.act.no("no icon is chosen") }
+    if what == "paste" || what.starts_with("new-") { p.desktop_folder_made() }
     let why: str = ""
     if what == "open" {
         for file in chosen { if p.desktop_item(file) is .Some(i) { p.desktop_open(i) } }
@@ -584,20 +598,25 @@ fn trashed(paths: [str], trash: str, zone: i64) -> (Vec<DeskDone>, str) needs { 
 /// Asks before what is in the Trash is deleted for good. Cancel is the chosen key, and nothing but the person's
 /// answer to this card deletes.
 fn Page.ask_empty_bin(mut p: Page) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
-    if p.v.board { return desk.act.no("the board is shown: apps are on the desk's page") }
-    if p.plane_holds() { return desk.act.no("a button is held: let go of it first") }
     let n = bin_holds(p.desktop.trash)
     if n == 0 { return desk.act.no("the Trash is empty") }
+    let said: str = p.settings.store.shelf.pages_of(p.settings.kept).row_word("desktop.bin")
+    let word: str = if said.is_empty() { "Trash" } else { said }
+    let means: str = "${if n == 1 { "The one item in it is" } else { "The $n items in it are" }} deleted for good. This cannot be undone."
+    p.ask_delete(BIN_QUESTION, "Empty the $word?", means, "Empty", Doomed {})
+}
+
+/// The card before anything is deleted for good, with Cancel chosen. `doomed`: what its yes deletes.
+fn Page.ask_delete(mut p: Page, of: u32, question: str, means: str, yes: str, move doomed: Doomed) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    if p.v.board { return desk.act.no("the board is shown: apps are on the desk's page") }
+    if p.plane_holds() { return desk.act.no("a button is held: let go of it first") }
     if p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 { p.search_hide() }
     p.leave()
     p.point_nowhere()
     p.v.seat.hover = 0
     p.v.front.menu = Menu {}
-    let said: str = p.settings.store.shelf.pages_of(p.settings.kept).row_word("desktop.bin")
-    let word: str = if said.is_empty() { "Trash" } else { said }
     let near = engine.geom.rect(p.v.w.to_f32() * 0.5 - 1.0, p.v.h.to_f32() * 0.4, 2.0, 2.0)
-    let means: str = "${if n == 1 { "The one item in it is" } else { "The $n items in it are" }} deleted for good. This cannot be undone."
-    p.put_question(Closing { of: BIN_QUESTION, near, question: "Empty the $word?", means, keep: true, no: "Cancel", yes: "Empty", bin: true })
+    p.put_question(Closing { of, near, question: question.clone(), means: means.clone(), keep: true, no: "Cancel", yes: yes.clone(), bin: true, doomed: move doomed })
     desk.act.done()
 }
 
@@ -606,7 +625,10 @@ fn Page.bin_empty(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
     if p.desktop.files.emptying is .Some(_) { return }
     let .Some(argv) = emptying(p.desktop.trash) else { return }
     match job_start(EMPTIER.clone(), move argv, [], 0u64, false) {
-        .Ok(job) => { p.desktop.files.emptying = .Some(move job) }
+        .Ok(job) => {
+            p.desktop.files.emptying = .Some(move job)
+            p.desktop.files.unfinished = "not all of the Trash could be deleted"
+        }
         .Err(why) => { p.looks_show(["the Trash was not emptied: $why"]) }
     }
 }
@@ -824,7 +846,7 @@ fn Page.desktop_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wi
     let c = if ev.key >= 65 && ev.key <= 90 { ev.key + 32 } else { ev.key }
     let one = p.desktop.selected.len()
     let what: str = ""
-    // Delete, as the file managers here; Shift+Delete, which elsewhere deletes for good, is not ours
+    // Delete, as the file managers here; Shift+Delete, which deletes for good in a Files window of some looks, does nothing here
     if one == 1 && a_stack(p.desktop.selected[0]) && enter && !alt && !ctrl && !shift {
         let file: str = p.desktop.selected[0].clone()
         p.desktop_stack_press(file)
@@ -898,7 +920,7 @@ fn packing(r: desk.scene.MenuRow) -> bool { r.call.text("what") is .Some(what) &
 
 /// A look's menu of files as it can be shown: "Open With" gets its apps (none: no row), and without a packer
 /// there is no "Compress".
-fn Page.menu_filled(p: Page, mut rows: Vec<desk.scene.MenuRow>) needs { std.sys.Fs } {
+fn Page.menu_filled(p: Page, mut rows: Vec<desk.scene.MenuRow>) needs { desk.ffi.Proc, std.sys.Fs } {
     let packs = there(PACKER)
     let opens: Vec<desk.scene.MenuRow> = []
     let chosen = p.desktop_chosen()
@@ -918,7 +940,7 @@ fn Page.menu_filled(p: Page, mut rows: Vec<desk.scene.MenuRow>) needs { std.sys.
 }
 
 /// The rows of the chosen icons' menu, in the Mac's order and words, for what we can do.
-fn Page.desktop_rows(p: Page, i: u64) -> Vec<desk.scene.MenuRow> needs { std.sys.Fs } {
+fn Page.desktop_rows(p: Page, i: u64) -> Vec<desk.scene.MenuRow> needs { desk.ffi.Proc, std.sys.Fs } {
     let chosen = p.desktop_chosen()
     let n = chosen.len()
     let item = p.desktop.listing.items[i].clone()
@@ -1134,10 +1156,14 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
         if !answer.done { p.looks_show([answer.why.clone()]) }
     }
     if std.mem.take(mut p.desktop.files.agreed) { p.bin_empty() }
+    if std.mem.take(mut p.desktop.files.doom_agreed) { p.browse_delete() }
     if std.mem.take(mut p.desktop.files.emptying) is .Some(j) {
         let job = j
         if job.mind(std.perf.now_ns(), mut p.plane.uncollected) is .Some(ended) {
-            if ended.end != .Fine { p.looks_show(["not all of the Trash could be deleted"]) }
+            if ended.end != .Fine { p.looks_show([p.desktop.files.unfinished.clone()]) }
+            // what is gone leaves the windows, a search's list and a folder open in place too
+            for k in 0..p.plane.browse.wins.len() { p.browse_read(k) }
+            p.desktop_reread()
             // the bin's own picture says whether anything is in it
             p.desktop_restack()
             p.desktop_redraw()

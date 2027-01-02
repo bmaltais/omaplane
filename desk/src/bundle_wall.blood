@@ -35,6 +35,8 @@ struct AppWall {
     /// The app's file ("": none), and the person's wallpaper setting when it was chosen: another choice ends it.
     path: str = ""
     over: str = ""
+    /// The look whose setting that is.
+    look: str = ""
     /// The choice kept from before was looked up.
     read: bool = false
     run: Piped = Piped {}
@@ -225,12 +227,20 @@ fn appwall_whole(paint: CanvasPaint) -> bool {
     paint.id == "wallpaper" && paint.w == APPWALL_W && paint.h == APPWALL_H && paint.rect == [0u32, 0u32, APPWALL_W, APPWALL_H]
 }
 
-/// What is kept of the choice: the app's file and the setting it lies over, a line each.
-fn appwall_read(text: str) -> (str, str) {
+/// What is kept of the choice: the app's file, the setting it lies over and the look that setting is of, a line each
+/// (no look: a file of before).
+fn appwall_read(text: str) -> (str, str, str) {
     let lines: Vec<str> = text.split("\n")
-    if lines.len() < 2 || !lines[0].starts_with("/") { return ("", "") }
-    (lines[0].clone(), lines[1].clone())
+    if lines.len() < 2 || !lines[0].starts_with("/") { return ("", "", "") }
+    (lines[0].clone(), lines[1].clone(), if lines.len() > 2 { lines[2].clone() } else { "" })
 }
+
+/// A look's wallpaper setting, and the look.
+struct WallOf { over: str, look: str }
+
+/// Whether the setting `now` means that the person chose another wallpaper since the app was laid over `was`. Each
+/// look keeps its own setting, so another look's says nothing.
+fn appwall_chosen_since(was: WallOf, now: WallOf) -> bool { was.over != now.over && (was.look.is_empty() || was.look == now.look) }
 
 fn Page.appwall_over(p: Page) -> str { "${p.settings.habit.wall_show.to_u32()} ${p.settings.habit.wall_file}" }
 
@@ -239,7 +249,7 @@ fn appwall_choice_file() -> Option<str> needs { std.sys.Env } { state_file("apps
 fn Page.appwall_keep(mut p: Page) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
     let .Some(file) = appwall_choice_file() else { return }
     let live = p.plane.bundles.wall
-    let why = write_whole(file, if live.path.is_empty() { "" } else { "${live.path}\n${live.over}\n" })
+    let why = write_whole(file, if live.path.is_empty() { "" } else { "${live.path}\n${live.over}\n${live.look}\n" })
     if !why.is_empty() { std.sys.Stdio.eprintln("desk: not kept: $why") }
 }
 
@@ -263,7 +273,7 @@ fn Page.appwall_choose(mut p: Page, path: str) needs { desk.ffi.Proc, launch.Pos
     // (its clock goes with it)
     if !p.plane.bundles.wall.clock_text.is_empty() { p.desktop_redraw() }
     // another app in the place of one keeps its last picture until its own first
-    p.plane.bundles.wall = AppWall { path: path.clone(), over: p.appwall_over(), read: true, shown: shown && !path.is_empty() }
+    p.plane.bundles.wall = AppWall { path: path.clone(), over: p.appwall_over(), look: p.settings.look.clone(), read: true, shown: shown && !path.is_empty() }
     if path.is_empty() && shown { p.wall.stale = true }
     p.appwall_keep()
     p.settings_redraw()
@@ -533,9 +543,10 @@ fn Page.appwall_turn(mut p: Page, g: u64) needs { desk.ffi.Proc, launch.Posix, s
     if !p.plane.bundles.wall.read {
         p.plane.bundles.wall.read = true
         if appwall_choice_file() is .Some(file) {
-            let (path, over) = appwall_read(said_in(file) ?? "")
+            let (path, over, look) = appwall_read(said_in(file) ?? "")
             p.plane.bundles.wall.path = path
             p.plane.bundles.wall.over = over
+            p.plane.bundles.wall.look = look
         }
     }
     p.appwall_tell()
@@ -543,9 +554,15 @@ fn Page.appwall_turn(mut p: Page, g: u64) needs { desk.ffi.Proc, launch.Posix, s
     p.appwall_clock_mind()
     if p.plane.bundles.wall.path.is_empty() { return }
     // the person chose a wallpaper since: that one is shown
-    if p.appwall_over() != p.plane.bundles.wall.over {
+    if appwall_chosen_since(WallOf { over: p.plane.bundles.wall.over.clone(), look: p.plane.bundles.wall.look.clone() }, WallOf { over: p.appwall_over(), look: p.settings.look.clone() }) {
         p.appwall_choose("")
         return
+    }
+    // another look, with a setting of its own: the app stays and lies over that one
+    if p.plane.bundles.wall.look != p.settings.look {
+        p.plane.bundles.wall.over = p.appwall_over()
+        p.plane.bundles.wall.look = p.settings.look.clone()
+        p.appwall_keep()
     }
     if p.plane.bundles.wall.failed { return }
     if p.plane.bundles.wall.run.pid == 0 {
