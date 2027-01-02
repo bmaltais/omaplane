@@ -1295,14 +1295,30 @@ omaplane draws it, and a program of its own (`../term`) has the shell. `apps/ter
   with the file's SHA-256 (`~/.local/state/omaplane/apps/ID.terminal`), so a changed file asks again. Without both the
   part says so and no shell starts. The question is the desk's own card, so an app cannot cover or reword it; its
   chosen key is "Don't allow".
-- **The app gets nothing.** It cannot say what runs, type, or read the screen. A window with a terminal is sent no
+- **The app gets nothing.** It cannot say what runs, type, or read the screen, and it is not told what was chosen,
+  looked for or pressed. A window with a terminal is sent no
   `key` or `paste` events, and may show no field and no box of text. An app with a terminal opens one more window
   each time it is opened.
 - **Keys.** Everything goes to the shell, Ctrl+C and Ctrl+W too, but: Ctrl+Shift+C and Ctrl+Shift+V (Ctrl+Insert,
-  Shift+Insert) copy and paste, Ctrl+Shift+W closes, Shift+PageUp and PageDown and the wheel go back through what
-  went by, and the desk's own Super and Alt keys and Ctrl+Esc stay the desk's.
-- **Pointer.** Dragging chooses letters, a second press a word, a third a line. The right button offers Copy and
-  Paste. A program that asks for the pointer gets the wheel only.
+  Shift+Insert) copy and paste, Ctrl+Shift+A selects all, Ctrl+Shift+F finds, Ctrl+Shift+K clears, Ctrl+Shift+W
+  closes; Shift+PageUp and PageDown, Ctrl+Shift+Up, Down, Home and End and the wheel go back through what went by;
+  Ctrl with `+`, `-` or `0` (and Ctrl with the wheel, where that does not zoom the view) are the letters' size where
+  the app has such rows; the desk's own Super and Alt keys and Ctrl+Esc stay the desk's.
+- **Pointer.** Dragging chooses letters, a second press a word, a third a line; the scroll bar can be dragged. The
+  right button offers Copy, Paste, Select All, Find, Clear and *Copy on Select* (`terminal.copy_chosen`, off as
+  shipped). A program that asks for the pointer gets the wheel only.
+- **Find** is the desk's own box over the screen: the count, the match before and after, capitals or not, within one
+  row. While typing goes into it nothing reaches the shell.
+- **Links.** Ctrl with a press on an address (`http`, `https`, `mailto`, printed or marked by the program) asks first,
+  with the whole address shown, and opens it with `xdg-open`. No escape code opens anything.
+- **An app's rows.** A row of the app's menus may say `"desk": "terminal.bigger"` (or `.smaller`, `.actual`): the desk
+  then writes its words and key, and the key chooses it. The app hears `menu_row` as for any row.
+- **The look** says in the part's `[role.NAME]`, all optional: `inset` (the margin), `line` (a row's height, percent of
+  the letters'), `cursor_shape` (`block`, `bar`, `underline`, for a program that chose none), `bar_wide`, `blink` (the
+  cursor, for 15 s after something happened), `cells` (`"80x24"`: what a new window opens with, as far as the screen
+  has room), `history` (rows kept; without it 16 MB of them), `scroll` (`always` or `scrolled`), `find` (`box` or
+  `bar`), `title` (the window's title from `{folder}`, `{name}`, `{cols}` and `{rows}`, pieces parted by ` — `; without
+  it the program's own title).
 - **Asked first.** A paste of several lines into a program that does not take pastes whole, and closing a window
   where something other than the shell runs. The end mark of a bracketed paste is taken out of what is pasted.
 - **Agents.** A `safe` connection has no hand, so it cannot type, paste, press keys or answer the questions, and it is
@@ -1310,7 +1326,7 @@ omaplane draws it, and a program of its own (`../term`) has the shell. `apps/ter
   pictures and type, as anywhere.
 - **Restarting the desk** leaves the shells running; the next desk finds them (`$XDG_RUNTIME_DIR/omaplane-terminals`)
   and opens their windows again, not at their old places. Quitting the desk without keeping apps ends them.
-- **Not yet:** tabs, search, clickable links, pictures, splits, pointer clicks for programs, input methods.
+- **Not yet:** tabs, pictures, splits, pointer clicks for programs, input methods.
 
 The check: `tools/terminal.sh [OUT [glass|sky|plain]]`.
 

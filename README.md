@@ -579,6 +579,10 @@ Earlier trials (light, text, navigation, menus, materials, hosting) stay on thei
 
 ## Credits
 
+The Skylight look of the terminal (`apps/terminal/looks/skylight.toml`): colour schemes, padding, cursor, size in cells,
+letters' size, rows kept and keys are those of [Windows Terminal](https://github.com/microsoft/terminal) (Copyright (c)
+Microsoft Corporation, MIT licence, its notice in the file). No name, logo, icon or font of it is used.
+
 The wallpaper app Ebb (`apps/ebb`): the idea is from Drift for the Mac ([driftwallpaper.com](https://driftwallpaper.com/));
 no code or artwork of it. Its formula is from the `omarchy-drift` plugin.
 
