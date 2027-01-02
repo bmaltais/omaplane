@@ -70,6 +70,31 @@ fn lying_at(plain: vec3f, q: vec2f) -> vec3f {
     return c / f32(taps);
 }
 
+// Three numbers by chance for a place, -1 to 1, mostly little; the same ones for the same place.
+fn chance3(at: vec2i) -> vec3f {
+    var h = vec3u(bitcast<u32>(at.x), bitcast<u32>(at.y), 7919u) * 1664525u + 1013904223u;
+    h.x += h.y * h.z; h.y += h.z * h.x; h.z += h.x * h.y;
+    h ^= h >> vec3u(16u);
+    h.x += h.y * h.z; h.y += h.z * h.x; h.z += h.x * h.y;
+    return (vec3f(h & vec3u(65535u)) - vec3f(h >> vec3u(16u))) / 65535.0;
+}
+
+// The grain of a film over a picture (`g.wall.y`), by the pixels of the screen and not of the picture, which may be
+// small and stretched: single pixels and clumps of about two, nearly grey, most in the middle tones and little in the
+// dark and the light. It stands still.
+fn grained(c: vec3f, px: vec2f) -> vec3f {
+    if g.wall.x < 1.5 || g.wall.y <= 0.0 { return c; }
+    let one = chance3(vec2i(px));
+    // (turned, so that the clumps make no weave of rows and columns)
+    let q = vec2f(0.83 * px.x + 0.56 * px.y, 0.83 * px.y - 0.56 * px.x) / 1.7 + 8192.0;
+    let i = vec2i(floor(q));
+    let t = smoothstep(vec2f(0.0), vec2f(1.0), fract(q));
+    let clump = mix(mix(chance3(i).x, chance3(i + vec2i(1, 0)).x, t.x), mix(chance3(i + vec2i(0, 1)).x, chance3(i + vec2i(1, 1)).x, t.x), t.y);
+    let l = saturate(luma(c));
+    let much = mix(0.4, 1.0, sqrt(4.0 * l * (1.0 - l)));
+    return c + g.wall.y * 0.2 * much * (0.65 * mix(vec3f(one.x), one, 0.35) + 0.75 * clump);
+}
+
 // One triangle over the whole picture at the far end of the depths, drawn before the solids: the wallpaper where
 // nothing else is. None with no wallpaper.
 struct Behind { @builtin(position) clip: vec4f, @location(0) q: vec2f }
@@ -81,7 +106,7 @@ struct Behind { @builtin(position) clip: vec4f, @location(0) q: vec2f }
 @fragment fn fs_behind(f: Behind) -> @location(0) vec4f {
     var c = wallpaper_of(token(9u).rgb, f.q);
     if g.shade.y > 0.0 { c = shaded_at(c, f.q); }
-    return vec4f(c + dither(f.clip.xy), 1.0);
+    return vec4f(grained(c, f.clip.xy) + dither(f.clip.xy), 1.0);
 }
 
 // The ground's colour at place p of sheet s under the shade of a bar of the window's top edge (palette.blood:
