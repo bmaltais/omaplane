@@ -116,8 +116,16 @@ ctrl 2; says "list" ' view list '
 
 if [ "$part" = 1 ]; then
 echo "the file's menu"
-on file:alpha.txt; row "$(w 'Compress' 'Compress to ZIP file')"; until_ "Compress" test -f "$D/alpha.txt.zip"
-until_ "the zip holds it" sh -c "bsdtar -tf '$D/alpha.txt.zip' | grep -qx alpha.txt"
+zip=$D/$(w alpha.txt alpha).zip
+on file:alpha.txt; row "$(w 'Compress' 'Compress to ZIP file')"; until_ "Compress" test -f "$zip"
+until_ "the zip holds it" sh -c "bsdtar -tf '$zip' | grep -qx alpha.txt"
+on "file:${zip##*/}"; row "$(w 'Uncompress' 'Extract All')"; until_ "Extract" in_file alpha "$D/$(w 'alpha 2.txt' alpha/alpha.txt)"
+ctrl z; until_ "and undone" test ! -e "$D/$(w 'alpha 2.txt' alpha)"
+until_ "the zip stays" test -f "$zip"
+if [ -n "$mac" ]; then
+  sleep 0.6; spot "file:${zip##*/}" && { point "to $X $Y"; point down; point up; point down; point up; }
+  until_ "a double click unpacks" test -f "$D/alpha 2.txt"; ctrl z
+fi
 on file:alpha.txt; row "$(w 'Make Alias' 'Create shortcut')"; until_ "an alias" sh -c "find '$D' -maxdepth 1 -type l | grep -q ."
 echo "    the alias: $(find "$D" -maxdepth 1 -type l -printf '%f -> %l')"
 on file:alpha.txt; row "$(w 'Copy as Pathname' 'Copy as path')"; until_ "Copy as path" holds "$D/alpha.txt"

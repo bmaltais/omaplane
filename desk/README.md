@@ -706,6 +706,12 @@ folder). The dock's file key and the person's default file manager are as they w
   (with `omarchy-menu-share`).
 - **Size.** As any window: its edges, the maximise key (Glass's green one fills the room, not the screen), a double
   click on its bar, `Super+F`, and snapping to the sides.
+- **Zip** (`src/desktop_make.blood`, `src/desktop_unpack.blood`). Compress makes `a.txt.zip` of `a.txt` in Glass and
+  `a.zip` in Skylight. "Uncompress" (Skylight: "Extract All") unpacks a zip beside it into a new folder named after it,
+  never over anything; in Glass a double click on a zip does so too, and an archive of one thing gives that thing, as on
+  a Mac. Nothing is written outside the new folder: an entry with `..` or through a link refuses the whole archive, and
+  a link that could lead out, a pipe or a device is left out. Refused too: more than 64 GiB or 200,000 files, and one
+  behind a password. It is shown as a copy is, stopped by the same key, and one Undo sends it to the Trash.
 - **Signs.** Desktop, Documents, Downloads, Pictures, Music and Videos carry the side column's sign on their folder.
 - **Folders in place** (`src/browse_tree.blood`; the look's `disclose`, Glass). In the list a folder has a sign that
   opens it where it stands; `Right` opens, `Left` closes or goes to the folder above. Choosing, dragging, renaming,
