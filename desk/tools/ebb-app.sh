@@ -134,6 +134,7 @@ if [ "$screens" = 1 ]; then
   point "to $((x + 120)) $((y2 + 60))"; point down; point "to $((x + 120)) $((y2 - 340))"; sleep 0.3; point up; sleep 0.6
   read -r _ y3 <<<"$(place speed)"
   [ $((y3 - y2)) -gt 20 ] || fail "the bar does not scroll back: $y2, $y3"
+  timeout 20 build/desk "do" "app.resize app=Ebb width=420 height=756" >>"$out/act.log" 2>&1; sleep 1
   press use
   [ -n "$(pictures)" ] || fail "no picture after the press"
   goes || fail "it does not move"
