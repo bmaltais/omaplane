@@ -411,9 +411,7 @@ fn Page.menu_rows_of(p: Page, text: str, id: u32, greys: bool) -> Vec<desk.scene
                 made.group = line.group
                 listed_in(mut rows, line.head, move made)
             } else if greys && p.desktop_here() {
-                let made = desk.scene.row(line.group, desk.scene.file_words(what), desk.act.call("desktop.file").word("what", what))
-                made.on = false
-                listed_in(mut rows, line.head, move made)
+                listed_in(mut rows, line.head, pale_file_row(line.group, what))
             }
         } else if part == kit.bars.HISTORY {
             let undo = desk.scene.keyed(line.group, "Undo", "Ctrl+Z", desk.act.call("undo"))
@@ -452,7 +450,11 @@ fn Page.menu_rows_of(p: Page, text: str, id: u32, greys: bool) -> Vec<desk.scene
             for made in p.desk_rows(id, line.group) { listed_in(mut rows, line.head, made.clone()) }
         } else if part == "{paste}" {
             let (folder, paste) = p.desktop_ground()
-            if folder && !paste.is_empty() { listed_in(mut rows, line.head, desk.scene.row(line.group, paste, desk.act.call("desktop.file").word("what", "paste"))) }
+            if folder && !paste.is_empty() {
+                listed_in(mut rows, line.head, desk.scene.row(line.group, paste, desk.act.call("desktop.file").word("what", "paste")))
+            } else if greys && p.desktop_here() {
+                listed_in(mut rows, line.head, pale_file_row(line.group, "paste"))
+            }
         } else if part == "{sort}" {
             let by: Vec<desk.scene.MenuRow> = []
             for what in ["sort-name", "sort-kind", "sort-date", "sort-size"] { if p.desktop_file_row(what) is .Some(one) { by.push(one.clone()) } }
@@ -465,10 +467,55 @@ fn Page.menu_rows_of(p: Page, text: str, id: u32, greys: bool) -> Vec<desk.scene
                 let made = one.clone()
                 made.group = line.group
                 listed_in(mut rows, line.head, move made)
+            } else if greys && p.desktop_here() && !desk.scene.file_words(what).is_empty() {
+                listed_in(mut rows, line.head, pale_file_row(line.group, what))
             }
         }
     }
     rows
+}
+
+/// A bar's menu writes beside each row the key that does the same, as far as there is one that reaches the desk
+/// or the app in use.
+fn Page.bar_caps(p: Page, mut rows: Vec<desk.scene.MenuRow>) {
+    for r in mut rows {
+        if r.cap.is_empty() { r.cap = p.bar_cap(r.call) }
+        for s in mut r.sub { if s.cap.is_empty() { s.cap = p.bar_cap(s.call) } }
+    }
+}
+
+fn Page.bar_cap(p: Page, c: desk.act.Call) -> str {
+    if c.name == "desktop.file" { return p.file_cap(c.text("what") ?? "") }
+    if c.name == "app.edit" {
+        let what: str = c.text("what") ?? ""
+        // a terminal's Copy and Paste hold Shift too
+        let shift: str = if (what == "copy" || what == "paste") && p.bar_app_grid() { "Shift+" } else { "" }
+        for k in [("undo", "Ctrl+Z"), ("redo", "Ctrl+Shift+Z"), ("cut", "Ctrl+X"), ("copy", "Ctrl+C"), ("paste", "Ctrl+V"), ("select-all", "Ctrl+A")] {
+            if k.0 == what { return k.1.replace("Ctrl+", "Ctrl+$shift") }
+        }
+        return ""
+    }
+    // Omarchy's keys reach the desk only while the person has them act inside it
+    if !p.settings.habit.super_keys { return "" }
+    if c.name == "search" { return "Super+Space" }
+    // Zoom is what the key does; Fill and a screenful are other things
+    if c.name == "app.maximize" && (c.is_on("on") is .Some || c.is_on("screen") is .Some) { return "" }
+    super_cap(c.name)
+}
+
+/// Whether the app in use is a terminal.
+fn Page.bar_app_grid(p: Page) -> bool {
+    let .Some(it) = p.bar_app() else { return false }
+    let .Some(i) = p.plane.slab_index(p.bar_window().0) else { return false }
+    let .Some(e) = p.entry_of(p.plane.slabs[i].start, it.key) else { return false }
+    p.plane.launchers[0].apps[e].grid
+}
+
+/// A row of the desktop's files that can do nothing now.
+fn pale_file_row(group: u32, what: str) -> desk.scene.MenuRow {
+    let made = desk.scene.row(group, desk.scene.file_words(what), desk.act.call("desktop.file").word("what", what))
+    made.on = false
+    made
 }
 
 /// The apps started of late and the files of the desktop's list of used ones, the latest first; none where the
@@ -619,7 +666,9 @@ fn Page.bar_piece(p: Page, b: kit.bars.Bar, piece: kit.bars.Piece, around: kit.b
         // a title's menu is one for an app's window, another for the desktop; without rows it has no title
         let apps = p.bar_window().1
         if !apps { key.menu = piece.text("else_menu") ?? (if p.bar_window().0 != 0 { key.menu.clone() } else { "" }) }
-        if key.menu.is_empty() || !p.bar_rows(key.menu).any({ r => r.on }) { return .None }
+        // a title that greys stays with its rows, so that the titles after it do not move
+        if key.menu.is_empty() { return .None }
+        if !p.menu_rows_of(key.menu, p.bar_window().0, key.greys).any({ r => r.on || key.greys }) { return .None }
     }
     let say: str = piece.text("say") ?? ""
     let sign: str = piece.text("sign") ?? ""
@@ -972,6 +1021,8 @@ fn Page.bar_menu(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, 
             rows = p.bar_rows(key.menu)
             if !key.words.is_empty() { rows.retain { r => r.on } }
         }
+        // a window's own menus say their keys themselves
+        if key.of_window.is_empty() { p.bar_caps(mut rows) }
         let title: str = if key.words.is_empty() { "" } else { key.words.clone() }
         p.menu_show("bar", title, move rows, ink.x, under.h)
     }

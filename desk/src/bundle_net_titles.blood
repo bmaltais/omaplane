@@ -1,0 +1,109 @@
+/// The titles an Ogg stream says of itself, as stations that send FLAC do: at the start of each stream in the chain
+/// a packet of comments (`TITLE=`, `ARTIST=`). A stranger's bytes: every length is checked, and nothing longer than
+/// `OGG_MOST` is kept. It only reads; the decoder gets the bytes as they came.
+namespace desk.app
+
+const OGG_MOST: u64 = 65536
+const OGG_NOTES: u64 = 256
+
+/// `kind`: 0 not yet known, 1 Ogg, 2 something else. `serial`: of the stream whose comments are awaited (`awaited`).
+struct NetOgg { kind: u32 = 0, held: Vec<u8> = [], serial: u32 = 0, awaited: bool = false, packet: Vec<u8> = [] }
+
+fn ogg_u32(b: [u8], at: u64) -> u64 { std.bytes.load_u32_le(b, at).to_u64() }
+
+fn ogg_starts(b: [u8], at: u64, word: str) -> bool {
+    let w = std.bytes.of_str(word)
+    if at + w.len() > b.len() { return false }
+    for i in 0..w.len() { if b[at + i] != w[i] { return false } }
+    true
+}
+
+/// "Artist - Title" of a list of comments that starts at `from`; none without a title, or if a length does not fit.
+fn ogg_comments(b: [u8], from: u64) -> Option<str> {
+    if from + 4 > b.len() { return .None }
+    let vendor = ogg_u32(b, from)
+    if vendor > OGG_MOST || from + 8 + vendor > b.len() { return .None }
+    let count = ogg_u32(b, from + 4 + vendor)
+    let at: u64 = from + 8 + vendor
+    let title: str = ""
+    let artist: str = ""
+    for _ in 0..std.num.min(count, OGG_NOTES) {
+        if at + 4 > b.len() { break }
+        let long = ogg_u32(b, at)
+        at += 4
+        if long > OGG_MOST || at + long > b.len() { break }
+        let note: str = std.text.from_utf8_lossy(b[at..at + std.num.min(long, 400u64)])
+        at += long
+        let equals = note.find("=") ?? note.len()
+        if equals == note.len() { continue }
+        let key: str = std.text.ascii_lower_str(note[0..equals].clone())
+        let value: str = bundle_words(note[equals + 1..note.len()].trim().clone(), 120)
+        if key == "title" && title.is_empty() { title = value.clone() }
+        if key == "artist" && artist.is_empty() { artist = value.clone() }
+    }
+    if title.is_empty() { .None } else if artist.is_empty() { .Some(title) } else { .Some("$artist - $title") }
+}
+
+/// The comments of the second packet of a stream, by the way its kind packs them.
+fn ogg_packet_title(b: [u8]) -> Option<str> {
+    if ogg_starts(b, 1, "vorbis") && b[0] == 3u8 { return ogg_comments(b, 7) }
+    if ogg_starts(b, 0, "OpusTags") { return ogg_comments(b, 8) }
+    // FLAC's own block of comments: its kind is 4, then its length in three bytes
+    if b.len() > 4 && (b[0].to_u32() & 127) == 4 { return ogg_comments(b, 4) }
+    .None
+}
+
+/// Takes in bytes of the stream and returns the last title that ends in them.
+fn NetOgg.take(mut o: NetOgg, bytes: [u8]) -> Option<str> {
+    if o.kind == 2 { return .None }
+    o.held.push_bytes(bytes)
+    if o.kind == 0 {
+        if o.held.len() < 4 { return .None }
+        o.kind = if ogg_starts(o.held.view_of(), 0, "OggS") { 1u32 } else { 2u32 }
+        if o.kind == 2 {
+            o.held = []
+            return .None
+        }
+    }
+    let title: Option<str> = .None
+    let at: u64 = 0
+    let b = o.held.view_of()
+    while at + 27 <= b.len() {
+        if !ogg_starts(b, at, "OggS") {
+            at += 1
+            continue
+        }
+        let many = b[at + 26].to_u64()
+        if at + 27 + many > b.len() { break }
+        let long: u64 = 0
+        for i in 0..many { long += b[at + 27 + i].to_u64() }
+        let body = at + 27 + many
+        if body + long > b.len() { break }
+        let serial = std.bytes.load_u32_le(b, at + 14)
+        if (b[at + 5].to_u32() & 2) != 0 {
+            let flac = ogg_starts(b, body + 1, "FLAC") && long > 0 && b[body] == 127u8
+            if flac || ogg_starts(b, body + 1, "vorbis") || ogg_starts(b, body, "OpusHead") {
+                o.serial = serial
+                o.awaited = true
+                o.packet = []
+            }
+        } else if o.awaited && serial == o.serial {
+            let from = body
+            for i in 0..many {
+                let n = b[at + 27 + i].to_u64()
+                if o.packet.len() + n <= OGG_MOST { o.packet.push_bytes(b[from..from + n]) }
+                from += n
+                // a piece shorter than 255 ends the packet
+                if n < 255 {
+                    if ogg_packet_title(o.packet.view_of()) is .Some(t) { title = .Some(t.clone()) }
+                    o.awaited = false
+                    o.packet = []
+                    break
+                }
+            }
+        }
+        at = body + long
+    }
+    o.held = b[at..b.len()].to_vec()
+    title
+}

@@ -6,6 +6,29 @@ import json
 import sys
 
 TONE = open(sys.argv[1], "rb").read()
+# FLAC in Ogg, as BitDial's stations send: a chain of two streams with their titles, and a fuller sound for pictures
+FLAC = open(sys.argv[1] + ".ogg", "rb").read()
+NOISE = open(sys.argv[1] + ".noise.ogg", "rb").read()
+
+
+def label(name, path, said):
+    return f"#EXTINF:-1,{name} [{said}]\nhttp://radio.test/{path}\n"
+
+
+PLAYLIST = "#EXTM3U\n" + "".join([
+    label("Made-up Tone FLAC", "flac.ogg", "Nowhere | Jazz/Swing | FLAC 24-bit / 96 kHz"),
+    label("The Noise Hour", "noise.ogg", "Elsewhere | Ambient | FLAC 16-bit / 48 kHz"),
+    label("Nobody Here", "gone", "Nowhere | Rock | FLAC 16-bit / 44.1 kHz"),
+] + [label(f"{a} {b}", f"flac.ogg?{a}", f"{c} | {g} | FLAC {d}-bit / 48 kHz") for a, b, c, g, d in [
+    ("Atlantis", "Classical", "Atlantis", "Classical", 24), ("Bright", "Harbour Radio", "Elsewhere", "Pop/Rock", 16),
+    ("Cedar", "Valley Folk", "Nowhere", "World/Folk", 16), ("Deep", "Space Ambient", "Elsewhere", "Ambient/Chill", 24),
+    ("Evening", "Strings", "Atlantis", "Classical", 16), ("Foghorn", "Blues", "Nowhere", "Blues", 16),
+    ("Glass", "Garden", "Elsewhere", "Chill", 24), ("Hollow", "Oak Rock", "Nowhere", "Rock", 16),
+    ("Iron", "Bridge Dance", "Atlantis", "Dance/House", 16), ("Juniper", "Jazz", "Elsewhere", "Jazz", 16),
+    ("Kite", "Hill Eclectic", "Nowhere", "Eclectic", 24), ("Lantern", "Lounge", "Atlantis", "Lounge", 16),
+    ("Meadow", "Oldies", "Nowhere", "Oldies", 16), ("Northern", "Lights FM", "Elsewhere", "Electronic", 24),
+    ("Orchard", "Pop", "Nowhere", "Pop", 16), ("Paper", "Moon Radio", "Atlantis", "Soundtrack", 16),
+    ("Quarry", "Metal", "Elsewhere", "Metal", 16), ("River", "Mouth Reggae", "Nowhere", "Reggae", 16)]])
 LOG = sys.argv[2]
 EVERY = 8192
 
@@ -35,7 +58,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with open(LOG, "a") as log:
             log.write(self.path + "\n")
         try:
-            if self.path.startswith("/json/stations/search"):
+            if self.path == "/playlists/Lossless-Radio.m3u":
+                self.head("audio/x-mpegurl")
+                self.wfile.write(PLAYLIST.encode())
+            elif self.path.split("?")[0] == "/flac.ogg":
+                self.head("application/ogg")
+                self.wfile.write(FLAC)
+            elif self.path == "/noise.ogg":
+                self.head("application/ogg")
+                self.wfile.write(NOISE)
+            elif self.path.startswith("/json/stations/search"):
                 self.head("application/json")
                 self.wfile.write(json.dumps(STATIONS).encode())
             elif self.path.startswith("/json/url/"):

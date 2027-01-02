@@ -1,0 +1,112 @@
+/// The moving bars of a sound (a part `bars`): how loud what is heard now is in 32 bands, low to high, 0 to 100. The
+/// process that plays (bundle_net_child.blood) works them out from the samples it hands to the sound server, only
+/// while the desk says the window is seen.
+namespace desk.app
+
+const BARS: u64 = 32
+/// Samples looked at for one picture of the bars.
+const BARS_SPAN: u64 = 2048
+/// Samples kept: what the sound server still holds, and the span before that.
+const BARS_KEPT: u64 = 16384
+/// About 25 pictures a second.
+const BARS_EVERY_NS: u64 = 40000000
+/// How many samples the sound server holds before they are heard (console/src/play.blood, `AHEAD`).
+const BARS_AHEAD: u64 = 5760
+
+/// The transform of `re`, in place; its length a power of two.
+fn bars_fft(mut re: [f32], mut im: [f32]) {
+    let n = re.len()
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n >> 1
+        while (j & bit) != 0 {
+            j ^= bit
+            bit >>= 1
+        }
+        j |= bit
+        if i < j {
+            let (a, b) = (re[i], re[j])
+            re[i] = b
+            re[j] = a
+            let (c, d) = (im[i], im[j])
+            im[i] = d
+            im[j] = c
+        }
+    }
+    let size: u64 = 2
+    while size <= n {
+        let turn = -6.2831853 / size.to_f32()
+        let half = size / 2
+        for k in 0..half {
+            let angle = turn * k.to_f32()
+            let (c, s) = (std.f32.cos(angle), std.f32.sin(angle))
+            let i: u64 = k
+            while i < n {
+                let o = i + half
+                let (x, y) = (re[o] * c - im[o] * s, re[o] * s + im[o] * c)
+                re[o] = re[i] - x
+                im[o] = im[i] - y
+                re[i] += x
+                im[i] += y
+                i += size
+            }
+        }
+        size *= 2
+    }
+}
+
+/// The bands of `BARS_SPAN` samples of one channel, `rate` a second: 40 Hz to 16 kHz, each as wide to the ear as the
+/// next. A tone at full swing is 100, 60 dB under it 0; the high ones are lifted as music falls away there.
+fn bars_bands(samples: [f32]) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    if samples.len() < BARS_SPAN { return out }
+    let re: Vec<f32> = Vec.with_capacity(BARS_SPAN)
+    let im: Vec<f32> = Vec.filled(BARS_SPAN, 0.0f32)
+    for i in 0..BARS_SPAN {
+        let w = 0.5 - 0.5 * std.f32.cos(6.2831853 * i.to_f32() / BARS_SPAN.to_f32())
+        re.push(samples[samples.len() - BARS_SPAN + i] * w)
+    }
+    bars_fft(mut re.view_of_mut(), mut im.view_of_mut())
+    // bins 2 (47 Hz) to 682 (16 kHz) of 23.4 Hz; each band 400 ^ (1/32) times the one before
+    let low: f32 = 2.0
+    let from: u64 = 2
+    for band in 0..BARS {
+        low *= 1.2
+        let to = std.num.max(std.f32.round(low).to_u32().to_u64(), from + 1)
+        let most: f32 = 0.0
+        for k in from..to { most = std.f32.max(most, re[k] * re[k] + im[k] * im[k]) }
+        from = to
+        // full swing under this window is BARS_SPAN / 4
+        let full = BARS_SPAN.to_f32() / 4.0
+        let db = 4.3429448 * std.f32.ln(most / (full * full) + 0.000000001)
+        let level = (db + 54.0 + band.to_f32() * 0.5) * 100.0 / 54.0
+        out[band] = std.f32.clamp(level, 0.0, 100.0).to_u32().to_u8()
+    }
+    out
+}
+
+/// What is shown after `old`: up at once, down by steps.
+fn bars_fall(old: [u8; 32], new: [u8; 32]) -> [u8; 32] {
+    let out = new
+    for i in 0..BARS { if old[i] > 7 { out[i] = std.num.max(out[i], old[i] - 7) } }
+    out
+}
+
+fn bars_line(bars: [u8; 32]) -> str {
+    let words: Vec<str> = []
+    for i in 0..BARS { words.push("${bars[i]}") }
+    "{\"sound\":{\"bars\":[${std.text.join(words, ",")}]}}"
+}
+
+/// The bars of such a line; none of anything else.
+fn bars_said(line: str) -> Vec<u8> {
+    if line.len() > 300 || !line.starts_with("{\"sound\":{\"bars\":[") || !line.ends_with("]}}") { return [] }
+    let parts = std.text.split(line[18..line.len() - 3].clone(), ",")
+    if parts.len() != BARS { return [] }
+    let out: Vec<u8> = []
+    for part in parts {
+        let n = std.num.parse_u64(part) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+        out.push(std.num.min(n, 100u64).to_u8())
+    }
+    out
+}
