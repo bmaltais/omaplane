@@ -233,6 +233,5 @@ struct V {
         let far = select(token(f.tag.y & 63u).rgb, albedo, pictured);
         c = mix(c, far, smoothstep(g.backdrop.z, g.backdrop.w, distance(p.xy, g.backdrop.xy)));
     }
-    if pictured { c = grained(c, f.clip.xy); }
     return vec4f(c + dither(f.clip.xy), alpha);
 }
