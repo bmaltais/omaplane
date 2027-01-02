@@ -780,7 +780,8 @@ folder). The dock's file key and the person's default file manager are as they w
 - **Get Info closed** gives the keys back to the window that had them.
 - **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
   Trash too), a name of the path, the Up key, a column beside the window's own, another Files window or the desktop, and the desktop's icons onto a window. They go over
-  a screen's edge as a window does, and the bare ground of every screen is the desktop (the icons stay on the first). A drag
+  a screen's edge as a window does, and the bare ground of every screen is the desktop (the icons stay on the first). Of the dock only its
+  Trash takes them; an app's icon does not yet. A drag
   moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
   another of the column's drives. What takes them is marked (`drop`) and the pointer says copy or no; `Esc` ends it.
   It is one step of Undo. Nothing is dragged to or from another app.

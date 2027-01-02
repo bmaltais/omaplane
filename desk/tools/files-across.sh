@@ -59,8 +59,13 @@ drop() { # file, screen, x, y, picture
   over "$on" "$x" "$y"; point down; over "$on" $((x + 20)) $((y + 20)); over "$2" "$3" "$4"; over "$2" $(($3 + 6)) "$4"; sleep 0.5
   grim "$out/$name-$5.png"
   point up
-  for _ in $(seq 40); do [ -e "$H/Desktop/$1" ] && { echo "  ok: $5"; return; }; sleep 0.1; done
-  fail "$5: no $1 in the desktop's folder"
+  if [ "${goes:-}" = away ]; then
+    sleep 1
+    if [ -e "$H/Documents/$1" ]; then echo "  ok: $5"; else fail "$5: $1 was moved"; fi
+    return
+  fi
+  for _ in $(seq 40); do [ -e "${goes:-$H/Desktop}/$1" ] && { echo "  ok: $5"; return; }; sleep 0.1; done
+  fail "$5: no $1 in ${goes:-the desktop folder}"
 }
 sleep 3
 # the window's screen is the one whose press chooses the file
@@ -73,6 +78,12 @@ echo "  the window is on screen $from"
 other=$((3 - from))
 drop one.txt "$other" 1400 900 "onto the other screen's ground"
 drop two.txt "$from" 1700 960 "onto its own screen's ground"
+if [ "$name" = glass ]; then
+  # (the dock's middle key is no place for a file, its last one is the Trash)
+  : >"$H/Documents/four.txt"; sleep 1
+  goes=away drop three.txt "$from" 972 1032 "the dock refuses it"
+  goes=$XDG_DATA_HOME/Trash/files drop four.txt "$from" 1044 1032 "the dock's Trash takes it"
+fi
 over "$other" 900 500; sleep 0.5; grim "$out/$name-after.png"
 [ "$failed" = 0 ] && echo "files-across: ok"
 exit "$failed"
