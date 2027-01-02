@@ -753,6 +753,27 @@ fn Page.desktop_step_choice(mut p: Page, way: (i32, i32)) {
     p.desktop_redraw()
 }
 
+/// A key of the desktop's files: what it does (`desktop.file`'s `what`), what is held, the key and how a menu
+/// writes it. This list is the only place that says them, for the keys themselves and for the menus.
+struct FileChord { what: str, mods: u32, key: u32, cap: str }
+
+/// The keys there are in this look. Where two do the same, the first is the one a menu writes.
+fn file_chords(keys: kit.look.Names) -> Vec<FileChord> {
+    let out: Vec<FileChord> = []
+    out.push(FileChord { what: "trash", mods: 0, key: outside.XK_DELETE, cap: "Del" })
+    if keys.enter_opens { out.push(FileChord { what: "open", mods: 0, key: KEY_ENTER, cap: "Enter" }) }
+    if !keys.enter_opens { out.push(FileChord { what: "rename", mods: 0, key: KEY_ENTER, cap: "Enter" }) }
+    if keys.rename_f2 { out.push(FileChord { what: "rename", mods: 0, key: XK_F2, cap: "F2" }) }
+    if keys.info_alt_enter { out.push(FileChord { what: "info", mods: outside.ALT, key: KEY_ENTER, cap: "Alt+Enter" }) }
+    out.push(FileChord { what: "info", mods: outside.CTRL, key: 105, cap: "Ctrl+I" })
+    out.push(FileChord { what: "cut", mods: outside.CTRL, key: 120, cap: "Ctrl+X" })
+    out.push(FileChord { what: "copy", mods: outside.CTRL, key: 99, cap: "Ctrl+C" })
+    out.push(FileChord { what: "duplicate", mods: outside.CTRL, key: 100, cap: "Ctrl+D" })
+    out.push(FileChord { what: "paste", mods: outside.CTRL, key: 118, cap: "Ctrl+V" })
+    out.push(FileChord { what: "new-folder", mods: outside.CTRL | outside.SHIFT, key: 110, cap: "Ctrl+Shift+N" })
+    out
+}
+
 /// The keys of the chosen icons, when nothing else has taken them.
 fn Page.desktop_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if ev.kind != outside.KEY || !p.desktop.on || !p.desktop.files.active || p.keys_app() != 0 { return false }
@@ -777,37 +798,25 @@ fn Page.desktop_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wi
         p.desktop_bin_open()
         return true
     }
-    if ev.key == outside.XK_DELETE && !shift && one > 0 {
-        what = "trash"
-    } else if alt {
-        if !ctrl && !shift && one > 0 { what = "info" }
-    } else if enter && !ctrl && !shift && keys.enter_opens && one > 0 {
-        what = "open"
-    } else if enter && !ctrl && !shift && !keys.enter_opens && one == 1 {
-        what = "rename"
-    } else if ev.key == XK_F2 && !ctrl && !shift && keys.rename_f2 && one == 1 {
-        what = "rename"
-    } else if ctrl && !shift && c == 97 && keys.all_ctrl_a {
+    if ctrl && !shift && c == 97 && keys.all_ctrl_a && !alt {
         let all: Vec<str> = []
         for item in p.desktop.listing.items { if !a_pseudo(item.file) { all.push(item.file.clone()) } }
         p.desktop.selected = all
         p.desktop_redraw()
         return true
-    } else if keys.arrows_move && !ctrl && !shift && arrow_of(ev.key) is .Some(way) {
+    } else if keys.arrows_move && !alt && !ctrl && !shift && arrow_of(ev.key) is .Some(way) {
         p.desktop_step_choice(way)
         return true
-    } else if ctrl && !shift && c == 99 && one > 0 {
-        what = "copy"
-    } else if ctrl && !shift && c == 120 && one > 0 && p.settings.desk_value(kit.hold.CUT, 0.0) > 0.0 {
-        what = "cut"
-    } else if ctrl && !shift && c == 105 {
-        what = "info"
-    } else if ctrl && !shift && c == 100 && one > 0 {
-        what = "duplicate"
-    } else if ctrl && !shift && c == 118 && p.desktop_can_paste() {
-        what = "paste"
-    } else if ctrl && shift && c == 110 {
-        what = "new-folder"
+    }
+    // Delete asks nothing of Ctrl
+    let held = if ev.key == outside.XK_DELETE { ev.mods & (outside.SHIFT | outside.ALT) } else { ev.mods & (outside.SHIFT | outside.CTRL | outside.ALT) }
+    let key = if enter { KEY_ENTER } else { c }
+    for chord in file_chords(keys) {
+        if chord.mods != held || chord.key != key { continue }
+        let w: str = chord.what
+        let can = if w == "rename" { one == 1 } else if w == "paste" { p.desktop_can_paste() } else if w == "cut" { one > 0 && p.settings.desk_value(kit.hold.CUT, 0.0) > 0.0 } else if w == "new-folder" || (w == "info" && !alt) { true } else { one > 0 }
+        if can { what = w.clone() }
+        break
     }
     if what.is_empty() { return false }
     // a held key does it once
@@ -837,12 +846,15 @@ fn Page.desktop_file_row(p: Page, what: str) -> Option<desk.scene.MenuRow> {
     // on the one chosen folder, when something was cut
     if what == "paste-into" && !(n == 1 && p.clip.by == .Desk && p.clip.cut && !p.clip.files.is_empty() && p.desktop_item(chosen[0]) is .Some(at) && p.desktop.listing.items[at].icon == "folder" && !p.desktop_is_cut(chosen[0])) { return .None }
     let row = desk.scene.row(0, desk.scene.file_words(what), desk_file(what))
-    if what == "cut" { row.cap = "Ctrl+X" }
-    // the key that does the same, where the look has one
-    let keys = p.look.chrome.names
-    if what == "open" && keys.enter_opens { row.cap = "Enter" }
-    if what == "info" && keys.info_alt_enter { row.cap = "Alt+Enter" }
+    // a right click's menu says few keys; a bar's says them all (`bar_caps`)
+    if what == "cut" || what == "open" || (what == "info" && p.look.chrome.names.info_alt_enter) { row.cap = p.file_cap(what) }
     .Some(row)
+}
+
+/// How a menu writes the key that does `what` to the desktop's files, "" for none.
+fn Page.file_cap(p: Page, what: str) -> str {
+    for chord in file_chords(p.look.chrome.names) { if chord.what == what { return chord.cap.clone() } }
+    ""
 }
 
 /// A look's menu of files as it can be shown: "Open With" gets its apps (none: no row), and without a packer

@@ -1,0 +1,90 @@
+/// The internet for an app's wallpaper (../README.md, An app's wallpaper): the run with no window may fetch by the
+/// same yes as its windows (bundle_right.blood), and no more. It hears the answers and its rights between pictures,
+/// and what it says it keeps is kept, and told to its window. So weather, say, follows with the window closed.
+namespace desk.app
+
+fn appwall_rights_said(net: bool) -> str { "{\"net\":$net,\"local\":false,\"sound\":false}" }
+
+/// Among the words of `start`, for an app that asks for the internet.
+fn Page.appwall_start_rights(p: Page) -> str {
+    let app = p.plane.bundles.wall.app
+    if app.is_empty() || !app[0].net { return "" }
+    ",\"rights\":${appwall_rights_said(p.plane.bundles.wall.allowed)}"
+}
+
+/// The person gave or took back what the app at `path` asks.
+fn Page.appwall_rights(mut p: Page, path: str, yes: bool) needs { desk.ffi.Proc, launch.Posix } {
+    if p.plane.bundles.wall.path != path || p.plane.bundles.wall.run.pid == 0 || p.plane.bundles.wall.app.is_empty() { return }
+    let on = yes && p.plane.bundles.wall.app[0].net
+    p.plane.bundles.wall.allowed = on
+    if !on { p.appwall_net_end() }
+    p.plane.bundles.wall.lines.push("{\"rights\":${appwall_rights_said(on)}}")
+}
+
+/// What the run asks of the net. A wallpaper fetches and nothing else.
+fn Page.appwall_net(mut p: Page, asks: [NetAsk]) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+    for ask in asks {
+        if ask.what != NET_FETCH || p.plane.bundles.wall.app.is_empty() { continue }
+        let info = bundle_info_copy(p.plane.bundles.wall.app[0])
+        let allowed = p.plane.bundles.wall.allowed
+        let why = net_refused(mut p.plane.bundles.wall.net, info, allowed, ask)
+        if !why.is_empty() {
+            p.plane.bundles.wall.lines.push(net_fetch_failed(ask.id, why))
+            continue
+        }
+        let run = p.net_start(info, 100, "get", ask)
+        if run.pid == 0 { p.plane.bundles.wall.lines.push(net_fetch_failed(ask.id, "it cannot be fetched here")) }
+        else { p.plane.bundles.wall.net.fetches.push(NetFetch { id: ask.id, run: move run }) }
+    }
+}
+
+fn Page.appwall_net_turn(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    let heard = net_fetched(mut p.plane.bundles.wall.net, mut p.plane.uncollected)
+    for line in heard { p.plane.bundles.wall.lines.push(line.clone()) }
+}
+
+/// Before a line the run may answer with what it keeps: what was chosen in the window meanwhile (a covered
+/// wallpaper is not asked), or the answer would undo it. True: that went, and the line waits.
+fn Page.appwall_choices_first(mut p: Page) -> bool needs { desk.ffi.Proc } {
+    if !p.plane.bundles.wall.changed { return false }
+    p.plane.bundles.wall.changed = false
+    p.plane.bundles.wall.last = std.perf.now_ns()
+    p.appwall_send("{\"wallpaper\":{\"w\":$APPWALL_W,\"h\":$APPWALL_H,\"ms\":0,\"state\":${quoted_json(p.plane.bundles.wall.state)}}}")
+    p.plane.bundles.wall.run.flush()
+    true
+}
+
+/// The next of those lines goes to the run. True: one went.
+fn Page.appwall_net_send(mut p: Page) -> bool needs { desk.ffi.Proc } {
+    if p.plane.bundles.wall.lines.is_empty() { return false }
+    if p.appwall_choices_first() { return true }
+    let line: str = p.plane.bundles.wall.lines[0].clone()
+    p.plane.bundles.wall.lines = p.plane.bundles.wall.lines.view_of()[1..p.plane.bundles.wall.lines.len()].to_vec()
+    p.plane.bundles.wall.bar_asked = true
+    p.appwall_send(line)
+    p.plane.bundles.wall.run.flush()
+    true
+}
+
+/// The run ends: so does what it had going.
+fn Page.appwall_net_end(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    for i in 0..p.plane.bundles.wall.net.fetches.len() { p.plane.bundles.wall.net.fetches[i].run.end(mut p.plane.uncollected) }
+    p.plane.bundles.wall.net.fetches = []
+    p.plane.bundles.wall.lines = []
+}
+
+/// What the run keeps: its window hears it and keeps it with its own choices; with no window it is written here,
+/// unless the choices in it are no longer the `newest`.
+fn Page.appwall_kept(mut p: Page, state: str, newest: bool) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let path: str = p.plane.bundles.wall.path.clone()
+    if p.appbar_window(path) is .Some(k) {
+        p.bundle_send(k, "{\"wallpaper_kept\":{\"state\":${quoted_json(state)}}}", false)
+        return
+    }
+    if !newest || p.plane.bundles.wall.app.is_empty() { return }
+    let id: str = p.plane.bundles.wall.app[0].id.clone()
+    if bundle_state_file(bundle_kept_stem(id, path)) is .Some(file) {
+        let why = write_whole(file, state)
+        if !why.is_empty() { std.sys.Stdio.eprintln("desk: not kept: $why") }
+    }
+}

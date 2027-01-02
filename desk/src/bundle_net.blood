@@ -1,7 +1,8 @@
 /// The internet and sound of apps of one file (`asks = ["net"]`, `["local"]`, `["sound"]`): what an app asks in its
 /// answers, and the processes that do it (bundle_net_child.blood), one for each fetch and one for a window's sound.
 /// The box the app is in gets no net. Without the person's yes no process is started, and the app is told no.
-/// A sound goes on while its window is minimised, and ends with the window, the app or the desk.
+/// A sound goes on while its window is minimised, and ends with the window, the app or the desk. The run of an app
+/// that is the wallpaper may fetch too, by the same yes (bundle_wall_net.blood); it plays nothing.
 ///
 /// The names leave room for what comes later and is not built: other methods than GET, with a `body`; `serve`, where
 /// the desk listens and hands an app the requests; and messages from app to app through the desk.
@@ -36,6 +37,9 @@ struct NetWin {
     sound: Vec<Piped> = []
     /// Whether the sound said how it ended.
     told_end: bool = false
+    /// Whether the sound is asked for its bars, and what it last said of them (bundle_net_bars.blood).
+    bars_on: bool = false
+    bars: Vec<u8> = []
     volume: u64 = 100
     since: u64 = 0
     many: u32 = 0
@@ -98,24 +102,23 @@ fn net_why_not(info: BundleInfo, allowed: bool, fetching: u64, ask: NetAsk) -> s
 }
 
 /// `net_why_not`, and not too often.
-fn Page.net_refused(mut p: Page, k: u64, ask: NetAsk) -> str {
-    let why = net_why_not(p.plane.bundles.wins[k].info, p.plane.bundles.wins[k].allowed, p.plane.bundles.wins[k].net.fetches.len(), ask)
+fn net_refused(mut net: NetWin, info: BundleInfo, allowed: bool, ask: NetAsk) -> str {
+    let why = net_why_not(info, allowed, net.fetches.len(), ask)
     if !why.is_empty() { return why }
     let now = std.perf.now_ns()
-    if now - p.plane.bundles.wins[k].net.since > NET_WINDOW_NS {
-        p.plane.bundles.wins[k].net.since = now
-        p.plane.bundles.wins[k].net.many = 0
+    if now - net.since > NET_WINDOW_NS {
+        net.since = now
+        net.many = 0
     }
-    if p.plane.bundles.wins[k].net.many >= NET_MANY { return "it asks too often" }
-    p.plane.bundles.wins[k].net.many += 1
+    if net.many >= NET_MANY { return "it asks too often" }
+    net.many += 1
     ""
 }
 
 /// The process for one thing asked: `--app-net` and what it is to do, with the rights the person gave and no more.
-fn Page.net_start(mut p: Page, k: u64, mode: str, ask: NetAsk, folder: str = "", file: str = "") -> Piped needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
-    let info = p.plane.bundles.wins[k].info
+fn Page.net_start(mut p: Page, info: BundleInfo, volume: u64, mode: str, ask: NetAsk, folder: str = "", file: str = "") -> Piped needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
     let job = NetJob {
-        mode: mode.clone(), id: ask.id, url: ask.url.clone(), accept: ask.accept.clone(), name: info.name.clone(), volume: p.plane.bundles.wins[k].net.volume
+        mode: mode.clone(), id: ask.id, url: ask.url.clone(), accept: ask.accept.clone(), name: info.name.clone(), volume
         net: info.net, local: info.local, hosts: info.net_hosts.clone(), local_hosts: info.local_hosts.clone(), stands: p.plane.bundles.net_test.clone()
         folder: folder.clone(), file: file.clone(), seek: ask.number
     }
@@ -135,18 +138,21 @@ fn Page.net_start(mut p: Page, k: u64, mode: str, ask: NetAsk, folder: str = "",
 /// What an answer of window `k` asked.
 fn Page.net_heard(mut p: Page, k: u64, asks: [NetAsk]) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
     for ask in asks {
+        let info = bundle_info_copy(p.plane.bundles.wins[k].info)
+        let allowed = p.plane.bundles.wins[k].allowed
+        let volume = p.plane.bundles.wins[k].net.volume
         if ask.what == NET_FETCH {
-            let why = p.net_refused(k, ask)
+            let why = net_refused(mut p.plane.bundles.wins[k].net, info, allowed, ask)
             if !why.is_empty() {
                 p.bundle_send(k, net_fetch_failed(ask.id, why), false)
                 continue
             }
-            let run = p.net_start(k, "get", ask)
+            let run = p.net_start(info, volume, "get", ask)
             if run.pid == 0 { p.bundle_send(k, net_fetch_failed(ask.id, "it cannot be fetched here"), false) }
             else { p.plane.bundles.wins[k].net.fetches.push(NetFetch { id: ask.id, run: move run }) }
         } else if ask.what == NET_FILE {
             p.net_quiet(k)
-            let why = p.net_refused(k, ask)
+            let why = net_refused(mut p.plane.bundles.wins[k].net, info, allowed, ask)
             if !why.is_empty() {
                 p.net_no_sound(k, why)
                 continue
@@ -156,16 +162,16 @@ fn Page.net_heard(mut p: Page, k: u64, asks: [NetAsk]) needs { desk.ffi.Proc, la
                 p.net_no_sound(k, "no such file was given")
                 continue
             }
-            let run = p.net_start(k, "file", ask, folder, file)
+            let run = p.net_start(info, volume, "file", ask, folder, file)
             p.net_playing(k, move run)
         } else if ask.what == NET_PLAY {
             p.net_quiet(k)
-            let why = p.net_refused(k, ask)
+            let why = net_refused(mut p.plane.bundles.wins[k].net, info, allowed, ask)
             if !why.is_empty() {
                 p.net_no_sound(k, why)
                 continue
             }
-            let run = p.net_start(k, "play", ask)
+            let run = p.net_start(info, volume, "play", ask)
             p.net_playing(k, move run)
         } else if ask.what == NET_STOP {
             p.net_quiet(k)
@@ -184,6 +190,7 @@ fn Page.net_playing(mut p: Page, k: u64, move run: Piped) {
     if run.pid == 0 { p.net_no_sound(k, "it cannot be played here") }
     else {
         p.plane.bundles.wins[k].net.told_end = false
+        p.plane.bundles.wins[k].net.bars_on = false
         p.plane.bundles.wins[k].net.sound.push(move run)
     }
 }
@@ -201,6 +208,43 @@ fn Page.net_quiet(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix } {
     if p.plane.bundles.wins[k].net.sound.is_empty() { return }
     p.plane.bundles.wins[k].net.sound[0].end(mut p.plane.uncollected)
     p.plane.bundles.wins[k].net.sound = []
+    p.plane.bundles.wins[k].net.bars_on = false
+    p.net_still(k)
+}
+
+/// The bars stand still.
+fn Page.net_still(mut p: Page, k: u64) {
+    if p.plane.bundles.wins[k].net.bars.is_empty() { return }
+    p.plane.bundles.wins[k].net.bars = []
+    p.settings_redraw()
+}
+
+/// Whether any view shows window `k`: not minimised, on the desktop shown, and somewhere in the view.
+fn Page.net_seen(mut p: Page, k: u64) -> bool {
+    let .Some(i) = p.plane.slab_index(p.plane.bundles.wins[k].id) else { return false }
+    let o = p.plane.space.object(p.plane.slabs[i].id)
+    if o.gone || o.folded() || o.parked() || p.plane.space.desk_of(o) != p.plane.space.desks.at { return false }
+    let back = p.at
+    let seen = p.slab_in_sight(i)
+    for v in 0..p.views.len() {
+        if v == back || seen { continue }
+        p.turn_to(v)
+        seen = p.slab_in_sight(i)
+    }
+    p.turn_to(back)
+    seen
+}
+
+/// A sound is asked for its bars while its window shows them and is seen, and never with reduced motion.
+fn Page.net_bars(mut p: Page, k: u64) needs { desk.ffi.Proc } {
+    if p.plane.bundles.wins[k].net.sound.is_empty() { return }
+    let want = !p.v.anim.reduced && p.plane.bundles.wins[k].parts.any({ part => part.kind == B_BARS }) && p.net_seen(k)
+    if want == p.plane.bundles.wins[k].net.bars_on { return }
+    p.plane.bundles.wins[k].net.bars_on = want
+    let order: str = if want { "bars 1\n" } else { "bars 0\n" }
+    p.plane.bundles.wins[k].net.sound[0].out.push_bytes(std.bytes.of_str(order).view_of())
+    p.plane.bundles.wins[k].net.sound[0].flush()
+    if !want { p.net_still(k) }
 }
 
 /// All the window has going ends.
@@ -219,12 +263,25 @@ fn Page.net_all_end(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
 fn Page.net_turn(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, host.wire.Wire, host.wire.Server } {
     let w = p.plane.bundles.wins[k]
     if !w.info.net && !w.info.local && !w.info.sound { return }
-    // asked once by itself, when the window is first there
-    if !w.allowed && !w.right_asked && w.answered && w.why.is_empty() { p.right_ask(k) }
+    // asked once by itself, when the window is first there; an app with `ask_later` when it says so
+    if !w.allowed && w.answered && w.why.is_empty() && (w.right_wanted || !w.right_asked && !w.info.ask_later) {
+        p.plane.bundles.wins[k].right_wanted = false
+        p.right_ask(k)
+    }
+    p.net_bars(k)
     if !p.plane.bundles.wins[k].net.sound.is_empty() {
         let over = p.plane.bundles.wins[k].net.sound[0].listen(65536)
         while true {
             let .Some(line) = p.plane.bundles.wins[k].net.sound[0].line() else { break }
+            // the bars are the desk's own to draw; the app hears nothing of them
+            let bars = bars_said(line)
+            if !bars.is_empty() {
+                if p.plane.bundles.wins[k].net.bars_on {
+                    p.plane.bundles.wins[k].net.bars = move bars
+                    p.settings_redraw()
+                }
+                continue
+            }
             if line.starts_with("{\"sound\":{\"ended\"") || line.starts_with("{\"sound\":{\"failed\"") { p.plane.bundles.wins[k].net.told_end = true }
             p.bundle_send(k, line, false)
         }
@@ -233,23 +290,28 @@ fn Page.net_turn(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, host.
             p.net_quiet(k)
         }
     }
-    let heard: Vec<str> = []
-    for i in 0..p.plane.bundles.wins[k].net.fetches.len() {
-        let over = p.plane.bundles.wins[k].net.fetches[i].run.listen(NET_LINE + 1)
-        let late = std.perf.now_ns() - p.plane.bundles.wins[k].net.fetches[i].run.since > NET_LATE_NS
-        if !over && !late { continue }
-        let line: str = p.plane.bundles.wins[k].net.fetches[i].run.line() ?? net_fetch_failed(p.plane.bundles.wins[k].net.fetches[i].id, if late { "it took too long" } else { "it could not be fetched" })
-        heard.push(line)
-        p.plane.bundles.wins[k].net.fetches[i].run.end(mut p.plane.uncollected)
-    }
-    if heard.is_empty() { return }
-    p.plane.bundles.wins[k].net.fetches.retain { f => f.run.from >= 0 }
+    let heard = net_fetched(mut p.plane.bundles.wins[k].net, mut p.plane.uncollected)
     for line in heard { p.bundle_send(k, line, false) }
+}
+
+/// The lines of the fetches that have ended; their processes are let go of.
+fn net_fetched(mut net: NetWin, mut uncollected: Vec<i32>) -> Vec<str> needs { desk.ffi.Proc, launch.Posix } {
+    let heard: Vec<str> = []
+    for i in 0..net.fetches.len() {
+        let over = net.fetches[i].run.listen(NET_LINE + 1)
+        let late = std.perf.now_ns() - net.fetches[i].run.since > NET_LATE_NS
+        if !over && !late { continue }
+        let line: str = net.fetches[i].run.line() ?? net_fetch_failed(net.fetches[i].id, if late { "it took too long" } else { "it could not be fetched" })
+        heard.push(line)
+        net.fetches[i].run.end(mut uncollected)
+    }
+    if !heard.is_empty() { net.fetches.retain { f => f.run.from >= 0 } }
+    heard
 }
 
 /// For the checks (--stats).
 fn Page.net_line(p: Page, k: u64) -> str {
     let w = p.plane.bundles.wins[k]
     if !w.info.net && !w.info.local && !w.info.sound { return "" }
-    " rights ${if w.allowed { "given" } else { "not-given" }} fetching ${w.net.fetches.len()} sound ${if w.net.sound.is_empty() { 0i32 } else { w.net.sound[0].pid }}"
+    " rights ${if w.allowed { "given" } else { "not-given" }} fetching ${w.net.fetches.len()} sound ${if w.net.sound.is_empty() { 0i32 } else { w.net.sound[0].pid }} bars ${if !w.net.bars_on { "off" } else if w.net.bars.any({ b => b > 0 }) { "moving" } else { "on" }}"
 }
