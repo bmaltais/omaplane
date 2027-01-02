@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Several files at once in the Files window, on a made-up home in a hidden sway: Rename's list (the sheet in Glass,
-# the window in Skylight), its undo and redo; pictures by day and night.
+# Several files at once in the Files window, on a made-up home in a hidden sway: Rename's list and Resize Pictures
+# (a sheet in Glass, a window in Skylight), with their undo; pictures of both by day and night.
 #   tools/files-many.sh [OUT [glass|sky|plain]]
 # shellcheck disable=SC2329  # `stop` is run by the trap
 set -u
@@ -86,6 +86,27 @@ gone() {
   fail "$1: $2 is still there"
 }
 shot() { sleep 0.6; grim "$out/$name-$1.png"; }
+# Resize Pictures, from the menu of the file `$1`
+resize_on() {
+  local x y
+  menu_on "$1"
+  read -r x y <<<"$(grep '^menu:' "$now" | tail -1 | python3 -I -c 'import re,sys; m=re.search(r"\[row Resize [Pp]ictures\S* (-?\d+),(-?\d+)\]", sys.stdin.read()); print(m.group(1), m.group(2)) if m else print("")')"
+  [ -n "${x:-}" ] || { fail "no Resize in the menu"; return; }
+  click "$((x + 20))" "$((y + 8))"
+}
+sized() { # name, file, size
+  there "$1" "$2"
+  local got
+  got=$(magick identify -format '%wx%h' "$2" 2>/dev/null)
+  [ "$got" = "$3" ] || fail "$1: $2 is $got, wanted $3"
+}
+all_but_text() {
+  ctrl a
+  local x y held
+  read -r x y <<<"$(at "file:Trip_0003.jpg.txt")"
+  wtype -M ctrl -s 900 -m ctrl & held=$!
+  sleep 0.2; click "${x:-0}" "${y:-0}"; wait "$held"
+}
 
 folder=$D
 start desk.log
@@ -144,17 +165,78 @@ there "and back" "$D/IMG_0005.jpg"
 key F2; says "open again" 'rename <5 '
 key Escape
 says "Esc leaves" 'picked 5 renaming <>'
+# pictures made smaller: large ones, one standing, and one that is no picture
+magick -size 1708x960 gradient:navy-orange "$D/IMG_0001.jpg"
+magick -size 960x1708 gradient:teal-white "$D/IMG_0002.jpg"
+echo "only words" >"$D/IMG_0006.png"
+key F5
+says "seven are listed" 'items 7 '
+all_but_text
+says "six chosen" 'picked 6 '
+resize_on "file:IMG_0003.jpg"
+says "the sizes are asked" ' resize '
+shot day-resize
+press rs-ok
+sized "a copy beside it" "$D/IMG_0001 (Small).jpg" 854x480
+sized "a standing one stays standing" "$D/IMG_0002 (Small).jpg" 480x854
+sized "the last one too" "$D/IMG_0005 (Small).jpg" 854x427
+sized "the old one is as it was" "$D/IMG_0001.jpg" 1708x960
+says "the copies are chosen" 'picked 5 '
+shot day-resized
+ctrl z
+gone "undone in one step" "$D/IMG_0001 (Small).jpg"
+gone "all of them" "$D/IMG_0005 (Small).jpg"
+# replacing: the old ones go to the trash first
+x=; read -r x y <<<"$(at "file:IMG_0001.jpg")"; click "${x:-0}" "${y:-0}"
+resize_on "file:IMG_0001.jpg"
+press "rs-size:3"; press rs-replace
+shot day-resize-own
+press rs-ok
+there "the old one is in the trash" "$XDG_DATA_HOME/Trash/files/IMG_0001.jpg"
+sized "and the new one has its name" "$D/IMG_0001.jpg" 1024x576
+ctrl z
+for _ in $(seq 40); do [ ! -e "$XDG_DATA_HOME/Trash/files/IMG_0001.jpg" ] && break; sleep 0.1; done
+sized "undo brings the old one back" "$D/IMG_0001.jpg" 1708x960
 kill "$desk"; wait "$desk" 2>/dev/null; desk=
+
+# many large ones: how far it is is said, and a stop keeps those made
+folder=$H/Pictures/Big
+mkdir -p "$folder"
+magick -size 4000x3000 gradient:navy-orange "$folder/big01.jpg"
+for n in $(seq -w 2 24); do cp "$folder/big01.jpg" "$folder/big$n.jpg"; done
+copies() { find "$folder" -name '*(Small).jpg' | wc -l; }
+start big.log
+ctrl 2; ctrl a
+resize_on "file:big01.jpg"
+press rs-ok
+says "it says how far it is" 'stop-copy'
+grim "$out/$name-day-resizing.png"
+press stop-copy
+says "stopped" 'picked [0-9]+ renaming'
+sleep 2
+made=$(copies)
+sleep 1
+[ "$made" -ge 1 ] && [ "$made" -lt 24 ] && [ "$(copies)" = "$made" ] && echo "  ok: the stop keeps $made and makes no more" || fail "after the stop: $made then $(copies)"
+ctrl z
+for _ in $(seq 40); do [ "$(copies)" = 0 ] && break; sleep 0.1; done
+[ "$(copies)" = 0 ] && echo "  ok: undo takes back those made" || fail "$(copies) copies left"
+kill "$desk"; wait "$desk" 2>/dev/null; desk=
+folder=$D
 
 start night.log --night
 ctrl 2; ctrl a
 key F2
 wtype "0"; key Tab; wtype "x"
-says "by night" 'rename <6 change 6 bad 0>'
+says "by night" 'rename <7 change 7 bad 0>'
 shot night-rename
+key Escape
+all_but_text
+resize_on "file:IMG_0003.jpg"
+says "the sizes by night" ' resize '
+shot night-resize
 key Escape
 kill "$desk"; wait "$desk" 2>/dev/null; desk=
 
-grep -E 'panic|refused|error:' "$out/desk.log" "$out/night.log" | head -5
+grep -E 'panic|refused|error:' "$out/desk.log" "$out/big.log" "$out/night.log" | head -5
 [ "$failed" = 0 ] && echo "files-many: ok ($name), pictures in $out"
 exit "$failed"

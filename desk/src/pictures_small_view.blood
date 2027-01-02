@@ -1,0 +1,270 @@
+/// Resize Pictures in the Files window: what is asked (a sheet, or a window over this one where the look's file says
+/// `ask_window`), and the work sent to the hand one picture at a time, with how far it is and a stop.
+namespace desk.app
+
+/// What is being asked in window `win`: `fields` are the width and height of one's own, `at` the one with the keys.
+struct SizeAsk { win: u32, folder: str, files: Vec<str>, how: Resizing = Resizing {}, fields: Vec<desk.scene.Editor>, at: u64 = 0 }
+
+/// The pictures still to do, and what was done: the items of one step of Undo, the names made, what was not done.
+struct SizeJob {
+    win: u32
+    folder: str
+    how: Resizing
+    left: Vec<str>
+    all: u64
+    now: str = ""
+    items: Vec<DeskDone> = []
+    names: Vec<str> = []
+    failed: Vec<str> = []
+    kept: u64 = 0
+}
+
+fn Page.size_asking(p: Page, id: u32) -> bool { p.plane.browse.sizing is .Some(a) && a.win == id }
+
+/// Something is asked over window `id`.
+fn Page.browse_asking(p: Page, id: u32) -> bool { p.rename_asking(id) || p.size_asking(id) }
+
+fn Page.size_open(mut p: Page, k: u64, move files: Vec<str>) {
+    let fields: Vec<desk.scene.Editor> = []
+    for text in ["1024", "640"] {
+        let field = asked_field(text)
+        field.most = 5
+        fields.push(move field)
+    }
+    p.plane.browse.sizing = .Some(SizeAsk { win: p.plane.browse.wins[k].id, folder: p.plane.browse.wins[k].folder.clone(), files: move files, fields: move fields })
+    p.settings_redraw()
+}
+
+/// A side as typed: digits, else none.
+fn side_typed(text: str) -> u32 { std.num.min(std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow => 0u64 }, SIDE_MOST.to_u64()).to_u32() }
+
+fn SizeAsk.asked(a: SizeAsk) -> Resizing {
+    let how = a.how
+    how.wide = side_typed(a.fields[0].text)
+    how.high = side_typed(a.fields[1].text)
+    how
+}
+
+fn SizeAsk.can(a: SizeAsk) -> bool {
+    let (w, h) = size_sides(a.asked())
+    w != 0 || h != 0
+}
+
+fn Page.size_apply(mut p: Page, k: u64) {
+    let .Some(a) = p.plane.browse.sizing else { return }
+    if !a.can() { return }
+    let left: Vec<str> = []
+    for file in a.files { left.push(p.browse_path(k, file)) }
+    let all = left.len()
+    p.plane.browse.size_job = .Some(SizeJob { win: a.win, folder: a.folder.clone(), how: a.asked(), left: move left, all })
+    p.plane.browse.sizing = .None
+    p.size_next()
+    p.settings_redraw()
+}
+
+/// Sends the next picture to the hand; with none left, the whole is one step of Undo and what was not done is said.
+fn Page.size_next(mut p: Page) {
+    let .Some(was) = p.plane.browse.size_job else { return }
+    let job: SizeJob = was.clone()
+    if !job.left.is_empty() {
+        let path = job.left.remove(0) catch { std.NotFound { .. } => { return } }
+        job.now = last_name(path)
+        p.plane.browse.acts.push(BrowseAct { what: ACT_RESIZE, win: job.win, folder: job.folder.clone(), paths: [path], how: job.how, trash: p.plane.browse.trash.clone(), zone: p.plane.browse.zone })
+        p.plane.browse.size_job = .Some(move job)
+        return
+    }
+    p.plane.browse.size_job = .None
+    if !job.items.is_empty() { p.desktop_remember(DeskStep { id: 0, made: false, items: job.items.clone() }) }
+    for k in 0..p.plane.browse.wins.len() {
+        if p.plane.browse.wins[k].id == job.win && p.plane.browse.wins[k].folder == job.folder && !job.names.is_empty() {
+            p.plane.browse.wins[k].picked = job.names.clone()
+            p.plane.browse.wins[k].cursor = job.names[0].clone()
+            p.plane.browse.wins[k].anchor = job.names[0].clone()
+            p.plane.browse.wins[k].seek = true
+        }
+    }
+    // (one line is shown, and how many more there are)
+    let said: Vec<str> = []
+    for why in job.failed { said.push("not resized: $why") }
+    if job.kept > 0 { said.push("${job.kept} of ${job.all} left as ${if job.kept == 1 { "it is" } else { "they are" }}: not larger than that") }
+    p.looks_show(said)
+    p.settings_redraw()
+}
+
+/// One picture came back from the hand.
+fn Page.size_did(mut p: Page, did: BrowseDid) {
+    let .Some(was) = p.plane.browse.size_job else {
+        // it was being made when the stop came
+        if !did.items.is_empty() { p.desktop_remember(DeskStep { id: 0, made: false, items: did.items.clone() }) }
+        return
+    }
+    let job: SizeJob = was.clone()
+    for d in did.items { job.items.push(d.clone()) }
+    for n in did.names { job.names.push(n.clone()) }
+    if !did.why.is_empty() { job.failed.push(did.why.clone()) }
+    if did.why.is_empty() && did.items.is_empty() { job.kept += 1 }
+    p.plane.browse.size_job = .Some(move job)
+    p.size_next()
+}
+
+/// The pictures not begun are dropped; those made stay, and Undo takes them back.
+fn Page.size_stop(mut p: Page) {
+    let .Some(was) = p.plane.browse.size_job else { return }
+    let job: SizeJob = was.clone()
+    job.left.clear()
+    p.plane.browse.size_job = .Some(move job)
+    p.settings_redraw()
+}
+
+/// What is resized now, in words, and how far. "": nothing.
+fn Page.size_said(p: Page) -> (str, f32) {
+    let .Some(job) = p.plane.browse.size_job else { return ("", -1.0) }
+    let done = job.all - job.left.len() - 1
+    ("Resizing “${shown_name(job.now)}”  ·  ${done + 1} of ${job.all}", done.to_f32() / job.all.to_f32())
+}
+
+// The parts.
+
+/// The sheet or the window over window `id`, `wide` by `tall`.
+fn Page.size_parts(mut p: Page, id: u32, mut l: Laid, wide: f32, tall: f32) {
+    let .Some(a) = p.plane.browse.sizing else { return }
+    if a.win != id { return }
+    let .Some(k) = p.browse_index(id) else { return }
+    if a.folder != p.plane.browse.wins[k].folder {
+        p.plane.browse.sizing = .None
+        return
+    }
+    let window = p.plane.browse.look.ask_window
+    let corner = p.browse_corner()
+    let r = p.plane.browse.look.radius
+    let n = a.files.len()
+    let title: str = if n == 1 { "Resize 1 picture" } else { "Resize $n pictures" }
+    let w = std.f32.min(wide - 24.0, 420.0)
+    let high = std.f32.min(tall - 12.0, 314.0)
+    let x = (wide - w) * 0.5
+    let y: f32 = 0.0
+    if window {
+        // a window of its own over the whole of the files'
+        l.parts.clear()
+        l.fill("rs-face", 0.0, 0.0, wide, tall, Fill { token: .Some(engine.palette.RAISED), rgb: 0 }, corner)
+        l.fill("rs-face-top", 0.0, 0.0, wide, corner, Fill { token: .Some(engine.palette.RAISED), rgb: 0 }, 0.0)
+        let _ = l.hit("rs-under", 0.0, 0.0, wide, tall, 1u32)
+        let _ = l.said("rs-title", 38.0, -p.look.chrome.bar * 0.5, 240.0, title, 12.0, engine.palette.INK, 600u32, 0.0)
+        y = std.f32.max((tall - high) * 0.3, 4.0)
+    } else {
+        let top = std.f32.min(p.plane.browse.look.bar_row - 8.0, std.f32.max(tall - high - 6.0, 6.0))
+        l.under_sheet(x, top, w, high)
+        let _ = l.shade("rs-dim", 0.0, 0.0, wide, tall, 0.22, corner)
+        let _ = l.hit("rs-under", 0.0, 0.0, wide, tall, 1u32)
+        l.fill("rs-card", x, top, w, high, Fill { token: .Some(engine.palette.RAISED), rgb: 0 }, 14.0)
+        let edge = l.put(desk.scene.SET_EDGE, "rs-edge", x, top, w, high, "")
+        l.parts[edge].extra = 14.0
+        let _ = l.said("rs-title", x + 20.0, top + 22.0, w - 40.0, title, 14.0, engine.palette.INK, 700u32, 0.0)
+        y = top + 36.0
+    }
+    let cx = x + 20.0
+    let inner = w - 40.0
+    let step = std.f32.min((high - 78.0) / 8.4, 28.0)
+    y += step * 0.5
+    for size in 0..4u32 {
+        let on = a.how.size == size
+        let mark = y - 8.0
+        if on { l.fill("rs-radio$size", cx, mark, 16.0, 16.0, Fill { token: .Some(engine.palette.FILL), rgb: 0 }, 8.0) } else { let _ = l.shade("rs-radio$size", cx, mark, 16.0, 16.0, 0.2, 8.0) }
+        if on { l.fill("rs-dot$size", cx + 5.0, mark + 5.0, 6.0, 6.0, Fill { token: .Some(engine.palette.ON_FILL), rgb: 0 }, 3.0) }
+        let _ = l.said("rs-name$size", cx + 24.0, y, 80.0, size_word(size), 13.0, engine.palette.INK, 400u32, 0.0)
+        if size != SIZE_OWN {
+            let (sw, sh) = size_sides(Resizing { size })
+            let _ = l.said("rs-sides$size", cx + 112.0, y, inner - 112.0, "$sw × $sh", 12.0, engine.palette.MUTE, 400u32, 0.0)
+        }
+        let _ = l.hit("rs-size:$size", cx, y - 12.0, if size == SIZE_OWN { 104.0 } else { inner }, 24.0, 0u32)
+        y += step
+    }
+    // its boxes stand on the last one's line
+    let own = y - step
+    l.asked_box("rs-field:0", cx + 112.0, own - 13.0, 64.0, a.fields[0], a.how.size == SIZE_OWN && a.at == 0, "auto")
+    let _ = l.said("rs-by", cx + 178.0, own, 20.0, "×", 13.0, engine.palette.INK, 400u32, 1.0)
+    l.asked_box("rs-field:1", cx + 200.0, own - 13.0, 64.0, a.fields[1], a.how.size == SIZE_OWN && a.at == 1, "auto")
+    l.segments("rs-fit", cx, y - 5.0, inner, ["Fit", "Fill", "Stretch"], a.how.fit, if window { r } else { 8.0 })
+    y += step * 1.4
+    l.tick("rs-shrink", cx, y, inner, "Only make pictures smaller", a.how.shrink_only, r)
+    y += step
+    l.tick("rs-replace", cx, y, inner, "Replace the originals", a.how.replace, r)
+    y += step * 0.75
+    let what: str = if a.how.replace { "The old ones go to the trash." } else { "Copies are made beside them, as ${small_name("NAME", a.how.size, 0)}." }
+    let _ = l.said("rs-what", cx + 24.0, y, inner - 24.0, what, 11.0, engine.palette.MUTE, 400u32, 0.0)
+    y += step * 0.75
+    let round: f32 = if window { r } else { 14.0 }
+    if window {
+        l.answer_key("rs-ok", x + w - 204.0, y, 88.0, "Resize", answer_main(a.can()), round)
+        l.answer_key("rs-cancel", x + w - 108.0, y, 88.0, "Cancel", ANSWER_OTHER, round)
+    } else {
+        l.answer_key("rs-cancel", x + w - 204.0, y, 88.0, "Cancel", ANSWER_OTHER, round)
+        l.answer_key("rs-ok", x + w - 108.0, y, 88.0, "Resize", answer_main(a.can()), round)
+    }
+}
+
+// Presses and keys.
+
+/// A press in window `id` while the sizes are asked. False: they are not.
+fn Page.size_press(mut p: Page, k: u64, id: u32, x: f32, y: f32, right: bool) -> bool {
+    if !p.size_asking(id) { return false }
+    let .Some(was) = p.plane.browse.sizing else { return false }
+    p.settings_redraw()
+    if right { return true }
+    let words = std.text.split(p.name_of(p.hit(x, y)), ":")
+    let what: str = if words.len() > 2 && words[0] == "fw" { words[2].clone() } else { "" }
+    let which: u32 = if words.len() > 3 { (std.num.parse_u64(words[3]) catch { std.Malformed { .. } | std.Overflow => 0u64 }).to_u32() } else { 0u32 }
+    if what == "rs-cancel" {
+        p.plane.browse.sizing = .None
+        return true
+    }
+    if what == "rs-ok" {
+        p.size_apply(k)
+        return true
+    }
+    let a: SizeAsk = was.clone()
+    if what == "rs-size" { a.how.size = which }
+    else if what == "rs-fit" { a.how.fit = which }
+    else if what == "rs-shrink" { a.how.shrink_only = !a.how.shrink_only }
+    else if what == "rs-replace" { a.how.replace = !a.how.replace }
+    else if what == "rs-field" {
+        a.how.size = SIZE_OWN
+        a.at = which.to_u64()
+        let text: str = a.fields[a.at].text.clone()
+        let field = asked_field(text)
+        field.most = 5
+        // what was there is typed over
+        field.anchor = 0
+        a.fields[a.at] = move field
+    }
+    p.plane.browse.sizing = .Some(move a)
+    true
+}
+
+/// A key while the sizes are asked in window `id`. False: they are not.
+fn Page.size_key(mut p: Page, k: u64, id: u32, key: u32, mods: u32, ch: u32) -> bool {
+    if !p.size_asking(id) { return false }
+    let .Some(was) = p.plane.browse.sizing else { return false }
+    p.settings_redraw()
+    if key == KEY_ESCAPE || mods & outside.CTRL != 0 && (key == code_of("w") || key == code_of("W")) {
+        p.plane.browse.sizing = .None
+    } else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER {
+        if mods & outside.REPEAT == 0 { p.size_apply(k) }
+    } else {
+        let a: SizeAsk = was.clone()
+        if key == KEY_TAB || key == KEY_BACK_TAB {
+            a.how.size = SIZE_OWN
+            a.at = 1 - a.at
+            let end = a.fields[a.at].text.len()
+            a.fields[a.at].anchor = 0
+            a.fields[a.at].caret = end
+        } else if key == KEY_UP || key == KEY_DOWN {
+            a.how.size = if key == KEY_UP { (a.how.size + 3) % 4 } else { (a.how.size + 1) % 4 }
+        } else if a.how.size == SIZE_OWN && (ch == 0 || ch >= 0x30 && ch <= 0x39) {
+            let edit: desk.scene.Editor = a.fields[a.at].clone()
+            if edit.key(key, mods, ch) { a.fields[a.at] = move edit }
+        }
+        p.plane.browse.sizing = .Some(move a)
+    }
+    true
+}

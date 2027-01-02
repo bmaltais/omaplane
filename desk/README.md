@@ -676,6 +676,18 @@ folder). The dock's file key and the person's default file manager are as they w
   those done are put back and it is said. One step of Undo and Redo takes all of them back or none. The names' rules
   (numbering, title case) follow Microsoft PowerToys' PowerRename (MIT, Copyright (c) Microsoft Corporation, read at
   commit b260b185), written anew here (its licence: `LICENSE-PowerToys`). The check: `tools/files-many.sh [OUT [glass|sky|plain]]`.
+- **Resize Pictures** (`src/pictures_small*.blood`; in a picture's menu, or `files.do what=resize-pictures`, which
+  asks and does nothing by itself), when all the chosen are PNG or JPEG: Small (854 × 480), Medium (1366 × 768),
+  Large (1920 × 1080) or a size of one's own (an empty side follows the other); fit, fill (the middle kept) or
+  stretch; only smaller (off). A size lying one way is turned for a picture standing the other. A copy is made beside
+  each, `NAME (Small).png`, then `NAME (Small) (1).png`, never over a file; "Replace the originals" (off) sends the
+  old one to the Trash first and gives the new one its name. JPEG stays JPEG (quality 90), PNG stays PNG. One at a
+  time on the hand's thread, said in the strip where a copy is, with its stop; those made stay, and one Undo takes all
+  of them back. A picture is read as Quick Look reads one (at most 64 MB and 40 million pixels) and turned as its
+  EXIF says; a broken or larger one is said and the rest go on. **The new file has the pixels only**: camera, place,
+  date, colour profile and every other note of the old one are not carried over, and 16 bits become 8. Sizes, modes
+  and names are those of Microsoft PowerToys' Image Resizer (MIT, `LICENSE-PowerToys`), written anew here (it keeps
+  the metadata; this does not).
 - **Keys.** Arrows (`Shift` extends), `Enter` (opens; in Glass renames), `Ctrl+O` or `Ctrl+Down` opens,
   `Backspace`, `Alt+Up` up, `Alt+Left` and `Alt+Right` (or `Ctrl+[` and `Ctrl+]`) back and forward, `F2` rename,
   `Del` (Glass also `Ctrl+Backspace`) to the Trash, `Space` Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D`

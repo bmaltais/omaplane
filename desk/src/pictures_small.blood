@@ -1,0 +1,196 @@
+/// Chosen pictures made smaller (or another size): the sizes and their rules, and the work on one picture, off the
+/// loop. Sizes, fit, fill, stretch and the names follow Microsoft PowerToys' Image Resizer (../LICENSE-PowerToys).
+namespace desk.app
+
+const SIZE_SMALL: u32 = 0
+const SIZE_MEDIUM: u32 = 1
+const SIZE_LARGE: u32 = 2
+const SIZE_OWN: u32 = 3
+
+/// All of it inside the size; the size filled and the rest cut off, from the middle; or pulled to the size.
+const FIT_IN: u32 = 0
+const FIT_FILL: u32 = 1
+const FIT_STRETCH: u32 = 2
+
+/// What is asked for. `wide` and `high` count for a size of one's own, 0: as the other side makes it.
+@derive(Copy)
+struct Resizing { size: u32 = 0, wide: u32 = 1024, high: u32 = 640, fit: u32 = 0, shrink_only: bool = false, replace: bool = false }
+
+/// A side asked for is no longer than this.
+const SIDE_MOST: u32 = 8192
+
+fn size_word(size: u32) -> str {
+    if size == SIZE_SMALL { "Small" } else if size == SIZE_MEDIUM { "Medium" } else if size == SIZE_LARGE { "Large" } else { "Custom" }
+}
+
+fn size_sides(r: Resizing) -> (u32, u32) {
+    if r.size == SIZE_SMALL { return (854, 480) }
+    if r.size == SIZE_MEDIUM { return (1366, 768) }
+    if r.size == SIZE_LARGE { return (1920, 1080) }
+    (std.num.min(r.wide, SIDE_MOST), std.num.min(r.high, SIDE_MOST))
+}
+
+/// The size a picture is scaled to, and the part of that which is kept.
+@derive(Copy)
+struct Scaled { wide: u32, high: u32, cut_wide: u32, cut_high: u32 }
+
+fn whole_side(x: f64) -> u32 { std.f64.clamp(std.f64.round(x), 1.0, 16384.0).to_u32() }
+
+/// What `r` makes of a picture `sw` by `sh`. None: it is left as it is (only smaller, and it is not larger).
+fn scaled(r: Resizing, sw: u32, sh: u32) -> Option<Scaled> {
+    let (w, h) = size_sides(r)
+    if w == 0 && h == 0 || sw == 0 || sh == 0 { return .None }
+    // a size lying one way is turned for a picture standing the other
+    if w != 0 && h != 0 && (sw > sh && h > w || sh > sw && w > h) {
+        let t = w
+        w = h
+        h = t
+    }
+    let sx: f64 = w.to_f64() / sw.to_f64()
+    let sy: f64 = h.to_f64() / sh.to_f64()
+    if w == 0 { sx = sy }
+    if h == 0 { sy = sx }
+    if r.fit == FIT_IN {
+        sx = std.f64.min(sx, sy)
+        sy = sx
+    } else if r.fit == FIT_FILL {
+        sx = std.f64.max(sx, sy)
+        sy = sx
+    }
+    let cut = r.fit == FIT_FILL && w != 0 && h != 0 && (sw > w || sh > h)
+    if r.shrink_only && (sx > 1.0 || sy > 1.0 || sx == 1.0 && sy == 1.0 && !cut) { return .None }
+    // (a side of one's own alone can ask for a very long other side)
+    let grow = std.f64.min(1.0, std.f64.min(16384.0 / (sw.to_f64() * sx), 16384.0 / (sh.to_f64() * sy)))
+    let wide = whole_side(sw.to_f64() * sx * grow)
+    let high = whole_side(sh.to_f64() * sy * grow)
+    let crops = r.fit == FIT_FILL && w != 0 && h != 0
+    .Some(Scaled { wide, high, cut_wide: if crops { std.num.min(w, wide) } else { wide }, cut_high: if crops { std.num.min(h, high) } else { high } })
+}
+
+/// Whether a file of this name is offered: what is in it is looked at when it is read.
+fn is_picture_name(file: str) -> bool {
+    let low: str = std.text.ascii_lower_str(file)
+    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg")
+}
+
+fn all_pictures(files: [str]) -> bool {
+    for f in files { if !is_picture_name(f) { return false } }
+    true
+}
+
+/// The name of the copy: `NAME (Small).png`, and with `n` over 0 `NAME (Small) (1).png`.
+fn small_name(file: str, size: u32, n: u32) -> str {
+    let (stem, ending) = name_parts(file, false)
+    let again: str = if n == 0 { "" } else { " ($n)" }
+    let added = " (${size_word(size)})$again$ending"
+    let cut = std.num.min(stem.len(), NAME_MOST - std.num.min(added.len(), NAME_MOST))
+    while cut > 0 && cut < stem.len() && !stem.is_char_boundary(cut) { cut -= 1 }
+    "${stem[0..cut]}$added"
+}
+
+/// The picture in `bytes` at the size asked, as a file of the same kind. Read as Quick Look reads one: no more
+/// pixels than it takes, turned as its file says. Err: why not; "": it is left as it is.
+fn picture_resized(bytes: [u8], r: Resizing) -> Result<Vec<u8>, str> {
+    let png = bytes.len() > 8 && bytes[0] == 0x89u8 && bytes[1] == 0x50u8 && bytes[2] == 0x4eu8 && bytes[3] == 0x47u8
+    let jpeg = bytes.len() > 3 && bytes[0] == 0xffu8 && bytes[1] == 0xd8u8 && bytes[2] == 0xffu8
+    if !png && !jpeg { return .Err("it is not a PNG or JPEG picture") }
+    try {
+        let decoded = image.decode(bytes, image.Caps { max_pixels: QUICK_PIXELS })?
+        let upright = engine.wallpaper.upright(move decoded, engine.wallpaper.turned(bytes))
+        let .Some(to) = scaled(r, upright.w, upright.h) else { return .Err("") }
+        let made = image.resample(upright, to.wide, to.high, .Lanczos)?
+        if to.cut_wide != to.wide || to.cut_high != to.high {
+            made = image.crop(made, image.Rect { x: (to.wide - to.cut_wide) / 2, y: (to.high - to.cut_high) / 2, w: to.cut_wide, h: to.cut_high })?
+        }
+        // (JPEG at PowerToys' quality)
+        .Ok(if png { image.png.encode(made)? } else { image.jpeg_encode_420(made, 90u32)? })
+    } catch {
+        image.Error.PixelLimit { .. } => { .Err("it has too many pixels") }
+        image.Error.Malformed | image.Error.Unsupported => { .Err("it is broken, or of a kind that is not read") }
+    }
+}
+
+fn not_done(file: str, why: str) -> str { "${shown_name(file)}: $why" }
+
+/// One picture, on the hand's thread: a copy beside it, never over a file, or (`replace`) the old one to the trash
+/// and the new one under its name. The items are what Undo takes back.
+fn picture_work(a: BrowseAct) -> BrowseDid needs { QuickFile, desk.ffi.Proc, std.sys.Fs } {
+    let out = BrowseDid { what: a.what, win: a.win, folder: a.folder.clone(), items: [], names: [] }
+    if a.paths.is_empty() { return out }
+    let from: str = a.paths[0].clone()
+    let file = last_name(from)
+    let len: u64 = 0
+    let mode: u32 = 0
+    try {
+        let st = std.sys.Fs.stat(from)?
+        len = st.len
+        mode = st.mode.to_u32() & 0o777
+    } catch { std.sys.IoError { .. } => {
+        out.why = not_done(file, "it is no longer there")
+        return out
+    } }
+    if len > QUICK_FILE {
+        out.why = not_done(file, "the file is too large")
+        return out
+    }
+    let .Some(bytes) = quick_bytes(from, QUICK_FILE) else {
+        out.why = not_done(file, "it cannot be read")
+        return out
+    }
+    let made: Vec<u8> = []
+    match picture_resized(bytes.view_of(), a.how) {
+        .Ok(got) => { made = got.clone() }
+        .Err(why) => {
+            if !why.is_empty() { out.why = not_done(file, why) }
+            return out
+        }
+    }
+    // written under a passing name, then given its own in one step
+    let folder = folder_of(from)
+    let part = "$folder/.omaplane-resize-${std.perf.now_ns()}"
+    let written = true
+    try { std.sys.Fs.write(part, made)? } catch { std.sys.IoError { .. } => { written = false } }
+    if !written {
+        let _ = tidied(part)
+        out.why = not_done(file, "the new one cannot be written")
+        return out
+    }
+    let _ = desk.ffi.Proc.chmod(c_path(part), mode)
+    let name: str = file.clone()
+    if a.how.replace {
+        match trash_in(from, a.trash, a.zone) {
+            .Ok(bin) => {
+                let why = move_new(part, from)
+                if why.is_empty() {
+                    out.items.push(DeskDone { from: from.clone(), bin: .Some(bin.clone()), ino: which_file(bin.slot) })
+                } else {
+                    let back = trash_out(bin, from)
+                    let _ = tidied(part)
+                    out.why = not_done(file, if back.is_empty() { why } else { "$why; the old one is in the trash" })
+                    return out
+                }
+            }
+            .Err(why) => {
+                let _ = tidied(part)
+                out.why = not_done(file, why)
+                return out
+            }
+        }
+    } else {
+        let why: str = TAKEN.clone()
+        for n in 0..1000u32 {
+            name = small_name(file, a.how.size, n)
+            why = move_new(part, "$folder/$name")
+            if why != TAKEN { break }
+        }
+        if !why.is_empty() {
+            let _ = tidied(part)
+            out.why = not_done(file, why)
+            return out
+        }
+    }
+    let to = "$folder/$name"
+    out.items.push(DeskDone { to: to.clone(), ino: which_file(to) })
+    out.names.push(move name)
+    out
+}
