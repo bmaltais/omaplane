@@ -330,6 +330,15 @@ there "onto a place of the column" "$H/Downloads/Report 2.txt"
 ctrl z; there "undone too" "$H/Documents/Report 2.txt"
 drag 0 "file:Report 2.txt" 0 "file:Projects"; key Escape; point up; sleep 0.6
 if [ -e "$H/Documents/Report 2.txt" ] && [ ! -e "$H/Documents/Projects/Report 2.txt" ]; then echo "  ok: Esc ends a drag"; else fail "Esc did not end the drag"; fi
+# a picture of the file follows the pointer: over the bare desktop, what lies under the pointer is other once it has
+# left, and nothing of it is left after
+spot() { sleep 0.5; grim -g "1400,350 200x140" "$S/spot.png"; sha1sum <"$S/spot.png"; }
+point "to 1700 800"; bare=$(spot)
+drag 0 "file:Report 2.txt" 0 "ground-hit"; point "to 1500 450"; with=$(spot)
+cp "$S/spot.png" "$out/$name-carried.png"
+point "to 1700 800"; left=$(spot); key Escape; point up
+if [ "$with" != "$left" ]; then echo "  ok: the dragged file follows the pointer"; else fail "nothing follows the pointer of a drag"; fi
+if [ "$(spot)" = "$bare" ]; then echo "  ok: and is gone with the drag"; else fail "something is left on the desktop after a drag"; fi
 wtype -M "$copying" -s 5000 -m "$copying" & held=$!
 sleep 0.2
 drag 0 "file:Report 2.txt" 0 "side:downloads"; shot day-drag-copy; point up
