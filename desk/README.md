@@ -813,6 +813,7 @@ window. It is a first version.
   look file holds values only:
   - `[app]`: the app's own `[values.*]`.
   - `[window]`: `width`, `height` (the whole window, its title bar counted), `min_width`, `min_height`, `resizable`,
+    `maximize` (`false`: it is resized, but never fills the screen, a half or a tile),
     `radius`, `title` (`merged`: no bar), `keys = [x, y]` (where the first window key lies with no bar).
   - `[window.BOX]`: `width`, `height`, `add_width`, while box BOX shows.
   - `[box.BOX]` (`root` is the window): `gap`, `margin`, `row_height` (also of one part: `[box.ID]`), `width`,
@@ -826,7 +827,8 @@ window. It is a first version.
     one round a box or a canvas), `mark` (`arrows`: a pop-up key, whose list opens with the chosen row over it;
     `none`: no ▾; `sign`: a key's sign beside its words), `sheet` (a box shown over the window, the rest dimmed and not
     pressed), `under` (a canvas drawn under the window's words and keys, up to its top where it has no title bar;
-    not in a maximised window, where it lies over them), `shadow` on words: a shade behind them.
+    not in a maximised window, where it lies over them), `moves` (words, a box or a canvas the window is moved by, as by
+    a title bar; in a merged title every such part is, unless it opens a menu), `shadow` on words: a shade behind them.
   - `[day]`, `[night]`: `ground`; `[day.role.NAME]`: `fill`, `hover`, `pressed`, `on`, `chosen`, `words`, `border`,
     `border_top`, `border_bottom` (without a `border`: a hairline along that edge).
 
