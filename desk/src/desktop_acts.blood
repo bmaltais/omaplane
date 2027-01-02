@@ -36,7 +36,7 @@ struct Renaming { file: str, edit: desk.scene.Editor, box_: engine.geom.Rect = e
 
 /// A copy that waits: from where, into which folder, and the name it is to have or one like it. With `packed`, those files of the
 /// folder are to be packed into one instead.
-struct CopyAsked { from: str, into: str, name: str, packed: Vec<str> = [] }
+struct CopyAsked { from: str, into: str, name: str, packed: Vec<str> = [], form: str = "zip" }
 
 struct DeskFiles {
     /// The Trash being emptied, beside the loop; asked for at the dock, and agreed to on the card.
@@ -333,7 +333,7 @@ fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { de
 fn Page.desktop_file(mut p: Page, what: str, app: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if !p.desktop.on || p.desktop.listing.folder.is_empty() { return desk.act.no("there are no icons on a desktop here") }
     let chosen = p.desktop_chosen()
-    let asks = what == "new-folder" || what == "new-shortcut" || what == "new-file" || what == "paste" || what == "duplicate" || what == "compress" || what == "alias" || what == "send-link" || what == "send-documents"
+    let asks = what == "new-folder" || what == "new-shortcut" || what == "new-file" || what == "paste" || what == "duplicate" || what.starts_with("compress") || what == "alias" || what == "send-link" || what == "send-documents"
     if asks { p.desktop.files.asked_at = p.desktop.files.acted }
     let alone = what == "new-folder" || what == "new-shortcut" || what == "paste" || what == "info" || what == "clean-up" || what.starts_with("sort-") || what == "new-file" || what == "window" || what == "terminal" || what == "refresh"
     if chosen.is_empty() && !alone { return desk.act.no("no icon is chosen") }
@@ -375,8 +375,10 @@ fn Page.desktop_file(mut p: Page, what: str, app: str) -> desk.act.Answer needs 
         why = p.desktop_gather(chosen.view_of())
     } else if what == "duplicate" {
         for file in chosen { p.desktop.files.queue.push(CopyAsked { from: p.desktop_path(file), into: p.desktop.listing.folder.clone(), name: file.clone() }) }
-    } else if what == "compress" {
-        p.desktop.files.queue.push(CopyAsked { from: p.desktop_path(chosen[0]), into: p.desktop.listing.folder.clone(), name: chosen[0].clone(), packed: chosen.clone() })
+    } else if what.starts_with("compress") {
+        // "compress" is a ZIP; "compress-7z" and "compress-tar" say their kind
+        let form: str = if what == "compress" { "zip" } else { what[9..what.len()].clone() }
+        p.desktop.files.queue.push(CopyAsked { from: p.desktop_path(chosen[0]), into: p.desktop.listing.folder.clone(), name: chosen[0].clone(), packed: chosen.clone(), form })
     } else if what == "alias" || what == "send-link" {
         why = p.desktop_alias(chosen.view_of())
     } else if what == "send-documents" {
@@ -771,6 +773,7 @@ fn file_chords(keys: kit.look.Names) -> Vec<FileChord> {
     out.push(FileChord { what: "duplicate", mods: outside.CTRL, key: 100, cap: "Ctrl+D" })
     out.push(FileChord { what: "paste", mods: outside.CTRL, key: 118, cap: "Ctrl+V" })
     out.push(FileChord { what: "new-folder", mods: outside.CTRL | outside.SHIFT, key: 110, cap: "Ctrl+Shift+N" })
+    if keys.path_keys { out.push(FileChord { what: "copy-path", mods: outside.CTRL | outside.SHIFT, key: 99, cap: "Ctrl+Shift+C" }) }
     out
 }
 
@@ -847,7 +850,7 @@ fn Page.desktop_file_row(p: Page, what: str) -> Option<desk.scene.MenuRow> {
     if what == "paste-into" && !(n == 1 && p.clip.by == .Desk && p.clip.cut && !p.clip.files.is_empty() && p.desktop_item(chosen[0]) is .Some(at) && p.desktop.listing.items[at].icon == "folder" && !p.desktop_is_cut(chosen[0])) { return .None }
     let row = desk.scene.row(0, desk.scene.file_words(what), desk_file(what))
     // a right click's menu says few keys; a bar's says them all (`bar_caps`)
-    if what == "cut" || what == "open" || (what == "info" && p.look.chrome.names.info_alt_enter) { row.cap = p.file_cap(what) }
+    if what == "cut" || what == "open" || what == "copy-path" || (what == "info" && p.look.chrome.names.info_alt_enter) { row.cap = p.file_cap(what) }
     .Some(row)
 }
 
@@ -856,6 +859,9 @@ fn Page.file_cap(p: Page, what: str) -> str {
     for chord in file_chords(p.look.chrome.names) { if chord.what == what { return chord.cap.clone() } }
     ""
 }
+
+/// Whether a row packs files.
+fn packing(r: desk.scene.MenuRow) -> bool { r.call.text("what") is .Some(what) && what.starts_with("compress") }
 
 /// A look's menu of files as it can be shown: "Open With" gets its apps (none: no row), and without a packer
 /// there is no "Compress".
@@ -872,7 +878,10 @@ fn Page.menu_filled(p: Page, mut rows: Vec<desk.scene.MenuRow>) needs { std.sys.
             r.call = desk.act.call("")
         }
     }
-    rows.retain { r => !(r.call.name.is_empty() && r.sub.is_empty()) && (packs || r.call.text("what") != .Some("compress")) }
+    if !packs {
+        for r in mut rows { r.sub.retain { s => !packing(s) } }
+    }
+    rows.retain { r => !(r.call.name.is_empty() && r.sub.is_empty()) && (packs || !packing(r)) }
 }
 
 /// The rows of the chosen icons' menu, in the Mac's order and words, for what we can do.
@@ -1081,7 +1090,7 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
     p.desktop_info_mind(again)
     if p.desktop.files.copying.is_none() && !p.desktop.files.queue.is_empty() {
         let next = p.desktop.files.queue.remove(0) catch { std.NotFound { .. } => { return } }
-        let started = if next.packed.is_empty() { copy_start(next.from, next.into, next.name) } else { zip_start(next.into, next.packed.view_of()) }
+        let started = if next.packed.is_empty() { copy_start(next.from, next.into, next.name) } else { zip_start(next.into, next.packed.view_of(), next.form) }
         match started {
             .Ok(c) => { p.desktop.files.copying = .Some(move c) }
             .Err(why) => { p.looks_show(["${shown_name(next.name)} was not ${if next.packed.is_empty() { "copied" } else { "compressed" }}: $why"]) }
