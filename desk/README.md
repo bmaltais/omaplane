@@ -1024,13 +1024,21 @@ window. It is a first version.
   look can name one. The window is told `{"wallpaper_is":{"on":…}}`.
   - It then runs a second time with no window, in a runner and a box of its own as ever, and goes on when the window
     is closed. It gets `start` (with what the app kept; the answer's parts are dropped), then
-    `{"wallpaper":{"w":240,"h":135,"ms":N}}`, `ms` the time gone by, and `state` when the window's app kept another.
+    `{"wallpaper":{"w":240,"h":135,"ms":N,…}}`, `ms` the time gone by, and `state` when the window's app kept another.
+    Both runs hear the time in `start`, and the wallpaper's with each picture: `now_ms` (UTC, since 1970),
+    `locale.offset` (the minutes the clock is ahead of UTC) and `still` (reduced motion). `OMAPLANE_TIME=HH:MM` says
+    today at that time instead, standing still (the checks; the clock on the wallpaper goes by it too).
     It answers with `paint` of a canvas `wallpaper` of that size, whole, and `oa_paint` paints it. A `timer` ask says
     when the next picture is worth asking; with no `paint` the last one stays.
-  - An answer with no window may also say `"weather":{"kind":"rain"|"snow"|"wetsnow"|"pellets"|"petals"|
-    "none","amount":0..100}`: it falls over
-    the picture while the app is the wallpaper (the desk draws it, as `OMAPLANE_SKY` does; `--stats` ends
-    `sky KIND AMOUNT`). Ebb has it as a choice made by hand: nothing goes online.
+  - An answer with no window may also say `"weather":{"kind":…,"amount":0..100,"wind":-100..100,"thunder":…}`,
+    `kind` one of `none rain snow wetsnow pellets petals maple oak birch ginkgo willow dust`: it falls over the
+    picture while the app is the wallpaper (the desk draws it, as `OMAPLANE_SKY=KIND:AMOUNT:WIND:thunder` does;
+    `--stats` ends `sky KIND AMOUNT wind W thunder B`). `wind` (left below 0) and `thunder` may be left out. What is
+    newly chosen comes in, and the old goes out, over some seconds.
+  - `"paused":true`: the app's picture is paused, and what falls is held where it is, to go on from there (an app
+    that asks for no picture for 40 s is held the same way). The film grain stands too.
+  - `"clock":true`: the desk draws a small clock at the bottom left, over the dock or taskbar and under the windows,
+    in the look's type, by 12 or 24 hours as the person's settings say, anew once a minute.
   - And `"grain":0..100`: film grain over the picture, by the pixels of the screen (an app's own would be stretched
     with its small picture into blotches). It is the last draw of the weather's pass (`weather.wgsl`: `grain_over`),
     new in every picture of the film: 24 a second, 8 on a battery. It stands with reduced motion, and while the app's
@@ -1040,6 +1048,8 @@ window. It is a first version.
     (`wallpaper.battery`, "On battery": Slower, As plugged in, Rest) at most 8, with steps of about 6; Rest keeps it
     still but for a change of what was chosen. Ebb's largest step at Medium is 10 levels at 12 a second, 15 at 8, 19 at
     6 (Slow: 4, 6, 8; Fast: 24, 35, 45).
+  - The words over the ground (top bar, desktop names) are made readable from the wallpaper's picture; the desk
+    looks again when the picture has changed much (the day going by), not at every picture.
   - A picture after the first rebuilds nothing: the views that show their ground are drawn again from what they kept
     (the ground and the panes' blur anew on the card), and the card writes the picture over the one it has. None while no screen shows the wallpaper (a maximised or full-screen window over
     each, with other windows over it or not; another program over omaplane; screens asleep); with reduced motion only a still one.
@@ -1073,16 +1083,18 @@ window. It is a first version.
     what it meets, leaves beads and a trail that breaks up, and stops when it has lost enough. Drops that touch
     flow into one, keeping their water. New rain lands slanted in the wind, more on the side it comes from. Small
     drops dry slowly. While the window is covered the pane stands still.
-  - *Snow, wet snow, ice pellets and blossom petals* keep no state: each flake is found from its number and the time, by one row of
-    a table in `engine/shaders/weather.wgsl` (size, speed, sway, turning, how the wind takes it, shape, colour). Far
-    ones are smaller and slower, near ones soft. Another thing that falls is another row and perhaps a shape.
+  - *Snow, wet snow, ice pellets, petals, leaves and dust* keep no state: each flake is found from its number and the
+    time, by one row of a table in `engine/shaders/weather.wgsl` (size, speed, sway, turning, how the wind takes it,
+    shape, colour). Far ones are smaller and slower, near ones soft. Leaves go from green to their autumn colours;
+    motes glow in the light. Another thing that falls is another row and perhaps a shape. The weather has a clock of
+    its own that stands in a pause, so that nothing jumps when it goes on.
   - The ideas, no code: K.-C. Chen, P.-S. Chen and S.-K. Wong, *Real-time simulation of water drops and flows on
     glass panes*, Computers & Graphics 37, 2013 (particles, merging, left drops); N. Nakata, M. Kakimoto and
     T. Nishita, *Real-time animation of droplets on a hydrophobic windshield*, IPSJ CG-147, 2012 (contact angle
     hysteresis, wind on the drops); K. Kaneda and others, 1993 (wet paths); Y. I. Frenkel, 1948, translated in
     arXiv:physics/0503051 (when a drop slides, why its trail breaks); U. Thiele and others, *Sliding drops on an
     inclined plane*, 2002; J. D. Locatelli and P. V. Hobbs, JGR 79, 1974 (how fast snow falls); K. Libbrecht's guide
-    to snow crystals (their shapes). Petals move as light plates do: A. Andersen, U. Pesavento and Z. J. Wang,
+    to snow crystals (their shapes). Petals and leaves move as light plates do: A. Andersen, U. Pesavento and Z. J. Wang,
     *Unsteady aerodynamics of fluttering and tumbling plates*, J. Fluid Mech. 541, 2005, and S. Field and others,
     *Chaotic dynamics of falling disks*, Nature 388, 1997.
   - What it costs, Ebb moving under it, Glass 1920x1080, nothing open, amount 60: rain has the desk run about 14 %

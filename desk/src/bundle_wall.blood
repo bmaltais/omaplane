@@ -18,6 +18,15 @@ const APPWALL_SAVING_APART: u32 = 6
 const APPWALL_POWER_NS: u64 = 10000000000
 const APPWALL_AS_PLUGGED: u32 = 1
 const APPWALL_REST: u32 = 2
+/// A timer as long as this is kept also where nothing moves (the day goes on), and an app whose next picture is
+/// further off than `APPWALL_STANDS_NS` is taken to be paused.
+const APPWALL_SLOW_MS: u64 = 30000
+const APPWALL_STANDS_NS: u64 = 40000000000
+/// The words over the wallpaper are read by it again when it has changed this much since they last were, levels of
+/// 255 in one of its blocks or on the whole, and not sooner than this after.
+const APPWALL_BLOCK_MOVED: u32 = 28
+const APPWALL_ALL_MOVED: u32 = 11
+const APPWALL_JUDGE_NS: u64 = 5000000000
 /// A run as long as this is started again when it ends (its bound on processor time ends it after hours).
 const APPWALL_AGAIN_NS: u64 = 60000000000
 
@@ -50,8 +59,8 @@ struct AppWall {
     /// It ended or answered wrongly: not asked again until chosen anew.
     failed: bool = false
     pictures: u64 = 0
-    /// What the app says falls over it, `(kind, amount of 100)`.
-    weather: [u32; 2] = [0; 2]
+    /// What the app says falls over it.
+    weather: Sky = Sky {}
     /// How much film grain it wants over its picture, of 100.
     grain: u32 = 0
     /// The picture before it, to tell how far apart the two are; when that one was asked, and how long the next
@@ -62,19 +71,40 @@ struct AppWall {
     /// The computer runs on its battery, and when that is looked at again.
     battery: bool = false
     power_due: u64 = 0
+    /// It wants a clock on its picture; the time drawn there ("": none), and when it is another, ns.
+    clock: bool = false
+    clock_text: str = ""
+    clock_due: u64 = 0
+    /// It says its picture is paused.
+    paused: bool = false
+    /// It asked to be asked again only after a long time.
+    slow: bool = false
+    /// The picture the words over the ground were last read by, and when.
+    judged: Vec<u8> = []
+    judged_at: u64 = 0
     /// For `--times`: the next frame drawn shows a new picture.
     fresh: bool = false
 }
 
-/// `{"kind":"rain","amount":70}`: what falls over the wallpaper, its kind by name and how much of 100. Anything
-/// else is none said.
-fn weather_said(v: std.json.Value) -> Option<(u32, u32)> {
+/// `{"kind":"rain","amount":70,"wind":-30,"thunder":true}`: what falls over the wallpaper, its kind by name and how
+/// much of 100, and if said the wind of 100 (under 0: to the left) and thunder. Anything else is none said.
+fn weather_said(v: std.json.Value) -> Option<Sky> {
     let name: str = json_member(v, "kind").as_str() ?? ""
     let kind = sky_kind(name)
     if kind == SKY_NONE && name != "none" { return .None }
     let amount = json_member(v, "amount").as_i64() ?? -1i64
     if amount < 0 || amount > 100 { return .None }
-    .Some((kind, amount.to_u64().to_u32()))
+    let wind = match json_member(v, "wind") {
+        .Null => 0i64
+        other => other.as_i64() ?? -1000i64
+    }
+    if wind < -100 || wind > 100 { return .None }
+    let thunder = match json_member(v, "thunder") {
+        .Null => false
+        .Bool(b) => b
+        _ => return .None
+    }
+    .Some(Sky { kind, amount: amount.to_f32() * 0.01, wind: wind.to_f32() * 0.01, thunder })
 }
 
 /// `"grain":40`: how much film grain lies over the wallpaper, of 100. Anything else is none.
@@ -86,6 +116,56 @@ fn grain_said(v: std.json.Value) -> u32 {
 /// Whether an answer may set or take the wallpaper: only the answer to the person's own press or key, and only of an
 /// app that says it offers one.
 priv fn appwall_may_set(by_hand: bool, offers: bool) -> bool { by_hand && offers }
+
+/// Whether two pictures of the wallpaper differ so much that what is read by it is to be read again: the mean light
+/// of one block of sixteen by nine, or of all on the average.
+fn appwall_moved(a: [u8], b: [u8]) -> bool {
+    let (w, h) = (APPWALL_W.to_u64(), APPWALL_H.to_u64())
+    if a.len() != b.len() || a.len() != w * h * 4 { return true }
+    let all: u32 = 0
+    for down in 0..9u64 {
+        for over in 0..16u64 {
+            let (x, y) = (over * 15, down * 15)
+            let (one, two) = (0u32, 0u32)
+            // every third pixel across and down says enough of a picture this soft
+            for j in 0..5u64 {
+                for i in 0..5u64 {
+                    let at = ((y + j * 3) * w + x + i * 3) * 4
+                    one += (a[at].to_u32() * 77 + a[at + 1].to_u32() * 150 + a[at + 2].to_u32() * 29) >> 8
+                    two += (b[at].to_u32() * 77 + b[at + 1].to_u32() * 150 + b[at + 2].to_u32() * 29) >> 8
+                }
+            }
+            let d = (if one > two { one - two } else { two - one }) / 25
+            if d > APPWALL_BLOCK_MOVED { return true }
+            all += d
+        }
+    }
+    all / 144 > APPWALL_ALL_MOVED
+}
+
+/// `HH:MM` of `OMAPLANE_TIME` as minutes of the day.
+fn appwall_hour(text: str) -> Option<i64> {
+    let words = std.text.split(text, ":")
+    if words.len() != 2 { return .None }
+    let h = words[0].parse_i64() ?? -1i64
+    let m = words[1].parse_i64() ?? -1i64
+    if h < 0 || h > 23 || m < 0 || m > 59 { return .None }
+    .Some(h * 60 + m)
+}
+
+/// The time an app and the wallpaper's clock are told, ms since 1970: the clock's, or for the checks today at
+/// `OMAPLANE_TIME` (`HH:MM`, standing still).
+fn wall_now_ms() -> i64 needs { std.sys.Clock, std.sys.Env } {
+    let now = std.sys.Clock.wall().ns / 1000000
+    let .Some(want) = appwall_hour(std.sys.Env.var("OMAPLANE_TIME") ?? "") else { return now }
+    let local = now + bundle_offset() * 60000
+    now + want * 60000 - (local - std.i64.div_floor(local, 86400000) * 86400000)
+}
+
+/// What an app is told of the time: as `start` and every `wallpaper` line say it.
+fn Page.wall_time(p: Page) -> str needs { std.sys.Clock, std.sys.Env } {
+    "\"now_ms\":${wall_now_ms()},\"locale\":{\"offset\":${bundle_offset()}},\"still\":${p.appwall_still()}"
+}
 
 /// Whether the next picture is asked for now: none while no screen shows the wallpaper; while it stands (reduced
 /// motion, a rest on battery) only the first and one after a change of what was chosen.
@@ -172,6 +252,8 @@ fn Page.appwall_end(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
 fn Page.appwall_choose(mut p: Page, path: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio, std.os.Libc } {
     p.appwall_end()
     let shown = p.plane.bundles.wall.shown
+    // (its clock goes with it)
+    if !p.plane.bundles.wall.clock_text.is_empty() { p.desktop_redraw() }
     // another app in the place of one keeps its last picture until its own first
     p.plane.bundles.wall = AppWall { path: path.clone(), over: p.appwall_over(), read: true, shown: shown && !path.is_empty() }
     if path.is_empty() && shown { p.wall.stale = true }
@@ -216,8 +298,11 @@ fn Page.appwall_seen(p: Page) -> bool {
 /// Whether the next picture's time has come.
 fn Page.appwall_due(p: Page) -> bool {
     let live = p.plane.bundles.wall
-    live.run.pid != 0 && !live.asked && std.perf.now_ns() >= live.due && !p.appwall_still()
+    live.run.pid != 0 && !live.asked && std.perf.now_ns() >= live.due && !p.appwall_stands()
 }
+
+/// Whether no picture is asked for by the time: nothing is to move, and the app waits for nothing of the day.
+fn Page.appwall_stands(p: Page) -> bool { p.appwall_still() && !p.plane.bundles.wall.slow }
 
 /// A line to the app; its answer is waited for.
 fn Page.appwall_send(mut p: Page, line: str) {
@@ -226,7 +311,7 @@ fn Page.appwall_send(mut p: Page, line: str) {
     p.plane.bundles.wall.run.since = std.perf.now_ns()
 }
 
-fn Page.appwall_start(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+fn Page.appwall_start(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc } {
     let path: str = p.plane.bundles.wall.path.clone()
     // only an app that is listed (in ~/Applications) and says it offers one
     let id: str = ""
@@ -255,7 +340,7 @@ fn Page.appwall_start(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.
     p.plane.bundles.wall.since = std.perf.now_ns()
     p.plane.bundles.wall.due = 0
     p.plane.bundles.wall.pictures = 0
-    p.appwall_send("{\"start\":{\"abi\":1,\"state\":${quoted_json(state)},\"view\":{\"w\":0,\"h\":0},\"values\":{}}}")
+    p.appwall_send("{\"start\":{\"abi\":1,\"state\":${quoted_json(state)},\"view\":{\"w\":0,\"h\":0},${p.wall_time()},\"values\":{}}}")
 }
 
 /// It ended, hung or answered wrongly.
@@ -277,9 +362,11 @@ fn Page.appwall_answer(mut p: Page, line: str, first: bool) needs { desk.ffi.Pro
     }
     if said.bar is .Some(bar) { p.appbar_new(.None, bar.clone()) }
     if first { return }
-    let (kind, amount) = said.weather ?? (SKY_NONE, 0u32)
-    p.plane.bundles.wall.weather = [kind, amount]
+    p.plane.bundles.wall.weather = said.weather ?? Sky {}
     p.plane.bundles.wall.grain = said.grain
+    p.plane.bundles.wall.slow = said.timer >= APPWALL_SLOW_MS
+    p.plane.bundles.wall.paused = said.paused
+    p.plane.bundles.wall.clock = said.clock
     let last = p.plane.bundles.wall.last
     p.plane.bundles.wall.due = appwall_next(last, said.timer, std.num.max(p.plane.bundles.wall.step, APPWALL_STEP_NS))
     let .Some(paint) = said.paint else { return }
@@ -317,7 +404,12 @@ fn Page.appwall_upload(mut p: Page, g: u64) needs { std.sys.Stdio, engine.ffi.Wa
     p.wall.stale = false
     // The first picture changes what is worked out from the wallpaper. A later one changes the ground's pixels
     // alone: the views that show it draw what they have kept once more.
-    if p.wall.kind != 2 || p.wall.way != 0 {
+    let now = std.perf.now_ns()
+    let anew = p.wall.kind != 2 || p.wall.way != 0
+    // the sky or the hour may also have changed it so much that the words over it are read by it again
+    if anew || now - p.plane.bundles.wall.judged_at >= APPWALL_JUDGE_NS && appwall_moved(p.plane.bundles.wall.judged.view_of(), p.plane.bundles.wall.pixels.view_of()) {
+        p.plane.bundles.wall.judged = p.plane.bundles.wall.pixels.clone()
+        p.plane.bundles.wall.judged_at = now
         p.wall.kind = 2
         p.wall.way = 0
         p.wall.thumb = kit.behind.Thumb.of(p.plane.bundles.wall.pixels.view_of(), APPWALL_W, APPWALL_H)
@@ -330,17 +422,73 @@ fn Page.appwall_upload(mut p: Page, g: u64) needs { std.sys.Stdio, engine.ffi.Wa
     }
 }
 
+/// Whether the wallpaper's app is paused: it says so, or its next picture is very far off. The grain over it and
+/// what falls over it then stand.
+fn Page.appwall_held(p: Page) -> bool {
+    let live = p.plane.bundles.wall
+    !live.path.is_empty() && !live.failed && appwall_pause(live.paused, live.last, live.due)
+}
+
+fn appwall_pause(said: bool, asked: u64, due: u64) -> bool { said || due > asked + APPWALL_STANDS_NS }
+
 /// What falls now: the wallpaper's app's, while it is the wallpaper and says any, else the desk's own.
 fn Page.appwall_sky(mut p: Page) needs { std.sys.Stdio } {
     let live = p.plane.bundles.wall
     let none = live.path.is_empty() || live.failed
-    let (kind, amount) = (if none { SKY_NONE } else { live.weather[0] }, live.weather[1])
-    let want = if kind == SKY_NONE || amount == 0 { p.sky_own } else { Sky { kind, amount: amount.to_f32() * 0.01 } }
-    if want.kind == p.sky.kind && want.amount == p.sky.amount { return }
+    let now = std.perf.now_ns()
+    // (with reduced motion it is drawn at one standing time: held too, so that what is chosen is there at once and
+    // not counted from a time that picture never reaches)
+    p.sky = sky_hold(p.sky, p.appwall_held() || p.v.anim.reduced, now)
+    let want = if none || live.weather.kind == SKY_NONE || live.weather.amount <= 0.0 { p.sky_own } else { live.weather }
+    if want.kind == p.sky.kind && want.amount == p.sky.amount && want.wind == p.sky.wind && want.thunder == p.sky.thunder { return }
     // what is there dries, runs off or falls out (sky.blood)
-    p.sky = sky_next(p.sky, want, (std.perf.now_ns() - p.sky.since).to_f32() / 1000000000.0)
+    p.sky = sky_next(p.sky, want, sky_clock(p.sky, now).to_f32() / 1000000000.0)
     p.settings_redraw()
     p.wall_news(WallNews { changed: true })
+}
+
+/// The time the wallpaper's clock says, by a clock of twelve or of twenty-four hours: `ms` since 1970 and the
+/// minutes the clock is ahead of UTC.
+fn appwall_clock_said(ms: i64, ahead: i64, twelve: bool) -> str {
+    let local = std.i64.div_floor(ms, 1000) + ahead * 60
+    time_said((local - std.i64.div_floor(local, 86400) * 86400).to_u32(), twelve)
+}
+
+/// The clock on the wallpaper: shown while the app wants it and its picture is there, and drawn anew when it says
+/// another time, once a minute.
+fn Page.appwall_clock_mind(mut p: Page) needs { std.sys.Clock, std.sys.Env } {
+    let live = p.plane.bundles.wall
+    let wanted = live.clock && live.shown && !live.failed && !live.path.is_empty()
+    let now = if wanted { wall_now_ms() } else { 0i64 }
+    let text: str = if wanted { appwall_clock_said(now, bundle_offset(), p.settings.habit.clock_twelve) } else { "" }
+    let same = text == live.clock_text
+    if wanted { p.plane.bundles.wall.clock_due = std.perf.now_ns() + (60000 - now % 60000).to_u64() * 1000000 + 20000000 }
+    if same { return }
+    p.plane.bundles.wall.clock_text = text.clone()
+    p.desktop_redraw()
+}
+
+/// The clock into the ink on the ground, under the windows: at the bottom left of the screen, over the dock or the
+/// taskbar, and on every desktop as the icons are.
+fn Page.appwall_clock_paint(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let text: str = p.plane.bundles.wall.clock_text.clone()
+    if text.is_empty() || !p.held() || p.plane.space.screens.is_empty() || p.v.of_plane.aside { return }
+    let s = p.plane.space.screens[0]
+    if p.v.camera.to.pan_x != s.x || p.v.camera.to.pan_y != s.y { return }
+    let bars = p.bar_room(p.v)
+    let low = s.y + std.f32.min(p.above_dock(), s.h)
+    if low < s.y + s.h * 0.6 { low = s.y + s.h }
+    let at: [f32; 2] = [std.f32.round(s.x + bars.left + 30.0), std.f32.round(low - 38.0)]
+    let chrome = p.look.chrome
+    p.v.scene.desktop_clock(mut p.text, chrome, text, at[0], at[1])
+    let d = p.plane.space.desks
+    if d.count <= 1 || !p.plane.space.flat { return }
+    let on = d.of(s.x + s.w * 0.5)
+    if p.v.slide is .Some(slide) {
+        p.v.scene.desktop_clock(mut p.text, chrome, text, at[0] + d.offset(slide.from) - d.offset(on) + slide.aside, at[1])
+        return
+    }
+    for n in 0..d.count { if n != on { p.v.scene.desktop_clock(mut p.text, chrome, text, at[0] + d.offset(n) - d.offset(on), at[1]) } }
 }
 
 /// The film grain over the ground now, 0 to 1: the wallpaper's app's, while its picture is shown.
@@ -350,17 +498,16 @@ fn Page.film_grain(p: Page) -> f32 {
 }
 
 /// How long one picture of the film lasts, ns: 24 a second as in a cinema, 8 to save the battery. 0: the grain stands,
-/// with reduced motion, at rest on the battery, and while the app's own picture stands (paused: no next one is asked
-/// for within a minute).
+/// with reduced motion, at rest on the battery, and while the app is paused (`appwall_held`).
 fn Page.film_beat(p: Page) -> u64 {
     if p.film_grain() <= 0.0 { return 0 }
-    film_lasts(p.v.anim.reduced || p.plane.bundles.wall.due > std.perf.now_ns() + 60000000000, p.appwall_saving())
+    film_lasts(p.v.anim.reduced || p.appwall_held(), p.appwall_saving())
 }
 
 fn film_lasts(still: bool, saving: u32) -> u64 { if still || saving == 2 { 0 } else if saving == 1 { 3 * SKY_MOVING } else { SKY_MOVING } }
 
 /// Once a turn of the loop.
-fn Page.appwall_turn(mut p: Page, g: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, engine.ffi.Wallpaper } {
+fn Page.appwall_turn(mut p: Page, g: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, engine.ffi.Wallpaper } {
     if !p.plane.bundles.wall.read {
         p.plane.bundles.wall.read = true
         if appwall_choice_file() is .Some(file) {
@@ -371,6 +518,7 @@ fn Page.appwall_turn(mut p: Page, g: u64) needs { desk.ffi.Proc, launch.Posix, s
     }
     p.appwall_tell()
     p.appwall_sky()
+    p.appwall_clock_mind()
     if p.plane.bundles.wall.path.is_empty() { return }
     // the person chose a wallpaper since: that one is shown
     if p.appwall_over() != p.plane.bundles.wall.over {
@@ -408,14 +556,14 @@ fn Page.appwall_turn(mut p: Page, g: u64) needs { desk.ffi.Proc, launch.Posix, s
         if now - live.run.since > REPLY_NS { p.appwall_stop("it does not answer") }
         return
     }
-    if !appwall_wanted(p.appwall_seen(), p.appwall_still(), live.shown && live.pictures > 0, live.changed, now, live.due) { return }
+    if !appwall_wanted(p.appwall_seen(), p.appwall_stands(), live.shown && live.pictures > 0, live.changed, now, live.due) { return }
     // the time gone by, a cover not counted; a pause ends with a change, which counts none either
     let ms = if live.last < live.since { 0u64 } else { std.num.min((now - live.last) / 1000000, 200u64) }
     let ms = if live.changed { 0u64 } else if live.due > live.last + 200000000 { (now - live.last) / 1000000 } else { ms }
     let told: str = if live.changed { ",\"state\":${quoted_json(live.state)}" } else { "" }
     p.plane.bundles.wall.changed = false
     p.plane.bundles.wall.last = now
-    p.appwall_send("{\"wallpaper\":{\"w\":$APPWALL_W,\"h\":$APPWALL_H,\"ms\":$ms$told}}")
+    p.appwall_send("{\"wallpaper\":{\"w\":$APPWALL_W,\"h\":$APPWALL_H,\"ms\":$ms,${p.wall_time()}$told}}")
     p.plane.bundles.wall.run.flush()
 }
 
@@ -427,15 +575,21 @@ fn Page.appwall_still(p: Page) -> bool { p.v.anim.reduced || p.appwall_saving() 
 fn Page.appwall_wait(p: Page, ms: i32) -> i32 {
     let live = p.plane.bundles.wall
     if live.run.pid == 0 { return ms }
-    let most: i64 = if !live.run.out.is_empty() { 5 }
+    let most: i64 = if !live.run.out.is_empty() { 5i64 }
         else if live.asked { 1000 }
-        else if !p.appwall_seen() || p.v.anim.reduced && live.pictures > 0 { -1 }
+        else if !p.appwall_seen() || p.v.anim.reduced && live.pictures > 0 && !live.slow { -1 }
         // (nothing else may say that the computer is plugged in again)
-        else if p.appwall_still() && live.pictures > 0 { (APPWALL_POWER_NS / 1000000).to_i64() }
+        else if p.appwall_stands() && live.pictures > 0 { (APPWALL_POWER_NS / 1000000).to_i64() }
         else {
             let now = std.perf.now_ns()
             if live.due <= now { 0i64 } else { ((live.due - now) / 1000000 + 1).to_i64() }
         }
+    // the clock turns also where nothing else does
+    if !live.clock_text.is_empty() && p.appwall_seen() {
+        let now = std.perf.now_ns()
+        let turns: i64 = if live.clock_due <= now { 0i64 } else { ((live.clock_due - now) / 1000000 + 1).to_i64() }
+        most = if most < 0 { turns } else { std.num.min(most, turns) }
+    }
     if most < 0 { return ms }
     let soon: i32 = std.num.min(most, 3600000i64).to_i32()
     if ms < 0 { soon } else { std.num.min(ms, soon) }
@@ -446,5 +600,5 @@ fn Page.appwall_line(p: Page) -> str {
     let live = p.plane.bundles.wall
     if live.path.is_empty() { return "" }
     let state: str = if live.failed { "stopped" } else if live.run.pid == 0 { "not-running" } else { "running" }
-    " wallpaper-app $state pid ${live.run.pid} pictures ${live.pictures} shown ${live.shown} seen ${p.appwall_seen()} step ${live.step / 1000000} saving ${p.appwall_saving()} grain ${live.grain} sky ${p.sky.kind} ${std.f32.round(p.sky.amount * 100.0).to_i64()}"
+    " wallpaper-app $state pid ${live.run.pid} pictures ${live.pictures} shown ${live.shown} seen ${p.appwall_seen()} step ${live.step / 1000000} saving ${p.appwall_saving()} grain ${live.grain} sky ${p.sky.kind} ${std.f32.round(p.sky.amount * 100.0).to_i64()} wind ${std.f32.round(p.sky.wind * 100.0).to_i64()} thunder ${p.sky.thunder} clock '${live.clock_text}'"
 }
