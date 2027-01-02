@@ -1,0 +1,193 @@
+/// What the desk asks of what is kept: finding words in all of it, the address under a cell, and clearing.
+namespace term.prog
+
+/// The most matches counted, and the longest address taken.
+const FOUND_MOST: u64 = 100000
+const LINK_MOST: u64 = 2048
+
+/// Where words were found: a row of all that is kept, and its cells.
+@derive(Copy)
+struct Hit { line: u64, from: u64, to: u64 }
+
+/// The letters of row `line` of all that is kept: what is gone by first, then the screen's rows.
+fn line_text(t: vt.Terminal, line: u64) -> str {
+    let back = t.scrollback_len()
+    if line < back { t.scrollback_row_text(line) } else { t.row_text(line - back) }
+}
+
+/// The cells a text covers.
+fn cells_of(text: str) -> u64 {
+    let n: u64 = 0
+    for c in text.chars() {
+        let u: u32 = c
+        n += ui.tokens.scalar_width(u)
+    }
+    n
+}
+
+/// Every place `needle` stands in a row, capitals or not: its first cell and the one after.
+fn in_line(text: str, needle: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (low, want) = (std.text.ascii_lower_str(text), std.text.ascii_lower_str(needle))
+    if want.is_empty() || want.len() > low.len() { return out }
+    let i: u64 = 0
+    while i + want.len() <= low.len() {
+        if low.is_char_boundary(i) && low.is_char_boundary(i + want.len()) && low[i..i + want.len()] == want {
+            let from = cells_of(text[0..i].clone())
+            out.push((from, from + cells_of(text[i..i + want.len()].clone())))
+            i += want.len()
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+/// All the places in all that is kept, the oldest first. A match is looked for within a row.
+fn hits(t: vt.Terminal, needle: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    if needle.is_empty() { return out }
+    for line in 0..t.total_rows() {
+        for at in in_line(line_text(t, line), needle) {
+            if out.len() >= FOUND_MOST { return out }
+            out.push(Hit { line, from: at.0, to: at.1 })
+        }
+    }
+    out
+}
+
+/// The match to show next: `step` 1 the one before (older), -1 the one after, round at the ends; 0, for new words,
+/// the last one that is not below the view. `was` is where the one shown lies.
+fn hit_next(all: [Hit], was: Option<Hit>, step: i64, foot: u64) -> u64 {
+    let n = all.len()
+    if n == 0 { return 0 }
+    if step != 0 && was is .Some(w) {
+        if step > 0 {
+            for i in 0..n {
+                let j = n - 1 - i
+                if all[j].line < w.line || all[j].line == w.line && all[j].from < w.from { return j }
+            }
+            return n - 1
+        }
+        for i in 0..n { if all[i].line > w.line || all[i].line == w.line && all[i].from > w.from { return i } }
+        return 0
+    }
+    for i in 0..n { if all[n - 1 - i].line <= foot { return n - 1 - i } }
+    n - 1
+}
+
+/// Brings row `line` into the view, in its middle when it was outside.
+fn show_line(mut t: vt.Terminal, line: u64) {
+    let (rows, total) = (t.rows(), t.total_rows())
+    let top = total - rows - t.viewport_offset()
+    if line >= top && line < top + rows { return }
+    let want = std.num.min(if line >= rows / 2 { line - rows / 2 } else { 0 }, total - rows)
+    t.scroll(.Bottom)
+    t.scroll(.Delta((total - rows - want).to_i64()))
+}
+
+/// Whether row `line` goes on in the next one.
+fn goes_on(mut t: vt.Terminal, line: u64) -> bool {
+    if line + 1 >= t.total_rows() { return false }
+    let kept = t.selection()
+    let cols = t.cols()
+    t.set_selection(vt.Selection { anchor: vt.AbsPoint { abs_row: line, col: 0 }, focus: vt.AbsPoint { abs_row: line + 1, col: cols - 1 }, kind: .Char })
+    let joined = !t.selected_text().contains("\n")
+    if kept is .Some(s) { t.set_selection(s) } else { t.clear_selection() }
+    joined
+}
+
+/// A byte an address may hold as it is printed.
+fn link_byte(b: u8) -> bool { b > ' ' && b < 127u8 && b != '"' && b != '\'' && b != '<' && b != '>' && b != '`' && b != '\\' && b != '{' && b != '}' && b != '|' && b != '^' }
+
+/// The address in `text` that covers byte `at`: `http://`, `https://` or `mailto:`, without what closes a sentence.
+fn link_in(text: str, at: u64) -> str {
+    let i: u64 = 0
+    while i < text.len() {
+        let start = ["https://", "http://", "mailto:"].any({ s => i + s.len() <= text.len() && text.is_char_boundary(i) && text.is_char_boundary(i + s.len()) && std.text.ascii_lower_str(text[i..i + s.len()].clone()) == s })
+        if !start {
+            i += 1
+            continue
+        }
+        let end = i
+        let open: u64 = 0
+        while end < text.len() && link_byte(text.byte(end)) {
+            let b = text.byte(end)
+            if b == '(' { open += 1 }
+            if b == ')' {
+                if open == 0 { break }
+                open -= 1
+            }
+            end += 1
+        }
+        while end > i && (text.byte(end - 1) == '.' || text.byte(end - 1) == ',' || text.byte(end - 1) == ':' || text.byte(end - 1) == ';' || text.byte(end - 1) == '!' || text.byte(end - 1) == '?' || text.byte(end - 1) == ']') { end -= 1 }
+        if at >= i && at < end && end - i <= LINK_MOST { return text[i..end].clone() }
+        i = std.num.max(end, i + 1)
+    }
+    ""
+}
+
+/// The address under a cell of the view: a link the program marked, else one that is printed, over the rows it wraps
+/// onto. "" for none.
+fn link_under(mut t: vt.Terminal, row: u64, col: u64) -> str {
+    let rows = t.rows()
+    let line = t.total_rows() - rows - t.viewport_offset() + std.num.min(row, rows - 1)
+    let back = t.scrollback_len()
+    if line >= back && t.hyperlink_at(line - back, col) is .Some(mark) { return mark.uri.clone() }
+    let first = line
+    while first > 0 && line - first < 16 && goes_on(mut t, first - 1) { first -= 1 }
+    let text: str = ""
+    let at: u64 = 0
+    let last = first
+    loop {
+        let words = line_text(t, last)
+        if last == line {
+            let before: u64 = 0
+            let byte: u64 = 0
+            for c in words.chars() {
+                let u: u32 = c
+                let w = ui.tokens.scalar_width(u)
+                if before + w > col { break }
+                before += w
+                let one: str = ""
+                std.text.push_char(mut one, c)
+                byte += one.len()
+            }
+            if byte >= words.len() { return "" }
+            at = text.len() + byte
+        }
+        text = "$text$words"
+        if last - first >= 32 || !goes_on(mut t, last) { break }
+        last += 1
+    }
+    link_in(text, at)
+}
+
+/// What is above the cursor's line and all that is gone by is dropped; that line comes to the top. A program with a
+/// screen of its own keeps it.
+fn clear_kept(mut t: vt.Terminal) {
+    if t.is_alt_screen() { return }
+    let c = t.cursor()
+    if c.row > 0 { t.feed(std.bytes.of_str("\u{1b}[${c.row}S\u{1b}[1;${c.col + 1}H").view_of()) }
+    t.clear_scrollback()
+    t.clear_selection()
+}
+
+/// Whether the program inside chose a cursor shape of its own, by what it printed last (`CSI n SP q`; 0 gives the
+/// terminal's back, as a reset does).
+fn shaped(was: bool, printed: [u8]) -> bool {
+    let out = was
+    for i in 0..printed.len() {
+        if printed[i] != 27u8 || i + 1 >= printed.len() { continue }
+        if printed[i + 1] == 'c' { out = false }
+        if printed[i + 1] != '[' { continue }
+        let j = i + 2
+        let n: u64 = 0
+        while j < printed.len() && printed[j] >= '0' && printed[j] <= '9' && n < 100 {
+            n = n * 10 + (printed[j] - '0').to_u64()
+            j += 1
+        }
+        if j + 1 < printed.len() && printed[j] == ' ' && printed[j + 1] == 'q' { out = n != 0 }
+    }
+    out
+}
