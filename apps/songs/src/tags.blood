@@ -1,0 +1,216 @@
+/// A song's title, artist, album and track from its first bytes: ID3v2 (MP3), the Vorbis comments of FLAC and of
+/// Ogg Vorbis and Opus. A stranger's bytes: every length is held to what is there. A tag that goes on past the
+/// piece read says where to read next.
+namespace songs
+
+/// What was found. `need`: the place in the file to read next (0: no more is needed).
+pub struct Tags { title: str = "", artist: str = "", album: str = "", track: u32 = 0, need: u64 = 0 }
+
+/// Where in the file a piece lies, and what kind of tag goes on into it (0: the file's start).
+pub const AT_START: u32 = 0
+pub const AT_ID3: u32 = 1
+pub const AT_FLAC: u32 = 2
+
+const MOST_LETTERS: u64 = 200
+
+fn be(b: [u8], at: u64, n: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..n { out = out * 256 + b[at + i].to_u64() }
+    out
+}
+
+fn le32(b: [u8], at: u64) -> u64 { b[at].to_u64() + b[at + 1].to_u64() * 256 + b[at + 2].to_u64() * 65536 + b[at + 3].to_u64() * 16777216 }
+
+/// A size of ID3: seven bits of each of four bytes.
+fn synchsafe(b: [u8], at: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..4u64 { out = out * 128 + (b[at + i] & 127u8).to_u64() }
+    out
+}
+
+fn starts(b: [u8], at: u64, word: str) -> bool {
+    if at + word.len() > b.len() { return false }
+    for i in 0..word.len() { if b[at + i] != word.byte(i) { return false } }
+    true
+}
+
+fn letter(mut out: str, code: u32, mut n: u64) {
+    if n >= MOST_LETTERS || code < 32 || code > 0x10ffff || code >= 0xd800 && code < 0xe000 { return }
+    std.text.push_char(mut out, std.text.Char(code))
+    n += 1
+}
+
+/// The words of a text frame: Latin-1 (0), UTF-16 with its mark (1) or high byte first (2), UTF-8 (3).
+fn words(b: [u8], encoding: u8) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    if encoding == 1u8 || encoding == 2u8 {
+        let big = encoding == 2u8
+        let at: u64 = 0
+        if b.len() >= 2 && (b[0] == 0xfeu8 && b[1] == 0xffu8 || b[0] == 0xffu8 && b[1] == 0xfeu8) {
+            big = b[0] == 0xfeu8
+            at = 2
+        }
+        while at + 1 < b.len() {
+            let code = if big { be(b, at, 2).to_u32() } else { (b[at].to_u32()) + b[at + 1].to_u32() * 256 }
+            at += 2
+            if code == 0 { break }
+            if code >= 0xd800 && code < 0xdc00 && at + 1 < b.len() {
+                let low = if big { be(b, at, 2).to_u32() } else { (b[at].to_u32()) + b[at + 1].to_u32() * 256 }
+                at += 2
+                letter(mut out, 0x10000 + ((code - 0xd800) << 10) + (low & 1023), mut n)
+                continue
+            }
+            letter(mut out, code, mut n)
+        }
+    } else if encoding == 0u8 {
+        for c in b {
+            if c == 0u8 { break }
+            letter(mut out, c.to_u32(), mut n)
+        }
+    } else {
+        let end: u64 = 0
+        while end < b.len() && end < 4 * MOST_LETTERS && b[end] != 0u8 { end += 1 }
+        let text: str = std.text.from_utf8_lossy(b[0..end].to_vec())
+        for c in text.chars() {
+            let code: u32 = c
+            letter(mut out, code, mut n)
+        }
+    }
+    out.trim().clone()
+}
+
+/// "3" or "3/12": the first number.
+fn number(text: str) -> u32 {
+    let n: u32 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' || n > 100000 { break }
+        n = n * 10 + (c - '0').to_u32()
+    }
+    n
+}
+
+/// The frames of an ID3v2 tag of version `ver` that lie in `b`, which starts at `offset` of the file; the tag ends
+/// at `end`.
+fn id3_frames(b: [u8], at: u64, offset: u64, end: u64, ver: u8, mut t: Tags) {
+    let head: u64 = if ver == 2u8 { 6 } else { 10 }
+    let here = at
+    while offset + here + head <= end {
+        if here + head > b.len() {
+            t.need = offset + here
+            return
+        }
+        // the padding after the last frame
+        if b[here] == 0u8 { return }
+        let size = if ver == 2u8 { be(b, here + 3, 3) } else if ver == 4u8 { synchsafe(b, here + 4) } else { be(b, here + 4, 4) }
+        if size == 0 || offset + here + head + size > end { return }
+        let which: u32 = if starts(b, here, "TIT2") || ver == 2u8 && starts(b, here, "TT2") { 1u32 }
+            else if starts(b, here, "TPE1") || ver == 2u8 && starts(b, here, "TP1") { 2u32 }
+            else if starts(b, here, "TALB") || ver == 2u8 && starts(b, here, "TAL") { 3u32 }
+            else if starts(b, here, "TRCK") || ver == 2u8 && starts(b, here, "TRK") { 4u32 }
+            else { 0u32 }
+        let from = here + head
+        if which != 0 {
+            // a text frame is short: one that runs past the piece is read again from its head
+            if from + std.num.min(size, 1024u64) > b.len() {
+                if here > 0 { t.need = offset + here }
+                return
+            }
+            let body = std.num.min(size, 1024u64)
+            let said: str = words(b[from + 1..from + body], b[from])
+            if which == 1 { t.title = said } else if which == 2 { t.artist = said } else if which == 3 { t.album = said } else { t.track = number(said) }
+        }
+        here = from + size
+    }
+}
+
+/// The Vorbis comments at `at`: a maker's name, then `KEY=value` lines.
+fn comments(b: [u8], at: u64, mut t: Tags) {
+    if at + 4 > b.len() { return }
+    let here = at + 4 + le32(b, at)
+    if here + 4 > b.len() { return }
+    let many = le32(b, here)
+    here += 4
+    for _ in 0..std.num.min(many, 200u64) {
+        if here + 4 > b.len() { return }
+        let len = le32(b, here)
+        here += 4
+        if len > b.len() - here { return }
+        let end = here + std.num.min(len, 1024u64)
+        let eq = here
+        while eq < end && b[eq] != '=' { eq += 1 }
+        if eq < end {
+            let key: str = std.text.ascii_lower_str(std.text.from_utf8_lossy(b[here..eq].to_vec()))
+            let value: str = words(b[eq + 1..end], 3u8)
+            if key == "title" { t.title = value } else if key == "artist" { t.artist = value } else if key == "album" { t.album = value } else if key == "tracknumber" { t.track = number(value) }
+        }
+        here += len
+    }
+}
+
+/// The blocks of a FLAC file's head from `at` of the piece.
+fn flac_blocks(b: [u8], at: u64, offset: u64, mut t: Tags) {
+    let here = at
+    for _ in 0..128 {
+        if here + 4 > b.len() {
+            t.need = offset + here
+            return
+        }
+        let first = b[here]
+        let size = be(b, here + 1, 3)
+        if (first & 127u8) == 4u8 {
+            // read again from its head when it is not all here
+            if here + 4 + size > b.len() && here > 0 {
+                t.need = offset + here
+                return
+            }
+            comments(b, here + 4, mut t)
+            return
+        }
+        if (first & 128u8) != 0u8 { return }
+        here += 4 + size
+        if here >= b.len() {
+            t.need = offset + here
+            return
+        }
+    }
+}
+
+/// The ID3v2 tag that begins the file: the piece is its start (`at` = 0) or goes on inside it.
+pub struct Id3 { end: u64 = 0, ver: u8 = 0 }
+
+/// The tags in the piece `b`, which starts at `offset` of the file; `kind` and `id3` are what an earlier piece said.
+pub fn tags_of(b: [u8], offset: u64, kind: u32, mut id3: Id3) -> Tags {
+    let t = Tags {}
+    if kind == AT_ID3 {
+        id3_frames(b, 0, offset, id3.end, id3.ver, mut t)
+    } else if kind == AT_FLAC {
+        flac_blocks(b, 0, offset, mut t)
+    } else if b.len() > 10 && starts(b, 0, "ID3") && b[3] >= 2u8 && b[3] <= 4u8 {
+        let ver = b[3]
+        let end = 10 + synchsafe(b, 6)
+        let at: u64 = 10
+        // an extended header
+        if ver > 2u8 && (b[5] & 64u8) != 0u8 && b.len() > 14 { at += if ver == 4u8 { synchsafe(b, 10) } else { 4 + be(b, 10, 4) } }
+        id3.end = end
+        id3.ver = ver
+        if at <= b.len() { id3_frames(b, at, offset, end, ver, mut t) }
+    } else if starts(b, 0, "fLaC") {
+        flac_blocks(b, 4, offset, mut t)
+    } else if starts(b, 0, "OggS") {
+        // the second header of Vorbis or Opus, when it lies in one page
+        let last = if b.len() > 8 { b.len() - 8 } else { 0 }
+        for i in 0..last {
+            if b[i] == 'O' && starts(b, i, "OpusTags") {
+                comments(b, i + 8, mut t)
+                break
+            }
+            if b[i] == 3u8 && starts(b, i + 1, "vorbis") {
+                comments(b, i + 7, mut t)
+                break
+            }
+        }
+    }
+    t
+}
