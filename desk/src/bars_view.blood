@@ -45,6 +45,8 @@ struct BarKey {
     right_menu: str = ""
     greys: bool = false
     menu: str = ""
+    /// The least its menu is wide, where the file says (0: as any menu).
+    menu_wide: f32 = 0.0
     /// The menu of the window in use that is shown under it (window_menus.blood; "": the file's `menu`).
     of_window: str = ""
     /// The component a press opens.
@@ -62,7 +64,7 @@ struct BarKey {
 /// A field a key stands in: its height, its words, and its fill, line and lower line (0xrrggbb).
 /// `typed`: the keys are in it, and what was typed.
 @derive(Eq)
-struct BarField { high: f32, hint: str, fill: u32, line: u32, foot: u32, typed: Option<str> = .None }
+struct BarField { high: f32, hint: str, fill: u32, line: u32, foot: u32, typed: Option<str> = .None, ink: u32 = 0 }
 
 /// The room a caret alone takes before the hint.
 const FIELD_CARET: f32 = 5.0
@@ -127,8 +129,29 @@ fn Page.bell_read(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
     p.dock_marked()
 }
 
+/// The charge of the first battery under `root`, in percent; -1: there is none.
+fn battery_charge(root: str) -> i32 needs { std.sys.Fs } {
+    for n in 0..3u32 {
+        let text = std.text.trim(proc_text("$root/sys/class/power_supply/BAT$n/capacity"))
+        if !text.is_empty() { return first_number(text).to_i32() }
+    }
+    -1
+}
+
+/// The thick line of `charge` percent in a battery's picture: `fill` says its ends and height, "x0 y x1".
+fn charge_line(fill: str, charge: i32) -> Vec<thing.kind.Stroke> {
+    let at: Vec<f32> = []
+    for w in std.text.split(fill, " ") { at.push(first_number(w)) }
+    if at.len() != 3 { return [] }
+    let end = at[0] + (at[2] - at[0]) * std.num.min(charge, 100).to_f32() / 100.0
+    let line = try { kit.pages.strokes(kit.bars.Raw { key: "fill", value: "${at[0]} ${at[1] - 2.5} $end ${at[1] - 2.5} | ${at[0]} ${at[1]} $end ${at[1]} | ${at[0]} ${at[1] + 2.5} $end ${at[1] + 2.5}", at: "" })? } catch { kit.sets.Bad { .. } => [] }
+    bar_strokes(line.view_of())
+}
+
 fn Page.machine_read(mut p: Page) needs { std.sys.Fs, std.sys.Env } {
-    if !p.bar_on(p.v) || p.now() < p.v.hud.bar.machine.due { return }
+    // (the quick settings' foot says the charge too, with no top bar)
+    let charged = p.settings.control is .Some(c) && c.pieces.any({ piece => piece.name == "battery" })
+    if !(p.bar_on(p.v) || charged) || p.now() < p.v.hud.bar.machine.due { return }
     // (a check stands its own files in for the kernel's)
     let root: str = std.sys.Env.var("OMAPLANE_MACHINE") ?? ""
     let m = Machine { due: p.now() + MACHINE_NS }
@@ -138,12 +161,7 @@ fn Page.machine_read(mut p: Page) needs { std.sys.Fs, std.sys.Env } {
         if folder_there("$root/sys/class/net/${e.name}/wireless") { m.wifi = -1 }
     }
     if m.wifi != -2 && wifi_strength(proc_text("$root/proc/net/wireless")) is .Some(s) { m.wifi = s.to_i32() }
-    for n in 0..3u32 {
-        let text = std.text.trim(proc_text("$root/sys/class/power_supply/BAT$n/capacity"))
-        if text.is_empty() { continue }
-        m.battery = first_number(text).to_i32()
-        break
-    }
+    m.battery = battery_charge(root)
     p.v.hud.bar.machine = m
 }
 
@@ -411,9 +429,7 @@ fn Page.menu_rows_of(p: Page, text: str, id: u32, greys: bool) -> Vec<desk.scene
                 made.group = line.group
                 listed_in(mut rows, line.head, move made)
             } else if greys && p.desktop_here() {
-                let made = desk.scene.row(line.group, desk.scene.file_words(what), desk.act.call("desktop.file").word("what", what))
-                made.on = false
-                listed_in(mut rows, line.head, move made)
+                listed_in(mut rows, line.head, pale_file_row(line.group, what))
             }
         } else if part == kit.bars.HISTORY {
             let undo = desk.scene.keyed(line.group, "Undo", "Ctrl+Z", desk.act.call("undo"))
@@ -452,7 +468,11 @@ fn Page.menu_rows_of(p: Page, text: str, id: u32, greys: bool) -> Vec<desk.scene
             for made in p.desk_rows(id, line.group) { listed_in(mut rows, line.head, made.clone()) }
         } else if part == "{paste}" {
             let (folder, paste) = p.desktop_ground()
-            if folder && !paste.is_empty() { listed_in(mut rows, line.head, desk.scene.row(line.group, paste, desk.act.call("desktop.file").word("what", "paste"))) }
+            if folder && !paste.is_empty() {
+                listed_in(mut rows, line.head, desk.scene.row(line.group, paste, desk.act.call("desktop.file").word("what", "paste")))
+            } else if greys && p.desktop_here() {
+                listed_in(mut rows, line.head, pale_file_row(line.group, "paste"))
+            }
         } else if part == "{sort}" {
             let by: Vec<desk.scene.MenuRow> = []
             for what in ["sort-name", "sort-kind", "sort-date", "sort-size"] { if p.desktop_file_row(what) is .Some(one) { by.push(one.clone()) } }
@@ -465,10 +485,55 @@ fn Page.menu_rows_of(p: Page, text: str, id: u32, greys: bool) -> Vec<desk.scene
                 let made = one.clone()
                 made.group = line.group
                 listed_in(mut rows, line.head, move made)
+            } else if greys && p.desktop_here() && !desk.scene.file_words(what).is_empty() {
+                listed_in(mut rows, line.head, pale_file_row(line.group, what))
             }
         }
     }
     rows
+}
+
+/// A bar's menu writes beside each row the key that does the same, as far as there is one that reaches the desk
+/// or the app in use.
+fn Page.bar_caps(p: Page, mut rows: Vec<desk.scene.MenuRow>) {
+    for r in mut rows {
+        if r.cap.is_empty() { r.cap = p.bar_cap(r.call) }
+        for s in mut r.sub { if s.cap.is_empty() { s.cap = p.bar_cap(s.call) } }
+    }
+}
+
+fn Page.bar_cap(p: Page, c: desk.act.Call) -> str {
+    if c.name == "desktop.file" { return p.file_cap(c.text("what") ?? "") }
+    if c.name == "app.edit" {
+        let what: str = c.text("what") ?? ""
+        // a terminal's Copy and Paste hold Shift too
+        let shift: str = if (what == "copy" || what == "paste") && p.bar_app_grid() { "Shift+" } else { "" }
+        for k in [("undo", "Ctrl+Z"), ("redo", "Ctrl+Shift+Z"), ("cut", "Ctrl+X"), ("copy", "Ctrl+C"), ("paste", "Ctrl+V"), ("select-all", "Ctrl+A")] {
+            if k.0 == what { return k.1.replace("Ctrl+", "Ctrl+$shift") }
+        }
+        return ""
+    }
+    // Omarchy's keys reach the desk only while the person has them act inside it
+    if !p.settings.habit.super_keys { return "" }
+    if c.name == "search" { return "Super+Space" }
+    // Zoom is what the key does; Fill and a screenful are other things
+    if c.name == "app.maximize" && (c.is_on("on") is .Some || c.is_on("screen") is .Some) { return "" }
+    super_cap(c.name)
+}
+
+/// Whether the app in use is a terminal.
+fn Page.bar_app_grid(p: Page) -> bool {
+    let .Some(it) = p.bar_app() else { return false }
+    let .Some(i) = p.plane.slab_index(p.bar_window().0) else { return false }
+    let .Some(e) = p.entry_of(p.plane.slabs[i].start, it.key) else { return false }
+    p.plane.launchers[0].apps[e].grid
+}
+
+/// A row of the desktop's files that can do nothing now.
+fn pale_file_row(group: u32, what: str) -> desk.scene.MenuRow {
+    let made = desk.scene.row(group, desk.scene.file_words(what), desk.act.call("desktop.file").word("what", what))
+    made.on = false
+    made
 }
 
 /// The apps started of late and the files of the desktop's list of used ones, the latest first; none where the
@@ -597,6 +662,7 @@ fn Page.bar_piece(p: Page, b: kit.bars.Bar, piece: kit.bars.Piece, around: kit.b
         weight: std.num.clamp(piece_number(b, piece, "weight", around, 400.0).to_u32(), 100u32, 900u32), icon: std.f32.min(piece_number(b, piece, "icon", around, 16.0), BAR_SIGN_MOST), stroke: std.f32.min(piece_number(b, piece, "stroke", around, 1.5), 8.0)
         click: click.clone(), right: piece.text("right") ?? "", right_menu: piece.text("right_menu") ?? "", greys: piece.text("greys") == .Some("yes"), menu: piece.text("menu") ?? "", pane
         only_pointed: piece_number(b, piece, "only_pointed", around, 0.0) > 0.5
+        menu_wide: std.f32.clamp(piece_number(b, piece, "menu_wide", around, 0.0), 0.0, 320.0)
     }
     let app = p.bar_app_name()
     if key.menu == kit.bars.APP_MENU && app.is_empty() { key.menu = piece.text("else_menu") ?? "" }
@@ -619,7 +685,9 @@ fn Page.bar_piece(p: Page, b: kit.bars.Bar, piece: kit.bars.Piece, around: kit.b
         // a title's menu is one for an app's window, another for the desktop; without rows it has no title
         let apps = p.bar_window().1
         if !apps { key.menu = piece.text("else_menu") ?? (if p.bar_window().0 != 0 { key.menu.clone() } else { "" }) }
-        if key.menu.is_empty() || !p.bar_rows(key.menu).any({ r => r.on }) { return .None }
+        // a title that greys stays with its rows, so that the titles after it do not move
+        if key.menu.is_empty() { return .None }
+        if !p.menu_rows_of(key.menu, p.bar_window().0, key.greys).any({ r => r.on || key.greys }) { return .None }
     }
     let say: str = piece.text("say") ?? ""
     let sign: str = piece.text("sign") ?? ""
@@ -635,7 +703,9 @@ fn Page.bar_piece(p: Page, b: kit.bars.Bar, piece: kit.bars.Piece, around: kit.b
         key.wide = std.f32.min(set_number(b, piece, "wide", of, theirs, around, key.icon), if high > 0.0 { FIELD_MOST } else { BAR_SIGN_MOST })
         if high > 0.0 {
             let night: str = if p.night { "_night" } else { "" }
-            key.field = .Some(BarField { high, hint: p.bar_said(say), fill: piece_colour(b, piece, "field_fill$night", around), line: piece_colour(b, piece, "field_line$night", around), foot: piece_colour(b, piece, "field_foot$night", around) })
+            // the hint's own colour (the bar's lettering has one ink for all), 0xrrggbb and one; 0: none said
+            let ink: u32 = if piece.value("field_ink$night") is .Some { piece_colour(b, piece, "field_ink$night", around) + 1 } else { 0 }
+            key.field = .Some(BarField { high, hint: p.bar_said(say), fill: piece_colour(b, piece, "field_fill$night", around), line: piece_colour(b, piece, "field_line$night", around), foot: piece_colour(b, piece, "field_foot$night", around), ink })
         }
         if sign == "{sound.sign}" {
             key.speaker = p.loud_icon() + 1
@@ -661,15 +731,7 @@ fn Page.bar_piece(p: Page, b: kit.bars.Bar, piece: kit.bars.Piece, around: kit.b
             key.sign = bar_strokes(lines.view_of())
         }
         // the charge left: a thick line in the battery, from `fill`'s left end towards its right
-        if sign == "{battery.sign}" {
-            let at: Vec<f32> = []
-            for w in std.text.split(piece.text("fill") ?? "", " ") { at.push(first_number(w)) }
-            if at.len() == 3 {
-                let end = at[0] + (at[2] - at[0]) * std.num.min(m.battery, 100).to_f32() / 100.0
-                let line = try { kit.pages.strokes(kit.bars.Raw { key: "fill", value: "${at[0]} ${at[1] - 2.5} $end ${at[1] - 2.5} | ${at[0]} ${at[1]} $end ${at[1]} | ${at[0]} ${at[1] + 2.5} $end ${at[1] + 2.5}", at: "" })? } catch { kit.sets.Bad { .. } => [] }
-                key.sign.append_cloned(bar_strokes(line.view_of()))
-            }
-        }
+        if sign == "{battery.sign}" { key.sign.append_cloned(charge_line(piece.text("fill") ?? "", m.battery)) }
         key.picture = piece.text("picture") ?? ""
         if key.sign.is_empty() && key.speaker == 0 && key.chip == 0 { return .None }
     }
@@ -912,7 +974,7 @@ fn Page.bar_parts(mut p: Page, keys: [BarKey], spots: [kit.bars.Spot], cy: f32, 
             let typed: str = f.typed.clone() ?? ""
             let aside: f32 = if caret { FIELD_CARET } else { 0.0 }
             if caret { parts.push(desk.scene.Part { text: "$typed|", size: key.size, weight: key.weight, at: [words.x, cy], ..desk.scene.part(desk.scene.BAR_PIECE, "", words, face) }) }
-            if typed.is_empty() { parts.push(desk.scene.Part { item: 4, text: f.hint.clone(), size: key.size, weight: key.weight, at: [words.x + aside, cy], ..desk.scene.part(desk.scene.BAR_PIECE, "", words, face) }) }
+            if typed.is_empty() { parts.push(desk.scene.Part { item: 4, tint: f.ink, text: f.hint.clone(), size: key.size, weight: key.weight, at: [words.x + aside, cy], ..desk.scene.part(desk.scene.BAR_PIECE, "", words, face) }) }
         } else if !key.sign.is_empty() && !pictured {
             let box = engine.geom.rect(cx - 0.5 * key.icon, high - 0.5 * key.icon, key.icon, key.icon)
             parts.push(desk.scene.Part { sign: key.sign.clone(), extra: key.stroke, ..desk.scene.part(desk.scene.BAR_PIECE, "", box, face) })
@@ -972,8 +1034,11 @@ fn Page.bar_menu(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, 
             rows = p.bar_rows(key.menu)
             if !key.words.is_empty() { rows.retain { r => r.on } }
         }
+        // a window's own menus say their keys themselves
+        if key.of_window.is_empty() { p.bar_caps(mut rows) }
         let title: str = if key.words.is_empty() { "" } else { key.words.clone() }
         p.menu_show("bar", title, move rows, ink.x, under.h)
+        if key.menu_wide > 0.0 { p.v.front.menu.least = key.menu_wide }
     }
     if !p.menu_open_now() { return }
     // the Mac's: the menu's left edge 15 before the word, its top a px under the bar

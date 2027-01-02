@@ -1,0 +1,169 @@
+/// A window of omaplane's own has no picture of an app's on the card: the desk draws its content itself. Before
+/// one is minimised by hand it is copied off the card as it is seen, so that it goes into the bar with its own
+/// picture, lies there with it and comes out with it (stow.blood). Where that cannot be (another window over it,
+/// a film or a screenshot being taken, no animation) it goes as before, and the bar shows its icon.
+namespace desk.app
+
+/// The pictures of such windows among the apps' on the card: this number and on.
+const OWN_PICTURE: u64 = 6597069766656
+/// How long the menu the row was chosen in is given to go, and the card to give the picture, ns.
+const OWN_PICTURE_GOING_NS: u64 = 300000000
+const OWN_PICTURE_WAIT_NS: u64 = 900000000
+
+/// The picture of window `id`: where it lies in the window (shares of its width and height, from the corner of its
+/// bar), its size in px, and its pixels until the card has them.
+struct OwnShot { id: u32, at: engine.geom.Rect, w: u32, h: u32, send: Vec<u8> = [], sent: bool = false }
+
+struct OwnPictures {
+    /// The window to be minimised once its picture is here (0: none), the view it is seen in, and since when.
+    asked: u32 = 0
+    view: u64 = 0
+    since: u64 = 0
+    armed: bool = false
+    taking: ShotTake = ShotTake {}
+    held: Vec<OwnShot> = []
+}
+
+/// The part of a picture `w` px wide (`b g r a`) that `a` covers, nothing of it see-through.
+fn own_cut(bgra: [u8], w: u64, a: Area) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(a.w().to_u64() * a.h().to_u64() * 4)
+    for y in a.y0..a.y1 {
+        for x in a.x0..a.x1 {
+            let from = (y.to_u64() * w + x.to_u64()) * 4
+            out.push(bgra[from])
+            out.push(bgra[from + 1])
+            out.push(bgra[from + 2])
+            out.push(255u8)
+        }
+    }
+    out
+}
+
+/// The picture of window `id` that the card holds, as an index.
+fn Page.own_picture_of(p: Page, id: u32) -> Option<u64> {
+    for k in 0..p.own_picture.held.len() { if p.own_picture.held[k].id == id && p.own_picture.held[k].sent { return .Some(k) } }
+    .None
+}
+
+/// Whether window `id` is one of the desk's own.
+fn Page.own_window(p: Page, id: u32) -> bool { p.plane.slab_index(id) is .Some(i) && p.plane.slabs[i].phase == .Own }
+
+/// Whether a picture of `id` can be had before it goes into a bar.
+fn Page.own_picture_wanted(p: Page, id: u32) -> bool {
+    let o = p.plane.space.object(id)
+    if !p.own_window(id) || o.gone || o.parked() || o.mat { return false }
+    if p.v.anim.reduced || p.look.motion.speed <= 0.0 || p.desktop_shown() || !p.bar_takes(id) { return false }
+    if p.rec.on || p.shot.stage != .Off || p.agent_link.shot is .Some(_) { return false }
+    let .Some(mine) = p.shot_window_box(id) else { return false }
+    // none of another window is to be in it
+    for s in p.plane.slabs {
+        let other = p.plane.space.object(s.id)
+        if s.id == id || other.parked() || other.used < o.used { continue }
+        if p.shot_window_box(s.id) is .Some(a) && a.x0 < mine.x1 && mine.x0 < a.x1 && a.y0 < mine.y1 && mine.y0 < a.y1 { return false }
+    }
+    true
+}
+
+/// `park`, asked for by hand: a window of the desk's own first has its picture taken.
+fn Page.park_pictured(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
+    // one still waiting for its picture goes without it
+    let first = p.own_picture.asked
+    if first == id { return }
+    if first != 0 {
+        p.own_picture.asked = 0
+        p.park(first)
+    }
+    if !p.own_picture_wanted(id) {
+        p.park(id)
+        return
+    }
+    p.own_picture.asked = id
+    p.own_picture.view = p.at
+    p.own_picture.since = std.perf.now_ns()
+    p.own_picture.armed = false
+    p.views[p.at].dirty = true
+}
+
+/// Once a turn of the loop: takes the picture that was asked for and minimises its window, gives the card what it
+/// has not, and lets go of the pictures of windows that are up again.
+fn Page.own_picture_turn(mut p: Page, g: u64) needs { host.wire.Wire, host.wire.Server, engine.ffi.Gpu, engine.ffi.Takes, engine.ffi.Shows, std.Unsafe } {
+    p.own_picture_take(g)
+    let stays: Vec<u32> = []
+    for k in 0..p.own_picture.held.len() {
+        let id = p.own_picture.held[k].id
+        let o = p.plane.space.object(id)
+        if !o.gone && (o.parked() || p.stow.flights.any({ f => f.id == id })) { stays.push(id) }
+    }
+    p.own_picture.held.retain { h => stays.contains(h.id) }
+    let keys: Vec<u64> = []
+    for k in 0..p.own_picture.held.len() {
+        let one = p.own_picture.held[k]
+        let key = OWN_PICTURE + one.id.to_u64()
+        if !one.sent && engine.ffi.Shows.picture(g, key, one.w, one.h, one.send.view_of(), 0, 0, one.w, one.h) == .Yes {
+            p.own_picture.held[k].sent = true
+            p.own_picture.held[k].send = []
+            p.v.apps_old = true
+        }
+        keys.push(key)
+    }
+    p.plane.own_keys = move keys
+    // the dock asks the window itself, which it may, and is built anew when the answer changes
+    let changed = false
+    for i in 0..p.plane.slabs.len() {
+        let has = p.own_picture_of(p.plane.slabs[i].id) is .Some(_)
+        if p.plane.slabs[i].pictured != has {
+            p.plane.slabs[i].pictured = has
+            changed = true
+        }
+    }
+    if changed { p.stow_changed() }
+}
+
+fn Page.own_picture_take(mut p: Page, g: u64) needs { host.wire.Wire, host.wire.Server, engine.ffi.Gpu, engine.ffi.Takes, std.Unsafe } {
+    let id = p.own_picture.asked
+    if id == 0 { return }
+    let back = p.at
+    p.turn_to(p.own_picture.view)
+    let past = std.perf.now_ns() - p.own_picture.since
+    let chosen = g != 0 && engine.ffi.Gpu.choose(g, p.views[p.at].target)
+    // a film or a screenshot that began meanwhile has the card's buffers now: they are not ours to close
+    let lost = p.rec.on || p.shot.stage != .Off
+    let done = !chosen || lost || past >= OWN_PICTURE_WAIT_NS
+    p.views[p.at].dirty = true
+    if !done && !p.own_picture.armed {
+        // the menu the row was chosen in is gone first
+        if (!p.v.front.moving() || past >= OWN_PICTURE_GOING_NS) && p.own_picture_wanted(id) {
+            if engine.ffi.Takes.open(g) is .Some(taken) {
+                engine.ffi.Takes.arm(g, 0u32)
+                p.own_picture.taking = ShotTake { at: taken.0[0], bgra: taken.1, w: taken.2[0], h: taken.2[1] }
+                p.own_picture.armed = true
+            } else {
+                done = true
+            }
+        }
+    } else if p.own_picture.armed && engine.ffi.Takes.arrived(g) >= 0 {
+        p.own_picture_keep(id)
+        done = true
+    }
+    if done {
+        if p.own_picture.armed && chosen && !lost { engine.ffi.Takes.close(g) }
+        p.own_picture.armed = false
+        p.own_picture.asked = 0
+        p.park(id)
+    }
+    p.turn_to(back)
+}
+
+/// The window is cut out of the picture that has come.
+fn Page.own_picture_keep(mut p: Page, id: u32) needs { std.Unsafe } {
+    let .Some(i) = p.plane.slab_index(id) else { return }
+    let .Some(seen) = p.shot_window_box(id) else { return }
+    let window = p.window_px(p.at, i)
+    let take = p.own_picture.taking
+    if window.w < 1.0 || window.h < 1.0 || take.w.to_i64() < seen.x1 || take.h.to_i64() < seen.y1 { return }
+    let all = shot_pixels(take)
+    let cut = own_cut(all.view_of(), take.w.to_u64(), seen)
+    let at = engine.geom.rect((seen.x0.to_f32() - window.x) / window.w, (seen.y0.to_f32() - window.y) / window.h, seen.w().to_f32() / window.w, seen.h().to_f32() / window.h)
+    p.own_picture.held.retain { h => h.id != id }
+    p.own_picture.held.push(OwnShot { id, at, w: seen.w().to_u32(), h: seen.h().to_u32(), send: move cut })
+}
