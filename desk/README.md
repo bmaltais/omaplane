@@ -1,6 +1,6 @@
 # The desk
 
-The program itself, in [Blood](https://github.com/anomalyco/blood) 0.0.28 (findings in `NOTES.md`).
+The program itself, in [Blood](https://github.com/anomalyco/blood) 0.0.30 (findings in `NOTES.md`).
 It draws the Rust version's mixing desk (its columns now the computer's real sound, "The console" below) and the board of every part in every state (`B`, or `--view board`) in the
 four looks, with the WGSL of `../engine/shaders/` (built in) and the files of `../looks` (read at run time).
 

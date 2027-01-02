@@ -11,7 +11,8 @@ Only `omaplane-pdf` (`reader/`) is built with it: a PDF is a stranger's file, re
 
 Taken: every `.blood` file of `engine/`, into `engine/src/`.
 
-Changed, to build with Blood 0.0.28 (it was written for 0.0.23):
+Changed, to build with Blood 0.0.30 (it was written for 0.0.23):
+- `impl` without `pub` or `priv`; what `d.get` gives is named before `d.st` is looked into (`crypt`, `font`, `info`, `text`).
 - `interp.blood`, `shade.blood`: a `.clone()` in a test each.
 - `engine/package.blood` is ours: a library named after the namespace.
 
