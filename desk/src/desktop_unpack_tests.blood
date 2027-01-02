@@ -1,0 +1,133 @@
+/// Extract All, on scratch folders and hostile archives made here: nothing is written outside the new folder, over a
+/// file, or beyond the limits, and one that fails leaves nothing behind.
+namespace desk.app
+
+fn ran(c: Copying) -> Result<str, str> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.sys.Clock } {
+    let one = c.clone()
+    let left: Vec<i32> = []
+    for _ in 0..2000 {
+        if one.mind(std.perf.now_ns(), mut left) is .Some(ended) { return ended.clone() }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    .Err("it did not end")
+}
+
+fn unzipped(from: str, single: bool, most_bytes: u64 = UNPACK_MOST_BYTES, most_files: u64 = UNPACK_MOST_FILES) -> Result<str, str> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.sys.Clock } {
+    match unzip_start(from, single, most_bytes, most_files) {
+        .Ok(c) => ran(c)
+        .Err(why) => .Err(why.clone())
+    }
+}
+
+/// A zip made by bsdtar with `words`, which may rename what it packs.
+fn packs(words: [str]) needs { desk.ffi.Proc, launch.Posix, std.sys.Clock } {
+    let argv: Vec<str> = [PACKER.clone(), "--format=zip", "-P"]
+    for w in words { argv.push(w.clone()) }
+    if job_start(PACKER.clone(), move argv, [], 0u64, false) is .Ok(started) {
+        let job = started.clone()
+        let left: Vec<i32> = []
+        for _ in 0..1000 {
+            if job.mind(std.perf.now_ns(), mut left) is .Some(ended) {
+                assert ended.end == .Fine
+                return
+            }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+    }
+    assert false
+}
+
+fn only_here(folder: str, names: u64) -> bool needs { std.sys.Fs } {
+    let found = std.sys.Fs.list_lossless(folder) catch { std.sys.IoError { .. } => { return false } }
+    found.entries.len() == names
+}
+
+test "a link is kept only when it cannot lead out of the new folder" {
+    assert link_stays("l", "a") && link_stays("d/l", "../a") && link_stays("d/e/l", "../../a/b") && link_stays("l", "./a")
+    assert !link_stays("l", "/etc/passwd") && !link_stays("l", "..") && !link_stays("d/l", "../../a") && !link_stays("l", "a/../..")
+    assert !link_stays("d/l", "x/../../..") && !link_stays("l", "")
+}
+
+test "a listing says how many and how large" {
+    let said = "-rw-r--r--  0 0      0        1200 Jan  2 12:00 a b.txt\ndrwxr-xr-x  0 0      0           0 Jan  2 12:00 d/\nbsdtar: a word\n"
+    assert listing_sum(said) == (2u64, 1200u64)
+}
+
+test "a zip is unpacked beside itself into a new folder, over nothing; of one thing, a Mac gets the thing" {
+    provide { std.sys.Host, desk.ffi.Proc, launch.Posix } {
+        if !there(PACKER) { return }
+        try {
+            let dir = std.r#test.TempDir.with_prefix("desk-unzip")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            std.sys.Fs.create_dir("$root/src")?
+            std.sys.Fs.create_dir("$root/out")?
+            put_in("$root/src/one", "A")?
+            put_in("$root/src/-two é", "B")?
+            std.sys.Fs.symlink("one", "$root/src/near")?
+            packs(["-cf", "$root/out/set.zip", "-C", "$root/src", "./one", "./-two é", "near"])
+            packs(["-cf", "$root/out/one.zip", "-C", "$root/src", "one"])
+            put_in("$root/out/set", "kept")?
+            let all = unzipped("$root/out/set.zip", true)
+            assert all is .Ok(to) && to == "$root/out/set 2"
+            assert in_file("$root/out/set 2/one") == "A" && in_file("$root/out/set 2/-two é") == "B" && in_file("$root/out/set") == "kept"
+            assert std.sys.Fs.read_link("$root/out/set 2/near")? == "one"
+            let wrapped = unzipped("$root/out/one.zip", false)
+            assert wrapped is .Ok(w) && w == "$root/out/one" && in_file("$root/out/one/one") == "A"
+            put_in("$root/lone", "C")?
+            packs(["-cf", "$root/out/z.zip", "-C", "$root", "lone"])
+            put_in("$root/out/lone", "mine")?
+            let alone = unzipped("$root/out/z.zip", true)
+            assert alone is .Ok(l) && l == "$root/out/lone 2" && in_file(l) == "C" && in_file("$root/out/lone") == "mine"
+            // set.zip, one.zip, z.zip, set, set 2, one, lone, lone 2: nothing of ours stays
+            assert only_here("$root/out", 8)
+        } catch {
+            std.sys.IoError { .. } => { assert false }
+        }
+    }
+}
+
+test "hostile zips write nothing outside, and what is refused leaves nothing" {
+    provide { std.sys.Host, desk.ffi.Proc, launch.Posix } {
+        if !there(PACKER) { return }
+        try {
+            let dir = std.r#test.TempDir.with_prefix("desk-hostile")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            for d in ["src", "src2", "src2/way", "out", "safe"] { std.sys.Fs.create_dir("$root/$d")? }
+            put_in("$root/src/a", "bad")?
+            put_in("$root/src2/way/hit", "bad")?
+            put_in("$root/safe/a", "mine")?
+            // climbs out
+            packs(["-cf", "$root/out/up.zip", "-C", "$root/src", "-s", "|^a|../../safe/a|", "a"])
+            assert unzipped("$root/out/up.zip", false) is .Err(_)
+            assert in_file("$root/safe/a") == "mine" && only_here("$root/out", 1)
+            // names a whole path: it lands inside the new folder or nowhere
+            packs(["-cf", "$root/out/abs.zip", "-C", "$root/src", "-s", "|^a|$root/safe/a|", "a"])
+            let _ = unzipped("$root/out/abs.zip", false)
+            assert in_file("$root/safe/a") == "mine" && only_here("$root/safe", 1)
+            // a link out, and a file written through it
+            std.sys.Fs.symlink("$root/safe", "$root/src/way")?
+            packs(["-cf", "$root/out/through.zip", "-C", "$root/src", "way", "-C", "$root/src2", "way/hit"])
+            let through = unzipped("$root/out/through.zip", false)
+            assert !there("$root/safe/hit") && only_here("$root/safe", 1)
+            if through is .Ok(to) { assert !there("$to/way") || is_folder("$to/way") }
+            // links that only point out are taken away
+            std.sys.Fs.symlink("$root/safe/a", "$root/src/whole")?
+            std.sys.Fs.symlink("../../safe/a", "$root/src/climbs")?
+            packs(["-cf", "$root/out/links.zip", "-C", "$root/src", "a", "whole", "climbs"])
+            let links = unzipped("$root/out/links.zip", false)
+            assert links is .Ok(l) && in_file("$l/a") == "bad" && !there("$l/whole") && !there("$l/climbs")
+            // too large, too many, not a zip
+            packs(["-cf", "$root/out/big.zip", "-C", "$root/src", "a"])
+            let before = std.sys.Fs.list_lossless("$root/out")?.entries.len()
+            assert unzipped("$root/out/big.zip", false, 2u64, 10u64) is .Err(why) && why == "it would take too much room"
+            assert unzipped("$root/out/big.zip", false, 100u64, 0u64) is .Err(many) && many == "it holds too many files"
+            assert only_here("$root/out", before)
+            put_in("$root/out/no.zip", "plain words")?
+            assert unzipped("$root/out/no.zip", false) is .Err(_) && only_here("$root/out", before + 1)
+        } catch {
+            std.sys.IoError { .. } => { assert false }
+        }
+    }
+}
