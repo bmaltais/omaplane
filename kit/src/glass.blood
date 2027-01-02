@@ -409,6 +409,22 @@ fn Pane.inner(p: Pane, e: Edge) -> engine.ffi.FrontVertex {
     engine.ffi.FrontVertex { a: [e.x / p.w * 2.0 - 1.0, 1.0 - e.y / p.h * 2.0, d, p.rim], b: [e.at.nx, e.at.ny, p.dark, 0.0] }
 }
 
+/// Lays flat glass over the plate's own line where the tail `c` leaves it: as deep as the line is, from there in.
+fn Pane.mouth(p: Pane, mut quads: Vec<engine.ffi.FrontVertex>, c: Cut) {
+    // to a px past the shared side, and stopping short of its ends, where the slants' line takes over
+    let r = match c {
+        .Point(x, y, half, _) => engine.geom.rect(x - half + 1.0, y - p.rim, 2.0 * half - 2.0, p.rim + 0.5)
+        .Side(x, y, half, long) => engine.geom.rect(if long < 0.0 { x - 0.5 } else { x - p.rim }, y - half + 1.0, p.rim + 0.5, 2.0 * half - 2.0)
+        _ => return
+    }
+    let at: [(f32, f32); 6] = [(r.x, r.y), (r.x + r.w, r.y), (r.x + r.w, r.y + r.h), (r.x, r.y), (r.x + r.w, r.y + r.h), (r.x, r.y + r.h)]
+    // (no way out to step along: each corner stands at its place and says it is as deep as the line)
+    for q in at {
+        let v = p.corner(kit.tab.Point { x: q.0, y: q.1, nx: 0.0, ny: 0.0 }, p.rim)
+        quads.push(v)
+    }
+}
+
 /// Puts the pane of outline `cut` into `quads`; how many corners it took.
 pub fn quads(mut quads: Vec<engine.ffi.FrontVertex>, numbers: [f32; 49], w: f32, h: f32, cut: Cut, night: bool) -> u32 {
     let before = quads.len()
@@ -417,8 +433,9 @@ pub fn quads(mut quads: Vec<engine.ffi.FrontVertex>, numbers: [f32; 49], w: f32,
     // no rim is wider than the corner it goes round, or it would fold over
     if cut is .Plate(_, k) { rim = std.f32.min(rim, std.f32.max(k, 2.0)) }
     if cut is .Fan(_, _, inner, outer, _, _) { rim = std.f32.min(rim, 0.3 * (outer - inner)) }
-    // a tail is too small for more than its edge
-    if cut is .Point(_, _, _, _) || cut is .Side(_, _, _, _) { rim = std.f32.min(rim, 2.0) }
+    // a tail is its plate's edge going on: no deeper than the bright line, and flat inside from there
+    let tail = cut is .Point(_, _, _, _) || cut is .Side(_, _, _, _)
+    if tail { rim = std.f32.ceil(3.0 * if numbers[LINE_WIDE] > 0.0 { 0.5 * numbers[LINE_WIDE] } else { 1.0 }) }
     let dark: f32 = if night { 1.0 } else { 0.0 }
     // from just outside, for the soft edge, in to where the rim ends
     let rows: [f32; 6] = [-1.0, 0.8, 2.0, 0.3 * rim, 0.6 * rim, rim]
@@ -427,10 +444,12 @@ pub fn quads(mut quads: Vec<engine.ffi.FrontVertex>, numbers: [f32; 49], w: f32,
         .Tab(q, _) => q.h
         .Plate(q, _) => 0.5 * std.f32.min(q.w, q.h)
         .Fan(_, _, inner, outer, _, _) => 0.5 * (outer - inner)
-        .Point(_, _, _, high) => 0.5 * high
-        .Side(_, _, _, long) => 0.5 * std.f32.abs(long)
+        .Point(_, _, _, _) => rim
+        .Side(_, _, _, _) => rim
     }
     let pane = Pane { w, h, rim, dark, half }
+    // first, so that the slants' line lies over it
+    if tail { pane.mouth(mut quads, cut) }
     for line in edges(cut, rim) {
         for i in 1..line.len() {
             let a = line[i - 1].at
@@ -443,6 +462,16 @@ pub fn quads(mut quads: Vec<engine.ffi.FrontVertex>, numbers: [f32; 49], w: f32,
             let up = pane.inner(line[i - 1])
             let on = pane.inner(line[i])
             for v in [up, pane.corner(a, rim), pane.corner(b, rim), up, pane.corner(b, rim), on] { quads.push(v) }
+        }
+    }
+    // One edge round a plate and its tail: the tail is lit as the side of the plate it hangs from (its own slant
+    // would be notched or dim), by the plate's rim.
+    if tail {
+        let out: (f32, f32) = if cut is .Side(_, _, _, long) { (if long < 0.0 { -1.0 } else { 1.0 }, 0.0) } else { (0.0, 1.0) }
+        for i in before..quads.len() {
+            quads[i].a[3] = numbers[RIM]
+            quads[i].b[0] = out.0
+            quads[i].b[1] = out.1
         }
     }
     (quads.len() - before).to_u32()
@@ -483,4 +512,16 @@ pub fn panes(mut quads: Vec<engine.ffi.FrontVertex>, numbers: [f32; 49], w: f32,
         })
     }
     (n, over)
+}
+
+test "a tail is lit as the side it hangs from, and covers the plate's line at its mouth" {
+    let quads_of: Vec<engine.ffi.FrontVertex> = []
+    let _ = quads(mut quads_of, plain().v, 200.0, 200.0, .Point(100.0, 100.0, 20.0, 15.0), true)
+    let deepest: f32 = 0.0
+    for i in 0..quads_of.len() {
+        assert quads_of[i].b[0] == 0.0 && quads_of[i].b[1] == 1.0
+        deepest = std.f32.max(deepest, quads_of[i].a[2])
+    }
+    // the mouth's patch comes first, its top as far into the plate as the line goes
+    assert std.f32.abs((1.0 - quads_of[0].a[1]) * 100.0 - (100.0 - deepest)) < 0.01
 }
