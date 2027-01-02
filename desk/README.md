@@ -2495,6 +2495,8 @@ A file may give the pane another shape (`looks/bars/skylight-quick.toml`, Skylig
   `piece = key` stands in it (`strokes`, `click`). One called `edit` is the pencil: on, a press on a tile leaves it
   out (a line at its corner) or takes it back (a cross), which is the setting `quick.wifi`, `quick.bluetooth`,
   `quick.power`, `quick.nightlight`, `quick.dnd` or `quick.night`; kept, and heeded by every look's pane.
+  One called `battery` is the computer's charge at the foot's left, its picture filled as `fill` says (as the top
+  bar's) with the percent beside it; left out on a computer with none.
 - `tall` a tile's height where it is not `cell`, `under` the room under it for its name (a `round`, `wide` or `list`
   tile is then one cell and switches by a press anywhere on it), `corner` the tile's corner.
 - `slider_tall`: each slider has a row of this height, without name and state; `knob` is its knob.
