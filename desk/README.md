@@ -2674,6 +2674,18 @@ name, a file in the program's own folder, or the pixels it gives. Not done: a na
 menu rows, the recolouring of dark symbolic icons, and submenus a program fills only when each is about to show.
 `tools/tray.sh` tries it, on a bus of its own with made-up programs (`tools/tray_standin.py`).
 
+### Counts on dock icons
+
+A program that counts something (mail, a chat) says so with `com.canonical.Unity.LauncherEntry.Update` on the session
+bus, and a dock whose file has `badge` under `[apps]` draws it on that program's icon: Glass's, as the Mac's red disc
+at the top right, a pill for two or three digits, `999+` above 999, growing with the icon. `badge` is the disc's
+height as a share of the icon (0 or unsaid: none), with `badge_past`, `badge_up`, `badge_letter`, `badge_weight`,
+`badge_fill`, `badge_ink`; `badge_shown` is the person's switch, Notifications, "Badges on Dock icons". A key shows
+the count of the desktop file it stands for (`mail.desktop`, or a window's app id of that name); windows' thumbnails
+show none. A count goes when its program hides it or leaves the bus. Progress and urgency are read and kept
+(`bus.badge`) but nothing draws them yet. One said before the desk was started is not known until it is said again.
+We also queue for the name `com.canonical.Unity`, without which some programs say nothing.
+
 ## Settings pages
 
 **The window.** Open it from the search ("Settings"), from the right button's menu on empty ground, or with the
