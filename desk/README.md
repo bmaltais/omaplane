@@ -842,7 +842,8 @@ window. It is a first version.
     window's keys, with a merged title), `more = true` (a row box too narrow for its boxes puts the last ones behind
     ">>"), `lines = true` (a hairline between its parts, as a card of rows has), `pop = [w, h]` (not of a box: the
     menu of that id, or a sheet, opens as a popover of that room, its rows laid out by `[place.ID]`), `scroll = true`
-    (a column moved by the wheel in the room left to it, cut at its edges; a slider or switch shows only whole).
+    (a column moved by the wheel in the room left to it, cut at its edges, with a bar in its right margin when there is
+    more; a slider or switch shows only whole).
   - `[place.BOX]`: `ID = [col, row, wide, high]`, `hide`.
   - `[role.NAME]`: `shape`, `radius`, `size`, `weight`, `align`, `inset` (of words; a box's ground stands in by it), `high` (a lower ground in the middle of its room), `shadow` (a soft
     one round a box or a canvas), `mark` (`arrows`: a pop-up key, whose list opens with the chosen row over it;
