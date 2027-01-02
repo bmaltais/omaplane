@@ -1080,27 +1080,47 @@ window. It is a first version.
 
   **The weather.** Nothing vanishes from one picture to the next: what is there dries, runs off the edge or falls
   out, also when the amount is lowered or the kind changes (reduced motion clears it at once). There is one wind, a
-  slowly turning part with gusts at random, which pushes the drops and carries what falls.
+  slowly turning part with gusts at random, which pushes the drops and carries the snow; petals, leaves and dust have
+  an air of their own, after the same wind.
   - *Rain* is a small simulation of a pane in each window (`src/sky_water.blood`), in steps of 1/40 s, at most 1200
     drops and 900 pieces of trail. A drop stands until its weight and the wind beat the grip of its edge, which
     differs from drop to drop and from place to place on the glass; then it slides, faster when heavier, takes in
     what it meets, leaves beads and a trail that breaks up, and stops when it has lost enough. Drops that touch
     flow into one, keeping their water. New rain lands slanted in the wind, more on the side it comes from. Small
     drops dry slowly. While the window is covered the pane stands still.
-  - *Snow, wet snow, ice pellets, petals, leaves and dust* keep no state: each flake is found from its number and the
-    time, by one row of a table in `engine/shaders/weather.wgsl` (size, speed, sway, turning, how the wind takes it,
-    shape, colour). Far ones are smaller and slower, near ones soft. Leaves go from green to their autumn colours;
-    motes glow in the light. Another thing that falls is another row and perhaps a shape. The weather has a clock of
-    its own that stands in a pause, so that nothing jumps when it goes on.
+  - *Snow, wet snow and ice pellets* keep no state: each flake is found from its number and the time, by one row of
+    a table in `engine/shaders/weather.wgsl` (size, speed, sway, turning, how the wind takes it, shape, colour). Far
+    ones are smaller and slower, near ones soft. The weather has a clock of its own that stands in a pause, so that
+    nothing jumps when it goes on.
+  - *Petals, leaves and dust* are bodies with a state (`src/sky_fall.blood`), each window its own, at most 400, in
+    steps of 1/60 s with the picture between two of them. A petal or leaf is a stiff plate in three dimensions: its
+    weight, the lift of its speed and of its turning, drag by the angle at which the air meets it, the air it carries,
+    a weight toward the stalk and a small twist. So it glides, stalls and slips back, or turns over and drifts off,
+    now and then spinning about the upright, as its width and mass a square metre say (the dimensionless moment of
+    inertia of the papers below: a maple 0.6, a willow 2.7), and it is seen as it is turned, from a little above. The
+    flat plate of the papers, let go in this code, flutters at 1.1 and tumbles at 1.4 as theirs does. The screen
+    stands for 1.8 m at the nearest leaves and three times that at the farthest; leaves fall at 0.4 to 0.7 m/s in
+    still air, petals slower, and all of time is slowed by 0.55, as real speeds look hurried on a wallpaper. The air
+    (`src/sky_air.blood`) differs by place and time: the sky's wind, eddies without sources carried along by it, and
+    gusts that run across the screen, lift what they meet and let it go. Motes go with that air. A new kind or more
+    of one comes in from above; of fewer, those that fell out do not come again. Another leaf is a row of `plate_of`
+    and of the card's table.
+  - What the bodies cost the processor, 200 of them, a picture of 24 a second: about 0.15 ms for maple leaves and at
+    most 0.27 ms for the small and the narrow ones (petals, birch, willow), 0.05 ms for motes. The card takes as
+    long as for the petals and leaves before.
+  - Petals and leaves, after: A. Andersen, U. Pesavento and Z. J. Wang, *Analysis of transitions between fluttering,
+    tumbling and steady descent of falling cards* (the equations and numbers used) and *Unsteady aerodynamics of
+    fluttering and tumbling plates*, both J. Fluid Mech. 541, 2005; U. Pesavento and Z. J. Wang, *Falling paper*,
+    Phys. Rev. Lett. 93, 2004. Through them: Y. Tanabe and K. Kaneko, PRL 73, 1994; A. Belmonte, H. Eisenberg and
+    E. Moses, PRL 81, 1998; S. Field and others, *Chaotic dynamics of falling disks*, Nature 388, 1997. The eddies:
+    R. Bridson, J. Hourihan and M. Nordenstam, *Curl-noise for procedural fluid flow*, SIGGRAPH 2007.
   - The ideas, no code: K.-C. Chen, P.-S. Chen and S.-K. Wong, *Real-time simulation of water drops and flows on
     glass panes*, Computers & Graphics 37, 2013 (particles, merging, left drops); N. Nakata, M. Kakimoto and
     T. Nishita, *Real-time animation of droplets on a hydrophobic windshield*, IPSJ CG-147, 2012 (contact angle
     hysteresis, wind on the drops); K. Kaneda and others, 1993 (wet paths); Y. I. Frenkel, 1948, translated in
     arXiv:physics/0503051 (when a drop slides, why its trail breaks); U. Thiele and others, *Sliding drops on an
     inclined plane*, 2002; J. D. Locatelli and P. V. Hobbs, JGR 79, 1974 (how fast snow falls); K. Libbrecht's guide
-    to snow crystals (their shapes). Petals and leaves move as light plates do: A. Andersen, U. Pesavento and Z. J. Wang,
-    *Unsteady aerodynamics of fluttering and tumbling plates*, J. Fluid Mech. 541, 2005, and S. Field and others,
-    *Chaotic dynamics of falling disks*, Nature 388, 1997.
+    to snow crystals (their shapes).
   - What it costs, Ebb moving under it, Glass 1920x1080, nothing open, amount 60: rain has the desk run about 14 %
     more instructions than the drops before it did (94 against 83 million a second), which had no state; snow the
     same as before. The card takes no longer a picture.

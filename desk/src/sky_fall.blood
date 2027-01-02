@@ -1,0 +1,432 @@
+/// Leaves, petals and dust falling through the air: each is a body with a state, moved on in steps of one length,
+/// so that where it is at a time does not depend on how many pictures were drawn on the way; the picture lies
+/// between two steps. The card gets a mark for each (weather.wgsl).
+///
+/// A leaf or petal is a stiff plate in three dimensions under its weight and the forces of the air that moves past
+/// it (sky_air.blood). The forces are the quasi-steady model of falling cards: A. Andersen, U. Pesavento and
+/// Z. J. Wang, "Analysis of transitions between fluttering, tumbling and steady descent of falling cards", J. Fluid
+/// Mech. 541, 2005, 91-104 (equations 4.4 to 4.9: lift from the plate's speed and from its turning, drag by the
+/// angle of attack, added mass, a torque that damps turning; with their numbers), and their "Unsteady aerodynamics
+/// of fluttering and tumbling plates", same volume, 65-90; after U. Pesavento and Z. J. Wang, PRL 93, 2004, and
+/// Y. Tanabe and K. Kaneko, PRL 73, 1994. Which a plate does, flutter or tumble, is decided by its dimensionless
+/// moment of inertia `I* = (mass per area) / (2 * density of air * half width)` (also S. Field and others,
+/// Nature 388, 1997; A. Belmonte, H. Eisenberg and E. Moses, PRL 81, 1998). The papers' plate is flat and falls in
+/// one plane; what is added here to make it a leaf in three: the same forces written without a frame, turning
+/// about both axes of the plate (the long one's by strips), a centre of weight toward the stalk and a little off
+/// the midrib, and a small twist that turns it about its own face.
+///
+/// Inside a step a plate is reckoned in its own units: length its half width `a`, speed `sqrt(m g / (2 rho))`.
+namespace desk.app
+
+/// Steps a second of the weather's clock, and the most that are made up after a stop.
+const FALL_RATE: f32 = 60.0
+const FALL_CATCH_UP: u64 = 120
+/// One factor for all of time: real speeds look hurried on a wallpaper.
+const FALL_SLOW: f32 = 0.55
+/// How many px of a window 1080 high stand for a metre at the nearest leaves (depth 1): the screen is 1.8 m high
+/// there, and three times that at the farthest.
+const FALL_PPM: f32 = 600.0
+const FALL_FAR: f32 = 3.0
+/// The rows of the card's table that are simulated: petals to dust (the rows before them are snow and ice).
+const FIRST_BODY_ROW: u64 = 3
+const DUST_ROW: u32 = 9
+/// The most of all bodies together.
+const MOST_BODIES: u64 = 400
+const AIR_RHO: f32 = 1.2
+const GRAVITY: f32 = 9.81
+const FALL_PI: f32 = 3.14159265
+/// The lift of the plate's speed and of its turning, drag edge on and face on (A - B, A + B), and the damping of
+/// its turning (Andersen, Pesavento and Wang 2005b, section 5).
+const LIFT_T: f32 = 1.2
+const LIFT_R: f32 = 3.14159265
+const DRAG_A: f32 = 1.4
+const DRAG_B: f32 = 1.0
+
+/// A turning, as a quaternion.
+@derive(Copy)
+struct Quat { w: f32 = 1.0, x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
+
+fn q_mul(a: Quat, b: Quat) -> Quat {
+    Quat { w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z, x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w }
+}
+
+fn q_norm(q: Quat) -> Quat {
+    let n = std.f32.sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z)
+    Quat { w: q.w / n, x: q.x / n, y: q.y / n, z: q.z / n }
+}
+
+/// The turning by `angle` about `axis`, of any length.
+fn q_about(axis: V3, angle: f32) -> Quat {
+    let n = v_len(axis)
+    if n < 0.000001 { return Quat {} }
+    let s = std.f32.sin(angle * 0.5) / n
+    Quat { w: std.f32.cos(angle * 0.5), x: axis.x * s, y: axis.y * s, z: axis.z * s }
+}
+
+/// `v` of the plate's frame in the world's.
+fn q_turn(q: Quat, v: V3) -> V3 {
+    let u = V3 { x: q.x, y: q.y, z: q.z }
+    let t = v_mul(v_cross(u, v), 2.0)
+    v_add(v, v_add(v_mul(t, q.w), v_cross(u, t)))
+}
+
+/// `v` of the world's frame in the plate's.
+fn q_back(q: Quat, v: V3) -> V3 { q_turn(Quat { w: q.w, x: -q.x, y: -q.y, z: -q.z }, v) }
+
+/// One that falls. The plate's own axes: x across it, y out of its face, z along it toward its tip. `at` in metres
+/// from the middle of what is seen, at its own distance `depth`; `turning` in its own axes, rad/s.
+@derive(Copy)
+struct Body {
+    row: u32 = 4
+    depth: f32 = 2.0
+    at: V3 = V3 {}
+    speed: V3 = V3 {}
+    way: Quat = Quat {}
+    turning: V3 = V3 {}
+    was_at: V3 = V3 {}
+    was_way: Quat = Quat {}
+    /// Half its width, m; how much longer than wide; its mass a square metre, kg.
+    half: f32 = 0.05
+    long: f32 = 1.0
+    mass: f32 = 0.08
+    /// The damping of its turning.
+    damp: f32 = 0.2
+    /// Where its weight lies, in half widths from the middle: toward the stalk along it, and off the midrib.
+    stalk: f32 = 0.08
+    aside: f32 = 0.0
+    /// What turns it about its own face.
+    twist: f32 = 0.0
+    seed: f32 = 0.0
+}
+
+/// What the bodies of a row are like: half width (m), length to width, mass a square metre (kg), damping, how far
+/// the weight lies toward the stalk, and the twist.
+@derive(Copy)
+struct Plate { half: f32, long: f32, mass: f32, damp: f32, stalk: f32, twist: f32 }
+
+fn plate_of(row: u32) -> Plate {
+    // petals: light and slow, damped much by the air at their size
+    if row == 3 { return Plate { half: 0.018, long: 1.2, mass: 0.048, damp: 0.4, stalk: 0.04, twist: 0.08 } }
+    // maple: broad, glides, now and then spins
+    if row == 4 { return Plate { half: 0.062, long: 1.0, mass: 0.09, damp: 0.2, stalk: 0.07, twist: 0.14 } }
+    // oak: stiff and heavier
+    if row == 5 { return Plate { half: 0.036, long: 1.7, mass: 0.12, damp: 0.22, stalk: 0.08, twist: 0.04 } }
+    // birch: small and quick
+    if row == 6 { return Plate { half: 0.024, long: 1.25, mass: 0.12, damp: 0.18, stalk: 0.06, twist: 0.05 } }
+    // ginkgo: a fan that spirals
+    if row == 7 { return Plate { half: 0.036, long: 0.85, mass: 0.085, damp: 0.2, stalk: 0.025, twist: 0.3 } }
+    // willow: narrow, turning about its length
+    if row == 8 { return Plate { half: 0.013, long: 5.0, mass: 0.085, damp: 0.12, stalk: 0.01, twist: 0.03 } }
+    // a mote
+    Plate { half: 0.002, long: 1.0, mass: 0.01, damp: 0.0, stalk: 0.0, twist: 0.0 }
+}
+
+/// The dimensionless moment of inertia `I*` of a plate.
+fn plate_inertia(half: f32, mass: f32) -> f32 { mass / (2.0 * AIR_RHO * half) }
+
+/// The speed its own units count in, m/s.
+fn plate_unit(mass: f32) -> f32 { std.f32.sqrt(mass * GRAVITY / (2.0 * AIR_RHO)) }
+
+/// The `x` with `c * x - a x x = b`.
+fn spun_back(c: f32, a: V3, b: V3) -> V3 {
+    let top = v_add(v_add(v_mul(b, c * c), v_mul(v_cross(a, b), c)), v_mul(a, v_dot(a, b)))
+    v_mul(top, 1.0 / (c * (c * c + v_dot(a, a))))
+}
+
+/// A plate moved on by `dt` s in air moving at `air`.
+fn plate_step(b: Body, air: V3, dt: f32) -> Body {
+    let out = b
+    let unit = plate_unit(b.mass)
+    let time = b.half / unit
+    let parts = std.f32.clamp(std.f32.ceil(dt / time / 0.08), 1.0, 4.0)
+    let h = std.f32.min(dt / time / parts, 0.2)
+    let m = plate_inertia(b.half, b.mass)
+    let wind = v_mul(air, 1.0 / unit)
+    let v = v_mul(b.speed, 1.0 / unit)
+    let om = v_mul(b.turning, time)
+    let q = b.way
+    let at = b.at
+    let s = b.long
+    // the moments of inertia about its own axes, what turning the air with it adds included
+    let j1 = s * s * (m / 4.0 + s / 8.0)
+    let j2 = m * (1.0 + s * s) / 4.0 + 0.02
+    let j3 = m / 4.0 + 1.0 / 8.0
+    for _ in 0..parts.to_u64() {
+        let u = v_sub(v, wind)
+        let n = q_turn(q, V3 { y: 1.0 })
+        let un = v_dot(u, n)
+        let pace = v_len(u) + 0.00001
+        // lift from its speed: at right angles to it, most at 45 degrees
+        let lift = v_mul(v_sub(v_mul(u, un), v_mul(n, pace * pace)), 2.0 / FALL_PI * LIFT_T * un / pace)
+        // lift from its turning (none from turning about its face)
+        let turn = q_turn(q, om)
+        let over = v_sub(turn, v_mul(n, v_dot(turn, n)))
+        let spin = v_mul(v_cross(over, u), 2.0 / FALL_PI * LIFT_R)
+        let drag = ((DRAG_A - DRAG_B) * pace + 2.0 * DRAG_B * un * un / pace) / FALL_PI
+        // the torques, in its own axes, from the state the step began with
+        let ub = q_back(q, u)
+        let force = q_back(q, v_add(v_add(lift, spin), v_mul(u, -drag)))
+        let along = b.stalk * s
+        let t1 = s * ub.y * ub.z - along * force.y
+        // (the twist turns it as long as air goes through its face, not when it cuts it edge on)
+        let t2 = along * force.x - b.aside * force.z + b.twist * std.f32.abs(ub.y) * pace
+        let t3 = -ub.x * ub.y + b.aside * force.y
+        let d1 = (b.damp + b.damp * std.f32.abs(om.x)) * s * s * s
+        let d2 = 0.6 * (b.damp + b.damp * std.f32.abs(om.y))
+        let d3 = b.damp + b.damp * std.f32.abs(om.z)
+        let next = V3 {
+            x: (j1 * om.x + h * (t1 - (j3 - j2) * om.y * om.z)) / (j1 + h * d1),
+            y: (j2 * om.y + h * (t2 - (j1 - j3) * om.z * om.x)) / (j2 + h * d2),
+            z: (j3 * om.z + h * (t3 - (j2 - j1) * om.x * om.y)) / (j3 + h * d3),
+        }
+        om = V3 { x: std.f32.clamp(next.x, -3.0, 3.0), y: std.f32.clamp(next.y, -3.0, 3.0), z: std.f32.clamp(next.z, -3.0, 3.0) }
+        q = q_norm(q_mul(q, q_about(om, v_len(om) * h)))
+        // then its speed, by what the plate and the air it carries with it have of momentum: that air weighs only
+        // across the face, so the face it has turned to says what the sum is. Drag is taken at the step's end and
+        // the lift of the turning half way, so that no gust and no spin can blow the sum up.
+        let face = q_turn(q, V3 { y: 1.0 })
+        let half = v_mul(over, LIFT_R * h / FALL_PI)
+        let c = m + h * drag
+        let was = v_add(v_add(v_mul(v, m), v_mul(n, un)), v_mul(face, v_dot(face, wind)))
+        let given = v_add(v_mul(v_add(lift, V3 { y: -1.0 }), h), v_mul(wind, h * drag))
+        let turned = v_cross(half, v_sub(v, v_mul(wind, 2.0)))
+        let have = spun_back(c, half, v_add(was, v_add(given, turned)))
+        let across = spun_back(c, half, face)
+        v = v_sub(have, v_mul(across, v_dot(face, have) / (1.0 + v_dot(face, across))))
+        let fast = v_len(v)
+        if fast > 12.0 { v = v_mul(v, 12.0 / fast) }
+        at = v_add(at, v_mul(v, h * b.half))
+    }
+    out.at = at
+    out.speed = v_mul(v, unit)
+    out.turning = v_mul(om, 1.0 / time)
+    out.way = q
+    out
+}
+
+/// A mote goes with the air, sinking a little.
+fn mote_step(b: Body, air: V3, dt: f32) -> Body {
+    let out = b
+    let follow = std.f32.min(dt / 0.25, 1.0)
+    let own = 6.283 * b.seed
+    let aim = V3 { x: air.x + 0.05 * std.f32.sin(own + 2.1 * b.at.y / 0.3), y: air.y - 0.035 + 0.05 * std.f32.sin(own * 3.0 + 1.7 * b.at.x / 0.3), z: air.z }
+    out.speed = v_add(b.speed, v_mul(v_sub(aim, b.speed), follow))
+    out.at = v_add(b.at, v_mul(out.speed, dt))
+    out
+}
+
+struct Fall {
+    /// The steps made, and how far the picture is toward the last one.
+    steps: u64 = 0
+    between: f32 = 1.0
+    bodies: Vec<Body> = []
+    /// How many of each row were asked for last.
+    want: [u64; 10] = [0; 10]
+    dice: u64 = 40127
+    /// Half of what is seen, px of a window 1080 high.
+    half_w: f32 = 960.0
+    half_h: f32 = 540.0
+}
+
+/// 0 to 1.
+fn Fall.roll(mut f: Fall) -> f32 {
+    f.dice = (f.dice * 48271) % 2147483647
+    (f.dice % 1000003).to_f32() / 1000003.0
+}
+
+/// A body's half room, m: past it it is not seen. `x`: across, `y`: up and down.
+fn Fall.room(f: Fall, depth: f32) -> (f32, f32) {
+    let m = depth / FALL_PPM
+    ((f.half_w + 90.0) * m, (f.half_h + 90.0) * m)
+}
+
+/// A new one of `row` at `depth`, somewhere above what is seen (`over`: how far, as a share of the screen's
+/// height), or anywhere on it (`over` below 0).
+fn Fall.born(mut f: Fall, row: u32, depth: f32, over: f32) -> Body {
+    let (wide, tall) = f.room(depth)
+    let p = plate_of(row)
+    let size = 0.8 + 0.4 * f.roll()
+    let x = (f.roll() * 2.0 - 1.0) * wide
+    let y = if over < 0.0 { (f.roll() * 2.0 - 1.0) * tall } else { tall + over * 2.0 * tall * f.roll() }
+    let at = V3 { x, y, z: (f.roll() - 0.5) * 0.2 }
+    // turned any way about the upright, and tipped a good way from flat
+    let yaw = q_about(V3 { y: 1.0 }, f.roll() * 2.0 * FALL_PI)
+    let tip = q_about(V3 { x: f.roll() - 0.5, z: f.roll() - 0.5 }, 0.2 + 1.1 * f.roll())
+    let way = q_norm(q_mul(yaw, tip))
+    let sign: f32 = if f.roll() < 0.5 { -1.0 } else { 1.0 }
+    let speed = V3 { y: -0.6 * plate_unit(p.mass) }
+    // let go with a little turning of its own
+    let spin = plate_unit(p.mass) / p.half
+    let turning = V3 { x: (f.roll() - 0.5) * 0.6 * spin / (p.long * p.long), z: (f.roll() - 0.5) * 1.4 * spin }
+    Body {
+        row, depth, at, speed, way, turning, was_at: at, was_way: way,
+        half: p.half * size, long: p.long * (0.9 + 0.2 * f.roll()), mass: p.mass * (0.75 + 0.5 * f.roll()), damp: p.damp * (0.8 + 0.4 * f.roll()),
+        stalk: p.stalk * (0.5 + f.roll()), aside: 0.03 * (f.roll() - 0.5), twist: sign * p.twist * 2.0 * f.roll() * f.roll(), seed: f.roll(),
+    }
+}
+
+/// A depth: most are far.
+fn Fall.depth_of(mut f: Fall) -> f32 { FALL_FAR - (FALL_FAR - 1.0) * std.f32.pow(f.roll(), 1.7) }
+
+/// Puts one in among the others so that the far are drawn first.
+fn Fall.put(mut f: Fall, b: Body) {
+    f.bodies.push(b)
+    let i = f.bodies.len() - 1
+    while i > 0 && f.bodies[i - 1].depth < b.depth {
+        f.bodies[i] = f.bodies[i - 1]
+        i -= 1
+    }
+    f.bodies[i] = b
+}
+
+fn Fall.count(f: Fall, row: u32) -> u64 {
+    let n: u64 = 0
+    for b in f.bodies { if b.row == row { n += 1 } }
+    n
+}
+
+/// Brings in what there is to be more of: above what is seen, or (`there`) all over it.
+fn Fall.fill(mut f: Fall, want: [u64; 10], there: [bool; 10]) {
+    for row in FIRST_BODY_ROW..10 {
+        let have = f.count(row.to_u32())
+        let more = if want[row] > have { want[row] - have } else { 0 }
+        for _ in 0..more {
+            if f.bodies.len() >= MOST_BODIES { break }
+            let depth = f.depth_of()
+            let b = f.born(row.to_u32(), depth, if there[row] { -1.0 } else { 0.9 })
+            f.put(b)
+        }
+    }
+    f.want = want
+}
+
+/// Takes away what there is more of than asked.
+fn Fall.cut(mut f: Fall, want: [u64; 10]) {
+    let have: [u64; 10] = [0; 10]
+    let kept: u64 = 0
+    for i in 0..f.bodies.len() {
+        let row = f.bodies[i].row.to_u64()
+        have[row] += 1
+        if have[row] > want[row] { continue }
+        f.bodies[kept] = f.bodies[i]
+        kept += 1
+    }
+    f.bodies.truncate(kept)
+}
+
+/// One step of all, in wind `steady` (`Sky.wind`).
+fn Fall.step(mut f: Fall, steady: f32) {
+    f.steps += 1
+    let dt = FALL_SLOW / FALL_RATE
+    let t = f.steps.to_f32() * dt
+    // how many of each row there are more than there are to be: those that fall out do not come again
+    let spare: [u64; 10] = [0; 10]
+    for row in FIRST_BODY_ROW..10 {
+        let have = f.count(row.to_u32())
+        spare[row] = if have > f.want[row] { have - f.want[row] } else { 0 }
+    }
+    let kept: u64 = 0
+    for i in 0..f.bodies.len() {
+        let b = f.bodies[i]
+        b.was_at = b.at
+        b.was_way = b.way
+        let air = air_at(V3 { x: b.at.x, y: b.at.y, z: b.at.z + 1.7 * b.depth }, t, steady)
+        b = if b.row == DUST_ROW { mote_step(b, air, dt) } else { plate_step(b, air, dt) }
+        // it keeps to its own distance, softly
+        b.speed.z -= b.at.z * 1.5 * dt + b.speed.z * 0.4 * dt
+        b.at.z = std.f32.clamp(b.at.z, -0.35, 0.35)
+        let (wide, tall) = f.room(b.depth)
+        // out at a side it comes in at the other, both out of sight
+        if b.at.x > wide || b.at.x < -wide {
+            b.at.x -= std.f32.signum(b.at.x) * 2.0 * wide
+            b.was_at = b.at
+        }
+        if b.at.y > 4.0 * tall { b.at.y = 4.0 * tall }
+        if b.at.y < -tall {
+            let row = b.row.to_u64()
+            if spare[row] > 0 {
+                spare[row] -= 1
+                continue
+            }
+            b = f.born(b.row, b.depth, 0.12)
+        }
+        f.bodies[kept] = b
+        kept += 1
+    }
+    f.bodies.truncate(kept)
+}
+
+/// Moves all on to `t` s of the weather's clock. `want`: how many of each row there are to be; `wide`, `tall`:
+/// what is seen, px of a window 1080 high. `there`: the rows whose bodies are not to come in from above (they were
+/// falling already). `still`: no time goes by for it (a pause, reduced motion): what is chosen is there at once.
+fn Fall.advance(mut f: Fall, t: f32, want: [u64; 10], steady: f32, wide: f32, tall: f32, there: [bool; 10], still: bool) {
+    f.half_w = std.f32.clamp(wide * 0.5, 16.0, 8000.0)
+    f.half_h = std.f32.clamp(tall * 0.5, 16.0, 8000.0)
+    let exact = std.f32.max(t * FALL_RATE, 0.0)
+    let whole = std.f32.floor(exact + 0.001)
+    let to = whole.to_u64() + 1
+    f.between = std.f32.clamp(exact - whole, 0.0, 1.0)
+    let anew = f.bodies.is_empty() && f.want == [0; 10]
+    if anew {
+        // those that are there already have been falling for a while
+        let running = to > 240 && there != [false; 10]
+        f.steps = if running { to - 240 } else { to - 1 }
+        f.fill(want, there)
+    } else if want != f.want {
+        // with no time going by there is none in which one could fall out or come in: it is there or gone
+        if still { f.cut(want) }
+        f.fill(want, [still; 10])
+    }
+    // the clock was set back
+    if f.steps > to { f.steps = to - 1 }
+    // after a long stop it goes on from where it was
+    if to - f.steps > 2 * FALL_CATCH_UP && !anew { f.steps = to - FALL_CATCH_UP }
+    while f.steps < to { f.step(steady) }
+}
+
+/// The bodies as marks for the card, on the ground around `mid` with `unit` plane px to one of a window 1080 high.
+/// For a plate: where and how large; its two axes as the screen sees them; its face (x, y), its distance with the
+/// sign of what its face shows, and its row and number by chance.
+fn Fall.marks(f: Fall, mut out: Vec<f32>, mid: [f32; 2], unit: f32) {
+    // the eye looks a little down on them
+    let lean = q_about(V3 { x: 1.0 }, 0.75)
+    let k = f.between
+    for b in f.bodies {
+        let x = b.was_at.x + (b.at.x - b.was_at.x) * k
+        let y = b.was_at.y + (b.at.y - b.was_at.y) * k
+        let z = b.was_at.z + (b.at.z - b.was_at.z) * k
+        let depth = std.f32.max(b.depth - z, 0.8)
+        let s = FALL_PPM / depth
+        let sx = mid[0] + x * s * unit
+        let sy = mid[1] - y * s * unit
+        let row = b.row.to_f32() + b.seed * 0.98
+        if b.row == DUST_ROW {
+            push_mark(mut out, [sx, sy, std.f32.max(b.half * s * 2.0, 2.4) * unit, 3.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, depth, row])
+            continue
+        }
+        // halfway between the two turnings, the shorter way round
+        let a = b.was_way
+        let c = b.way
+        let near: f32 = if a.w * c.w + a.x * c.x + a.y * c.y + a.z * c.z < 0.0 { -1.0 } else { 1.0 }
+        let way = q_norm(Quat { w: a.w * near + (c.w - a.w * near) * k, x: a.x * near + (c.x - a.x * near) * k, y: a.y * near + (c.y - a.y * near) * k, z: a.z * near + (c.z - a.z * near) * k })
+        let seen = q_mul(lean, way)
+        let e1 = q_turn(seen, V3 { x: 1.0 })
+        let e3 = q_turn(seen, V3 { z: 1.0 })
+        let n = q_turn(seen, V3 { y: 1.0 })
+        // edge on it is still a thin line: a little of its face is always shown
+        let det = e1.x * e3.y - e1.y * e3.x
+        let ax = e1.x
+        let ay = e1.y
+        if std.f32.abs(det) < 0.13 {
+            let long = std.f32.max(std.f32.hypot(e3.x, e3.y), 0.001)
+            let more = (if det < 0.0 { -0.13 } else { 0.13 }) - det
+            ax += more * e3.y / (long * long)
+            ay -= more * e3.x / (long * long)
+        }
+        let tip = b.half * b.long
+        // (the shapes are drawn 1 long from the middle to the tip; the narrow one's is a little longer)
+        let r = (if b.row == 8 { tip * 0.9 } else if b.row == 3 { b.half * 1.2 } else { std.f32.max(b.half, tip) * 1.05 }) * s * 1.15
+        let face: f32 = if n.z < 0.0 { -depth } else { depth }
+        push_mark(mut out, [sx, sy, r * unit, 2.0], [ax, -ay, e3.x, -e3.y], [n.x, -n.y, face, row])
+    }
+}
