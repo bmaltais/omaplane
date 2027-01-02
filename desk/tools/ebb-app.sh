@@ -186,6 +186,19 @@ if [ "$screens" = 1 ]; then
   press weather-list; shot menu
   press weather-0
   case "$(wall)" in *"sky 2 "*) fail "the snow does not stop" ;; esac
+  # follow the day asks for a place, and the clock is on the wallpaper while its switch is on
+  press follow
+  [ -n "$(place place-list)" ] || fail "no place to choose while it follows the day"
+  shot follow
+  press follow
+  last | grep -q '<n-place=\|<n-amount=' && fail "a row stays after its choice is gone"
+  scroll -30
+  press clock
+  wall | grep -q "clock '[0-9]" || fail "no clock on the wallpaper"
+  shot clock
+  press clock
+  wall | grep -q "clock ''" || fail "the clock stays"
+  scroll 30
   ebb=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
   act "app.close slab.$ebb"
   goes || fail "it stops with the window closed"

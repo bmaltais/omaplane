@@ -187,6 +187,9 @@ pub struct Answer {
     /// As the wallpaper: the desk draws a small clock on it.
     @std.Json(omit_empty) clock: Option<bool> = .None
     @std.Json(omit_empty) bar: Option<Bar> = .None
+    /// Parts of the window that are there no longer, and the order of those that are.
+    @std.Json(omit_empty) gone: Vec<str> = []
+    @std.Json(omit_empty) order: Vec<str> = []
 }
 
 fn fresh() -> Chosen { Chosen { palette: 1, blobs: 6, speed: 50, paused: 0, rest: 0, jump: 0, weather: 0, amount: 60, blend: 0, grain: 0, mix: 0, mine: 0, own: [0; 12], follow: 0, place: 0, sky: 0, wind: 0, left: 0, thunder: 0, clock: 0 } }
@@ -1220,6 +1223,20 @@ fn save(mut s: State, id: str) -> Option<Filing> {
 
 fn painted(move id: str) -> Option<Paint> { .Some(Paint { id, w: WIDE, h: HIGH, rect: [0, 0, 240, 135] }) }
 
+/// An answer with the whole window. The desk keeps a part that is not said again and puts a new one at the end, so
+/// the rows that are not there now are named as gone, and the others in their order.
+fn whole(s: State, move said: Answer) -> Answer {
+    let a = said
+    a.parts = window(s)
+    let most = s
+    most.chosen.follow = 1
+    most.chosen.weather = 1
+    most.chosen.mine = OWNS
+    for part in window(most) { if !a.parts.any({ p => p.id == part.id }) { a.gone.push(part.id.clone()) } }
+    for part in a.parts { a.order.push(part.id.clone()) }
+    a
+}
+
 fn put(move out_answer: Answer, mut out: [u8]) -> u32 {
     let bytes = std.bytes.of_str(std.json.encode(out_answer))
     if bytes.len() > out.len() { return 0xffffffffu32 }
@@ -1294,12 +1311,12 @@ pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     let size = member(v, "size")
     if size is .Object { .. } {
         s.wide = std.f64.clamp(member(size, "w").as_f64() ?? 0.0, 0.0, 4096.0).to_u32()
-        return put(Answer { parts: window(s) }, mut out)
+        return put(whole(s, Answer { parts: [] }), mut out)
     }
     let told = member(v, "wallpaper_is")
     if told is .Object { .. } {
         s.on = if member(told, "on").as_bool() ?? false { 1u32 } else { 0u32 }
-        return put(Answer { parts: window(s) }, mut out)
+        return put(whole(s, Answer { parts: [] }), mut out)
     }
     let key: str = member(member(v, "key"), "name").as_str() ?? ""
     let pressed: str = member(member(v, "press"), "id").as_str() ?? (member(member(v, "menu_row"), "id").as_str() ?? "")
@@ -1314,7 +1331,7 @@ pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     let slide = member(v, "slide")
     if slide is .Object { .. } {
         if !slid(mut s, member(slide, "id").as_str() ?? "", member(slide, "value").as_f64() ?? 0.0) { return put(Answer { parts: [] }, mut out) }
-        return put(Answer { parts: window(s), paint: painted("head"), asks: tick_in(s), state: .Some(kept(s.chosen)), menus: menus(s), bar: .Some(bar(s)) }, mut out)
+        return put(whole(s, Answer { parts: [], paint: painted("head"), asks: tick_in(s), state: .Some(kept(s.chosen)), menus: menus(s), bar: .Some(bar(s)) }), mut out)
     }
     if save(mut s, id) is .Some(filing) { return put(Answer { parts: [], asks: [Ask { file: .Some(move filing) }] }, mut out) }
     if id == "use" {
@@ -1323,7 +1340,7 @@ pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     }
     if !press(mut s, id) { return put(Answer { parts: [] }, mut out) }
     // (a window has one timer: asking again only sets it anew, which a pause or a change of the sky may need)
-    put(Answer { parts: window(s), paint: painted("head"), asks: tick_in(s), state: .Some(kept(s.chosen)), menus: menus(s), bar: .Some(bar(s)) }, mut out)
+    put(whole(s, Answer { parts: [], paint: painted("head"), asks: tick_in(s), state: .Some(kept(s.chosen)), menus: menus(s), bar: .Some(bar(s)) }), mut out)
 }
 
 /// The rows of the picture; the canvas and the wallpaper are the same one.
@@ -1619,4 +1636,22 @@ test "a sky changes the ground: clear fuller, overcast flatter, haze pale, night
     // midnight by a clock that is UTC's
     s.now = 1798761600000
     assert spread(chosen_now(s, "follow")).0 < plain.0 * 0.5
+}
+
+test "a row that goes is named as gone, and one that comes back takes its place" {
+    let s = untouched()
+    let bare = whole(s, Answer { parts: [] })
+    for id in ["place-list", "amount", "thunder"] { assert bare.gone.any({ g => g == id }) && !bare.order.any({ o => o == id }) }
+    s.chosen.follow = 1
+    s.chosen.weather = 1
+    let all = whole(s, Answer { parts: [] })
+    for id in ["place-list", "amount", "thunder"] { assert all.order.any({ o => o == id }) && !all.gone.any({ g => g == id }) }
+    // "How much" stands before the wind
+    let at: u64 = 0
+    let wind: u64 = 0
+    for i in 0..all.order.len() {
+        if all.order[i] == "amount" { at = i }
+        if all.order[i] == "wind" { wind = i }
+    }
+    assert at > 0 && at < wind
 }
