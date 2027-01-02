@@ -684,10 +684,14 @@ folder). The dock's file key and the person's default file manager are as they w
   old one to the Trash first and gives the new one its name. JPEG stays JPEG (quality 90), PNG stays PNG. One at a
   time on the hand's thread, said in the strip where a copy is, with its stop; those made stay, and one Undo takes all
   of them back. A picture is read as Quick Look reads one (at most 256 MB and 120 million pixels) and turned as its
-  EXIF says; a broken or larger one is said and the rest go on. **The new file has the pixels only**: camera, place,
-  date, colour profile and every other note of the old one are not carried over, and 16 bits become 8. Sizes, modes
-  and names are those of Microsoft PowerToys' Image Resizer (MIT, `LICENSE-PowerToys`), written anew here (it keeps
-  the metadata; this does not).
+  EXIF says; a broken or larger one is said and the rest go on, and so is an animated PNG, which is left as it is
+  (16 bits become 8). **The new file keeps what the old one says of the picture** (`src/pictures_keep.blood`): camera,
+  date taken, place, captions and colour profile (JPEG: Exif, XMP, IPTC, ICC and the density; PNG: its colour, size,
+  text, time and Exif pieces). It is corrected where the pixels changed (the sizes, and in a JPEG "upright"). No old
+  small picture is carried: no thumbnail, maker's preview, second picture or extended XMP, so nothing cut away stays
+  in the file. A broken piece is left out and the resize goes on. Not carried: a JPEG's comment, a colour profile that
+  is grey or CMYK, a PNG's compressed XMP and "Raw profile type" dumps, and any piece not named here. Sizes, modes and
+  names are those of Microsoft PowerToys' Image Resizer (MIT, `LICENSE-PowerToys`), written anew here.
 - **Keys.** Arrows (`Shift` extends), `Enter` (opens; in Glass renames), `Ctrl+O` or `Ctrl+Down` opens,
   `Backspace`, `Alt+Up` up, `Alt+Left` and `Alt+Right` (or `Ctrl+[` and `Ctrl+]`) back and forward, `F2` rename,
   `Del` (Glass also `Ctrl+Backspace`) to the Trash, `Space` Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D`
@@ -756,11 +760,28 @@ Files window (double click, `Ctrl+O`, Skylight's `Enter`) or from an icon on the
   the wheel zoom, the wheel about the pointer; `Ctrl+0`, `Ctrl+9` fit, `Ctrl+1` actual size; a drag moves a picture
   larger than the window. `Ctrl+R` and `Ctrl+L` turn it, for the view only. `Ctrl+W` closes; `Esc` fits a zoomed
   picture, else closes. `viewer.do what=…` does the same.
-- **Files are safe.** The viewer only reads. It never writes to, renames or deletes a file.
-- **Limits.** A file over 128 MB or 80 million pixels is not shown. One longer than 4096 px on a side is made smaller
+- **Editing** (PNG and JPEG; the toolbar's Edit or `Ctrl+E`). Turn left and right (`Ctrl+L`, `Ctrl+R`), flip,
+  crop by dragging the frame (free, the picture's own shape, 1:1, 4:3, 16:9), straighten by a slider, and light,
+  contrast, saturation and warmth. Compare, or `M`, held, shows the picture as it was. Undo and Redo (`Ctrl+Z`,
+  `Ctrl+Shift+Z`) are the edit's own, Reset takes it all back. `Enter` ends the crop, `Esc` ends the crop or cancels.
+  "Save a copy" (`Ctrl+S`) writes `NAME (Edited).jpg` beside it, never over a file, and shows it; "Replace" sends the
+  old one to the Trash and gives the new one its name. One `Ctrl+Z` in the viewer or in Files takes either back. The
+  new file keeps what the old one said of the picture ("Resize Pictures" above). Cancel, closing, or going to another
+  picture with edits not saved asks first (quitting omaplane does not). The edit is shown on a copy no larger than the
+  window, made on the reading threads; saving does it to the whole picture on the hand's thread. An animated PNG, and
+  WebP and BMP, are not edited. In Glass the tools are in the toolbar and the sliders in a panel at the right with the
+  save keys under them; in Skylight Crop and Adjust and the save keys are on the bar. The sizes and colours are the
+  look's file's (`edit_*`, `crop_*`). From `--do` and agents: `viewer.do what=edit|flip|crop|ratio|straighten|light|
+  contrast|saturation|warmth|reset|undo-edit|redo-edit|save|replace|cancel`, with `with=` for a value. The set of
+  edits follows [Microsoft's photo editor sample](https://github.com/microsoft/Windows-appsample-photo-editor) (MIT),
+  written anew here.
+- **Files are safe.** The viewer only reads until Save is pressed. A save never writes over a file, and what it
+  replaces goes to the Trash first.
+- **Limits.** A file over 128 MB or 120 million pixels is not shown or edited. One longer than 4096 px on a side is made smaller
   for the graphics card, so its actual size is not as sharp as the file. A broken, empty or vanished file says so.
 - **Reading** is on two threads of its own, so a drive that hangs holds neither the desk nor the next picture.
-- **Safe connections** are refused `viewer.open` and `viewer.do`, and a look's file may not name them.
+- **Safe connections** are refused `viewer.open` and `viewer.do` (so they can neither save nor replace), and a
+  look's file may not name them.
 - **For other kinds of page.** The window asks only how many pages a file has, how large a page is and for its
   pixels at a scale (`src/viewer_pages.blood`); a picture is one page.
 - **PDF documents** open in it from the Files window's menu ("Open in viewer") and by `viewer.open file=…`; a double
@@ -780,8 +801,8 @@ Files window (double click, `Ctrl+O`, Skylight's `Enter`) or from an icon on the
 - **Not yet:** maximise, full screen and snapping of the window, a second window, thumbnails, a slide show, the
   picture shown again after a restart, and noticing that the folder changed while a picture is shown.
 
-The checks: `tools/viewer-window.sh [OUT [glass|sky|plain]]` on made-up pictures and `tools/viewer-pdf.sh` (the same
-arguments) on made-up PDFs, in a hidden session.
+The checks: `tools/viewer-window.sh [OUT [glass|sky|plain]]` on made-up pictures, `tools/viewer-edit.sh` (the same
+arguments) for editing, and `tools/viewer-pdf.sh` on made-up PDFs, in a hidden session.
 
 ## Apps in one file
 
@@ -813,6 +834,7 @@ window. It is a first version.
   look file holds values only:
   - `[app]`: the app's own `[values.*]`.
   - `[window]`: `width`, `height` (the whole window, its title bar counted), `min_width`, `min_height`, `resizable`,
+    `maximize` (`false`: it is resized, but never fills the screen, a half or a tile),
     `radius`, `title` (`merged`: no bar), `keys = [x, y]` (where the first window key lies with no bar).
   - `[window.BOX]`: `width`, `height`, `add_width`, while box BOX shows.
   - `[box.BOX]` (`root` is the window): `gap`, `margin`, `row_height` (also of one part: `[box.ID]`), `width`,
@@ -826,7 +848,8 @@ window. It is a first version.
     one round a box or a canvas), `mark` (`arrows`: a pop-up key, whose list opens with the chosen row over it;
     `none`: no ▾; `sign`: a key's sign beside its words), `sheet` (a box shown over the window, the rest dimmed and not
     pressed), `under` (a canvas drawn under the window's words and keys, up to its top where it has no title bar;
-    not in a maximised window, where it lies over them), `shadow` on words: a shade behind them.
+    not in a maximised window, where it lies over them), `moves` (words, a box or a canvas the window is moved by, as by
+    a title bar; in a merged title every such part is, unless it opens a menu), `shadow` on words: a shade behind them.
   - `[day]`, `[night]`: `ground`; `[day.role.NAME]`: `fill`, `hover`, `pressed`, `on`, `chosen`, `words`, `border`,
     `border_top`, `border_bottom` (without a `border`: a hairline along that edge).
 
@@ -985,7 +1008,8 @@ window. It is a first version.
     `{"wallpaper":{"w":240,"h":135,"ms":N}}`, `ms` the time gone by, and `state` when the window's app kept another.
     It answers with `paint` of a canvas `wallpaper` of that size, whole, and `oa_paint` paints it. A `timer` ask says
     when the next picture is worth asking; with no `paint` the last one stays.
-  - An answer with no window may also say `"weather":{"kind":"rain"|"snow"|"none","amount":0..100}`: it falls over
+  - An answer with no window may also say `"weather":{"kind":"rain"|"snow"|"wetsnow"|"pellets"|"petals"|
+    "none","amount":0..100}`: it falls over
     the picture while the app is the wallpaper (the desk draws it, as `OMAPLANE_SKY` does; `--stats` ends
     `sky KIND AMOUNT`). Ebb has it as a choice made by hand: nothing goes online.
   - At most 12 pictures a second, and fewer the slower it moves: the next waits by how far the last was from the
@@ -1016,6 +1040,31 @@ window. It is a first version.
     it can copy nothing, ask for no file and set no wallpaper. A run says `bar` again, whole, when it changes (also
     in its answer to a `wallpaper` line that told it a new `state`).
   - A sign is drawn again only when it changes, never with the wallpaper's pictures.
+
+  **The weather.** Nothing vanishes from one picture to the next: what is there dries, runs off the edge or falls
+  out, also when the amount is lowered or the kind changes (reduced motion clears it at once). There is one wind, a
+  slowly turning part with gusts at random, which pushes the drops and carries what falls.
+  - *Rain* is a small simulation of a pane in each window (`src/sky_water.blood`), in steps of 1/40 s, at most 1200
+    drops and 900 pieces of trail. A drop stands until its weight and the wind beat the grip of its edge, which
+    differs from drop to drop and from place to place on the glass; then it slides, faster when heavier, takes in
+    what it meets, leaves beads and a trail that breaks up, and stops when it has lost enough. Drops that touch
+    flow into one, keeping their water. New rain lands slanted in the wind, more on the side it comes from. Small
+    drops dry slowly. While the window is covered the pane stands still.
+  - *Snow, wet snow, ice pellets and blossom petals* keep no state: each flake is found from its number and the time, by one row of
+    a table in `engine/shaders/weather.wgsl` (size, speed, sway, turning, how the wind takes it, shape, colour). Far
+    ones are smaller and slower, near ones soft. Another thing that falls is another row and perhaps a shape.
+  - The ideas, no code: K.-C. Chen, P.-S. Chen and S.-K. Wong, *Real-time simulation of water drops and flows on
+    glass panes*, Computers & Graphics 37, 2013 (particles, merging, left drops); N. Nakata, M. Kakimoto and
+    T. Nishita, *Real-time animation of droplets on a hydrophobic windshield*, IPSJ CG-147, 2012 (contact angle
+    hysteresis, wind on the drops); K. Kaneda and others, 1993 (wet paths); Y. I. Frenkel, 1948, translated in
+    arXiv:physics/0503051 (when a drop slides, why its trail breaks); U. Thiele and others, *Sliding drops on an
+    inclined plane*, 2002; J. D. Locatelli and P. V. Hobbs, JGR 79, 1974 (how fast snow falls); K. Libbrecht's guide
+    to snow crystals (their shapes). Petals move as light plates do: A. Andersen, U. Pesavento and Z. J. Wang,
+    *Unsteady aerodynamics of fluttering and tumbling plates*, J. Fluid Mech. 541, 2005, and S. Field and others,
+    *Chaotic dynamics of falling disks*, Nature 388, 1997.
+  - What it costs, Ebb moving under it, Glass 1920x1080, nothing open, amount 60: rain has the desk run about 14 %
+    more instructions than the drops before it did (94 against 83 million a second), which had no state; snow the
+    same as before. The card takes no longer a picture.
 
   What Ebb costs on a fast desktop card (processor: the desk's `task-clock`, as a share of one core; the runner is about
   1.5 % more at 12 a second). Before: every picture built every list and laid out every word.

@@ -1957,3 +1957,10 @@ left open or that differ from it:
   settings' table and are made again when the look changes.
 - The file's `glass` is not read yet: the dock's glass is still the look's `[see-through] dock`.
 - `[set.dots]` off leaves the key's own marks (`dot = 0`), which lie under the picture on a plateless dock.
+
+## Editing in the viewer (2027-01-01)
+
+- Blood 0.0.30: a struct field's default cannot be a tuple (`(f32, f32) = (0.0, 0.0)`); `check` refuses it as
+  `field_default` at every place the struct is made, not only at the field. An array (`[f32; 2]`) is fine.
+- A key's code may be any number, 1 too (`wtype`'s own keymap): it cannot share a field with a marker value.
+- The picture is a layer over the window's parts, so the crop's frame is drawn into the preview's pixels.

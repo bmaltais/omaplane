@@ -5,13 +5,15 @@ namespace desk.app
 
 /// A key's words; "": it is none.
 fn viewer_words(what: str) -> str {
-    let all: [(str, str)] = [("zoom-out", "−"), ("zoom-in", "+"), ("fit", "Fit"), ("actual", "1:1"), ("turn-left", "↺"), ("turn-right", "↻"), ("default", "Open in default program")]
+    let all: [(str, str)] = [("zoom-out", "−"), ("zoom-in", "+"), ("fit", "Fit"), ("actual", "1:1"), ("turn-left", "↺"), ("turn-right", "↻"), ("default", "Open in default program"), ("edit", "Edit"), ("flip", "Flip"), ("crop", "Crop"), ("adjust", "Adjust"), ("undo-edit", "Undo"), ("redo-edit", "Redo"), ("compare", "Compare"), ("cancel", "Cancel"), ("save", "Save a copy"), ("replace", "Replace")]
     for a in all { if a.0 == what { return a.1.clone() } }
     ""
 }
 
-/// One row of keys and words, from `x` to `right` at `y`.
-fn Page.viewer_row(p: Page, mut l: Laid, keys: [str], x: f32, y: f32, right: f32, high: f32, row: u32) {
+/// One row of keys and words, from `x` to `right` at `y`; those that have no room are answered.
+fn Page.viewer_row(p: Page, mut l: Laid, keys: [str], x: f32, y: f32, right: f32, high: f32, row: u32) -> Vec<str> {
+    let over: Vec<str> = []
+    let editing = p.plane.viewer.edit.on
     let look = p.plane.viewer.look.clone()
     let size = look.text
     let cy = y + high * 0.5
@@ -45,7 +47,10 @@ fn Page.viewer_row(p: Page, mut l: Laid, keys: [str], x: f32, y: f32, right: f32
             continue
         }
         let wide = widths[i]
-        if at + wide > right - 4.0 { continue }
+        if at + wide > right - 4.0 {
+            over.push(what.clone())
+            continue
+        }
         if pdf_item(what) {
             if pdf { p.pdf_item_put(mut l, what, at, cy) }
         } else if what == "back" || what == "forward" {
@@ -69,12 +74,19 @@ fn Page.viewer_row(p: Page, mut l: Laid, keys: [str], x: f32, y: f32, right: f32
         } else {
             let words = viewer_words(what)
             if words.is_empty() { continue }
-            let on = if what == "default" { !p.plane.viewer.path.is_empty() } else { seeing }
+            let on = if what == "default" { !p.plane.viewer.path.is_empty() } else if what == "edit" { p.viewer_can_edit() } else { seeing }
             let sign = what == "zoom-out" || what == "zoom-in" || what == "turn-left" || what == "turn-right"
-            l.key(what, at, cy - 14.0, wide, 28.0, words, if sign { size + 3.0 } else { size }, on, 0.05, look.radius)
+            let ink: f32 = 0.05
+            if editing {
+                let (can, chosen) = p.viewer_edit_state(what)
+                on = can
+                if chosen || what == "save" { ink = 0.16 }
+            }
+            l.key(what, at, cy - 14.0, wide, 28.0, words, if sign { size + 3.0 } else { size }, on, ink, look.radius)
         }
         at += wide + 6.0
     }
+    over
 }
 
 /// The window's parts appended to the page's: `at` is its content's corner on the plane, `wide` and `tall` its size.
@@ -91,21 +103,25 @@ fn Page.viewer_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
     l.ground("ground", 0.0, look.bar_row, wide, tall - look.bar_row, ground, corner)
     l.ground("square", 0.0, look.bar_row, wide, corner, ground, 0.0)
 
-    p.viewer_row(mut l, if pdf { look.pdf_toolbar.view_of() } else { look.toolbar.view_of() }, if look.bare { look.keys_room } else { 0.0 }, 0.0, wide, look.bar_row, 1u32)
+    let editing = p.plane.viewer.edit.on && !pdf
+    let top: Vec<str> = if pdf { look.pdf_toolbar.clone() } else if editing { look.edit_toolbar.clone() } else { look.toolbar.clone() }
+    let over = p.viewer_row(mut l, top.view_of(), if look.bare { look.keys_room } else { 0.0 }, 0.0, wide, look.bar_row, 1u32)
     l.line("bar", 0.0, look.bar_row - 1.0, wide, 1.0)
     // a PDF's look may name nothing for the line under the pages: then there is none
-    let foot = if pdf && look.pdf_status.is_empty() { 0.0 } else { look.foot }
+    let foot = if editing || pdf && look.pdf_status.is_empty() { 0.0 } else { look.foot }
     if foot > 0.0 {
         l.line("foot", 0.0, tall - foot, wide, 1.0)
-        p.viewer_row(mut l, if pdf { look.pdf_status.view_of() } else { look.status.view_of() }, 0.0, tall - foot, wide, foot, 2u32)
+        let _ = p.viewer_row(mut l, if pdf { look.pdf_status.view_of() } else { look.status.view_of() }, 0.0, tall - foot, wide, foot, 2u32)
     }
 
-    // a PDF's pages have no keys at the sides, and reach the window's edges
-    let sides = if pdf { 0.0 } else { look.sides }
-    let inset = if pdf { 0.0 } else { look.inset }
+    // a PDF's pages have no keys at the sides, and reach the window's edges; an edit has its panel at the right
+    let sides = if pdf || editing { 0.0 } else { look.sides }
+    let inset = if pdf { 0.0 } else if editing { std.f32.max(look.inset, 12.0) } else { look.inset }
+    let panel = if editing { std.f32.min(look.edit_panel, wide * 0.5) } else { 0.0 }
     let x = sides + inset
     let y = look.bar_row + inset
-    let across = std.f32.max(wide - 2.0 * x, 16.0)
+    let across = std.f32.max(wide - 2.0 * x - panel, 16.0)
+    if editing { p.viewer_edit_panel(mut l, wide - panel, look.bar_row, panel, tall, over.view_of()) }
     let high = std.f32.max(tall - foot - inset - y, 16.0)
     if sides > 0.0 && p.viewer_at() is .Some(f) {
         let cy = y + high * 0.5

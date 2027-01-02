@@ -8,8 +8,8 @@ It plays in its own window until **Use as wallpaper** is pressed: the live pictu
 it, then the choices in three groups, which scroll when the window is low, and the keys at the foot.
 
 - **Colour**: nine palettes, and up to twelve of one's own, each made by the spark key and listed under **My
-  palettes**; **Blend** goes slowly from one palette to the next (40 s each); **Weather** puts rain or snow over the
-  wallpaper, as much as the slider says: chosen by hand, nothing goes online.
+  palettes**; **Blend** goes slowly from one palette to the next (40 s each); **Weather** puts rain on the glass, or
+  snow, over the wallpaper, as much as the slider says: chosen by hand, nothing goes online.
 - **Motion**: speed, and Rest & drift (still for 30 s, drifting for 30 s).
 - **Shape**: grain, and 2 to 8 pools.
 

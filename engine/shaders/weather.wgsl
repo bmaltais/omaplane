@@ -1,21 +1,28 @@
 // Weather over the ground (src/gpu_weather.blood; desk/src/sky.blood says what falls): drops of water on the
-// glass, snow in the air before it, and the lift of the light in thunder. Drawn over the solid layer and under
-// the ink, against its depth, so that all that stands above the ground hides it. What drops bend is the ground
-// as it was drawn (`under`), whatever lies on it: no picture of its own. Lit by the desk's own sun.
+// glass, what falls through the air before it, and the lift of the light in thunder. Drawn over the solid layer
+// and under the ink, against its depth, so that all that stands above the ground hides it. What drops bend is the
+// ground as it was drawn (`under`), whatever lies on it: no picture of its own. Lit by the desk's own sun.
 //
-// Nothing here keeps a state: a drop or a flake is found from its number and the time.
+// The drops and their trails are marks the desk's simulation lays down (desk/src/sky_water.blood). What falls
+// keeps no state: a flake is found from its number and the time.
 @group(1) @binding(0) var under: texture_multisampled_2d<f32>;
 
-// what: 0 drops in a grid of cells, 1 flakes, 2 a running drop and its trail, 3 the lift of the light
+// A drop: a = x, y, radius, 0; b = from it to the drop it is taking in (x, y), that one's radius (0: none), how
+// much taller than wide; c = lean, seed, how pointed, how much of it is there. A piece of trail: a = x, y, half width, 1; b = to its other
+// end (x, y), age 0..1, seed. Plane px.
+struct Mark { a: vec4f, b: vec4f, c: vec4f }
+@group(1) @binding(1) var<storage, read> marks: array<Mark>;
+
+// what: 0 the marks of the rain, 1 what falls, 3 the lift of the light
 struct Push {
     // what, time s, amount 0..1, plane px for 1 px of a window 1080 high
     head: vec4f,
-    // drops: cell, first cell across and down, cells across. A runner: x, y, half width, trail. Flakes and the
-    // lift: the area they are in (left, top, wide, tall)
+    // what falls and the lift: the area they are in (left, top, wide, tall)
     a: vec4f,
-    // drops: least and most radius, the share of cells with one, the layer's seed. The lift: how far it is
+    // what falls: its row of the table, how many of them go on falling, and when the others stopped coming (s).
+    // The lift: how far it is
     b: vec4f,
-    // wind 0..1
+    // wind 0..1, the ground's height, how far the steady wind has carried (px of a window 1080 high)
     c: vec4f,
 }
 var<immediate> m: Push;
@@ -25,9 +32,14 @@ struct Out {
     // the place on the ground (plane px), and on the drop or flake, 1 at its rim
     @location(0) p: vec2f,
     @location(1) q: vec2f,
-    // kind (0 drop, 1 flake, 2 trail, 3 lift), radius, how pointed or how ragged, how opaque
+    // kind (0 drop, 1 flake, 2 trail, 3 lift), radius, how pointed or how soft, how opaque
     @location(2) @interpolate(flat) look: vec4f,
     @location(3) @interpolate(flat) seed: f32,
+    // a drop: the one it takes in (from its middle and radius, in its own radii), how much taller than wide.
+    // A flake: its turn (cos, sin), how flat it is seen, its shape
+    @location(4) @interpolate(flat) more: vec4f,
+    // a drop: its lean (cos, sin)
+    @location(5) @interpolate(flat) lean: vec2f,
 }
 
 // 0..1 from three numbers, by integers: the same on every card
@@ -43,7 +55,7 @@ fn corner(v: u32) -> vec2f {
 }
 
 fn nothing() -> Out {
-    return Out(vec4f(2.0, 2.0, 0.0, 1.0), vec2f(0.0), vec2f(0.0), vec4f(0.0), 0.0);
+    return Out(vec4f(2.0, 2.0, 0.0, 1.0), vec2f(0.0), vec2f(0.0), vec4f(0.0), 0.0, vec4f(0.0), vec2f(1.0, 0.0));
 }
 
 // A point of the ground's sheet, `z` above the ground, as the camera sees it.
@@ -63,6 +75,58 @@ fn ground_depth(at: vec4f, floor_z: f32) -> f32 {
     return a.z - dot(n.xy, q - a.xy) / n.z;
 }
 
+// What falls through the air, one row a kind: a new kind is a row here and, if none of these fits, a shape.
+struct Falling {
+    // the least and largest, mm, and the fall speed in m/s as `speed.x * size ^ speed.y`
+    size: vec2f,
+    speed: vec2f,
+    // how far it sways as it falls, how much it turns over, how far the wind takes it; its shape: 0 a six-armed
+    // star, 1 a ragged clump, 2 a hard pellet, 3 a petal
+    flutter: f32,
+    tumble: f32,
+    carry: f32,
+    shape: f32,
+    // by day and by night
+    colour: vec3f,
+    night: vec3f,
+}
+
+fn kind_of(row: u32) -> Falling {
+    var kinds = array<Falling, 4>(
+        // Snow in the cold: single crystals, all much alike. Their speed hardly grows with their size (Locatelli
+        // and Hobbs 1974: 0.8 D^0.16)
+        Falling(vec2f(3.6, 7.5), vec2f(0.8, 0.16), 1.1, 0.4, 1.0, 0.0, vec3f(0.95, 0.97, 1.0), vec3f(0.74, 0.8, 0.92)),
+        // wet snow: heavy clumps that hardly sway
+        Falling(vec2f(4.0, 11.0), vec2f(1.15, 0.2), 0.45, 0.3, 0.65, 1.0, vec3f(0.92, 0.95, 1.0), vec3f(0.7, 0.76, 0.9)),
+        // pellets of ice: small, round, fast and straight
+        Falling(vec2f(1.3, 2.8), vec2f(2.8, 0.3), 0.08, 0.0, 0.35, 2.0, vec3f(0.9, 0.95, 1.0), vec3f(0.68, 0.76, 0.93)),
+        // petals off a blossoming tree: light, so they turn over and over and go where the wind does
+        Falling(vec2f(4.5, 8.0), vec2f(0.5, 0.2), 2.2, 0.75, 1.4, 3.0, vec3f(1.0, 0.76, 0.84), vec3f(0.72, 0.52, 0.66)),
+    );
+    return kinds[min(row, 3u)];
+}
+
+// The strength of gust number `n`, 0..1, and where gusts `long` s apart have the air at `t`: the ones that push
+// the drops on the glass (sky_water.blood: `gust_at`, `gust_speed` is how fast this moves).
+fn gust_at(n: u32) -> f32 {
+    let k = n % 997u;
+    return f32((k * k * 31u + k * 7919u) % 10007u) / 10007.0;
+}
+
+fn gust_pos(t: f32, long: f32) -> f32 {
+    let u = max(t / long, 0.0);
+    let n = floor(u);
+    let f = u - n;
+    return mix(gust_at(u32(n)), gust_at(u32(n) + 1u), f * f * (3.0 - 2.0 * f));
+}
+
+// The wind all of them share: how far it has carried by `t`, at a height `y` on the screen (the gusts pass down
+// over it), for one at arm's length. `way` is the steady part's share (sky_water.blood: `sky_wind_way`).
+fn gust_way(t: f32, y: f32, way: f32) -> f32 {
+    let at = t - y / 500.0;
+    return way + 110.0 * (gust_pos(at, 5.0) - 0.5) + 28.0 * (gust_pos(at, 1.9) - 0.5);
+}
+
 @vertex fn vs_weather(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Out {
     let what = u32(m.head.x);
     let t = m.head.y;
@@ -71,73 +135,85 @@ fn ground_depth(at: vec4f, floor_z: f32) -> f32 {
     // the ground's height (the push says it: m.c.y)
     let floor_z = m.c.y;
     if what == 0u {
-        let across = u32(m.a.w);
-        let id = vec2i(i32(m.a.y) + i32(i % across), i32(m.a.z) + i32(i / across));
-        let u = vec2u(bitcast<u32>(id.x), bitcast<u32>(id.y));
-        let layer = u32(m.b.w);
-        // each cell has a drop for a while, then another or none: it comes whole, at once
-        let long = 9.0 + 15.0 * hash(u.x, u.y, layer);
-        let turn = u32(floor(t / long + hash(u.x, u.y, layer + 16u)));
-        let k = layer + 32u + turn * 64u;
-        if hash(u.x, u.y, k) >= m.b.z * m.head.z { return nothing(); }
-        let r = mix(m.b.x, m.b.y, pow(hash(u.x, u.y, k + 1u), 1.6));
-        let mid = (vec2f(id) + vec2f(hash(u.x, u.y, k + 2u), hash(u.x, u.y, k + 3u))) * m.a.x;
-        // a little taller than wide; the larger ones some pointed at the top, and not all alike
-        let half = r * vec2f(1.0 + 0.16 * (hash(u.x, u.y, k + 4u) - 0.5), 1.12 + 0.2 * (hash(u.x, u.y, k + 5u) - 0.5));
-        let pointed = hash(u.x, u.y, k + 6u) * smoothstep(5.0 * unit, 12.0 * unit, r);
-        let p = mid + c * half * 1.7;
-        return Out(seen(p, floor_z + 0.5), p, c * 1.7, vec4f(0.0, r, pointed, 1.0), hash(u.x, u.y, k + 7u));
-    }
-    if what == 2u {
-        // the trail, then the drop itself
-        let r = m.a.z;
-        if i == 0u {
-            let half = vec2f(r * 0.36, m.a.w * 0.5);
-            let mid = m.a.xy - vec2f(0.0, r * 0.8 + half.y);
-            let p = mid + c * half;
-            return Out(seen(p, floor_z + 0.4), p, c, vec4f(2.0, half.x, 0.0, 1.0), m.b.x);
+        let k = marks[i];
+        if k.a.w > 0.5 {
+            // a piece of trail, a strip from one end to the other
+            let long = max(length(k.b.xy), 1e-3);
+            let along = k.b.xy / long;
+            let side = vec2f(along.y, -along.x);
+            let p = k.a.xy + along * (c.y * 0.5 + 0.5) * long + side * c.x * k.a.z;
+            return Out(seen(p, floor_z + 0.4), p, vec2f(c.x, k.b.z), vec4f(2.0, k.a.z, 0.0, 1.0), k.b.w, vec4f(0.0), vec2f(1.0, 0.0));
         }
-        let half = r * vec2f(1.0, 1.42);
-        let p = m.a.xy + c * half * 1.7;
-        return Out(seen(p, floor_z + 0.6), p, c * 1.7, vec4f(0.0, r, 0.85, 1.0), m.b.x);
+        let r = max(k.a.z, 1e-3);
+        let other = k.b.z / r;
+        let off = k.b.xy / r;
+        // room for the drop, the one it takes in and its shadow
+        let tall = max(k.b.w, 1.0 / max(k.b.w, 0.5));
+        let reach = vec2f(1.6 * tall + 0.35 * abs(sin(k.c.x)));
+        let low = min(-reach, off - vec2f(other + 0.4));
+        let high = max(reach, off + vec2f(other + 0.4));
+        let q = mix(low, high, c * 0.5 + 0.5);
+        let p = k.a.xy + q * r;
+        return Out(seen(p, floor_z + 0.6), p, q, vec4f(0.0, r, k.c.z, k.c.w), k.c.y, vec4f(off, other, k.b.w), vec2f(cos(k.c.x), sin(k.c.x)));
     }
     if what == 1u {
-        let pick = hash(i, 1u, 7u);
-        // specks, small ragged flakes, and a few near ones, round and soft
-        var r = mix(1.0, 2.2, hash(i, 2u, 7u));
-        var high = 30.0 * hash(i, 3u, 7u);
-        var fall = 12.0;
-        var opaque = 0.6;
-        var ragged = 0.0;
-        if pick > 0.4 {
-            r = mix(2.6, 7.5, pow(hash(i, 2u, 7u), 2.0));
-            high = 40.0 + 110.0 * hash(i, 3u, 7u);
-            fall = 15.0 + r * 0.7;
-            opaque = 0.85;
-            ragged = 1.0;
+        let kind = kind_of(u32(m.b.x));
+        // how far off it is, most of them far: the near are larger, faster and out of focus
+        let far = mix(0.8, 4.6, pow(hash(i, 3u, 7u), 0.48));
+        let size = mix(kind.size.x, kind.size.y, pow(hash(i, 2u, 7u), 1.7));
+        let r = size * 3.0 / far * unit;
+        // px a second of a window 1080 high for a metre a second, at arm's length
+        let speed = kind.speed.x * pow(size, kind.speed.y) * 78.0 / far * (0.82 + 0.36 * hash(i, 4u, 7u));
+        let room = m.a.zw + 80.0 * unit;
+        let w1 = 0.7 + 1.3 * hash(i, 5u, 7u);
+        let w2 = 1.9 + 1.4 * hash(i, 6u, 7u);
+        let phase = 6.283 * hash(i, 9u, 7u);
+        // A flake falls now a little faster and now slower, and never back. A petal is a light plate, and does one of
+        // two things (Andersen, Pesavento and Wang 2005; which, by its weight and size: Field and others 1997): most
+        // flutter, gliding from side to side, turning sharply at each end, where they stall and lift a little; some
+        // tumble, over and over, and drift off to one side
+        let petal = kind.shape > 2.5;
+        let tumbles = petal && hash(i, 14u, 7u) < 0.22;
+        let swing = select(w1, 2.4 * w1, petal) * t + phase;
+        var bob = kind.flutter * speed * 0.22 / w1 * sin(w1 * t + phase);
+        if petal { bob = select(1.25 * speed / (4.8 * w1) * sin(2.0 * swing), 0.0, tumbles); }
+        let fallen = hash(i, 11u, 7u) * room.y + (speed * t + bob) * unit;
+        // each time through it comes in at a place of its own
+        let lap = floor(fallen / room.y);
+        let y = fallen - lap * room.y;
+        // when there are to be fewer, those that had come in fall out of sight, and no more of them come
+        if f32(i) >= m.b.y && (lap - hash(i, 11u, 7u)) * room.y / (speed * unit) > m.b.z { return nothing(); }
+        let column = hash(i, 100u + u32(lap) % 100000u, 11u) * room.x;
+        var sway = kind.flutter * (13.0 / sqrt(far)) * (sin(w1 * t + phase) + 0.45 * sin(w2 * t + 2.1 * phase));
+        // a glide as wide as its speed takes it; a tumbler goes one way
+        if petal { sway = select(1.1 * speed / (2.4 * w1) * sin(swing), select(-0.6, 0.6, hash(i, 15u, 7u) < 0.5) * speed * t, tumbles); }
+        let blown = kind.carry * gust_way(t, y / unit, m.c.z) / far * 1.6;
+        let x = column + (sway + blown) * unit;
+        let mid = m.a.xy - 40.0 * unit + vec2f(x - floor(x / room.x) * room.x, y);
+        var turn = phase + (hash(i, 13u, 7u) - 0.5) * 2.4 * kind.tumble * 3.0 * t;
+        var flat_seen = 1.0 - kind.tumble * (0.5 + 0.5 * cos(w2 * 0.8 * t + 1.3 * phase));
+        if petal {
+            if tumbles {
+                turn = phase;
+                flat_seen = abs(cos(1.5 * w2 * t + phase));
+            } else {
+                // tipped into its glide, over to the other side at each end, and seen most face on there
+                turn = 0.7 * clamp(3.0 * cos(swing), -1.0, 1.0) + 0.3 * sin(phase);
+                flat_seen = 0.35 + 0.65 * abs(sin(swing));
+            }
         }
-        if pick > 0.92 {
-            r = mix(14.0, 26.0, hash(i, 2u, 7u));
-            high = 240.0 + 120.0 * hash(i, 3u, 7u);
-            fall = 27.0 + 4.0 * hash(i, 4u, 7u);
-            opaque = 0.3;
-            ragged = 0.0;
-        }
-        r *= unit;
-        // it falls, leans with the wind and sways a little, and comes in again at the other side
-        let lean = (4.0 + 40.0 * m.c.x) * (0.7 + 0.6 * hash(i, 5u, 7u));
-        let sway = (2.0 + 5.0 * hash(i, 6u, 7u)) * sin(t * (0.5 + hash(i, 8u, 7u)) + 6.28 * hash(i, 9u, 7u));
-        let room = m.a.zw + 60.0 * unit;
-        let at = vec2f(hash(i, 10u, 7u), hash(i, 11u, 7u)) * room + vec2f(lean, fall) * unit * t + vec2f(sway * unit, 0.0);
-        let mid = m.a.xy - 30.0 * unit + at - floor(at / room) * room;
-        let p = mid + c * r * 1.35;
-        var clip = seen(p, floor_z + high * unit);
+        // out of focus near, and thin far off
+        let near = 1.0 - smoothstep(1.0, 1.7, far);
+        let soft = mix(0.42, 0.9, near);
+        let opaque = mix(mix(0.95, 0.55, smoothstep(1.6, 4.6, far)), 0.42, near);
+        let p = mid + c * r * 1.7;
+        var clip = seen(p, floor_z + (30.0 + 260.0 / far) * unit);
         clip.z = ground_depth(clip, floor_z) * clip.w;
-        return Out(clip, p, c * 1.35, vec4f(1.0, r, ragged, opaque), hash(i, 12u, 7u));
+        return Out(clip, p, c * 1.7, vec4f(1.0, r, soft, opaque), hash(i, 12u, 7u), vec4f(cos(turn), sin(turn), flat_seen, kind.shape), vec2f(f32(u32(m.b.x)), 0.0));
     }
     // the lift of the light, over all the ground
     let p = m.a.xy + (c * 0.5 + 0.5) * m.a.zw;
-    return Out(seen(p, floor_z + 0.7), p, c, vec4f(3.0, 0.0, 0.0, m.b.x), 0.0);
+    return Out(seen(p, floor_z + 0.7), p, c, vec4f(3.0, 0.0, 0.0, m.b.x), 0.0, vec4f(0.0), vec2f(1.0, 0.0));
 }
 
 // The ground as drawn, at px of the window.
@@ -148,6 +224,64 @@ fn ground_at(at: vec2f) -> vec3f {
 
 // premultiplied by how much of the pixel it has
 fn veil(colour: vec3f, a: f32) -> vec4f { return vec4f(colour * a, a); }
+
+// How far `p` is from the line from `a` to `b`.
+fn from_line(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+    let along = b - a;
+    return length(p - a - along * saturate(dot(p - a, along) / dot(along, along)));
+}
+
+// How far outside a snow crystal, 1 long from its middle to a tip: six arms alike with side points that run
+// along the neighbouring arms, and in some a wide six-cornered plate at the heart (the habits of Libbrecht's
+// guide: stellar dendrites and plates). `w`: how thick its arms are; `own`, 0..1: which one it is, for no two are
+// quite alike.
+fn star(p: vec2f, w: f32, own: f32) -> f32 {
+    let sixth = PI / 3.0;
+    let a = atan2(p.y, p.x);
+    let b = a - sixth * floor(a / sixth + 0.5);
+    let q = length(p) * vec2f(cos(b), abs(sin(b)));
+    let side = vec2f(0.5, 0.866);
+    let first = 0.34 + 0.08 * fract(own * 5.0);
+    let second = 0.62 + 0.1 * fract(own * 11.0);
+    let arm = from_line(q, vec2f(0.0), vec2f(0.94, 0.0));
+    let near = from_line(q, vec2f(first, 0.0), vec2f(first, 0.0) + side * (0.14 + 0.3 * fract(own * 7.0)));
+    let far = from_line(q, vec2f(second, 0.0), vec2f(second, 0.0) + side * (0.08 + 0.22 * fract(own * 13.0)));
+    // a hexagon with its corners toward the arms
+    let heart = select(0.24, 0.5, own > 0.78);
+    let plate = q.x * 0.866 + q.y * 0.5 - heart * 0.866;
+    return min(min(arm, min(near, far)) - w, plate);
+}
+
+// The least of two distances, with a neck of `k` between them.
+fn joined(a: f32, b: f32, k: f32) -> f32 {
+    let h = saturate(0.5 + 0.5 * (b - a) / k);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+// A place on a drop as it would lie on a round one: as far from the middle as it is from the rim (z, 1 on the
+// rim), and which way (xy, for the light). The drop leans the way it goes, is longer than wide, pointed at its
+// tail, never quite round, and while it takes another in the two have one outline with a short neck.
+fn shape_of(f: Out, at: vec2f) -> vec3f {
+    let c = f.lean.x;
+    let s = f.lean.y;
+    // (the lean is from straight down toward the right)
+    var q = vec2f(at.x * c - at.y * s, at.x * s + at.y * c);
+    q = vec2f(q.x * f.more.w, q.y / f.more.w);
+    let above = saturate(-q.y);
+    q.x *= 1.0 + f.look.z * above * above * 1.1;
+    q.y *= 1.0 - 0.1 * f.look.z * above;
+    // a standing drop is held unevenly
+    q *= 1.0 + 0.05 * sin(3.0 * atan2(q.y, q.x) + 40.0 * f.seed) + 0.03 * sin(2.0 * atan2(q.y, q.x) + 17.0 * f.seed);
+    let other = f.more.z;
+    if other <= 0.0 { return vec3f(q, length(q)); }
+    let first = length(q) - 1.0;
+    let second_q = at - f.more.xy;
+    let second = length(second_q) - other;
+    let far = joined(first, second, 0.55 * other + 0.1) + 1.0;
+    // between the two the ways cancel: the neck's ridge is flat
+    let way = mix(second_q / max(length(second_q), 1e-3), q / max(length(q), 1e-3), saturate(0.5 + (second - first) * 1.5));
+    return vec3f(way * max(far, 0.0), far);
+}
 
 @fragment fn fs_weather(f: Out) -> @location(0) vec4f {
     let what = u32(f.look.x);
@@ -167,49 +301,74 @@ fn veil(colour: vec3f, a: f32) -> vec4f { return vec4f(colour * a, a); }
     let tone = white / max(max(white.r, max(white.g, white.b)), 1e-3);
     let night = g.viewport.z;
     if what == 1u {
-        let a = atan2(f.q.y, f.q.x);
-        let edge = 1.0 + f.look.z * (0.14 * sin(2.0 * a + 40.0 * f.seed) + 0.09 * sin(3.0 * a + 71.0 * f.seed) + 0.06 * sin(5.0 * a + 17.0 * f.seed));
-        let r = length(f.q) / edge;
-        // the near ones are out of focus, the others only just sharp
-        let soft = select(max(step / f.look.y, 0.4), 0.55, f.look.w < 0.5);
-        let cover = 1.0 - smoothstep(1.0 - soft, 1.0 + 0.6 * soft, r);
+        let kind = kind_of(u32(f.lean.x));
+        // turned, and seen more or less flat
+        let turned = vec2f(f.q.x * f.more.x + f.q.y * f.more.y, -f.q.x * f.more.y + f.q.y * f.more.x);
+        let q = turned * vec2f(1.0, 1.0 / max(f.more.z, 0.25));
+        let a = atan2(q.y, q.x);
+        let r_px = f.look.y / step;
+        var cover: f32;
+        if f.more.w < 0.5 {
+            // a crystal: six arms, blurred when near; too small to show them it is a pale speck
+            let edge = max(f.look.z * 0.28, 0.75 / r_px);
+            let arms = 1.0 - smoothstep(-edge, edge, star(q, max(0.08, 0.65 / r_px), f.seed));
+            let speck = 0.75 * (1.0 - smoothstep(0.35, 1.0, length(q)));
+            cover = mix(speck, arms, saturate((r_px - 2.0) / 2.5));
+        } else if f.more.w > 2.5 {
+            // wide toward its free end, with a notch in it
+            let width = 0.64 + 0.2 * q.y;
+            let notch = 0.3 * saturate(1.0 - abs(q.x) * 3.5) * smoothstep(0.4, 1.0, q.y);
+            let soft = max(f.look.z * 0.4, min(step / f.look.y, 0.7));
+            cover = 1.0 - smoothstep(1.0 - soft, 1.0 + 0.6 * soft, length(vec2f(q.x / width, q.y)) + notch);
+        } else {
+            let ragged = select(0.06, 1.0, f.more.w < 1.5);
+            let rim = 1.0 + ragged * (0.17 * sin(2.0 * a + 40.0 * f.seed) + 0.11 * sin(3.0 * a + 71.0 * f.seed) + 0.08 * sin(5.0 * a + 17.0 * f.seed));
+            // the near ones are out of focus, the others only just sharp (a pellet's edge is hard)
+            let soft = max(f.look.z * select(0.5, 1.0, f.more.w < 1.5), min(step / f.look.y, 0.7));
+            cover = 1.0 - smoothstep(1.0 - soft, 1.0 + 0.6 * soft, length(q) / rim);
+        }
         if cover <= 0.0 { discard; }
         // a small ball of ice: the side to the light is a little brighter
         let n = normalize(vec3f(f.q * 0.6, 1.0));
-        let shade = 0.88 + 0.12 * saturate(dot(n, l));
-        let c = mix(vec3f(0.95, 0.97, 1.0), vec3f(0.74, 0.8, 0.92), night) * tone * shade;
+        var shade = 0.88 + 0.12 * saturate(dot(n, l));
+        // a pellet is glassy: darker away from the light, with a glint
+        if f.more.w > 1.5 && f.more.w < 2.5 { shade = 0.72 + 0.25 * saturate(dot(n, l)) + 0.5 * pow(saturate(dot(n, normalize(l + v))), 12.0); }
+        var c = mix(kind.colour, kind.night, night) * tone * shade;
+        // a petal is pale where it held on, and no two are one pink
+        if f.more.w > 2.5 { c *= mix(vec3f(1.0, 1.0, 1.0), vec3f(0.96, 0.86, 0.9), saturate(q.y * 0.5 + 0.5)) * (0.94 + 0.08 * fract(f.seed * 9.0)); }
         return veil(c, cover * f.look.w);
     }
     let px = f.clip.xy;
     if what == 2u {
-        // the wet left behind a runner: a thin roll of water that bends the ground across it
-        let x = f.q.x;
-        let there = (1.0 - x * x) * smoothstep(-1.0, 0.35, f.q.y);
-        if there <= 0.0 { discard; }
-        var c = ground_at(px - vec2f(x * f.look.y / step * 2.2, 0.0));
-        c = c * (1.0 - 0.1 - 0.14 * smoothstep(0.35, 1.0, abs(x))) + tone * 0.08 * saturate(-x * sign(l.x)) * saturate(0.5 + f.q.y);
-        return veil(c, smoothstep(0.0, 0.25, there));
+        // the wet left behind a drop: a thin roll of water that bends the ground across it, and as it ages grows
+        // thin and breaks into beads (the film is unstable: Thiele and others 2002)
+        let age = f.q.y;
+        let along = f.p.y / max(f.look.y, 1e-3);
+        let beads = 0.5 + 0.5 * cos(along * 1.9 + 40.0 * f.seed + 1.3 * sin(along * 0.73 + 9.0 * f.seed));
+        let wide = (1.0 - 0.5 * age) * (1.0 - smoothstep(0.03, 0.5, age) * (1.0 - beads * beads) * 1.15);
+        let x = f.q.x / max(wide, 1e-3);
+        if wide <= 0.05 || abs(x) >= 1.0 { discard; }
+        let there = (1.0 - x * x) * (1.0 - smoothstep(0.55, 1.0, age));
+        var c = ground_at(px - vec2f(x * f.look.y * wide / step * 2.2, 0.0));
+        c = c * (1.0 - 0.08 - 0.16 * smoothstep(0.35, 1.0, abs(x))) + tone * 0.11 * saturate(-x * sign(l.x));
+        return veil(c, smoothstep(0.0, 0.3, there));
     }
-    // a drop: a cap of water on the glass, pinched at the top when it hangs down
+    // a drop: a cap of water on the glass
     let r_px = f.look.y / step;
-    var q = f.q;
-    let above = saturate(-q.y);
-    q.x *= 1.0 + f.look.z * above * above * 1.1;
-    q.y *= 1.0 - 0.08 * f.look.z * above;
-    // and never quite round
-    q *= 1.0 + 0.05 * sin(3.0 * atan2(q.y, q.x) + 40.0 * f.seed);
-    let tall = 0.62;
+    let foot = shape_of(f, f.q).z;
     // (seen from the side, its top lies elsewhere than its foot)
-    let lift_by = v.xy / max(v.z, 0.25) * tall * sqrt(max(1.0 - dot(q, q), 0.0));
-    q -= lift_by;
-    let rr = length(q);
+    let tall = 0.62;
+    let lift_by = v.xy / max(v.z, 0.25) * tall * sqrt(max(1.0 - foot * foot, 0.0));
+    let shaped = shape_of(f, f.q - lift_by);
+    let q = shaped.xy;
+    let rr = shaped.z;
     let cover = saturate((1.0 - rr) * r_px + 0.5);
     // what it keeps of the sun from the glass under it, away from the light
     let thrown = l.xy / max(l.z, 0.3) * tall * 0.42;
-    let shadow = 0.2 * (1.0 - smoothstep(0.75, 1.2, length(q + thrown))) * (1.0 - cover);
+    let shadow = 0.2 * (1.0 - smoothstep(0.75, 1.2, shape_of(f, f.q - lift_by + thrown).z)) * (1.0 - cover);
     if cover <= 0.0 {
         if shadow <= 0.003 { discard; }
-        return vec4f(0.0, 0.0, 0.0, shadow);
+        return vec4f(0.0, 0.0, 0.0, shadow * f.look.w);
     }
     let round = sqrt(max(1.0 - rr * rr, 0.06));
     let n = normalize(vec3f(q * tall / round, 1.0));
@@ -229,5 +388,6 @@ fn veil(colour: vec3f, a: f32) -> vec4f { return vec4f(colour * a, a); }
     let shine = min(ggx(n, v, l, 0.07) * 0.9, 1.0);
     c += tone * shine + tone * 0.06 * rim * saturate(-n.y);
     let a = cover + shadow;
-    return vec4f(c * cover, a);
+    // (one that dries away is thinner and thinner)
+    return vec4f(c * cover, a) * f.look.w;
 }
