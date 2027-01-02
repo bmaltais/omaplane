@@ -60,6 +60,8 @@ point() { echo "$*" >&3; sleep 0.05; }
 last() { grep "bundles:" "$log" | tail -1; }
 wall() { last | grep -o 'wallpaper-app [^{]*' | tail -1; }
 pictures() { wall | sed -n 's/.* pictures \([0-9]*\).*/\1/p'; }
+# the middle of the part of that name, as x y
+place() { grep "bundles:" "$log" | grep "p~$1 " | tail -1 | grep -o "\[p~$1 [-0-9]*,[-0-9]*" | tail -1 | sed 's/.* //; s/,/ /'; }
 # presses the part of that name in the app's window
 press() {
   local at
@@ -107,6 +109,19 @@ if [ "$screens" = 1 ]; then
   last | grep -q 'id <org.omaplane.ebb>' || fail "the window did not open"
   shot window
   [ -z "$(wall)" ] || fail "an app is the wallpaper unasked"
+  # by its picture (Glass, no title bar): the window goes along
+  if [ "$look" = Glass ]; then
+    read -r x y <<<"$(place head)"
+    point "to $x $y"; point down
+    for n in 1 2 3 4 5; do point "to $((x - 40 * n)) $((y + 8 * n))"; done
+    point up; sleep 1
+    read -r x2 y2 <<<"$(place head)"
+    [ $((x - x2)) -gt 150 ] && [ $((y2 - y)) -gt 20 ] || fail "the window is not moved by its picture: $x $y, $x2 $y2"
+    shot moved
+    # it is no window to fill a screen with
+    id=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
+    timeout 20 build/desk "do" "app.maximize slab.$id on" 2>&1 | grep -q 'not maximised' || fail "it can be maximised"
+  fi
   press use
   [ -n "$(pictures)" ] || fail "no picture after the press"
   goes || fail "it does not move"
