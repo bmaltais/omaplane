@@ -136,6 +136,7 @@ d picture "$out/$n-3-list.png" >/dev/null
 part s0
 said "<playing=Playing"
 tone "playing"
+timeout 5 pactl list sink-inputs | grep -qE '(application|media)\.name = "Radio"' || fail "playing: the stream is not named after the app"
 d picture "$out/$n-4-playing.png" >/dev/null
 d do 'night on=true' >/dev/null
 sleep 1
