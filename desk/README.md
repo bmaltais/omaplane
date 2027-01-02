@@ -880,7 +880,7 @@ arguments) for editing, and `tools/viewer-pdf.sh` on made-up PDFs, in a hidden s
 
 An app of omaplane's own is one file, `Name.omaplane`, in `~/Applications`. It is listed in the search by its own name
 and icon (other files there are left alone), and opens with `omaplane.app file=…` or a double click in the Files
-window. It is a first version. A release brings the everyday ones along, in `apps/` beside the program
+window. It is a first version. A release brings the everyday ones along, in `apps-included/` beside the program
 (`tools/package.sh` names them); the person's own copy in `~/Applications`, known by its id, goes before one of those.
 
 - **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `["files"]`, `["folder"]` or rights (below), `opens`, `page = true` for an app that shows a page, `[window]`, `[window.BOX]`,

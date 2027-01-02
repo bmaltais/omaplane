@@ -22,7 +22,7 @@ install -m755 build/omaplane-runner "$lib/"
 install -m755 build/omaplane-terminal "$lib/"
 # the everyday apps, a file each with its own notices in it; the person's copy in ~/Applications goes before one of
 # these (src/bundle_list.blood)
-for app in calculator characters ebb markdown paint radio terminal text-editor; do tools/pack-app.sh "../apps/$app" "$lib/apps"; done
+for app in calculator characters ebb markdown paint radio terminal text-editor; do tools/pack-app.sh "../apps/$app" "$lib/apps-included"; done
 install -Dm644 ../runner/LICENSE-wasmtime -t "$notices/wasmtime"
 install -Dm755 -t "$lib/omarchy-ask" build/omarchy-ask/omarchy-menu-select build/omarchy-ask/omarchy-menu-input
 install -m644 build/omarchy-ask/.omaplane-ask "$lib/omarchy-ask/"
