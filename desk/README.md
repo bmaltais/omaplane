@@ -346,7 +346,7 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
 - A press selects, with `Ctrl` or `Shift` adds; a drag over bare ground frames what it selects; a press on bare
   ground lets go.
 - A double click opens: a `.desktop` file is started as an app of the dock is, a PNG, JPEG, WebP or BMP picture in
-  the viewer ("Viewer", below), anything else by the person's default program (`xdg-open`). No file is run for being executable. An app started so, or by a menu's row, has the keys
+  the viewer ("Viewer", below), anything else by the person's default program (`xdg-open`). No file is run for being executable, but an AppImage that may run is an app and is started (`appimage_runs`: its name, its mark and the right to run), here, in Files and from the search. An app started so, or by a menu's row, has the keys
   when its window comes, as one started from the search or the dock; one a script starts does not.
 - A `.desktop` file is a stranger's until its owner has made it executable (`chmod +x`), or it is a link into one of
   the folders of installed apps. Until then it is an ordinary file: its own file name, a text file's picture, opened
@@ -767,6 +767,12 @@ folder). The dock's file key and the person's default file manager are as they w
   widens it, and that folder's column stays so (`files-column-view-finder`, the last 64 folders); a tab is dragged to another place among the tabs.
 - **New** (`src/browse_new.blood`; the look's `new_menu`, Skylight): the key asks Folder or Text Document. An empty
   `New Text Document.txt` is made under a name that is free, named at once, and taken back by Undo.
+- **A narrow window** without a title bar (Glass under 600 wide) has no side column, and its toolbar starts after the
+  window's three keys; what does not fit is left out (`bar_drop`), the folder's name cut short first.
+- **Lists that scroll by themselves.** Files held near the head or foot of a list, the icons or the side column scroll
+  it, faster the nearer the end, and the wheel scrolls during a drag. A button whose release is not heard (the pointer
+  left with it held) ends what it began, so the wheel is not kept from the lists (`buttons_heard`, `src/hands.blood`).
+- **Get Info closed** gives the keys back to the window that had them.
 - **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
   Trash too), a crumb of the path, another Files window or the desktop, and the desktop's icons onto a window. A drag
   moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
@@ -892,6 +898,17 @@ window. It is a first version. A release brings the everyday ones along, in `app
   `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`, `link`, `slide`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
+- **The person's region.** `start` says `"locale":{"decimal", "group", "offset", "region", "short_date",
+  "month_first", "hours", "week_starts"}`: the marks of numbers; `offset`, the minutes the clock is ahead of UTC;
+  `region` (`en_US`; by `LC_ALL`, `LC_TIME` or `LANG`, "" for none); `short_date`, how it writes a date in numbers
+  (`M/d/yyyy`, `dd/MM/yyyy`, …); `month_first` (true: "December 30", else "30 December"); `hours`, 12 or 24 (the
+  person's setting, else the region's); `week_starts`, `sunday` or `monday` (Settings). When any of it changes while
+  the app runs (the clock's settings, summer time) it hears `{"locale":{…}}`, the same object. Fields are only ever
+  added: an app takes what it knows and leaves the rest. (An app with an interface of its own, `ui = "own"`, is not told.)
+- **Keys over keys.** Where parts of an app's window that take a press lie one over another, the one listed last is
+  on top: it is drawn over the others, and it takes the press and the pointer. A canvas `under` the ink gives way.
+- **Limits an app meets.** What it keeps (`state` in an answer): 64 KB. A window: 256 parts. The app's own state
+  struct (`oa_state_size`): 64 KB.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
   `../runner/fetch.sh` fetches, pinned by SHA-256, into `~/.cache/omaplane-wasmtime`. `tools/build.sh` builds it; a
   desk without it starts as ever and says of an app that it cannot be run here. It adds about 14 MB.
@@ -1148,7 +1165,7 @@ window. It is a first version. A release brings the everyday ones along, in `app
     each, with other windows over it or not; another program over omaplane; screens asleep); with reduced motion only a still one.
   - It lies over the wallpaper as a picture that fills the screen, dithered at full size. One that ends, hangs or
     answers wrongly leaves its last picture, or the wallpaper there was if it had none.
-  - It comes back after a restart. Only an app in `~/Applications` can be one. Turned off, or with another wallpaper
+  - It comes back after a restart. It stays through a change of look, whatever wallpaper that look has. Turned off, or with another wallpaper
     chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
   - The checks: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`, and `tools/ebb-weather.sh [OUT [glass|sky|plain]]`
     for real weather, against a made-up service on this computer.
@@ -2390,7 +2407,9 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
   `{day}` and `{time}` (as the clock says them: 12 or 24 hours, seconds), `{time:FORM}` (`yyyy MMMM MMM MM M dddd
   ddd dd d HH H hh h mm AP`), `{time:date}` (the date in short as the person's region writes it, by `LC_ALL`,
   `LC_TIME` or `LANG`: 1/2/2027 in `en_US`, 02/01/2027 in `en_GB`, 2027-01-02 where the region is not known), `{time:day-date}` and `{time:long-date}` (the long date without and with
-  the year, day before month where the region says so).
+  the year, day before month where the region says so). Dates in words (Files' list, its preview, Get Info, Quick
+  Look, the tooltips, the clock's tab) go by the same region: "December 30, 2026 at 4:42 PM" in `en_US`, "30 December
+  2026 at 16:42" in `en_GB`, with the month in short ("Dec") where the long date has no room in its column.
 - `key`: a sign, `strokes = x y x y | x y ...` (lines in a box of 32) or `sign = {sound.sign}` / `{models.sign}`
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
   box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the

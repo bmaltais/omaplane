@@ -241,14 +241,21 @@ fn Laid.capsule(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, fill: u3
     l.ground(name, x + 1.0, y + 1.0, w - 2.0, h - 2.0, fill, h * 0.5 - 1.0)
 }
 
-/// Leaves out of a row with floating capsules what the look names, while it is wider than `room`.
+/// The least width the folder's name is cut to before it is left out.
+const FOLDER_LEAST: f32 = 60.0
+
+/// Leaves out of a row with floating capsules what the look names, while it is wider than `room`; the folder's name
+/// (`title`) is cut shorter first, where that is enough.
 fn BrowseLook.bar_fit(l: BrowseLook, keys: [str], mut widths: Vec<f32>, room: f32) {
     if l.capsule_high <= 0.0 { return }
     for what in l.bar_drop {
         let all: f32 = 0.0
         for i in 0..keys.len() { if widths[i] > 0.0 { all += widths[i] + l.bar_gap(keys, i) } }
-        if all <= room { return }
-        for i in 0..keys.len() { if keys[i] == what { widths[i] = -8.0 } }
+        let over = all - room
+        if over <= 0.0 { return }
+        for i in 0..keys.len() {
+            if keys[i] == what { widths[i] = if what == "title" && widths[i] - over >= FOLDER_LEAST { widths[i] - over } else { -8.0 } }
+        }
     }
 }
 
@@ -424,7 +431,9 @@ fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, ri
         }
         at += wide + if look.capsule_high > 0.0 { look.bar_gap(keys, i) } else if capped { gap } else { 8.0 }
     }
-    l.line("bar:$row", x, y + high - 1.0, right - x, 1.0)
+    // under a row that begins after the window's keys the line still crosses the window
+    let left: f32 = if x < look.column { 0.0 } else { x }
+    l.line("bar:$row", left, y + high - 1.0, right - left, 1.0)
 }
 
 /// The side column, `wide` across, from `top` down.
@@ -483,6 +492,7 @@ fn Page.browse_column(mut p: Page, k: u64, mut l: Laid, wide: f32, top: f32, bot
     l.clipped(from, head, bottom)
     p.plane.browse.wins[k].side_scroll = scroll
     p.plane.browse.wins[k].side_most = std.f32.max(y + scroll + 8.0 - bottom, 0.0)
+    p.plane.browse.wins[k].side_ends = [l.y + head, l.y + bottom]
 }
 
 /// The list's columns across `wide`: which, where from and how wide.
@@ -504,6 +514,10 @@ fn browse_columns(all: [(str, f32)], wide: f32) -> Vec<(str, f32, f32)> {
     }
     out
 }
+
+/// Where the toolbar begins: at the window's left under a title bar; without one beside the side column, and where
+/// the column is away after the window's keys, which reach `keys`.
+fn toolbar_from(bare: bool, column: f32, keys: f32) -> f32 { if bare { std.f32.max(column, keys) } else { 0.0 } }
 
 /// How round a Files window's ground is.
 fn Page.browse_corner(p: Page) -> f32 {
@@ -539,7 +553,8 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, full: f32) {
     }
 
     // the toolbar's rows
-    let bar_from: f32 = if look.bare { column } else { 0.0 }
+    let lights: f32 = if look.bare && p.plane.slab_index(id) is .Some(i) { desk.scene.keys_until(wide, true, p.chrome_of(i).1) } else { 0.0 }
+    let bar_from: f32 = toolbar_from(look.bare, column, lights)
     let y: f32 = 0.0
     p.browse_bar(k, mut l, look.toolbar.view_of(), bar_from, y, wide, look.bar_row, 1u32)
     y += look.bar_row
@@ -556,6 +571,7 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, full: f32) {
         y += look.tab_row
         l.line("tabs", column, y - 1.0, wide - column, 1.0)
     }
+    p.plane.browse.wins[k].side_edge = l.x + column
     if column > 0.0 {
         let top: f32 = if look.bare { 0.0 } else { under }
         p.browse_column(k, mut l, column, top, tall)
@@ -642,6 +658,7 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, full: f32) {
     let bottom = y + high
     // (over the slab's own part, which is of rank 2, and under the files')
     let _ = l.hit("ground-hit", left, y, span, high, 1u32)
+    p.plane.browse.wins[k].ends = [l.y + y, l.y + bottom]
 
     // (the gallery lays its own, after this)
     let n = if gallery { 0u64 } else { p.plane.browse.wins[k].shown.len() }
@@ -724,7 +741,8 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, full: f32) {
                     if !renaming { let _ = l.said("name:$i", pic + side + 8.0, cy, std.f32.max(c.2 - side - 16.0 - in_by, 20.0), if !w.find.text.is_empty() { "$named   —  ${shown_name(folder_of(p.browse_path(k, e.file)))}" } else { named }, look.text, ink, 400u32, 0.0) }
                 } else {
                     let said: str = p.browse_said(c.0, e)
-                    let _ = l.said("${c.0}:$i", x + 4.0, cy, c.2 - 10.0, said, look.text - 1.0, pale, 400u32, if c.0 == "size" { 2.0 } else { 0.0 })
+                    let n = l.said("${c.0}:$i", x + 4.0, cy, c.2 - 10.0, said, look.text - 1.0, pale, 400u32, if c.0 == "size" { 2.0 } else { 0.0 })
+                    if c.0 == "modified" { l.parts[n].short = p.browse_short(e) }
                 }
             }
             if columned && e.dir { let _ = l.said("into:$i", left + span - 22.0, cy, 12.0, "›", look.text, pale, 400u32, 1.0) }
@@ -847,8 +865,8 @@ fn Laid.field(mut l: Laid, name: str, x: f32, cy: f32, wide: f32, edit: desk.sce
 }
 
 /// A date as numbers, as the person's region writes one (`form`), with the time: `12/31/2026 10:40 AM`.
-fn date_short(secs: i64, zone: i64, twelve: bool, form: str) -> str {
-    let local = secs + zone
+fn date_short(secs: i64, zone: desk.clock.Zone, twelve: bool, form: str) -> str {
+    let local = secs + zone.at(secs)
     let day = std.i64.div_floor(local, 86400)
     let date = kit.bars.dated(std.time.at_offset(std.time.Timestamp { ns: local * 1000000000 }, 0), form)
     "$date ${time_said((local - day * 86400).to_u32(), twelve)}"
@@ -866,14 +884,20 @@ fn Page.browse_said(p: Page, column: str, e: FileEntry) -> str {
     let look = p.plane.browse.look.clone()
     if column == "modified" {
         if e.modified <= 0 { return if look.dates_short { "" } else { "—" } }
-        if look.dates_short { return date_short(e.modified, p.plane.browse.zone, p.settings.habit.clock_twelve, p.plane.browse.dates) }
-        return when_said(e.modified, p.plane.browse.zone, p.plane.browse.today, p.settings.habit.clock_twelve)
+        if look.dates_short { return date_short(e.modified, p.plane.browse.zone, p.settings.habit.clock_twelve, p.settings.habit.short_date) }
+        return when_said(e.modified, p.plane.browse.zone, p.plane.browse.today, p.dates_said())
     }
     if column == "size" {
         if e.dir { return if look.sizes_kb { "" } else { "—" } }
         return if look.sizes_kb { size_kb(e.size) } else { size_said(e.size) }
     }
     if e.dir { look.folder_kind.clone() } else { entry_kind(e) }
+}
+
+/// An entry's date as it is said where the long one has no room; "": the column has no long one.
+fn Page.browse_short(p: Page, e: FileEntry) -> str {
+    if p.plane.browse.look.dates_short || e.modified <= 0 { return "" }
+    when_said(e.modified, p.plane.browse.zone, p.plane.browse.today, p.dates_said(), true)
 }
 
 /// The size of what is chosen, for the status line; "": a folder is among it.

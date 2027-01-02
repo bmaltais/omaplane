@@ -203,8 +203,36 @@ priv fn done_over(mut d: DeskDone, made: bool, again: bool, trash: str, zone: i6
 }
 
 /// How far the clock on the wall is from UTC, seconds: what the trash dates its notes by.
-fn zone_now() -> i64 needs { std.sys.Clock } {
+fn zone_now() -> i64 needs { std.sys.Clock } { zone_of(std.sys.Clock.wall()) }
+
+/// The same with the changes of the last thirty years, which dates of files are told by. Looked for month by month,
+/// then to the quarter of an hour.
+fn zone_read() -> desk.clock.Zone needs { std.sys.Clock } {
     let now = std.sys.Clock.wall()
+    let secs = std.i64.div_floor(now.ns, 1000000000)
+    let out = desk.clock.Zone { now: zone_of(now) }
+    let from = std.i64.div_floor(secs, 900) * 900 - 360 * 2592000
+    let held = zone_of(std.time.Timestamp { ns: from * 1000000000 })
+    out.turns.push((from, held))
+    while from < secs {
+        let to = from + 2592000
+        let then = zone_of(std.time.Timestamp { ns: to * 1000000000 })
+        if then != held {
+            let low = from
+            let high = to
+            while high - low > 900 {
+                let mid = low + std.i64.div_floor(high - low, 1800) * 900
+                if zone_of(std.time.Timestamp { ns: mid * 1000000000 }) == held { low = mid } else { high = mid }
+            }
+            out.turns.push((high, then))
+            held = then
+        }
+        from = to
+    }
+    out
+}
+
+fn zone_of(now: std.time.Timestamp) -> i64 needs { std.sys.Clock } {
     let t = std.time.local(now) catch { std.sys.IoError { .. } => return 0 }
     let said = std.time.days_from_civil(t.date) * 86400 + (t.time.hour.to_u32() * 3600 + t.time.minute.to_u32() * 60 + t.time.second.to_u32()).to_i64()
     said - std.i64.div_floor(now.ns, 1000000000)
@@ -315,7 +343,7 @@ fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { de
         changed.push(d.from.clone())
         changed.push(d.to.clone())
     }
-    let over = if together { names_over(move items, again) } else { steps_over(move items, made, again, trash, p.desktop.zone) }
+    let over = if together { names_over(move items, again) } else { steps_over(move items, made, again, trash, p.desktop.zone.now) }
     let folder: str = p.desktop.listing.folder.clone()
     if together {
         let of: str = folder_of(p.desktop.files.steps[k].items[0].from)
@@ -534,7 +562,7 @@ fn Page.desktop_keys_here(mut p: Page) needs { host.wire.Wire, host.wire.Server,
 fn Page.desktop_trash(mut p: Page, files: [str]) -> str needs { desk.ffi.Proc, std.sys.Fs } {
     let paths: Vec<str> = []
     for file in files { paths.push(p.desktop_path(file)) }
-    let (items, why) = trashed(paths.view_of(), p.desktop.trash, p.desktop.zone)
+    let (items, why) = trashed(paths.view_of(), p.desktop.trash, p.desktop.zone.now)
     p.desktop_record(false, items.clone())
     p.desktop_reread()
     why
@@ -870,7 +898,7 @@ fn packing(r: desk.scene.MenuRow) -> bool { r.call.text("what") is .Some(what) &
 
 /// A look's menu of files as it can be shown: "Open With" gets its apps (none: no row), and without a packer
 /// there is no "Compress".
-fn Page.menu_filled(p: Page, mut rows: Vec<desk.scene.MenuRow>) needs { std.sys.Fs } {
+fn Page.menu_filled(p: Page, mut rows: Vec<desk.scene.MenuRow>) needs { desk.ffi.Proc, std.sys.Fs } {
     let packs = there(PACKER)
     let opens: Vec<desk.scene.MenuRow> = []
     let chosen = p.desktop_chosen()
@@ -890,7 +918,7 @@ fn Page.menu_filled(p: Page, mut rows: Vec<desk.scene.MenuRow>) needs { std.sys.
 }
 
 /// The rows of the chosen icons' menu, in the Mac's order and words, for what we can do.
-fn Page.desktop_rows(p: Page, i: u64) -> Vec<desk.scene.MenuRow> needs { std.sys.Fs } {
+fn Page.desktop_rows(p: Page, i: u64) -> Vec<desk.scene.MenuRow> needs { desk.ffi.Proc, std.sys.Fs } {
     let chosen = p.desktop_chosen()
     let n = chosen.len()
     let item = p.desktop.listing.items[i].clone()

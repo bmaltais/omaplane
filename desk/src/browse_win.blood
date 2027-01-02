@@ -51,6 +51,11 @@ struct FilesWin {
     /// How far the side column is scrolled, and how far it may be.
     side_scroll: f32 = 0.0
     side_most: f32 = 0.0
+    /// Where the files and the places show on the plane, from head to foot, and where the side column ends, as last
+    /// drawn: files held near an end scroll (browse_drag.blood).
+    ends: [f32; 2] = [0.0, 0.0]
+    side_ends: [f32; 2] = [0.0, 0.0]
+    side_edge: f32 = 0.0
     most: f32 = 0.0
     /// As last laid: the icons in a row, and the rows in sight.
     cols: u64 = 1
@@ -99,7 +104,7 @@ struct BrowseMenu { kind: u32, x: f32, y: f32, path: str = "" }
 
 /// The window without its listing, which is large: what draws and acts read this.
 fn FilesWin.brief(w: FilesWin) -> FilesWin {
-    FilesWin { id: w.id, folder: w.folder.clone(), serial: w.serial, got: w.got, late: w.late, failed: w.failed.clone(), more: w.more, view: w.view, by: w.by, turned: w.turned, group: w.group, heads: w.heads.clone(), hidden: w.hidden, picked: w.picked.clone(), cursor: w.cursor.clone(), seek: w.seek, scroll: w.scroll, past: w.past.clone(), ahead: w.ahead.clone(), renaming: w.renaming.clone(), filled: w.filled, seeking: w.seeking, find: w.find.clone(), tabs: w.tabs.clone(), tab: w.tab, going: w.going, go: w.go.clone(), anchor: w.anchor.clone(), widths: w.widths.clone(), sorted: w.sorted, keyed: w.keyed }
+    FilesWin { id: w.id, folder: w.folder.clone(), serial: w.serial, got: w.got, late: w.late, failed: w.failed.clone(), more: w.more, view: w.view, by: w.by, turned: w.turned, group: w.group, heads: w.heads.clone(), hidden: w.hidden, picked: w.picked.clone(), cursor: w.cursor.clone(), seek: w.seek, scroll: w.scroll, past: w.past.clone(), ahead: w.ahead.clone(), renaming: w.renaming.clone(), filled: w.filled, seeking: w.seeking, find: w.find.clone(), tabs: w.tabs.clone(), tab: w.tab, going: w.going, go: w.go.clone(), anchor: w.anchor.clone(), widths: w.widths.clone(), sorted: w.sorted, keyed: w.keyed, ends: w.ends, side_ends: w.side_ends, side_edge: w.side_edge, side_most: w.side_most }
 }
 
 /// The window takes a reading it waits for; a late or another one it leaves be.
@@ -133,9 +138,7 @@ struct Browsing {
     trash: str = ""
     /// The person's settings' folder, where their bookmarks are (browse_marks.blood).
     config: str = ""
-    zone: i64 = 0
-    /// How the person's region writes a date in short (`kit.bars.short_date`).
-    dates: str = "yyyy-MM-dd"
+    zone: desk.clock.Zone = desk.clock.Zone {}
     /// The icons' size (browse_view.blood), and the look's cell and picture before it.
     icons: u32 = 1
     /// The preview pane is shown (browse_pane.blood), in every window.
@@ -222,7 +225,7 @@ fn Page.browse_relook(mut p: Page) needs { std.sys.Fs } {
 fn Page.browse_open(mut p: Page, folder: str, another: bool) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, desk.ffi.Proc } {
     // what the desktop's own undo needs, with its icons off too
     if p.desktop.trash.is_empty() { p.desktop.trash = p.plane.browse.trash.clone() }
-    p.desktop.zone = p.plane.browse.zone
+    p.desktop.zone = p.plane.browse.zone.clone()
     if p.plane.browse.watch < 0 { p.plane.browse.watch = desk.ffi.Proc.inotify_init(LOOK_WATCH_FLAGS) }
     p.browse_relook()
     let to: str = folder.clone()
@@ -546,9 +549,12 @@ fn Page.browse_enter(mut p: Page, k: u64, files: [str], theirs: bool = false) ne
                 if !answer.done { p.looks_show([answer.why.clone()]) }
                 viewed = true
             }
+        } else if !theirs && std.text.ascii_lower_str(file).ends_with(".appimage") && !appimage_runs(path) {
+            // not allowed to run yet: the program that takes the kind says what to do with it
+            p.file_open(path, false)
         } else {
             p.browse_note(path)
-            let answer = p.act_by_hand(desk.act.call("app.start").word("what", "xdg-open ${shell_quoted(path)}"))
+            let answer = p.act_by_hand(desk.act.call("app.start").word("what", if theirs { "xdg-open ${shell_quoted(path)}" } else { opening_line(path) }))
             if !answer.done { p.looks_show([answer.why.clone()]) }
         }
     }
@@ -621,7 +627,7 @@ fn Page.browse_do(mut p: Page, what: str, app: str, on: Option<u64> = .None) -> 
         if p.plane.browse.wins[k].seeking { p.browse_seek_end(k) }
         p.plane.browse.acts.push(BrowseAct { what: if what == "new-text" { ACT_TEXT } else { ACT_FOLDER }, win: w.id, folder: w.folder.clone(), paths: [] })
     } else if what == "trash" {
-        p.plane.browse.acts.push(BrowseAct { what: ACT_TRASH, win: w.id, folder: w.folder.clone(), paths: paths.clone(), trash: p.plane.browse.trash.clone(), zone: p.plane.browse.zone })
+        p.plane.browse.acts.push(BrowseAct { what: ACT_TRASH, win: w.id, folder: w.folder.clone(), paths: paths.clone(), trash: p.plane.browse.trash.clone(), zone: p.plane.browse.zone.now })
     } else if what == "copy" || what == "cut" {
         if files_offered(paths.view_of(), GNOME_FILES).len() > COPY_MOST || files_offered(paths.view_of(), URI_LIST).len() > COPY_MOST {
             why = "too many to copy at once"
@@ -793,8 +799,7 @@ fn Page.browse_at(mut p: Page, home: str) needs { std.sys.Env, std.sys.Clock } {
     let config: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
     p.plane.browse.config = if config.is_empty() { "${p.plane.browse.home}/.config" } else { config }
     p.plane.browse.recents = state_file("files-recent") ?? ""
-    p.plane.browse.zone = zone_now()
-    p.plane.browse.dates = kit.bars.short_date(std.sys.Env.var("LC_ALL") ?? "", std.sys.Env.var("LC_TIME") ?? "", std.sys.Env.var("LANG") ?? "")
+    p.plane.browse.zone = zone_read()
 }
 
 /// Once a turn of the loop.
@@ -866,6 +871,7 @@ fn Page.browse_turn(mut p: Page, jobs: std.sync.Channel<BrowseJob>, done: std.sy
         let _ = jobs.try_send(move asked)
     }
     // before what was read is taken in: a folder that sprang open is looked at once it has been drawn
+    p.browse_edge_roll()
     p.browse_spring()
     while true {
         match done.try_recv() {
@@ -887,7 +893,7 @@ fn Page.browse_wait(p: Page, ms: i32) -> i32 {
     if !p.plane.browse.drives.listing.is_empty() || !p.plane.browse.drives.pressed.is_empty() { most = BROWSE_SOON }
     if most < 0 && !p.plane.browse.drives.mounting.is_empty() { most = BROWSE_SELDOM }
     if p.plane.browse.drag is .Some(d) {
-        let waits: i32 = if d.sprung { BROWSE_SOON } else if d.since != 0 { std.num.max(wait_ms(spring_next(d.since, std.perf.now_ns())), 1) } else { -1 }
+        let waits: i32 = if d.sprung || d.rolling { BROWSE_SOON } else if d.since != 0 { std.num.max(wait_ms(spring_next(d.since, std.perf.now_ns())), 1) } else { -1 }
         if waits >= 0 && (most < 0 || waits < most) { most = waits }
     }
     // a stack waits for its folder: soon, and seldom for one that does not answer
