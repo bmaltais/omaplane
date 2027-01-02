@@ -1,0 +1,303 @@
+/// The window of an app with an interface of its own (`ui = "own"`, ownui/): what it is told (the time, its size,
+/// the desk's letters, the pointer, the keys, a paste) and what is done with the frames it answers. The rest of the
+/// window (its start, end, files, title, rights) is as every app of one file's.
+namespace desk.app
+
+/// The most a paste brings.
+const OWN_PASTE_MOST: u64 = 200000
+/// A picture after another while it moves.
+const OWN_STEP_NS: u64 = 16000000
+const OWN_QUIT: u32 = 4
+/// `ui`'s scroll for one notch of the wheel, in sixteenths of its points.
+const OWN_WHEEL: f32 = 768.0
+
+struct OwnWin {
+    night: bool = false
+    /// Bytes of a frame still to come (0: none).
+    expect: u64 = 0
+    frame: OwnFrame = OwnFrame {}
+    /// When it wants the time again (0: not until something happens).
+    due: u64 = 0
+    /// The button held on it (0: none), where the pointer was last said to be, and where it has moved to since.
+    held: u32 = 0
+    at: [f32; 2] = [-1.0, -1.0]
+    moved: Option<[f32; 2]> = .None
+    /// For `--times`: when the start, key or press was, whose picture is still to come.
+    asked: u64 = 0
+}
+
+/// The window of an app with its own interface: it has all the window under the title bar.
+fn Page.ownui_parts(mut p: Page, id: u32, k: u64, at: [f32; 2], wide: f32, tall: f32) {
+    let l = Laid { mark: "ab", parts: [], x: at[0], y: at[1], id }
+    let top: f32 = if p.bundle_merged(k) { 40.0 } else { 0.0 }
+    let view: [u32; 2] = [std.f32.max(wide, 40.0).to_u32(), std.f32.max(tall - top, 40.0).to_u32()]
+    if p.plane.bundles.wins[k].view != view {
+        p.plane.bundles.wins[k].view = view
+        if p.plane.bundles.wins[k].run.pid != 0 { p.ownui_event(k, 2u32, 0u32, view[0].to_i64() * 16, view[1].to_i64() * 16, false) }
+    }
+    let corner = if p.look.chrome.radius > 0.0 { p.look.chrome.radius } else { desk.scene.window_corner(p.look) }
+    let n = l.put(desk.scene.SET_UI, "p~~ui", 0.0, top, view[0].to_f32(), view[1].to_f32(), "")
+    l.parts[n].extra = corner
+    l.parts[n].rank = 0
+    for s in p.plane.bundles.wins[k].own.frame.shapes { l.parts[n].own_ui.push(s.duplicate()) }
+    p.bundle_sign(k, mut l, wide)
+    p.bundle_files_card(id, mut l, wide, tall)
+    for part in l.parts { p.v.parts.push(part.clone()) }
+}
+
+fn Page.ownui_is(p: Page, k: u64) -> bool { p.plane.bundles.wins[k].info.own_ui }
+
+fn own_ms() -> u64 { std.perf.now_ns() / 1000000 }
+
+/// The desk's letters as the app measures them: the advances of 224 letters in five weights, in thousandths.
+fn Page.ownui_letters(mut p: Page) -> str needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let out: Vec<str> = []
+    for row in 0..5u32 {
+        let style = if row == 4 { p.text.fixed_style(400u32) } else { p.text.style(400u32 + row * 100, false) }
+        for c in 32u32..256 {
+            let one: str = ""
+            std.text.push_char(mut one, std.text.Char(c))
+            let wide = p.text.run(style, one).width
+            out.push("${std.f32.round(std.f32.clamp(wide, 0.0, 4.0) * 1000.0).to_u32()}")
+        }
+    }
+    std.text.join(out, ",")
+}
+
+/// The first line an app hears.
+fn Page.ownui_begin(mut p: Page, k: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let view = p.plane.bundles.wins[k].view
+    p.plane.bundles.wins[k].own = OwnWin { night: p.night, asked: std.perf.now_ns() }
+    let letters: str = p.ownui_letters()
+    let cap = std.f32.round(p.text.cap * 1000.0).to_u32()
+    p.bundle_send(k, "start ${view[0]} ${view[1]} ${if p.night { 1u32 } else { 0u32 }} ${own_ms()} $cap $letters", true)
+}
+
+/// One of `ui`'s host events (ui.engine.EV_*).
+fn Page.ownui_event(mut p: Page, k: u64, kind: u32, mods: u32, a: i64, b: i64, by_hand: bool) {
+    p.bundle_send(k, "e $kind $mods $a $b ${own_ms()}", by_hand)
+}
+
+/// A move that is still to be said goes before what comes after it.
+fn Page.ownui_flush(mut p: Page, k: u64) {
+    let .Some(at) = p.plane.bundles.wins[k].own.moved else { return }
+    p.plane.bundles.wins[k].own.moved = .None
+    p.plane.bundles.wins[k].own.at = at
+    p.ownui_event(k, 3u32, 0u32, own_16(at[0]), own_16(at[1]), true)
+}
+
+fn own_16(v: f32) -> i64 { std.f32.round(std.f32.clamp(v, -10000.0, 10000.0) * 16.0).to_i64() }
+
+/// `ui`'s modifiers: Ctrl is its Cmd, as its Linux hosts have it.
+fn own_mods(mods: u32) -> u32 {
+    (if mods & outside.CTRL != 0 { 1u32 } else { 0u32 }) | (if mods & outside.SHIFT != 0 { 2u32 } else { 0u32 }) | (if mods & outside.ALT != 0 { 4u32 } else { 0u32 })
+}
+
+/// The pointer's place in the app's own measure.
+fn Page.ownui_at(p: Page, k: u64, x: f32, y: f32) -> Option<[f32; 2]> {
+    let id = p.id_of("ab:${p.plane.bundles.wins[k].id}:p~~ui")
+    if id == 0 { return .None }
+    let .Some(at) = p.across(id, x, y) else { return .None }
+    let r = p.v.parts[id.to_u64() - 1].r
+    .Some([at.0 - r.x, at.1 - r.y])
+}
+
+/// A button went down. True: it was the app's.
+fn Page.ownui_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, desk.ffi.Proc, launch.Posix } {
+    if code != outside.LEFT_BUTTON && code != outside.RIGHT_BUTTON { return false }
+    let on: u32 = match p.under(x, y) {
+        .Slab { win, spot: .Window } | .Slab { win, spot: .Bar } => win
+        _ => 0u32
+    }
+    if on == 0 || !p.plane.is_bundle(on) || p.menu_open_now() { return false }
+    let .Some(k) = p.bundle_index(on) else { return false }
+    if !p.ownui_is(k) || p.name_of(p.hit(x, y)) != "ab:$on:p~~ui" { return false }
+    let .Some(at) = p.ownui_at(k, x, y) else { return false }
+    p.pick(on)
+    p.point(on, x, y)
+    p.past.last = .Bar(on)
+    p.v.hands.hold = .Spent
+    p.plane.bundles.wins[k].own.held = code
+    p.plane.bundles.wins[k].own.moved = .Some(at)
+    p.plane.bundles.wins[k].own.asked = std.perf.now_ns()
+    p.ownui_flush(k)
+    let button: u32 = if code == outside.RIGHT_BUTTON { 65536u32 } else { 0u32 }
+    p.ownui_event(k, 4u32, own_mods(mods) | button, own_16(at[0]), own_16(at[1]), true)
+    true
+}
+
+fn Page.ownui_held(p: Page) -> Option<u64> {
+    for k in 0..p.plane.bundles.wins.len() { if p.plane.bundles.wins[k].own.held != 0 { return .Some(k) } }
+    .None
+}
+
+/// The pointer moved with a button held on an app. True: it is the app's.
+fn Page.ownui_drag(mut p: Page, x: f32, y: f32) -> bool {
+    let .Some(k) = p.ownui_held() else { return false }
+    if p.ownui_at(k, x, y) is .Some(at) && at != p.plane.bundles.wins[k].own.at { p.plane.bundles.wins[k].own.moved = .Some(at) }
+    true
+}
+
+fn Page.ownui_release(mut p: Page, x: f32, y: f32, code: u32) -> bool {
+    let .Some(k) = p.ownui_held() else { return false }
+    if p.plane.bundles.wins[k].own.held == code {
+        let at = p.ownui_at(k, x, y) ?? p.plane.bundles.wins[k].own.at
+        p.plane.bundles.wins[k].own.held = 0
+        p.plane.bundles.wins[k].own.moved = .Some(at)
+        p.ownui_flush(k)
+        let button: u32 = if code == outside.RIGHT_BUTTON { 65536u32 } else { 0u32 }
+        p.plane.bundles.wins[k].own.asked = std.perf.now_ns()
+        p.ownui_event(k, 5u32, button, own_16(at[0]), own_16(at[1]), true)
+        p.v.hands.hold = .Nothing
+    }
+    true
+}
+
+/// The desk lost the pointer: what was held is let go.
+fn Page.ownui_lost(mut p: Page) {
+    let .Some(k) = p.ownui_held() else { return }
+    let at = p.plane.bundles.wins[k].own.at
+    p.plane.bundles.wins[k].own.held = 0
+    p.ownui_event(k, 5u32, 0u32, own_16(at[0]), own_16(at[1]), false)
+    p.v.hands.hold = .Nothing
+}
+
+/// `down` notches of the wheel.
+fn Page.ownui_wheel(mut p: Page, k: u64, down: f32) {
+    if p.ownui_at(k, p.v.at[0], p.v.at[1]) is .Some(at) && at != p.plane.bundles.wins[k].own.at { p.plane.bundles.wins[k].own.moved = .Some(at) }
+    p.ownui_flush(k)
+    // `ui`'s scroll: content moving down is positive
+    p.ownui_event(k, 6u32, 0u32, 0i64, -std.f32.round(std.f32.clamp(down, -100.0, 100.0) * OWN_WHEEL).to_i64(), true)
+}
+
+/// `ui`'s codes for the keys that are no letters (ui.engine.HOST_KEY_*).
+fn own_key(key: u32) -> u32 {
+    let named: [(u32, u32); 15] = [(65293, 13), (65421, 13), (65307, 27), (65288, 127), (65289, 9), (65535, 63272), (65361, 63234), (65362, 63232), (65363, 63235), (65364, 63233), (65360, 63273), (65367, 63275), (65365, 63276), (65366, 63277), (65379, 63271)]
+    for n in named { if n.0 == key { return n.1 } }
+    if key >= 65470 && key <= 65481 { return 63236 + key - 65470 }
+    0u32
+}
+
+/// A key while the window has the keys.
+fn Page.ownui_key(mut p: Page, k: u64, key: u32, mods: u32, ch: u32) -> bool {
+    p.plane.bundles.wins[k].own.asked = std.perf.now_ns()
+    let named = own_key(key)
+    let chord = mods & (outside.CTRL | outside.ALT) != 0
+    let letter: u32 = if key >= 65 && key <= 90 { key + 32 } else if key >= 32 && key < 127 { key } else { 0u32 }
+    if named != 0 {
+        p.ownui_event(k, 7u32, own_mods(mods), named.to_i64(), 0i64, true)
+    } else if chord && letter != 0 {
+        p.ownui_event(k, 7u32, own_mods(mods), letter.to_i64(), 0i64, true)
+    } else if !chord && ch >= 32 && ch != 127 && ch <= 0x10ffff {
+        p.ownui_event(k, 8u32, own_mods(mods), 0i64, ch.to_i64(), true)
+    }
+    true
+}
+
+/// The clipboard's text, pasted by the person.
+fn Page.ownui_paste(mut p: Page, win: u32, text: str) {
+    let .Some(k) = p.bundle_index(win) else { return }
+    let bytes = std.bytes.of_str(text)
+    // in hex: a line of the protocol holds no newline
+    let digits = std.bytes.of_str("0123456789abcdef")
+    let word: str = ""
+    for i in 0..std.num.min(bytes.len(), OWN_PASTE_MOST) {
+        std.text.push_char(mut word, std.text.Char(digits[(bytes[i] >> 4).to_u64()].to_u32()))
+        std.text.push_char(mut word, std.text.Char(digits[(bytes[i] & 15).to_u64()].to_u32()))
+    }
+    p.plane.bundles.wins[k].own.asked = std.perf.now_ns()
+    p.bundle_send(k, "p $word ${own_ms()}", true)
+}
+
+/// Reads what the app has said: its frames, and what it says of a file's bytes as every app does.
+fn Page.ownui_pump(mut p: Page, k: u64) needs { DeskWatch, std.sys.Fs, std.os.Libc, desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+    while p.plane.bundles.wins[k].why.is_empty() {
+        let n = p.plane.bundles.wins[k].own.expect
+        if n > 0 {
+            if p.plane.bundles.wins[k].run.heard.len() < n { return }
+            let bytes: Vec<u8> = p.plane.bundles.wins[k].run.heard.view_of()[0..n].to_vec()
+            let rest: Vec<u8> = p.plane.bundles.wins[k].run.heard.view_of()[n..p.plane.bundles.wins[k].run.heard.len()].to_vec()
+            p.plane.bundles.wins[k].run.heard = move rest
+            p.plane.bundles.wins[k].own.expect = 0
+            p.ownui_took(k, bytes.view_of())
+            continue
+        }
+        let .Some(line) = p.bundle_files_line(k) else { return }
+        if !line.starts_with("#frame ") {
+            p.bundle_heard(k, line)
+            continue
+        }
+        let many = std.num.parse_u64(line[7..line.len()].clone()) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+        if many == 0 || many > OWN_FRAME_MOST {
+            p.bundle_stop(k, "its frame is too large")
+            return
+        }
+        p.plane.bundles.wins[k].own.expect = many
+    }
+}
+
+/// A frame, whole.
+fn Page.ownui_took(mut p: Page, k: u64, bytes: [u8]) needs { DeskWatch, desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let why: str = ""
+    let .Some(frame) = own_frame(bytes, mut why) else {
+        p.bundle_stop(k, why)
+        return
+    }
+    if p.plane.bundles.wins[k].waits.is_empty() {
+        p.bundle_stop(k, "it says more than it was asked")
+        return
+    }
+    let by_hand = p.plane.bundles.wins[k].waits[0]
+    // only what a person did may put words on the clipboard
+    if by_hand && !frame.copied.is_empty() { p.desktop.files.said = frame.copied.clone() }
+    p.plane.bundles.wins[k].own.due = if frame.flags & OWN_ANIMATING != 0 {
+        std.perf.now_ns() + OWN_STEP_NS
+    } else if frame.flags & OWN_DEADLINE != 0 {
+        std.perf.now_ns() + std.num.min(frame.wake_ms, 86400000u32).to_u64() * 1000000
+    } else { 0u64 }
+    if p.plane.times && p.plane.bundles.wins[k].own.asked != 0 {
+        std.sys.Stdio.eprintln("ownui: a frame of ${bytes.len()} bytes, ${frame.shapes.len()} shapes, ${(std.perf.now_ns() - p.plane.bundles.wins[k].own.asked) / 1000} us after the start, key or press")
+        p.plane.bundles.wins[k].own.asked = 0
+    }
+    let said: str = frame.said.clone()
+    let changed = frame.shapes != p.plane.bundles.wins[k].own.frame.shapes
+    p.plane.bundles.wins[k].own.frame = move frame
+    if said.is_empty() {
+        p.plane.bundles.wins[k].waits = p.plane.bundles.wins[k].waits.view_of()[1..p.plane.bundles.wins[k].waits.len()].to_vec()
+        p.plane.bundles.wins[k].run.since = std.perf.now_ns()
+        p.plane.bundles.wins[k].answered = true
+    } else {
+        p.bundle_heard(k, said)
+    }
+    if changed { p.settings_redraw() }
+    // its own close key, or its menu's Quit
+    if p.plane.bundles.wins[k].own.frame.flags & OWN_QUIT != 0 {
+        p.plane.bundles.calls.push(desk.act.call("app.close").word("app", space.slab_name(p.plane.bundles.wins[k].id)))
+    }
+}
+
+/// Once a turn of the loop.
+fn Page.ownui_turn(mut p: Page, k: u64) {
+    if p.plane.bundles.wins[k].run.pid == 0 || !p.plane.bundles.wins[k].why.is_empty() { return }
+    let quiet = p.plane.bundles.wins[k].waits.is_empty()
+    if p.plane.bundles.wins[k].own.night != p.night {
+        p.plane.bundles.wins[k].own.night = p.night
+        p.bundle_send(k, "n ${if p.night { 1u32 } else { 0u32 }}", false)
+    }
+    // the pointer over it, or off it again
+    if p.plane.bundles.wins[k].own.held == 0 {
+        let over = p.name_of(p.v.seat.hover) == "ab:${p.plane.bundles.wins[k].id}:p~~ui"
+        let now: Option<[f32; 2]> = if over { p.ownui_at(k, p.v.at[0], p.v.at[1]) } else { .Some([-1.0, -1.0]) }
+        if now is .Some(at) && at != p.plane.bundles.wins[k].own.at { p.plane.bundles.wins[k].own.moved = .Some(at) }
+    }
+    // one move at a time: an app that is behind hears where the pointer is, not all its way
+    if quiet && p.plane.bundles.wins[k].own.moved.is_some() {
+        p.ownui_flush(k)
+        return
+    }
+    let due = p.plane.bundles.wins[k].own.due
+    if quiet && due != 0 && std.perf.now_ns() >= due {
+        p.plane.bundles.wins[k].own.due = 0
+        p.ownui_event(k, 1u32, 0u32, 0i64, 0i64, false)
+    }
+}

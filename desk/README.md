@@ -1162,6 +1162,28 @@ omaplane draws it, and a program of its own (`../term`) has the shell. `apps/ter
 
 The check: `tools/terminal.sh [OUT [glass|sky|plain]]`.
 
+### An app with an interface of its own
+
+An app written with Blood's `ui` package runs as a `.omaplane` without its interface being redone: the same
+WebAssembly in the same box, and the desk paints what `ui` lays out. `apps/own-ui` is the sample.
+
+1. Keep the app's `draw` and `on` as they are (`impl ui.App<Msg> for …`). Put it in `apps/NAME/`.
+2. In its `package.blood`, depend on `ownui` (`.Path { path: "../../ownui" }`) and on `ui`, and set
+   `ffi: Ffi { symbols: ["oa_*"] }`.
+3. Export three functions that call `ownui.state_size`, `ownui.start` and `ownui.event` (the end of
+   `apps/own-ui/src/main.blood`). An app with files or a title uses `ownui.event_desk` and `ownui.with_app`.
+4. In `app.toml` say `ui = "own"` and `asks = ["own_ui"]` (and `"files"` if it opens and saves). An older desk says
+   the app needs a newer omaplane.
+5. `tools/pack-app.sh ../apps/NAME` makes the file.
+
+What `ui` paints comes to the desk as a list of boxes, words, lines, arcs and triangles (`ownui/src/frame.blood`),
+which the desk checks and paints with its own letters. It is a first version: **pictures and icons of `ui` are not
+drawn**, its menus stay inside the window, gradients are painted in their middle colour, there is no input method,
+and the pointer keeps the desk's shape. Native parts of an app (files by the system, the network, processes) have to
+be taken out or be asked of the desk, as for any other `.omaplane`.
+
+The check: `tools/own-ui-app.sh [OUT [glass|sky|plain]]`.
+
 ### The internet and sound
 
 An app gets neither by itself: its box has no network. It asks in `app.toml`, and the desk does both for it after the
