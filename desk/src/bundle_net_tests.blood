@@ -163,3 +163,81 @@ test "net sound: a stream's titles are taken out of its bytes, and volume goes a
     assert title == "So" && std.text.from_utf8_lossy(sound) == "abcdefghij"
     assert net_loud(100) == 1.0 && net_loud(0) == 0.0 && net_loud(50) < 0.2
 }
+
+// ---- titles of an Ogg stream, and the bars ----
+
+priv fn ogg_page(mut out: Vec<u8>, kind: u8, serial: u8, body: [u8]) {
+    for b in std.bytes.of_str("OggS") { out.push(b) }
+    out.push(0u8)
+    out.push(kind)
+    for _ in 0..8u64 { out.push(0u8) }
+    out.push(serial)
+    for _ in 0..11u64 { out.push(0u8) }
+    let many = body.len() / 255 + 1
+    out.push(many.to_u8())
+    for i in 0..many { out.push(if i + 1 < many { 255u8 } else { (body.len() % 255).to_u8() }) }
+    for b in body { out.push(b) }
+}
+
+priv fn made_comments(notes: [str]) -> Vec<u8> {
+    // FLAC's block of comments: kind 4, a length, no maker's name
+    let out: Vec<u8> = [132u8, 0u8, 0u8, 0u8]
+    for n in [0u64, notes.len()] {
+        out.push(n.to_u8())
+        for _ in 0..3u64 { out.push(0u8) }
+    }
+    for note in notes {
+        out.push((note.len() % 256).to_u8())
+        out.push((note.len() / 256).to_u8())
+        for _ in 0..2u64 { out.push(0u8) }
+        for b in std.bytes.of_str(note) { out.push(b) }
+    }
+    out
+}
+
+priv fn made_stream(serial: u8, notes: [str]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let head: Vec<u8> = [127u8]
+    for b in std.bytes.of_str("FLAC") { head.push(b) }
+    ogg_page(mut out, 2u8, serial, head.view_of())
+    ogg_page(mut out, 0u8, serial, made_comments(notes).view_of())
+    out
+}
+
+test "net sound: an Ogg stream's titles are read at each stream of its chain, in pieces of any size" {
+    let long: str = "title=${std.text.join(Vec.filled(60, "long "), "")}"
+    let all = made_stream(1u8, ["ARTIST=Nobody", "TITLE=A Made-up Song"])
+    for b in made_stream(2u8, [long]) { all.push(b) }
+    let ogg = NetOgg {}
+    let said: Vec<str> = []
+    let at: u64 = 0
+    while at < all.len() {
+        let n = std.num.min(7u64, all.len() - at)
+        if ogg.take(all.view_of()[at..at + n]) is .Some(t) { said.push(t.clone()) }
+        at += n
+    }
+    assert said.len() == 2 && said[0] == "Nobody - A Made-up Song" && said[1].starts_with("long long") && said[1].len() == 120
+    assert ogg.held.len() < 27
+}
+
+test "net sound: lengths that lie, and what is no Ogg, say no title" {
+    assert ogg_comments([255u8, 255u8, 255u8, 255u8], 0).is_none()
+    assert ogg_comments([0u8, 0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8], 0).is_none()
+    let other = NetOgg {}
+    assert other.take(std.bytes.of_str("ID3 and on")).is_none() && other.held.is_empty()
+    assert other.take(made_stream(1u8, ["TITLE=x"]).view_of()).is_none()
+}
+
+test "net sound: a made tone stands up in its own band, and silence in none" {
+    let tone: Vec<f32> = []
+    for i in 0..2048u64 { tone.push(std.f32.sin(6.2831853 * 1000.0 * i.to_f32() / 48000.0)) }
+    let bars = bars_bands(tone.view_of())
+    let top: u64 = 0
+    for i in 0..32u64 { if bars[i] > bars[top] { top = i } }
+    // 1 kHz of bands 40 Hz to 16 kHz, each 1.2 times the one before
+    assert top >= 16 && top <= 18 && bars[top] > 90 && bars[2] < 20 && bars[30] < 20
+    assert bars_bands(Vec.filled(2048, 0.0f32).view_of()) == [0u8; 32]
+    let line = bars_line(bars)
+    assert bars_said(line).len() == 32 && bars_said("{\"sound\":{\"bars\":[1,2]}}").is_empty() && bars_said("{\"sound\":{\"playing\":{}}}").is_empty()
+    assert bars_fall([50u8; 32], [0u8; 32])[0] == 43u8 && bars_fall([5u8; 32], [0u8; 32])[0] == 0u8
+}

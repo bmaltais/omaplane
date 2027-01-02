@@ -36,6 +36,9 @@ struct NetWin {
     sound: Vec<Piped> = []
     /// Whether the sound said how it ended.
     told_end: bool = false
+    /// Whether the sound is asked for its bars, and what it last said of them (bundle_net_bars.blood).
+    bars_on: bool = false
+    bars: Vec<u8> = []
     volume: u64 = 100
     since: u64 = 0
     many: u32 = 0
@@ -184,6 +187,7 @@ fn Page.net_playing(mut p: Page, k: u64, move run: Piped) {
     if run.pid == 0 { p.net_no_sound(k, "it cannot be played here") }
     else {
         p.plane.bundles.wins[k].net.told_end = false
+        p.plane.bundles.wins[k].net.bars_on = false
         p.plane.bundles.wins[k].net.sound.push(move run)
     }
 }
@@ -201,6 +205,43 @@ fn Page.net_quiet(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix } {
     if p.plane.bundles.wins[k].net.sound.is_empty() { return }
     p.plane.bundles.wins[k].net.sound[0].end(mut p.plane.uncollected)
     p.plane.bundles.wins[k].net.sound = []
+    p.plane.bundles.wins[k].net.bars_on = false
+    p.net_still(k)
+}
+
+/// The bars stand still.
+fn Page.net_still(mut p: Page, k: u64) {
+    if p.plane.bundles.wins[k].net.bars.is_empty() { return }
+    p.plane.bundles.wins[k].net.bars = []
+    p.settings_redraw()
+}
+
+/// Whether any view shows window `k`: not minimised, on the desktop shown, and somewhere in the view.
+fn Page.net_seen(mut p: Page, k: u64) -> bool {
+    let .Some(i) = p.plane.slab_index(p.plane.bundles.wins[k].id) else { return false }
+    let o = p.plane.space.object(p.plane.slabs[i].id)
+    if o.gone || o.folded() || o.parked() || p.plane.space.desk_of(o) != p.plane.space.desks.at { return false }
+    let back = p.at
+    let seen = p.slab_in_sight(i)
+    for v in 0..p.views.len() {
+        if v == back || seen { continue }
+        p.turn_to(v)
+        seen = p.slab_in_sight(i)
+    }
+    p.turn_to(back)
+    seen
+}
+
+/// A sound is asked for its bars while its window shows them and is seen, and never with reduced motion.
+fn Page.net_bars(mut p: Page, k: u64) needs { desk.ffi.Proc } {
+    if p.plane.bundles.wins[k].net.sound.is_empty() { return }
+    let want = !p.v.anim.reduced && p.plane.bundles.wins[k].parts.any({ part => part.kind == B_BARS }) && p.net_seen(k)
+    if want == p.plane.bundles.wins[k].net.bars_on { return }
+    p.plane.bundles.wins[k].net.bars_on = want
+    let order: str = if want { "bars 1\n" } else { "bars 0\n" }
+    p.plane.bundles.wins[k].net.sound[0].out.push_bytes(std.bytes.of_str(order).view_of())
+    p.plane.bundles.wins[k].net.sound[0].flush()
+    if !want { p.net_still(k) }
 }
 
 /// All the window has going ends.
@@ -221,10 +262,20 @@ fn Page.net_turn(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, host.
     if !w.info.net && !w.info.local && !w.info.sound { return }
     // asked once by itself, when the window is first there
     if !w.allowed && !w.right_asked && w.answered && w.why.is_empty() { p.right_ask(k) }
+    p.net_bars(k)
     if !p.plane.bundles.wins[k].net.sound.is_empty() {
         let over = p.plane.bundles.wins[k].net.sound[0].listen(65536)
         while true {
             let .Some(line) = p.plane.bundles.wins[k].net.sound[0].line() else { break }
+            // the bars are the desk's own to draw; the app hears nothing of them
+            let bars = bars_said(line)
+            if !bars.is_empty() {
+                if p.plane.bundles.wins[k].net.bars_on {
+                    p.plane.bundles.wins[k].net.bars = move bars
+                    p.settings_redraw()
+                }
+                continue
+            }
             if line.starts_with("{\"sound\":{\"ended\"") || line.starts_with("{\"sound\":{\"failed\"") { p.plane.bundles.wins[k].net.told_end = true }
             p.bundle_send(k, line, false)
         }

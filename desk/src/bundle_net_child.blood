@@ -432,6 +432,12 @@ fn net_play(job: NetJob, leave: NetLeave, at: console.sound.Server) needs { desk
     let (decoder, into, from) = (source.decoder, source.into, source.from)
     for fd in [0i32, open.fd, into, from] { if fd >= 0 { net_no_wait(fd) } }
     let icy = NetIcy { every: (net_digits(net_header(open.head, "icy-metaint"), 65535) ?? 0) }
+    let ogg = NetOgg {}
+    // one channel of what was handed to the sound server, for the bars
+    let kept: Vec<f32> = []
+    let bars = false
+    let shown: [u8; 32] = [0u8; 32]
+    let next: u64 = 0
     icy.left = icy.every
     let volume = job.volume
     let paused = false
@@ -446,6 +452,7 @@ fn net_play(job: NetJob, leave: NetLeave, at: console.sound.Server) needs { desk
     let orders: Vec<u8> = []
     let chunk: Vec<u8> = Vec.filled(65536, 0u8)
     if icy.take(open.rest.view_of(), mut pending) is .Some(t) { said_title = t.clone() }
+    if ogg.take(pending.view_of()) is .Some(t) { said_title = t.clone() }
     if !said_title.is_empty() { net_sound_said("title", quoted_json(said_title)) }
     while true {
         // what the desk says; its end of the pipe closed means the desk is gone
@@ -461,6 +468,11 @@ fn net_play(job: NetJob, leave: NetLeave, at: console.sound.Server) needs { desk
             orders = orders.view_of()[end + 1..orders.len()].to_vec()
             if line == "pause" { paused = true }
             else if line == "resume" { paused = false }
+            else if line == "bars 1" { bars = true }
+            else if line == "bars 0" {
+                bars = false
+                shown = [0u8; 32]
+            }
             else if line.starts_with("volume ") {
                 let n: str = line[7..line.len()].clone()
                 volume = net_digits(n, 100) ?? volume
@@ -471,8 +483,11 @@ fn net_play(job: NetJob, leave: NetLeave, at: console.sound.Server) needs { desk
             let got = desk.ffi.Proc.read(open.fd, mut chunk, 65536u64)
             if got == 0 { more = false }
             else if got > 0 {
-                if icy.take(chunk[0..got.to_u64()], mut pending) is .Some(title) && title != said_title {
-                    said_title = title.clone()
+                let before = pending.len()
+                let title = icy.take(chunk[0..got.to_u64()], mut pending)
+                if ogg.take(pending.view_of()[before..pending.len()]) is .Some(t) { title = .Some(t.clone()) }
+                if title is .Some(t) && t != said_title {
+                    said_title = t.clone()
                     net_sound_said("title", quoted_json(said_title))
                 }
             }
@@ -516,6 +531,12 @@ fn net_play(job: NetJob, leave: NetLeave, at: console.sound.Server) needs { desk
                     samples.push(if v >= -4.0 && v <= 4.0 { v * loud } else { 0.0 })
                 }
                 out.write(samples.view_of())
+                for i in 0..whole / 8 {
+                    let (a, b) = (std.f32.from_bits(std.bytes.load_u32_le(pcm.view_of(), i * 8)), std.f32.from_bits(std.bytes.load_u32_le(pcm.view_of(), i * 8 + 4)))
+                    let v = (a + b) * 0.5
+                    kept.push(if v >= -4.0 && v <= 4.0 && volume > 0 { v } else { 0.0 })
+                }
+                if kept.len() > BARS_KEPT * 2 { kept = kept.view_of()[kept.len() - BARS_KEPT..kept.len()].to_vec() }
                 pcm = pcm.view_of()[whole..pcm.len()].to_vec()
                 if frames == 0 { net_sound_said("playing", "{}") }
                 frames += whole / 8
@@ -535,6 +556,18 @@ fn net_play(job: NetJob, leave: NetLeave, at: console.sound.Server) needs { desk
             }
             break
         }
+        if bars && std.perf.now_ns() >= next {
+            next = std.perf.now_ns() + BARS_EVERY_NS
+            let heard: [u8; 32] = [0u8; 32]
+            // what the server still holds is not heard yet
+            if !paused && frames > 0 && kept.len() >= BARS_AHEAD + BARS_SPAN { heard = bars_bands(kept.view_of()[0..kept.len() - BARS_AHEAD]) }
+            let now = bars_fall(shown, heard)
+            // nothing is said while nothing changes, as at rest
+            if now != shown {
+                shown = now
+                net_say(bars_line(shown))
+            }
+        }
         // sleep until something moves
         let fds: Vec<u64> = [net_pollfd(0, 1), net_pollfd(out.fd(), 1)]
         if more && pending.len() - put < 65536 { fds.push(net_pollfd(open.fd, 1)) }
@@ -542,7 +575,7 @@ fn net_play(job: NetJob, leave: NetLeave, at: console.sound.Server) needs { desk
         if !paused && !closed && put < pending.len() { fds.push(net_pollfd(into, 4)) }
         if !paused && out.read() > 0 { fds.push(net_pollfd(from, 1)) }
         let many = fds.len()
-        let _ = desk.ffi.Proc.poll(mut fds, many, 100)
+        let _ = desk.ffi.Proc.poll(mut fds, many, if bars { 20 } else { 100 })
     }
     out.close()
     let _ = desk.ffi.Proc.kill(-decoder, 9)
