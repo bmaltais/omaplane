@@ -771,7 +771,7 @@ window. It is a first version.
   `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/paint` a larger one on it, `apps/markdown` one with a page; `apps/calculator` and `apps/text-editor` larger ones.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
-  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`, `link`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
+  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`, `link`, `slide`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
@@ -793,11 +793,18 @@ window. It is a first version.
   - `[window.BOX]`: `width`, `height`, `add_width`, while box BOX shows.
   - `[box.BOX]` (`root` is the window): `gap`, `margin`, `row_height` (also of one part: `[box.ID]`), `width`,
     `width_share` (of the window, as `0.43`), `max_width`, `from`, `radius`, `in_title = true` (in the row of the
-    window's keys, with a merged title).
+    window's keys, with a merged title), `more = true` (a row box too narrow for its boxes puts the last ones behind
+    ">>"), `lines = true` (a hairline between its parts, as a card of rows has), `pop = [w, h]` (not of a box: the
+    menu of that id, or a sheet, opens as a popover of that room, its rows laid out by `[place.ID]`), `scroll = true`
+    (a column moved by the wheel in the room left to it, cut at its edges; a slider or switch shows only whole).
   - `[place.BOX]`: `ID = [col, row, wide, high]`, `hide`.
-  - `[role.NAME]`: `shape`, `radius`, `size`, `weight`, `align`, `inset` (of words; a box's ground stands in by it).
+  - `[role.NAME]`: `shape`, `radius`, `size`, `weight`, `align`, `inset` (of words; a box's ground stands in by it), `high` (a lower ground in the middle of its room), `shadow` (a soft
+    one round a box or a canvas), `mark` (`arrows`: a pop-up key, whose list opens with the chosen row over it;
+    `none`: no ▾; `sign`: a key's sign beside its words), `sheet` (a box shown over the window, the rest dimmed and not
+    pressed), `under` (a canvas drawn under the window's words and keys, up to its top where it has no title bar;
+    not in a maximised window, where it lies over them), `shadow` on words: a shade behind them.
   - `[day]`, `[night]`: `ground`; `[day.role.NAME]`: `fill`, `hover`, `pressed`, `on`, `chosen`, `words`, `border`,
-    `border_top`, `border_bottom`.
+    `border_top`, `border_bottom` (without a `border`: a hairline along that edge).
 
   Files, the first winning: `~/.config/omaplane/looks/apps/ID/LOOK.toml`, `looks/apps/ID/LOOK.toml` beside the
   shipped looks, the app's own `looks/LOOK.toml`; LOOK is `glass`, `skylight`, …, else `plain`. A wrong value is
@@ -904,6 +911,12 @@ window. It is a first version.
 {"parts":[{"id":"c","kind":"canvas","w":320,"h":200,"zoom":2}],"paint":{"id":"c","w":320,"h":200,"rect":[0,0,320,200]}}
 ```
 
+- **A slider** (`"kind":"slider"`, `apps/ebb`): `value`, `min`, `max` (whole numbers, 0 to 100 unless said),
+  `steps` (0 to 64 places it is marked at and stops on), `low` and `high` (a sign at each end, as a key's), `words`
+  (its value as the app says it) and `enabled`. It is drawn as the settings window's, and sends
+  `{"slide":{"id","value"}}` while it is dragged (its role's colours by day and night: `knob`, as `white`, `way`
+  gone and `rest`), the next one when the app has answered. A `switch` is drawn as the
+  settings window's too, where the look gives that a size.
 - **A colour of the app's own.** A `key` may say `"swatch":"#rrggbb"`: a well of paint, drawn in that colour in every
   look, with the theme's `border` and, when `on` or `chosen`, a ring of the ink (`apps/paint`). With the theme's
   `shape = "round"` it is a circle in the middle of its room.
@@ -948,7 +961,16 @@ window. It is a first version.
     `{"wallpaper":{"w":240,"h":135,"ms":N}}`, `ms` the time gone by, and `state` when the window's app kept another.
     It answers with `paint` of a canvas `wallpaper` of that size, whole, and `oa_paint` paints it. A `timer` ask says
     when the next picture is worth asking; with no `paint` the last one stays.
-  - At most 12 pictures a second. None while no screen shows the wallpaper (a maximised or full-screen window over
+  - An answer with no window may also say `"weather":{"kind":"rain"|"snow"|"none","amount":0..100}`: it falls over
+    the picture while the app is the wallpaper (the desk draws it, as `OMAPLANE_SKY` does; `--stats` ends
+    `sky KIND AMOUNT`). Ebb has it as a choice made by hand: nothing goes online.
+  - At most 12 pictures a second, and fewer the slower it moves: the next waits by how far the last was from the
+    one before (a step of about 4 levels of 255 is aimed at), 5 a second at the least. On a battery
+    (`wallpaper.battery`, "On battery": Slower, As plugged in, Rest) at most 8, with steps of about 6; Rest keeps it
+    still but for a change of what was chosen. Ebb's largest step at Medium is 10 levels at 12 a second, 15 at 8, 19 at
+    6 (Slow: 4, 6, 8; Fast: 24, 35, 45).
+  - A picture after the first rebuilds nothing: the views that show their ground are drawn again from what they kept
+    (the ground and the panes' blur anew on the card), and the card writes the picture over the one it has. None while no screen shows the wallpaper (a maximised or full-screen window over
     each, with other windows over it or not; another program over omaplane; screens asleep); with reduced motion only a still one.
   - It lies over the wallpaper as a picture that fills the screen, dithered at full size. One that ends, hangs or
     answers wrongly leaves its last picture, or the wallpaper there was if it had none.
@@ -956,19 +978,18 @@ window. It is a first version.
     chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
   - The check: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`.
 
-  What Ebb costs on an RTX 3090, a still desktop at 1920x1080 (`measure`; processor as a share of one core):
+  What Ebb costs on a fast desktop card (processor: the desk's `task-clock`, as a share of one core; the runner is about
+  1.5 % more at 12 a second). Before: every picture built every list and laid out every word.
 
-  | a still desktop | pictures/s | card, ms/s | desk | runner |
-  |---|---|---|---|---|
-  | Glass, the wash | 0 | 0 | 0.0 % | none |
-  | Glass, Ebb moving | 12 | 7.1, 10.4 | 7.0, 7.2 % | 1.5, 1.5 % |
-  | Skylight, Ebb moving | 12 | 8.4, 9.8 | 4.9, 5.0 % | 1.3, 1.3 % |
-  | Glass, two screens | 12 on each | 7.8, 7.3 on each | 7.0, 6.7 % | 1.3, 1.3 % |
-  | Skylight, two screens | 12 on each | 15.8, 6.1 on each | 6.7, 6.4 % | 1.3, 1.5 % |
-  | resting, or covered by a maximised window | 0 | 0 | 0.0 to 0.2 % | 0.0 % |
+  | Ebb moving, plugged in | desk before | desk now |
+  |---|---|---|
+  | Glass 1920x1080, nothing open | 5.8, 6.2, 7.6 % | 1.6, 2.2, 3.2 % |
+  | Glass 1920x1080, three windows | 5.4, 6.4, 6.7 % | 1.7, 1.9 % |
+  | Skylight 2880x1920 at 2, nothing open | 6.4 % | 1.8 % |
+  | Skylight 2880x1920 at 2, three windows | 5.9 % | 1.9 % |
+  | covered by a maximised window | 0.0 to 0.1 % | 0.0 % |
 
-  With two screens and one of them covered, both are still drawn (12 pictures/s each). The card's time a picture
-  went from 0.5 to 2.3 ms between runs, on a card other programs used meanwhile; with `--no-glass` it was the same.
+  The card takes 1.3 to 3 ms a picture: the ground, everything solid on it and the panes' blur are drawn anew.
 
 - **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
   opens that menu, the desk's rows in it; a window with such words has no menu sign.
