@@ -145,7 +145,10 @@ press file:alpha.txt
 spot file:bravo.txt && { wtype -M ctrl -s 100; click "$X" "$Y"; wtype -m ctrl; }
 on file:bravo.txt; row Share; until_ "Share of two" in_file "$D/alpha.txt $D/bravo.txt" "$S/shared"
 on file:charlie.txt; row Duplicate; until_ "Duplicate" test -f "$D/charlie copy.txt"
-on file:charlie.txt; row Rename; says "Rename opens the name" 'renaming <charlie.txt>'; key Escape
+on file:charlie.txt; row Rename; says "Rename opens the name" 'renaming <charlie.txt>'
+ctrl a; wtype 'a/b'; key Return; says "a name with a slash stays in its box" 'renaming <charlie.txt>'
+ctrl a; wtype 'alpha.txt'; key Return; says "and one that is taken" 'renaming <charlie.txt>'
+key Escape
 on file:delta.txt; row "$(w 'Move to Trash' 'Delete')"; until_ "to the trash" test -f "$trash/delta.txt"
 ctrl z; until_ "and undone" test -f "$D/delta.txt"
 on file:delta.txt; row "$(w 'Get Info' 'Properties')"; shot info; ctrl w

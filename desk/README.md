@@ -690,7 +690,10 @@ folder). The dock's file key and the person's default file manager are as they w
   of its own with all it keeps; `Escape` puts it back.
 - **Columns** (`src/browse_cols.blood`, Glass: `Ctrl+3`). A column for each folder from the home (or the top) down,
   and beside the last what the chosen file is. A press on a folder shows it in the next column; the arrows walk
-  them. A folder is not dragged from a column view (the press goes into it).
+  them. A folder is not dragged from a column view (the press goes into it). A folder that is chosen and not yet gone
+  into (chosen in another view, typed to, `Home`, `End`) has what is in it in the next column too.
+- **A name that cannot be** (a `/`, `.` or `..`, none, too long, one that is there already) stays in its box on
+  `Enter`, and why is said. A press elsewhere gives it up and says why.
 - **Several names at once** (`src/rename_many*.blood`). Rename with more than one file chosen (the menus, `F2`, in
   Glass `Enter`) lists every old and new name before anything is done, what changes marked, and beside one that cannot
   be done why: two files with one name, one that is there already, an empty name, a `/`, a name too long, a file that
@@ -726,7 +729,8 @@ folder). The dock's file key and the person's default file manager are as they w
   hidden files, `Ctrl+1` icons, `Ctrl+2` list, `Ctrl+I` or `Alt+Enter` Get Info, `Ctrl+N` another window,
   `Ctrl+Z` undo, `F5` read again. `Ctrl+Shift+H D O` go to the home, Desktop and Documents. `Ctrl+Shift+G` (Skylight
   also `Ctrl+L`, `Alt+D`, or a press on the path's bed) takes a typed path. `Ctrl+F` (Skylight also `F3`, `Ctrl+E`)
-  searches. Typing goes to a name. `files.do what=…` does the same in the window last used.
+  searches. Typing goes to a name. With nothing chosen `Home` is the first file and `End` the last.
+  `files.do what=…` does the same in the window last used.
 - **The pointer.** A box drawn over bare ground chooses what it touches (with `Ctrl` or `Shift`, adds). A list
   heading's press sorts; its left edge dragged shares the room with the column beside it (for that window, until
   it is closed). A file's menu has Open With, Open in New Tab (a folder), Compress, an alias, its path and Share
@@ -797,7 +801,14 @@ folder). The dock's file key and the person's default file manager are as they w
 - **The bin's window** (`src/browse_bin.blood`). Over the files: Put Back (Skylight: Restore) and Empty, which are in
   the menus too and are `files.do what=put-back` and `empty-bin`. Put Back moves what is chosen to where its note says
   it was, making the folder again if it is gone; where that name is taken, nothing moves and it is said. Undo sends it
-  to the bin again. Empty asks first ("deleted for good. This cannot be undone") and nothing else deletes anything.
+  to the bin again. Empty asks first ("deleted for good. This cannot be undone"); the only other delete is the key below.
+- **Delete for good** (`src/browse_bin.blood`; the look's `delete_now`: Skylight `Shift+Delete`, Glass
+  `Ctrl+Alt+Backspace`, as the Finder's Option+Command+Delete; the plain look none). The chosen files, not by way of
+  the Trash, after the same card as Empty's, with the file or the count named and Cancel chosen. Only the key comes to
+  it: it is no `files.do`, no button and no menu row, and a `safe` agent connection has no keys. It is refused, whole,
+  where a drive is mounted at or inside one of them, in the Trash, in Recents, for the home or what holds it, and for
+  a file seen through a link that leads out of the window's folder (a link itself is deleted, never what it leads
+  to). What changed or was mounted while the card stood is not deleted. There is no Undo.
 - **The side column** scrolls under the pointer where its places do not all fit (many drives, a low window).
 - **Drives** (`src/browse_drives.blood`). Those mounted under `/run/media` and `/mnt` are in the column, and so are
   the drives plugged in and mounted nowhere, in muted ink, by their label or else their size ("250 GB drive"). A

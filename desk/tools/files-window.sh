@@ -148,6 +148,8 @@ if [ "$look" = Glass ]; then
   corner $((wx + 462)) $((wy + wh + 2)) $((wx + 500)) $((wx + ww + 2))
   says "and wide again" " size ${ww}x"
   for n in $(seq 40); do : >"$H/zz $n.txt"; done
+  press "file:Projects"; ctrl 3; says "a folder chosen before the columns has its own beside it" '\[col:2:0 .*'
+  key Escape; ctrl 2
   ctrl 3; says "columns" ' view columns '
   read -r x y <<<"$(at "col:0:2")"
   point "to ${x:-0} ${y:-0}"; point "wheel -2"
@@ -198,8 +200,43 @@ fi
 wtype -M ctrl -M shift -k n -m shift -m ctrl
 there "a new folder" "$H/Documents/untitled folder"
 says "its name is typed" 'renaming <untitled folder>'
-wtype "made here"; key Return
+wtype "a/b"; key Return; says "a name with a slash stays in its box" 'renaming <untitled folder>'
+ctrl a; wtype "Projects"; key Return; says "and one that is taken" 'renaming <untitled folder>'
+ctrl a; key BackSpace; key Return; says "and none at all" 'renaming <untitled folder>'
+ctrl a; wtype "made here"; key Return
 there "and named" "$H/Documents/made here"
+# with nothing chosen End is the last and Home the first
+: >"$H/Documents/zzz.txt"; says "one more, last by name" '\[file:zzz\.txt '
+key Escape; key End; key F2; says "End with nothing chosen picks the last" 'renaming <zzz\.txt>'; key Escape
+key Escape; key Home; key F2; says "and Home the first" 'picked 1 renaming <'
+files | grep -q 'renaming <zzz' && fail "Home picked the last" || echo "  ok: not the last"
+key Escape; rm -f "$H/Documents/zzz.txt"
+# for good, after a question: each look's chord; the plain look has none
+if [ "$name" != plain ]; then
+  forgood() {
+    if [ "$look" = Glass ]; then wtype -M ctrl -M alt -k BackSpace -m alt -m ctrl; else wtype -M shift -k Delete -m shift; fi
+    sleep 0.6
+  }
+  asked() { grep -c "asks \[Delete “$1”?\] keep true" "$now"; }
+  mkdir -p "$H/Documents/Doomed" "$H/Kept"; echo keep >"$H/Kept/keep.txt"; echo x >"$H/Documents/Doomed/in.txt"
+  ln -s "$H/Kept" "$H/Documents/Doomed/out"
+  says "a folder to delete" '\[file:Doomed '
+  press "file:Doomed"; forgood
+  [ "$(asked Doomed)" -gt 0 ] && echo "  ok: it is asked first, Cancel chosen" || fail "no question before a delete for good"
+  shot day-for-good
+  key Return; sleep 0.4; there "Enter keeps it" "$H/Documents/Doomed/in.txt"
+  forgood; key Tab; key Return
+  gone "Delete deletes it" "$H/Documents/Doomed"
+  there "and follows no link out" "$H/Kept/keep.txt"
+  [ ! -e "$XDG_DATA_HOME/Trash/files/Doomed" ] && echo "  ok: not by way of the Trash" || fail "it went to the Trash"
+  cp "$S/mounts" "$S/mounts.kept"
+  printf '/dev/y %s vfat rw 0 0\n' "$H/Documents/Projects/usb" >>"$S/mounts"
+  press "file:Projects"; forgood
+  [ "$(asked Projects)" = 0 ] && echo "  ok: a folder with another drive in it is refused" || fail "it asked to delete a folder that holds a drive"
+  there "and stays" "$H/Documents/Projects"
+  cp "$S/mounts.kept" "$S/mounts"; rm -rf "$H/Kept"
+fi
+
 press "file:budget.xlsx"
 key F2
 says "F2 renames" 'renaming <budget.xlsx>'
