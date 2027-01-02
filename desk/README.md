@@ -1021,7 +1021,9 @@ window. It is a first version.
     hysteresis, wind on the drops); K. Kaneda and others, 1993 (wet paths); Y. I. Frenkel, 1948, translated in
     arXiv:physics/0503051 (when a drop slides, why its trail breaks); U. Thiele and others, *Sliding drops on an
     inclined plane*, 2002; J. D. Locatelli and P. V. Hobbs, JGR 79, 1974 (how fast snow falls); K. Libbrecht's guide
-    to snow crystals (their shapes).
+    to snow crystals (their shapes). Petals move as light plates do: A. Andersen, U. Pesavento and Z. J. Wang,
+    *Unsteady aerodynamics of fluttering and tumbling plates*, J. Fluid Mech. 541, 2005, and S. Field and others,
+    *Chaotic dynamics of falling disks*, Nature 388, 1997.
   - What it costs, Ebb moving under it, Glass 1920x1080, nothing open, amount 60: rain has the desk run about 14 %
     more instructions than the drops before it did (94 against 83 million a second), which had no state; snow the
     same as before. The card takes no longer a picture.

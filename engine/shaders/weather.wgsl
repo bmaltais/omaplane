@@ -168,20 +168,40 @@ fn gust_way(t: f32, y: f32, way: f32) -> f32 {
         let w1 = 0.7 + 1.3 * hash(i, 5u, 7u);
         let w2 = 1.9 + 1.4 * hash(i, 6u, 7u);
         let phase = 6.283 * hash(i, 9u, 7u);
-        // it falls, now a little faster and now slower, and never back
-        let fallen = hash(i, 11u, 7u) * room.y + (speed * t + kind.flutter * speed * 0.22 / w1 * sin(w1 * t + phase)) * unit;
+        // A flake falls now a little faster and now slower, and never back. A petal is a light plate, and does one of
+        // two things (Andersen, Pesavento and Wang 2005; which, by its weight and size: Field and others 1997): most
+        // flutter, gliding from side to side, turning sharply at each end, where they stall and lift a little; some
+        // tumble, over and over, and drift off to one side
+        let petal = kind.shape > 2.5;
+        let tumbles = petal && hash(i, 14u, 7u) < 0.22;
+        let swing = select(w1, 2.4 * w1, petal) * t + phase;
+        var bob = kind.flutter * speed * 0.22 / w1 * sin(w1 * t + phase);
+        if petal { bob = select(1.25 * speed / (4.8 * w1) * sin(2.0 * swing), 0.0, tumbles); }
+        let fallen = hash(i, 11u, 7u) * room.y + (speed * t + bob) * unit;
         // each time through it comes in at a place of its own
         let lap = floor(fallen / room.y);
         let y = fallen - lap * room.y;
         // when there are to be fewer, those that had come in fall out of sight, and no more of them come
         if f32(i) >= m.b.y && (lap - hash(i, 11u, 7u)) * room.y / (speed * unit) > m.b.z { return nothing(); }
         let column = hash(i, 100u + u32(lap) % 100000u, 11u) * room.x;
-        let sway = kind.flutter * (13.0 / sqrt(far)) * (sin(w1 * t + phase) + 0.45 * sin(w2 * t + 2.1 * phase));
+        var sway = kind.flutter * (13.0 / sqrt(far)) * (sin(w1 * t + phase) + 0.45 * sin(w2 * t + 2.1 * phase));
+        // a glide as wide as its speed takes it; a tumbler goes one way
+        if petal { sway = select(1.1 * speed / (2.4 * w1) * sin(swing), select(-0.6, 0.6, hash(i, 15u, 7u) < 0.5) * speed * t, tumbles); }
         let blown = kind.carry * gust_way(t, y / unit, m.c.z) / far * 1.6;
         let x = column + (sway + blown) * unit;
         let mid = m.a.xy - 40.0 * unit + vec2f(x - floor(x / room.x) * room.x, y);
-        let turn = phase + (hash(i, 13u, 7u) - 0.5) * 2.4 * kind.tumble * 3.0 * t;
-        let flat_seen = 1.0 - kind.tumble * (0.5 + 0.5 * cos(w2 * 0.8 * t + 1.3 * phase));
+        var turn = phase + (hash(i, 13u, 7u) - 0.5) * 2.4 * kind.tumble * 3.0 * t;
+        var flat_seen = 1.0 - kind.tumble * (0.5 + 0.5 * cos(w2 * 0.8 * t + 1.3 * phase));
+        if petal {
+            if tumbles {
+                turn = phase;
+                flat_seen = abs(cos(1.5 * w2 * t + phase));
+            } else {
+                // tipped into its glide, over to the other side at each end, and seen most face on there
+                turn = 0.7 * clamp(3.0 * cos(swing), -1.0, 1.0) + 0.3 * sin(phase);
+                flat_seen = 0.35 + 0.65 * abs(sin(swing));
+            }
+        }
         // out of focus near, and thin far off
         let near = 1.0 - smoothstep(1.0, 1.7, far);
         let soft = mix(0.42, 0.9, near);
