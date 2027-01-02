@@ -707,6 +707,18 @@ folder). The dock's file key and the person's default file manager are as they w
 - **Size.** As any window: its edges, the maximise key (Glass's green one fills the room, not the screen), a double
   click on its bar, `Super+F`, and snapping to the sides.
 - **Signs.** Desktop, Documents, Downloads, Pictures, Music and Videos carry the side column's sign on their folder.
+- **Folders in place** (`src/browse_tree.blood`; the look's `disclose`, Glass). In the list a folder has a sign that
+  opens it where it stands; `Right` opens, `Left` closes or goes to the folder above. Choosing, dragging, renaming,
+  sorting and the rest go on in what is open. Several files of open folders are not renamed or resized together, and
+  Compress takes files of one folder.
+- **Recents** (`src/browse_recents.blood`; a place the look's `[column]` names, Glass): what was opened from a Files
+  window, the last first, as a list in `$XDG_STATE_HOME/omaplane/files-recent`. A file that is gone drops out. Files
+  are not made, pasted or renamed there; the menu has Show in Enclosing Folder.
+- **Widths and places by dragging.** The list's column widths are kept for the windows to come
+  (`$XDG_STATE_HOME/omaplane/files-columns-finder`, `-explorer`); in the column view the line at a column's right
+  widens it, in that window; a tab is dragged to another place among the tabs.
+- **New** (`src/browse_new.blood`; the look's `new_menu`, Skylight): the key asks Folder or Text Document. An empty
+  `New Text Document.txt` is made under a name that is free, named at once, and taken back by Undo.
 - **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
   Trash too), a crumb of the path, another Files window or the desktop, and the desktop's icons onto a window. A drag
   moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
