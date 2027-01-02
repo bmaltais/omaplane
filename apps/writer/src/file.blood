@@ -1,0 +1,119 @@
+/// The document's file. The person's files are never damaged: the engine keeps only what it knows of a document, so a
+/// file is written over only when reading it and writing it again gives the very same bytes, that is, when Writer
+/// wrote it and nothing else has touched it since. Any other is let go of at once (no save can reach it, not even the
+/// one the desk offers at closing), and a save asks for a new name.
+namespace writer
+
+/// The largest file read.
+const FILE_MOST: u64 = 8388608
+
+/// What is read of a file's bytes; `.Err` says why it is not opened.
+pub struct Read { pub doc: office.WriterDoc, pub mine: bool }
+
+fn ending(name: str) -> str {
+    let low: str = std.text.ascii_lower_str(name)
+    if low.ends_with(".docx") { "docx" } else if low.ends_with(".md") || low.ends_with(".markdown") { "md" } else if low.ends_with(".pdf") { "pdf" } else if low.ends_with(".txt") { "txt" } else { "" }
+}
+
+/// `name` without its ending.
+fn stem(name: str) -> str {
+    let low: str = std.text.ascii_lower_str(name)
+    for e in [".docx", ".markdown", ".md", ".txt", ".pdf"] {
+        if low.ends_with(e) { return name[0..name.len() - e.len()].clone() }
+    }
+    name.clone()
+}
+
+/// The document as Writer writes it: nothing of the file it came from but what is said in it.
+fn docx_bytes(doc: office.WriterDoc) -> Option<Vec<u8>> {
+    let bytes = office.export_docx(doc) catch { office.OError.Invalid { .. } => { return .None } }
+    .Some(bytes)
+}
+
+fn same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// The engine's reading, made fit for the page: letters cleaned, the source's own XML let go, paragraphs within what
+/// one block holds.
+fn tidied(move raw: office.WriterDoc) -> Result<office.WriterDoc, str> {
+    let doc = raw
+    doc.src_zip = []
+    doc.src_prefix = ""
+    doc.src_suffix = ""
+    doc.title = ""
+    doc.author = ""
+    if doc.paragraphs.len() > PARAS_MOST { return .Err("it has more paragraphs than Writer holds") }
+    let (bytes, runs) = (0u64, 0u64)
+    for i in 0..doc.paragraphs.len() {
+        doc.paragraphs[i].orig_xml = ""
+        doc.paragraphs[i].orig_key = ""
+        let text: str = doc.paragraphs[i].text.clone()
+        let kept: str = clean(text)
+        if kept != text {
+            // its marks would stand elsewhere, so the paragraph is written one way
+            if kept.len() != text.len() { doc.paragraphs[i].spans = [] }
+            doc.paragraphs[i].text = kept.clone()
+        }
+        if doc.paragraphs[i].size_pt < 4 || doc.paragraphs[i].size_pt > 72 { doc.paragraphs[i].size_pt = 11 }
+        bytes += kept.len()
+        runs += doc.paragraphs[i].spans.len() + 1
+        for c in doc.paragraphs[i].table.cells { bytes += c.text.len() }
+        if kept.len() > PARA_BYTES_MOST || doc.paragraphs[i].table.cells.len() > 2000 { return .Err("a paragraph or a table of it is larger than Writer holds") }
+    }
+    if bytes > BYTES_MOST || runs > RUNS_MOST { return .Err("it is longer than Writer holds (about 400 pages)") }
+    .Ok(doc)
+}
+
+fn utf8(bytes: [u8]) -> Option<str> {
+    let text: str = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => { return .None } }
+    for i in 0..bytes.len() { if bytes[i] == 0u8 { return .None } }
+    .Some(if text.starts_with("\u{feff}") { text[3..text.len()].clone() } else { text.clone() })
+}
+
+pub fn read_file(name: str, bytes: [u8]) -> Result<Read, str> {
+    if bytes.len() > FILE_MOST { return .Err("it is larger than 8 MB") }
+    if ending(name) == "pdf" || ending(name).is_empty() { return .Err("Writer opens .docx, .md and .txt files") }
+    let kind: str = ending(name)
+    if kind == "docx" {
+        if bytes.len() == 0 { return .Err("it is empty") }
+        let raw = office.import_docx(bytes) catch { office.OError.Invalid { .. } => { return .Err("it is not a .docx that can be read") } }
+        let doc = match tidied(move raw) { .Ok(d) => d.clone(), .Err(why) => return .Err(why.clone()) }
+        let mine = match docx_bytes(doc) { .Some(again) => same(again.view_of(), bytes), .None => false }
+        return .Ok(Read { doc, mine })
+    }
+    if bytes.len() > BYTES_MOST { return .Err("it is longer than Writer holds (1.2 MB of text)") }
+    let .Some(text) = utf8(bytes) else { return .Err("it is not text") }
+    if kind == "md" {
+        let doc = match tidied(md_in(text)) { .Ok(d) => d.clone(), .Err(why) => return .Err(why.clone()) }
+        let again: str = md_out(doc)
+        return .Ok(Read { doc, mine: same(std.bytes.of_str(again), bytes) })
+    }
+    // plain text: a line to a paragraph
+    let paras: Vec<office.WPara> = []
+    for line in text.lines() {
+        let p = office.para_default("Normal")
+        p.text = clean(line)
+        paras.push(move p)
+        if paras.len() > PARAS_MOST { return .Err("it has more lines than Writer holds") }
+    }
+    match tidied(office.WriterDoc { paragraphs: paras }) {
+        .Ok(d) => .Ok(Read { doc: d.clone(), mine: false })
+        .Err(why) => .Err(why.clone())
+    }
+}
+
+/// The bytes a save to `name` writes. `.None`: they cannot be had.
+pub fn file_bytes(name: str, doc: office.WriterDoc) -> Option<Vec<u8>> {
+    let kind: str = ending(name)
+    if kind == "md" {
+        let text: str = md_out(doc)
+        let out: Vec<u8> = []
+        for b in std.bytes.of_str(text) { out.push(b) }
+        return .Some(out)
+    }
+    if kind == "pdf" { return .Some(office.export_pdf(doc)) }
+    docx_bytes(doc)
+}

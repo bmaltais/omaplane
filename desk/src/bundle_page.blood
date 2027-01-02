@@ -23,9 +23,11 @@ const R_BOLD: u32 = 1
 const R_ITALIC: u32 = 2
 const R_STRUCK: u32 = 4
 const R_CODE: u32 = 8
+const R_UNDER: u32 = 16
 
 /// The letters of a block up to byte `to`, from the run before, are `flags` and lead to `link` ("": nowhere).
-struct PRun { to: u64, flags: u32 = 0, link: str = "" }
+/// `z`: the letters' height the app gave (0: the block's or the look's); `colour`: as `browse_colour` (0: the look's).
+struct PRun { to: u64, flags: u32 = 0, link: str = "", z: u32 = 0, colour: u32 = 0 }
 
 /// A table's cell: its bytes of the block's text.
 @derive(Copy)
@@ -47,6 +49,10 @@ struct PBlock {
     cols: u32 = 0
     /// A column each: 0 left, 1 middle, 2 right.
     align: Vec<u32> = []
+    /// The letters' height of a paragraph with none of its own in its runs (0: the look's), and where it stands:
+    /// 0 left, 1 middle, 2 right.
+    z: u32 = 0
+    way: u32 = 0
 }
 
 /// What is left of the limits while a page is read.
@@ -54,17 +60,21 @@ struct PBlock {
 struct PageRoom { runs: u64 = 0, bytes: u64 = 0 }
 
 /// A stranger's letters: no control ones nor ones that turn the line. A line's end stays; a tab is four spaces.
-fn page_letters(text: str, mut out: str) {
+/// `exact` (a page that is typed in): every byte keeps its place, so that a place in the desk's letters is the same
+/// place in the app's; what is left out is spaces, as many as it was bytes.
+fn page_letters(text: str, mut out: str, exact: bool = false) {
     for c in text.chars() {
         let code: u32 = c
-        if code == 9 { out.push("    ") }
-        else if code != 10 && (code < 32 || (code >= 127 && code < 160) || (code >= 0x200e && code <= 0x200f) || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069) || code == 0x61c || code == 0x2028 || code == 0x2029 || code == 0xfeff) { continue }
+        if code == 9 { out.push(if exact { " " } else { "    " }) }
+        else if code != 10 && (code < 32 || (code >= 127 && code < 160) || (code >= 0x200e && code <= 0x200f) || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069) || code == 0x61c || code == 0x2028 || code == 0x2029 || code == 0xfeff) {
+            if exact { for _ in 0..(if code < 128 { 1u64 } else if code < 2048 { 2u64 } else { 3u64 }) { out.push(" ") } }
+        }
         else { std.text.push_char(mut out, c) }
     }
 }
 
-/// The runs of `v` (a text, or a list of texts and `{t,b,i,s,c,a}`) put after the block's own. "" : all is well.
-fn page_runs(v: std.json.Value, mut b: PBlock, mut room: PageRoom) -> str {
+/// The runs of `v` (a text, or a list of texts and `{t,b,i,u,s,c,a,z,k}`) put after the block's own. "" : all is well.
+fn page_runs(v: std.json.Value, mut b: PBlock, mut room: PageRoom, exact: bool) -> str {
     let list: Vec<std.json.Value> = match v {
         .Str { .. } => [v.clone()]
         .List { items } => {
@@ -79,6 +89,7 @@ fn page_runs(v: std.json.Value, mut b: PBlock, mut room: PageRoom) -> str {
     for run in list {
         let flags: u32 = 0
         let link: str = ""
+        let (z, colour) = (0u32, 0u32)
         let said: str = match run {
             .Str { .. } => (run.as_str() ?? "").clone()
             .Object { .. } => {
@@ -86,6 +97,9 @@ fn page_runs(v: std.json.Value, mut b: PBlock, mut room: PageRoom) -> str {
                 if json_flag(run, "i", false) { flags |= R_ITALIC }
                 if json_flag(run, "s", false) { flags |= R_STRUCK }
                 if json_flag(run, "c", false) { flags |= R_CODE }
+                if json_flag(run, "u", false) { flags |= R_UNDER }
+                z = page_height(run)
+                colour = browse_colour(json_text(run, "k"))
                 link = json_text(run, "a")
                 if !link.is_empty() && !bundle_id(link) { return "a link of its page has no plain id" }
                 json_text(run, "t")
@@ -94,14 +108,20 @@ fn page_runs(v: std.json.Value, mut b: PBlock, mut room: PageRoom) -> str {
         }
         room.runs += 1
         let before = b.text.len()
-        page_letters(said, mut b.text)
+        page_letters(said, mut b.text, exact)
         room.bytes += b.text.len() - before
         if room.runs > PAGE_RUNS { return "its page has too many runs" }
         if b.text.len() > PAGE_BLOCK_BYTES { return "a block of its page is too long" }
         if room.bytes > PAGE_BYTES { return "its page is too long" }
-        if b.text.len() > before { b.runs.push(PRun { to: b.text.len(), flags, link }) }
+        if b.text.len() > before { b.runs.push(PRun { to: b.text.len(), flags, link, z, colour }) }
     }
     ""
+}
+
+/// A run's or a block's `z`: 0 when left out or not a height a page draws.
+fn page_height(v: std.json.Value) -> u32 {
+    let n = json_member(v, "z").as_i64() ?? 0i64
+    if n < 6 || n > 96 { 0u32 } else { n.to_u32() }
 }
 
 /// A number of a block's from 0 to `most`; left out: 0. -1: not one.
@@ -112,7 +132,7 @@ fn page_number(v: std.json.Value, key: str, most: i64) -> i64 {
     if n < 0 || n > most { -1i64 } else { n }
 }
 
-fn page_block(v: std.json.Value, mut room: PageRoom) -> Result<PBlock, str> {
+fn page_block(v: std.json.Value, mut room: PageRoom, exact: bool) -> Result<PBlock, str> {
     if !(v is .Object { .. }) { return .Err("a block of its page is no object") }
     let kind: str = json_text(v, "k")
     let b = PBlock {}
@@ -128,6 +148,9 @@ fn page_block(v: std.json.Value, mut room: PageRoom) -> Result<PBlock, str> {
     let id: str = json_text(v, "id")
     if !id.is_empty() && !bundle_id(id) { return .Err("a block of its page has no plain id") }
     b.id = id
+    b.z = page_height(v)
+    let stands: str = json_text(v, "align")
+    if b.kind != P_TABLE { b.way = if stands == "c" { 1u32 } else if stands == "r" { 2u32 } else { 0u32 } }
     if b.kind == P_TABLE {
         let rows = json_list(v, "rows")
         if rows.len() > PAGE_CELLS { return .Err("its table has too many cells") }
@@ -144,7 +167,7 @@ fn page_block(v: std.json.Value, mut room: PageRoom) -> Result<PBlock, str> {
                 let from = b.text.len()
                 // what parts the cells is no run's
                 if !b.runs.is_empty() || from > 0 { b.runs.push(PRun { to: from }) }
-                let why = page_runs(items[c].clone(), mut b, mut room)
+                let why = page_runs(items[c].clone(), mut b, mut room, exact)
                 if !why.is_empty() { return .Err(why) }
                 b.cells.push(PCell { from, to: b.text.len(), row: r.to_u32(), col: c.to_u32() })
             }
@@ -154,28 +177,78 @@ fn page_block(v: std.json.Value, mut room: PageRoom) -> Result<PBlock, str> {
             b.align.push(way)
         }
     } else if b.kind == P_CODE {
-        let why = page_runs(json_member(v, "text"), mut b, mut room)
+        let why = page_runs(json_member(v, "text"), mut b, mut room, exact)
         if !why.is_empty() { return .Err(why) }
     } else if b.kind == P_TEXT {
-        let why = page_runs(json_member(v, "runs"), mut b, mut room)
+        let why = page_runs(json_member(v, "runs"), mut b, mut room, exact)
         if !why.is_empty() { return .Err(why) }
     }
     .Ok(b)
 }
 
 /// The blocks of a page as an answer gives them; `.Err` says why the app cannot go on.
-fn page_blocks(v: std.json.Value) -> Result<Vec<PBlock>, str> {
+fn page_blocks(v: std.json.Value, exact: bool = false) -> Result<Vec<PBlock>, str> {
     let .List { items } = v else { return .Err("its page's blocks are no list") }
     if items.len() > PAGE_BLOCKS { return .Err("its page has too many blocks") }
     let room = PageRoom {}
     let out: Vec<PBlock> = []
     for i in 0..items.len() {
-        match page_block(items[i].clone(), mut room) {
+        match page_block(items[i].clone(), mut room, exact) {
             .Ok(b) => out.push(move b)
             .Err(why) => return .Err(why.clone())
         }
     }
     .Ok(out)
+}
+
+/// The blocks `from..from + gone` of a page that is typed in give way to `blocks`.
+struct PSplice { from: u64, gone: u64, blocks: Vec<PBlock> = [] }
+
+fn page_splice_said(v: std.json.Value) -> Result<PSplice, str> {
+    let from = json_member(v, "from").as_i64() ?? -1i64
+    let gone = json_member(v, "gone").as_i64() ?? -1i64
+    if from < 0 || gone < 0 || from > PAGE_BLOCKS.to_i64() || gone > PAGE_BLOCKS.to_i64() { return .Err("its change to the page names no blocks") }
+    match page_blocks(json_member(v, "blocks"), true) {
+        .Ok(blocks) => .Ok(PSplice { from: from.to_u64(), gone: gone.to_u64(), blocks: blocks.clone() })
+        .Err(why) => .Err(why.clone())
+    }
+}
+
+/// `doc` after the splice; `.Err`: it names blocks there are not, or the page would be past its limits.
+fn page_spliced(doc: [PBlock], s: PSplice) -> Result<Vec<PBlock>, str> {
+    if s.from > doc.len() || s.gone > doc.len() - s.from { return .Err("its change to the page names blocks there are not") }
+    if doc.len() - s.gone + s.blocks.len() > PAGE_BLOCKS { return .Err("its page has too many blocks") }
+    let out: Vec<PBlock> = []
+    let (runs, bytes) = (0u64, 0u64)
+    for i in 0..s.from { out.push(doc[i].clone()) }
+    for b in s.blocks { out.push(b.clone()) }
+    for i in s.from + s.gone..doc.len() { out.push(doc[i].clone()) }
+    for b in out {
+        runs += b.runs.len()
+        bytes += b.text.len()
+    }
+    if runs > PAGE_RUNS { return .Err("its page has too many runs") }
+    if bytes > PAGE_BYTES { return .Err("its page is too long") }
+    .Ok(out)
+}
+
+/// A place the app names: `[block, byte]`, within the blocks there are and at a letter's edge.
+fn page_place(doc: [PBlock], v: std.json.Value) -> Option<PPos> {
+    let .List { items } = v else { return .None }
+    if items.len() != 2 || doc.is_empty() { return .None }
+    let b = items[0].as_i64() ?? -1i64
+    let at = items[1].as_i64() ?? -1i64
+    if b < 0 || at < 0 { return .None }
+    .Some(page_clamp(doc, PPos { block: b.to_u64(), at: at.to_u64() }))
+}
+
+fn page_clamp(doc: [PBlock], p: PPos) -> PPos {
+    if doc.is_empty() { return PPos {} }
+    if p.block >= doc.len() { return PPos { block: doc.len() - 1, at: doc[doc.len() - 1].text.len() } }
+    let text: str = doc[p.block].text.clone()
+    let at = std.num.min(p.at, text.len())
+    while at > 0 && at < text.len() && (text.byte(at) & 0xc0u8) == 0x80u8 { at -= 1 }
+    PPos { block: p.block, at }
 }
 
 // ---- what is chosen ----
@@ -244,7 +317,7 @@ fn page_copied(doc: [PBlock], anchor: PPos, caret: PPos) -> str {
 
 // ---- what a look may say of it ----
 
-const PAGE_COLOURS: [str; 9] = ["fill", "words", "heading", "muted", "link", "code_fill", "code_words", "line", "select"]
+const PAGE_COLOURS: [str; 11] = ["fill", "words", "heading", "muted", "link", "code_fill", "code_words", "line", "select", "paper", "caret"]
 
 /// `theme_wrong` for `[page]`, `[day.page]` and `[night.page]`.
 fn page_theme_wrong(section: str, key: str, value: str) -> str {
@@ -255,6 +328,7 @@ fn page_theme_wrong(section: str, key: str, value: str) -> str {
     else if key == "line" { theme_number(value, 100, 250) }
     else if key == "gap" || key == "margin" || key == "indent" { theme_number(value, 0, 200) }
     else if key == "width" { theme_number(value, 200, 4000) }
+    else if key == "pad" { theme_number(value, 0, 200) }
     else { return "no such value: [$section] $key" }
     if ok { "" } else { "a wrong value: [$section] $key" }
 }

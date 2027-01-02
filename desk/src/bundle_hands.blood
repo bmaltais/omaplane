@@ -66,6 +66,11 @@ fn Page.bundle_press(mut p: Page, win: u32, x: f32, y: f32, right: bool) needs {
         p.plane.bundles.wins[k].menu = if shut { "" } else { MORE_MENU.clone() }
         return
     }
+    let bar: str = p.bundle_bar_under(k, x, y)
+    if !bar.is_empty() {
+        p.bundle_bar_press(k, bar, x, y)
+        return
+    }
     let .Some(i) = p.bundle_under(k, x, y) else {
         p.plane.bundles.wins[k].menu = ""
         p.plane.bundles.wins[k].focus = ""
@@ -140,7 +145,12 @@ fn Page.bundle_asked_menu(mut p: Page, k: u64, x: f32, y: f32) needs { host.wire
 /// The wheel scrolls the list under the pointer.
 fn Page.bundle_wheel(mut p: Page, win: u32, down: f32) needs { desk.ffi.Proc } {
     let .Some(k) = p.bundle_index(win) else { return }
-    let .Some(i) = p.bundle_under(k, p.v.at[0], p.v.at[1]) else { return }
+    let .Some(i) = p.bundle_under(k, p.v.at[0], p.v.at[1]) else {
+        // words, the bar and the room between the parts
+        let over: str = p.bundle_box_at(k, p.v.at[0], p.v.at[1])
+        if !over.is_empty() { p.bundle_box_by(k, over, down) }
+        return
+    }
     let part = bundle_copy(p.plane.bundles.wins[k].parts[i])
     if part.kind == B_TERM && p.term_there(k) {
         p.term_wheel(k, down)
@@ -159,9 +169,7 @@ fn Page.bundle_wheel(mut p: Page, win: u32, down: f32) needs { desk.ffi.Proc } {
     for _ in 0..BUNDLE_DEEP {
         if around.is_empty() { break }
         if p.plane.bundles.wins[k].theme.flag("box.$around", "scroll", false) {
-            let to = std.f32.max(bundle_scrolled(p.plane.bundles.wins[k].scrolls.view_of(), around) + down * 36.0, 0.0)
-            p.plane.bundles.wins[k].scrolls = p.bundle_scrolls_to(k, around, std.f32.min(to, 4000.0))
-            p.settings_redraw()
+            p.bundle_box_by(k, around, down)
             return
         }
         let up: str = ""
@@ -173,6 +181,13 @@ fn Page.bundle_wheel(mut p: Page, win: u32, down: f32) needs { desk.ffi.Proc } {
     for other in p.plane.bundles.wins[k].parts { if other.of == list { rows += 1 } }
     let to = std.f32.clamp(bundle_scrolled(p.plane.bundles.wins[k].scrolls.view_of(), list) + down * 36.0, 0.0, rows.to_f32() * 36.0)
     p.plane.bundles.wins[k].scrolls = p.bundle_scrolls_to(k, list, to)
+    p.settings_redraw()
+}
+
+/// The box `id` scrolled by `down` notches of the wheel.
+fn Page.bundle_box_by(mut p: Page, k: u64, id: str, down: f32) {
+    let to = bundle_scrolled(p.plane.bundles.wins[k].scrolls.view_of(), id) + down * 36.0
+    p.plane.bundles.wins[k].scrolls = p.bundle_scrolls_to(k, id, std.f32.clamp(to, 0.0, p.bundle_bar_most(k, id)))
     p.settings_redraw()
 }
 
@@ -221,12 +236,16 @@ fn Page.bundle_key(mut p: Page, key: u32, mods: u32, ch: u32) -> bool needs { ho
         return true
     }
     // a key that does something else puts a popover away
+    // a page that is typed in does one thing at a time, in the order the keys came
+    if p.bundle_page_hold(k, key, mods, ch) { return true }
     let open: str = p.plane.bundles.wins[k].menu.clone()
     if open == MORE_MENU || bundle_pop_room(p.plane.bundles.wins[k].theme, open).is_some() { p.plane.bundles.wins[k].menu = "" }
     // the box of text has its own keys, whenever no field does
     if p.bundle_typing(k) && p.bundle_edit_key(k, key, mods, ch) { return true }
     if p.bundle_canvas_key(k, key) { return true }
-    if p.plane.bundles.wins[k].focus.is_empty() && p.bundle_has_page(k) && p.bundle_page_key(k, key, mods) { return true }
+    if p.bundle_writing(k) {
+        if p.bundle_page_write_key(k, key, mods, ch) { return true }
+    } else if p.plane.bundles.wins[k].focus.is_empty() && p.bundle_has_page(k) && p.bundle_page_key(k, key, mods) { return true }
     let name: str = bundle_key_name(key, ch)
     if name.is_empty() { return true }
     let focus: str = p.plane.bundles.wins[k].focus.clone()
@@ -244,12 +263,21 @@ fn Page.bundle_key(mut p: Page, key: u32, mods: u32, ch: u32) -> bool needs { ho
             return true
         }
     }
+    p.bundle_key_told(k, key, mods, ch)
+    true
+}
+
+/// The app hears a key.
+fn Page.bundle_key_told(mut p: Page, k: u64, key: u32, mods: u32, ch: u32) {
+    let name: str = bundle_key_name(key, ch)
+    if name.is_empty() { return }
+    let ctrl = mods & outside.CTRL != 0
+    let alt = mods & outside.ALT != 0
     let held: Vec<str> = []
     if ctrl { held.push("\"ctrl\"") }
     if mods & outside.SHIFT != 0 { held.push("\"shift\"") }
     if alt { held.push("\"alt\"") }
     p.bundle_send(k, "{\"key\":{\"name\":${quoted_json(name)},\"mods\":[${std.text.join(held, ",")}]}}", true)
-    true
 }
 
 /// One letter, not a key's name.
@@ -304,7 +332,7 @@ fn Page.bundle_paste(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire,
     p.clip_out(win)
     if p.clip.by == .Desk {
         let text: str = p.clip.text.clone()
-        if p.bundle_index(id) is .Some(k) && (p.bundle_typing(k) || p.term_typing(k)) {
+        if p.bundle_index(id) is .Some(k) && (p.bundle_typing(k) || p.bundle_writing(k) || p.term_typing(k)) {
             p.bundle_edit_pasted(k, text)
             return
         }

@@ -122,6 +122,19 @@ if [ "$screens" = 1 ]; then
     id=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
     timeout 20 build/desk "do" "app.maximize slab.$id on" 2>&1 | grep -q 'not maximised' || fail "it can be maximised"
   fi
+  timeout 20 build/desk "do" "app.resize app=Ebb width=420 height=560" >>"$out/act.log" 2>&1; sleep 1
+  # what does not fit is scrolled to, by the wheel over any row and by the bar at the right
+  read -r x y <<<"$(place speed)"
+  # (over the words beside the slider, which take no press)
+  point "to $((x - 190)) $y"; sleep 0.3; point "wheel -3"; sleep 0.6
+  read -r _ y2 <<<"$(place speed)"
+  [ $((y - y2)) -gt 20 ] || fail "the wheel does not scroll: $y, $y2"
+  shot scrolled
+  # (the bar is 120 right of the middle of the speed's slider)
+  point "to $((x + 120)) $((y2 + 60))"; point down; point "to $((x + 120)) $((y2 - 340))"; sleep 0.3; point up; sleep 0.6
+  read -r _ y3 <<<"$(place speed)"
+  [ $((y3 - y2)) -gt 20 ] || fail "the bar does not scroll back: $y2, $y3"
+  timeout 20 build/desk "do" "app.resize app=Ebb width=420 height=756" >>"$out/act.log" 2>&1; sleep 1
   press use
   [ -n "$(pictures)" ] || fail "no picture after the press"
   goes || fail "it does not move"
@@ -132,15 +145,26 @@ if [ "$screens" = 1 ]; then
   goes && fail "a pause in the window does not stop the wallpaper"
   press pause
   goes || fail "it does not go on after the pause"
+  [ "${4:-}" = measure ] && measure "no grain"
+  # the grain chosen in the window is laid over the wallpaper by the desk
+  press grain
+  case "$(wall)" in *" grain 0 "*) fail "the grain does not reach the wallpaper" ;; esac
+  shot grain
+  # its grain is another in every picture of the film, and stands with the pause
+  press pause
+  sleep 0.5
+  shot grain-stands; sleep 0.3; shot grain-stands2
+  cmp -s <(magick "$out/$name-grain-stands.png" -crop 200x200+1500+600 rgb:-) <(magick "$out/$name-grain-stands2.png" -crop 200x200+1500+600 rgb:-) || fail "the grain moves in a pause"
+  press pause
+  sleep 0.5
+  shot grain-moves; sleep 0.3; shot grain-moves2
+  cmp -s <(magick "$out/$name-grain-moves.png" -crop 200x200+1500+600 rgb:-) <(magick "$out/$name-grain-moves2.png" -crop 200x200+1500+600 rgb:-) && fail "the grain does not move"
+  [ "${4:-}" = measure ] && measure "with grain"
   # the weather chosen in the window falls over the wallpaper, and stops when none is chosen again
   press weather-2
   case "$(wall)" in *"sky 2 "*) ;; *) fail "the snow chosen in the window does not fall" ;; esac
   shot snow
   press weather-0
-  # the grain chosen in the window is laid over the wallpaper by the desk
-  press grain
-  case "$(wall)" in *" grain 0 "*) fail "the grain does not reach the wallpaper" ;; esac
-  shot grain
   case "$(wall)" in *"sky 2 "*) fail "the snow does not stop" ;; esac
   ebb=$(last | grep -o '{[0-9]* ready id <org.omaplane.ebb>' | sed 's/{\([0-9]*\).*/\1/' | tail -1)
   act "app.close slab.$ebb"

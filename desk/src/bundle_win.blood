@@ -48,6 +48,9 @@ struct BundleWin {
     /// The menus the app says of itself (bundle_menus.blood).
     menus: Vec<BMenu> = []
     scrolls: Vec<(str, f32)> = []
+    /// How far each box that scrolls can go, as last drawn, and its bar held (bundle_scroll.blood).
+    reach: Vec<ScrollReach> = []
+    bar_held: ScrollHeld = ScrollHeld {}
     /// The field to tick at (0: none).
     timer: u64 = 0
     /// Not read before this time, after an answer that was long in the reading (0: none).
@@ -428,8 +431,15 @@ fn Page.bundle_merged(p: Page, k: u64) -> bool {
     value == "merged"
 }
 
-/// Queues a line; the loop's turn writes it.
+/// Queues a line; the loop's turn writes it. A page that is typed in says first where its caret is, so that what
+/// follows is heard as of there.
 fn Page.bundle_send(mut p: Page, k: u64, line: str, by_hand: bool) {
+    p.bundle_page_tell(k)
+    p.bundle_push(k, line, by_hand)
+}
+
+/// The line itself.
+fn Page.bundle_push(mut p: Page, k: u64, line: str, by_hand: bool) {
     // an app that does not keep up gets no more
     if p.plane.bundles.wins[k].run.to < 0 || p.plane.bundles.wins[k].waits.len() >= 64 { return }
     p.plane.bundles.wins[k].run.out.push_bytes(std.bytes.of_str("$line\n").view_of())
@@ -516,6 +526,12 @@ fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, laun
         return
     }
     let by_hand = p.plane.bundles.wins[k].waits[0]
+    // whether this is the answer to the page's change
+    let ours = false
+    if !p.plane.bundles.wins[k].page.is_empty() && p.plane.bundles.wins[k].page[0].wait > 0 {
+        p.plane.bundles.wins[k].page[0].wait -= 1
+        ours = p.plane.bundles.wins[k].page[0].wait == 0
+    }
     p.plane.bundles.wins[k].waits = p.plane.bundles.wins[k].waits.view_of()[1..p.plane.bundles.wins[k].waits.len()].to_vec()
     p.plane.bundles.wins[k].run.since = std.perf.now_ns()
     let said = bundle_said(line)
@@ -557,7 +573,11 @@ fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, laun
         return
     }
     if !p.bundle_canvas_heard(k, said.paint) { return }
-    p.bundle_page_heard(k, std.mem.take(mut said.page), said.shows.view_of())
+    let wrong: str = p.bundle_page_heard(k, std.mem.take(mut said.page), said.shows.view_of())
+    if !wrong.is_empty() {
+        p.bundle_stop(k, wrong)
+        return
+    }
     p.bundle_edit_heard(k, said)
     p.bundle_files_heard(k, said.files.view_of(), by_hand)
     p.bundle_fonts_heard(k, said.fonts)
@@ -591,6 +611,7 @@ fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, laun
         p.plane.bundles.calls.push(desk.act.call("app.close").word("app", space.slab_name(id)))
     }
     if !only_painted { p.settings_redraw() }
+    if ours { p.bundle_page_replay(k) }
 }
 
 /// A listing's answer.
@@ -618,7 +639,7 @@ fn bundle_info_copy(a: BundleInfo) -> BundleInfo {
     for l in a.looks { looks.push(BundleLook { name: l.name.clone(), text: l.text.clone() }) }
     let boxes: Vec<BundleBox> = []
     for b in a.boxes { boxes.push(BundleBox { name: b.name.clone(), wide: b.wide, tall: b.tall, add: b.add }) }
-    BundleInfo { path: a.path.clone(), id: a.id.clone(), files: a.files, opens: a.opens.clone(), name: a.name.clone(), maker: a.maker.clone(), icon: a.icon.clone(), why: a.why.clone(), wide: a.wide, tall: a.tall, least_wide: a.least_wide, least_tall: a.least_tall, fixed: a.fixed, small: a.small, menus_shown: a.menus_shown, wallpaper: a.wallpaper, page: a.page, terminal: a.terminal, net: a.net, local: a.local, sound: a.sound, net_hosts: a.net_hosts.clone(), local_hosts: a.local_hosts.clone(), hash: a.hash.clone(), values, looks, boxes }
+    BundleInfo { path: a.path.clone(), id: a.id.clone(), files: a.files, opens: a.opens.clone(), name: a.name.clone(), maker: a.maker.clone(), icon: a.icon.clone(), why: a.why.clone(), wide: a.wide, tall: a.tall, least_wide: a.least_wide, least_tall: a.least_tall, fixed: a.fixed, small: a.small, menus_shown: a.menus_shown, wallpaper: a.wallpaper, page: a.page, writes: a.writes, terminal: a.terminal, net: a.net, local: a.local, sound: a.sound, net_hosts: a.net_hosts.clone(), local_hosts: a.local_hosts.clone(), hash: a.hash.clone(), values, looks, boxes }
 }
 
 /// Once a turn of the loop.
@@ -675,6 +696,7 @@ fn Page.bundle_turn(mut p: Page) needs { DeskWatch, host.wire.Wire, host.wire.Se
         p.bundle_relook(k)
         p.bundle_edit_turn(k)
         p.bundle_page_turn(k)
+        p.bundle_page_tell(k)
         p.term_turn(k)
         p.net_turn(k)
         // before the one with no process goes on: a time gone by would wake the loop at once for ever
@@ -790,6 +812,7 @@ fn Page.bundle_line(p: Page) -> str {
         for g in w.page {
             let (a, z) = page_ordered(g.anchor, g.caret)
             out.push(" page ${g.doc.len()} blocks top ${g.top} off ${g.off.to_i64()} chosen ${a.block}.${a.at}-${z.block}.${z.at} wide ${g.column.to_i64()}")
+            if g.edit { out.push(" caret ${g.caret.block}.${g.caret.at} from ${g.anchor.block}.${g.anchor.at}") }
             page_said(g, mut out)
         }
         for t in w.term { out.push(" terminal ${t.cols}x${t.rows} ${if !w.allowed { "not-given" } else if t.fd >= 0 { "on" } else { "off" }} back ${t.back} at ${t.at} title <${t.title}>") }
