@@ -594,7 +594,7 @@ widest screen again and 200; when a screen comes or goes, everything moves by th
   a step that undo takes back; closing a desktop is none.
 - The look's `[desktops]` says the strip: `high` (0: none), `rest` (its height with names only until pointed at; 0:
   always grown), `pad` (the pictures' top below the strip's), `tile` (the pictures' height), `gap`, `inset`,
-  `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
+  `ground` (how much of what is under it the strip covers; 0: 0.72), `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
   at the end), `mark` (a bar under the one in use, else a ring), `shut_left`. `bar_here = 1`: the bar's apps are the
   windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac). `peek = 1` (Skylight): while
   the strip points at another desktop, the windows spread below are that one's; off the strip, the one in use again.
