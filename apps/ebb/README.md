@@ -18,11 +18,9 @@ palette, pause, shuffle, speed and a key to the window, also with the window clo
 
 The app's menu (the top bar in Glass; the sign of three lines in the title bar in Skylight) has the rest:
 
-- **Reset Settings**: every setting as at first, its own palette kept; **Undo Reset** brings them back, as long as the window is open.
-- **About Ebb**.
-
-The app's menu (the top bar in Glass; the sign of three lines in the title bar in Skylight) has the rest:
-
+- **Save Picture**: the wallpaper as it is at that moment, as a PNG 1920 across, in the shape of a wide (16:9),
+  16:10 or 3:2 screen, to a place chosen in omaplane's own chooser. An app is not told the screen's shape, so it is
+  chosen here. Rain and snow are the desk's and are not in the picture.
 - **Delete “Own mix 3”**: the palette of one's own that is in use; a shipped one takes its place, and **Put Back**
   returns it.
 - **Reset Settings**: every setting as at first, one's own palettes kept; **Undo Reset** brings them back. Both ways
@@ -30,7 +28,11 @@ The app's menu (the top bar in Glass; the sign of three lines in the title bar i
 - **About Ebb**.
 
 Pause (also Space) and shuffle are at the foot. It draws a picture of 240 by 135 on the processor, which the desk
-lays over every screen, so the grain is coarse there. `looks/` has its three faces.
+lays over every screen, so the grain is coarse there; in a saved picture it is fine. `looks/` has its three faces.
+
+A saved picture is the same formula at the larger size, rounded up or down by chance so that it has no bands. One
+call's fuel is not enough for it, so its upper half is worked out when saving is chosen, the lower half when the
+place is, and the file is packed after that. With grain the file is not packed (about 6 MB, else about 2 MB).
 
 The idea is from Drift for the Mac (driftwallpaper.com); no code or artwork of it. The formula is from the
 `omarchy-drift` plugin.
