@@ -1627,7 +1627,7 @@ its place. It is kept over a restart.
 a side or a corner, of the one that fills a flat desktop or of one that lies, makes it an ordinary window of the size
 and place it is seen at, and goes on resizing it; `Ctrl+Z` takes the whole drag back. A press that does not move
 changes nothing. One that fills a view that leans (not a flat desktop) is left as it is. Full screen asked by the app (a video, `F11`) is the same
-without the bar. The time is a setting (Maximize time, 0.35 s; reduced motion: at once). The fit key (the app's
+without the bar. The time is a setting (Maximize time, 0.35 s, or the look's own, `[desk] flight`: Skylight's is 0.25; reduced motion: at once). The fit key (the app's
 shape between two edges), a middle click on the bar or `app.fit` changes only the view: as close as shows the whole
 app, its size and shape kept; the same again goes back. An app can ask for
 maximize, full screen, a move or a resize itself. `Backspace` is `view.back` when no app has the keys and no field
@@ -2295,7 +2295,8 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
 - `space`: room of `wide` with nothing in it.
 - `words`: `say`, `size`, `weight`, `else` (when `say` comes to nothing). In `say`: `{app.name}` (the app in use),
   `{day}` and `{time}` (as the clock says them: 12 or 24 hours, seconds), `{time:FORM}` (`yyyy MMMM MMM MM M dddd
-  ddd dd d HH H hh h mm AP`).
+  ddd dd d HH H hh h mm AP`), `{time:date}` (the date in short as the person's region writes it, by `LC_ALL`,
+  `LC_TIME` or `LANG`: 1/2/2027 in `en_US`, 02/01/2027 in `en_GB`, 2027-01-02 where the region is not known).
 - `key`: a sign, `strokes = x y x y | x y ...` (lines in a box of 32) or `sign = {sound.sign}` / `{models.sign}`
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
   box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the
