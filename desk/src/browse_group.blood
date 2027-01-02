@@ -1,0 +1,139 @@
+/// Group by: the files of the list and the icons under headings by kind, date or size, each group in the window's
+/// own order. The words are the same in every look.
+namespace desk.app
+
+const GROUP_NONE: u32 = 0
+const GROUP_KIND: u32 = 1
+const GROUP_DATE: u32 = 2
+const GROUP_SIZE: u32 = 3
+/// How high a group's heading is.
+const GROUP_HEAD: f32 = 28.0
+
+fn group_named(what: str) -> u32 { if what == "group-kind" { GROUP_KIND } else if what == "group-date" { GROUP_DATE } else if what == "group-size" { GROUP_SIZE } else { GROUP_NONE } }
+
+/// The group of `e`: where it stands among them, and what it is headed. `now`: this moment, in seconds.
+fn group_of(e: FileEntry, by: u32, now: i64, zone: i64) -> (u32, str) {
+    if by == GROUP_KIND { return (if e.dir { 0u32 } else { 1u32 }, entry_kind(e)) }
+    if by == GROUP_SIZE {
+        if e.dir { return (5u32, "Folders") }
+        if e.size >= 1073741824 { return (0u32, "Over 1 GB") }
+        if e.size >= 104857600 { return (1u32, "100 MB to 1 GB") }
+        if e.size >= 1048576 { return (2u32, "1 MB to 100 MB") }
+        return if e.size > 0 { (3u32, "Under 1 MB") } else { (4u32, "Empty") }
+    }
+    if e.modified <= 0 { return (100000u32, "No date") }
+    let today = std.i64.div_floor(now + zone, 86400)
+    let day = std.i64.div_floor(e.modified + zone, 86400)
+    let ago = today - day
+    if ago <= 0 { return (0u32, "Today") }
+    if ago == 1 { return (1u32, "Yesterday") }
+    if ago < 7 { return (2u32, "Previous 7 Days") }
+    if ago < 30 { return (3u32, "Previous 30 Days") }
+    let year = std.time.civil_from_days(day).year
+    let years = std.time.civil_from_days(today).year - year
+    if years <= 0 { (4u32, "Earlier this year") } else { (4u32 + std.num.min(years.to_u64(), 90000u64).to_u32(), "$year") }
+}
+
+/// `shown`, its groups one after another; within a group, and between two of one name, as they were.
+fn grouped(shown: [FileEntry], by: u32, now: i64, zone: i64) -> Vec<FileEntry> {
+    let order: Vec<(u32, str, u64)> = []
+    for i in 0..shown.len() {
+        let of = group_of(shown[i], by, now, zone)
+        order.push((of.0, of.1.clone(), i))
+    }
+    order.sort_by { a, b => {
+        if a.0 != b.0 { return a.0.cmp(b.0) }
+        if a.1 != b.1 { return a.1.cmp(b.1) }
+        a.2.cmp(b.2)
+    } }
+    let out: Vec<FileEntry> = []
+    for o in order { out.push(shown[o.2].clone()) }
+    out
+}
+
+/// For each of `shown`, the heading that stands above it ("": none). `tree`: what lies in an open folder stays
+/// under it, in its group.
+fn group_heads(shown: [FileEntry], by: u32, now: i64, zone: i64, tree: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if by == GROUP_NONE { return out }
+    let last: str = ""
+    for e in shown {
+        let head: str = ""
+        if !tree || !e.file.contains("/") {
+            let of = group_of(e, by, now, zone)
+            if of.1 != last {
+                head = of.1.clone()
+                last = of.1.clone()
+            }
+        }
+        out.push(move head)
+    }
+    out
+}
+
+/// Where each file lies with `cols` in a line and a group starting a new one: its line, its place in the line, and
+/// how many headings stand above it.
+fn group_places(heads: [str], cols: u64) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let line: u64 = 0
+    let col: u64 = 0
+    let above: u64 = 0
+    for i in 0..heads.len() {
+        if !heads[i].is_empty() {
+            if i > 0 && col > 0 { line += 1 }
+            col = 0
+            above += 1
+        }
+        out.push((line, col, above))
+        col += 1
+        if col >= cols {
+            col = 0
+            line += 1
+        }
+    }
+    out
+}
+
+/// How far down the content the file `i` starts: by `places` where there are groups, else by its line of `cols`.
+fn row_top(places: [(u64, u64, u64)], i: u64, cols: u64, step: f32) -> f32 {
+    if i >= places.len() { return (i / cols).to_f32() * step }
+    places[i].0.to_f32() * step + places[i].2.to_f32() * GROUP_HEAD
+}
+
+/// The file a line below `at` (above, with `down` false): the one in its place or the last before it; `at` where
+/// there is no such line.
+fn group_line(places: [(u64, u64, u64)], at: u64, down: bool) -> u64 {
+    if at >= places.len() || !down && places[at].0 == 0 { return at }
+    let line = if down { places[at].0 + 1 } else { places[at].0 - 1 }
+    let out: Option<u64> = .None
+    for i in 0..places.len() { if places[i].0 == line && (out.is_none() || places[i].1 <= places[at].1) { out = .Some(i) } }
+    out ?? at
+}
+
+/// How many files on `Down` (`Up`) goes from the cursor of window `k`.
+fn Page.browse_line_by(p: Page, k: u64, down: bool) -> i64 {
+    let cols = p.plane.browse.wins[k].cols
+    let plain = if down { cols.to_i64() } else { -(cols.to_i64()) }
+    if cols < 2 || p.plane.browse.wins[k].heads.len() != p.plane.browse.wins[k].shown.len() { return plain }
+    let .Some(at) = p.browse_entry(k, p.plane.browse.wins[k].cursor) else { return plain }
+    let places = group_places(p.plane.browse.wins[k].heads.view_of(), cols)
+    group_line(places.view_of(), at, down).to_i64() - at.to_i64()
+}
+
+/// The headings, for the checks.
+fn groups_said(heads: [str]) -> str {
+    let out: str = ""
+    for h in heads { if !h.is_empty() { out.push("${if out.is_empty() { " groups <" } else { "|" }}$h") } }
+    if out.is_empty() { out } else { "$out>" }
+}
+
+/// The menu's rows of the ways to group, that of `by` marked.
+fn group_rows(by: u32) -> Vec<desk.scene.MenuRow> {
+    let out: Vec<desk.scene.MenuRow> = []
+    for g in [("None", "group-none", GROUP_NONE), ("Kind", "group-kind", GROUP_KIND), ("Date Modified", "group-date", GROUP_DATE), ("Size", "group-size", GROUP_SIZE)] {
+        let row = desk.scene.row(0u32, g.0, files_call(g.1))
+        row.mark = by == g.2
+        out.push(move row)
+    }
+    out
+}

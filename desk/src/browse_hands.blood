@@ -93,6 +93,7 @@ fn Page.browse_press(mut p: Page, id: u32, x: f32, y: f32, right: bool) needs { 
 /// A file is chosen by a press, with `Ctrl` added or taken, with `Shift` all from the last; a second press opens it.
 fn Page.browse_item_press(mut p: Page, k: u64, i: u64, right: bool, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let file: str = p.plane.browse.wins[k].shown[i].file.clone()
+    p.plane.browse.wins[k].keyed = false
     let ctrl = p.v.hands.mods & outside.CTRL != 0
     let shift = p.v.hands.mods & outside.SHIFT != 0
     let has = p.plane.browse.wins[k].picked.contains(file)
@@ -159,6 +160,7 @@ fn Page.browse_menu(mut p: Page, k: u64, kind: u32, x: f32, y: f32) needs { host
             row.mark = by == a.2
             sorts.push(move row)
         }
+        sorts.push(desk.scene.under(1u32, "Group by", group_rows(p.plane.browse.wins[k].group)))
         p.menu_show("files", "Sort by", move sorts, x, y)
         return
     }
@@ -197,6 +199,16 @@ fn Page.browse_menu(mut p: Page, k: u64, kind: u32, x: f32, y: f32) needs { host
         rows.push(files_row(1u32, "As Icons", "view-icons", "Ctrl+1", true))
         rows.push(files_row(1u32, "As List", "view-list", "Ctrl+2", true))
         if p.plane.browse.look.views.contains("columns") { rows.push(files_row(1u32, "As Columns", "view-columns", "Ctrl+3", true)) }
+        if p.plane.browse.look.enter_renames {
+            let sizes: Vec<desk.scene.MenuRow> = []
+            for size in [("Small", 0u32), ("Medium", 1u32), ("Large", 2u32), ("Extra Large", 3u32)] {
+                let row = desk.scene.row(0u32, size.0, files_call("view-icons-${size.1}"))
+                row.mark = w.view == VIEW_ICONS && p.plane.browse.icons == size.1
+                sizes.push(move row)
+            }
+            rows.push(desk.scene.under(1u32, "Icon Size", move sizes))
+        }
+        if w.view != VIEW_COLUMNS { rows.push(desk.scene.under(1u32, "Group by", group_rows(w.group))) }
         rows.push(files_row(1u32, if w.hidden { "Hide Hidden Files" } else { "Show Hidden Files" }, "hidden", "Ctrl+H", true))
         rows.push(files_row(2u32, "New Window", "new-window", "Ctrl+N", true))
         rows.push(files_row(2u32, if p.plane.browse.look.enter_renames { "Get Info" } else { "Properties" }, "info", "", true))
@@ -236,6 +248,7 @@ fn Page.browse_wheel(mut p: Page, id: u32, down: f32) {
 fn Page.browse_step(mut p: Page, k: u64, by: i64, shift: bool) {
     let n = p.plane.browse.wins[k].shown.len()
     if n == 0 { return }
+    p.plane.browse.wins[k].keyed = true
     let at: u64 = 0
     if p.browse_entry(k, p.plane.browse.wins[k].cursor) is .Some(i) && !p.plane.browse.wins[k].picked.is_empty() {
         let to = i.to_i64() + by
@@ -263,6 +276,7 @@ fn Page.browse_jump(mut p: Page, k: u64, ch: u32) {
     let typed: str = std.text.ascii_lower_str(p.plane.browse.wins[k].typed)
     for i in 0..p.plane.browse.wins[k].shown.len() {
         if std.text.ascii_lower_str(p.plane.browse.wins[k].shown[i].name).starts_with(typed) {
+            p.plane.browse.wins[k].keyed = true
             p.browse_pick(k, p.plane.browse.wins[k].shown[i].file.clone())
             return
         }
@@ -270,7 +284,7 @@ fn Page.browse_jump(mut p: Page, k: u64, ch: u32) {
 }
 
 /// A key while a files window has the keys. False: it is not the window's.
-fn Page.browse_key(mut p: Page, key: u32, mods: u32, ch: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+fn Page.browse_key(mut p: Page, key: u32, mods: u32, ch: u32, code: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let id = p.keys_app()
     if mods & outside.SUPER != 0 || !p.plane.is_browse(id) { return false }
     let .Some(k) = p.browse_index(id) else { return false }
@@ -294,7 +308,7 @@ fn Page.browse_key(mut p: Page, key: u32, mods: u32, ch: u32) -> bool needs { ho
     }
     if p.plane.browse.wins[k].going && p.browse_go_key(k, key, mods, ch) { return true }
     let letter: u32 = if key >= 65 && key <= 90 { key + 32 } else { key }
-    if p.browse_more_key(k, key, mods, letter) { return true }
+    if p.browse_more_key(k, key, mods, letter, code) { return true }
     if ctrl && !alt && letter == code_of("f") {
         p.browse_seek(k)
         return true
@@ -345,8 +359,8 @@ fn Page.browse_key(mut p: Page, key: u32, mods: u32, ch: u32) -> bool needs { ho
     else if columned { p.browse_col_key(k, key, shift) }
     else if key == KEY_LEFT { if !list { p.browse_step(k, -1, shift) } else if p.browse_tree(k) { p.browse_tree_key(k, false) } }
     else if key == KEY_RIGHT { if !list { p.browse_step(k, 1, shift) } else if p.browse_tree(k) { p.browse_tree_key(k, true) } }
-    else if key == KEY_UP { p.browse_step(k, -cols, shift) }
-    else if key == KEY_DOWN { p.browse_step(k, cols, shift) }
+    else if key == KEY_UP { p.browse_step(k, p.browse_line_by(k, false), shift) }
+    else if key == KEY_DOWN { p.browse_step(k, p.browse_line_by(k, true), shift) }
     else if key == KEY_PAGE_UP { p.browse_step(k, -page, shift) }
     else if key == KEY_PAGE_DOWN { p.browse_step(k, page, shift) }
     else if key == KEY_HOME { p.browse_step(k, -1000000, shift) }
@@ -420,7 +434,7 @@ fn Page.browse_line(p: Page) -> str {
     let (w, h): (f32, f32) = (p.v.w.to_f32(), p.v.h.to_f32())
     for win in p.plane.browse.wins {
         let state: str = if win.got != win.serial { if win.late { "slow" } else { "loading" } } else if !win.failed.is_empty() { "failed" } else { "ready" }
-        out.push("{${win.id}${p.rename_line(win.id)}${if p.size_asking(win.id) { " resize" } else { "" }}${if p.plane.browse.size_job.is_some() { " resizing" } else { "" }} $state view ${if win.view == VIEW_LIST { "list" } else if win.view == VIEW_COLUMNS { "columns" } else { "icons" }} items ${win.shown.len()} picked ${win.picked.len()} renaming <${win.renaming}> folder <${win.folder}>${if win.seeking { " search <${win.find.text}>" } else { "" }}${if win.tabs.len() > 1 { " tab ${win.tab + 1}/${win.tabs.len()}" } else { "" }}${if win.going { " path <${win.go.text}>" } else { "" }}${p.browse_size_said(win.id)}${p.file_apps_line()}}")
+        out.push("{${win.id}${p.rename_line(win.id)}${if p.size_asking(win.id) { " resize" } else { "" }}${if p.plane.browse.size_job.is_some() { " resizing" } else { "" }} $state view ${if win.view == VIEW_LIST { "list" } else if win.view == VIEW_COLUMNS { "columns" } else { "icons" }} items ${win.shown.len()} picked ${win.picked.len()} renaming <${win.renaming}> folder <${win.folder}>${if win.seeking { " search <${win.find.text}>" } else { "" }}${if win.tabs.len() > 1 { " tab ${win.tab + 1}/${win.tabs.len()}" } else { "" }}${if win.going { " path <${win.go.text}>" } else { "" }}${p.browse_size_said(win.id)}${p.file_apps_line()}${groups_said(win.heads.view_of())}}")
         let head = "fw:${win.id}:"
         for i in 0..p.v.parts.len() {
             let name: str = p.v.parts[i].name.clone()

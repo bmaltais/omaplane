@@ -39,6 +39,9 @@ struct FilesWin {
     view: u32 = 0
     by: u32 = 0
     turned: bool = false
+    /// Grouped how (browse_group.blood), and the headings above the files of `shown` ("": none).
+    group: u32 = 0
+    heads: Vec<str> = []
     hidden: bool = false
     picked: Vec<str> = []
     cursor: str = ""
@@ -83,6 +86,8 @@ struct FilesWin {
     go: desk.scene.Editor = desk.scene.Editor { text: "", caret: 0, anchor: 0 }
     /// Where it was before its maximise key filled the room (settings_size.blood).
     filled: Option<SettingsFill> = .None
+    /// The keys moved about last, not the pointer: the one they are on has a rectangle round it.
+    keyed: bool = false
 }
 
 const MENU_FILE: u32 = 0
@@ -95,7 +100,7 @@ struct BrowseMenu { kind: u32, x: f32, y: f32 }
 
 /// The window without its listing, which is large: what draws and acts read this.
 fn FilesWin.brief(w: FilesWin) -> FilesWin {
-    FilesWin { id: w.id, folder: w.folder.clone(), serial: w.serial, got: w.got, late: w.late, failed: w.failed.clone(), more: w.more, view: w.view, by: w.by, turned: w.turned, hidden: w.hidden, picked: w.picked.clone(), cursor: w.cursor.clone(), seek: w.seek, scroll: w.scroll, past: w.past.clone(), ahead: w.ahead.clone(), renaming: w.renaming.clone(), filled: w.filled, seeking: w.seeking, find: w.find.clone(), tabs: w.tabs.clone(), tab: w.tab, going: w.going, go: w.go.clone(), anchor: w.anchor.clone(), widths: w.widths.clone(), sorted: w.sorted }
+    FilesWin { id: w.id, folder: w.folder.clone(), serial: w.serial, got: w.got, late: w.late, failed: w.failed.clone(), more: w.more, view: w.view, by: w.by, turned: w.turned, group: w.group, heads: w.heads.clone(), hidden: w.hidden, picked: w.picked.clone(), cursor: w.cursor.clone(), seek: w.seek, scroll: w.scroll, past: w.past.clone(), ahead: w.ahead.clone(), renaming: w.renaming.clone(), filled: w.filled, seeking: w.seeking, find: w.find.clone(), tabs: w.tabs.clone(), tab: w.tab, going: w.going, go: w.go.clone(), anchor: w.anchor.clone(), widths: w.widths.clone(), sorted: w.sorted, keyed: w.keyed }
 }
 
 /// The window takes a reading it waits for; a late or another one it leaves be.
@@ -128,6 +133,11 @@ struct Browsing {
     home: str = ""
     trash: str = ""
     zone: i64 = 0
+    /// How the person's region writes a date in short (`kit.bars.short_date`).
+    dates: str = "yyyy-MM-dd"
+    /// The icons' size (browse_view.blood), and the look's cell and picture before it.
+    icons: u32 = 1
+    plain: [f32; 3] = [108.0, 106.0, 56.0]
     today: i64 = 0
     /// The file of what was opened from Files (browse_recents.blood).
     recents: str = ""
@@ -198,6 +208,7 @@ fn Page.browse_relook(mut p: Page) needs { std.sys.Fs } {
     let text: str = said_in("$dir/${if named.is_empty() { "plain" } else { named }}.toml") ?? (said_in("$dir/plain.toml") ?? "")
     p.plane.browse.look = browse_look_read(text)
     p.plane.browse.kept_widths = said_in(p.browse_widths_file()) ?? ""
+    p.browse_sized()
     for k in 0..p.plane.browse.wins.len() { p.browse_titled(k) }
 }
 
@@ -411,7 +422,10 @@ fn Page.browse_arrange(mut p: Page, k: u64) {
     // Recents is in the order of opening until a heading is pressed
     let shown = if virtual_folder(w.folder) && !w.sorted { w.all.clone() } else { arranged(w.all.view_of(), w.hidden, w.by, w.turned, folders) }
     p.fpick_filter(w.id, mut shown)
+    let group = if w.view == VIEW_COLUMNS { GROUP_NONE } else { w.group }
+    if group != GROUP_NONE { shown = grouped(shown.view_of(), group, p.plane.browse.today, p.plane.browse.zone) }
     if p.browse_tree(k) { shown = tree_rows(shown.view_of(), w.open.view_of(), "", FilesOrder { hidden: w.hidden, by: w.by, turned: w.turned, folders }) }
+    p.plane.browse.wins[k].heads = group_heads(shown.view_of(), group, p.plane.browse.today, p.plane.browse.zone, p.browse_tree(k))
     let names: Map<str, bool> = Map.new()
     for e in shown { names.insert(e.file.clone(), true) }
     // one chosen that is not listed yet stays so: it was just made
@@ -633,7 +647,8 @@ fn Page.browse_do(mut p: Page, what: str, app: str, on: Option<u64> = .None) -> 
     } else if what == "up" {
         p.browse_up(k)
     } else if what.starts_with("view-") {
-        p.plane.browse.wins[k].view = view_named(what[5..what.len()].clone())
+        if what.starts_with("view-icons-") { p.browse_icons(if what == "view-icons-0" { 0u32 } else if what == "view-icons-2" { 2u32 } else if what == "view-icons-3" { 3u32 } else { FILES_ICON_MEDIUM }) }
+        p.plane.browse.wins[k].view = if what.starts_with("view-icons") { VIEW_ICONS } else { view_named(what[5..what.len()].clone()) }
         p.browse_arrange(k)
         p.browse_ask_open(k)
         if p.plane.browse.wins[k].view == VIEW_COLUMNS { p.browse_trail_ask(k, true) }
@@ -646,6 +661,11 @@ fn Page.browse_do(mut p: Page, what: str, app: str, on: Option<u64> = .None) -> 
         p.plane.browse.wins[k].turned = w.by == by && !w.turned
         p.plane.browse.wins[k].by = by
         p.browse_arrange(k)
+        p.plane.browse.wins[k].seek = true
+    } else if what.starts_with("group-") {
+        p.plane.browse.wins[k].group = group_named(what)
+        p.browse_arrange(k)
+        p.plane.browse.wins[k].scroll = 0.0
         p.plane.browse.wins[k].seek = true
     } else if what == "hidden" {
         p.plane.browse.wins[k].hidden = !w.hidden
@@ -760,6 +780,7 @@ fn Page.browse_at(mut p: Page, home: str) needs { std.sys.Env, std.sys.Clock } {
     p.plane.browse.trash = trash_here()
     p.plane.browse.recents = state_file("files-recent") ?? ""
     p.plane.browse.zone = zone_now()
+    p.plane.browse.dates = kit.bars.short_date(std.sys.Env.var("LC_ALL") ?? "", std.sys.Env.var("LC_TIME") ?? "", std.sys.Env.var("LANG") ?? "")
 }
 
 /// Once a turn of the loop.
@@ -822,7 +843,13 @@ fn Page.browse_turn(mut p: Page, jobs: std.sync.Channel<BrowseJob>, done: std.sy
         }
     }
     if std.mem.take(mut p.plane.browse.menu) is .Some(m) && p.browse_index(p.plane.browse.front) is .Some(f) { p.browse_menu(f, m.kind, m.x, m.y) }
-    for job in std.mem.take(mut p.plane.browse.jobs) { let _ = jobs.try_send(job.clone()) }
+    for job in std.mem.take(mut p.plane.browse.jobs) {
+        let asked: BrowseJob = job.clone()
+        asked.tags = !p.desktop.tag_look.is_empty()
+        let _ = jobs.try_send(move asked)
+    }
+    // before what was read is taken in: a folder that sprang open is looked at once it has been drawn
+    p.browse_spring()
     while true {
         match done.try_recv() {
             .Ok(got) => { p.browse_got(got) }
@@ -842,6 +869,10 @@ fn Page.browse_wait(p: Page, ms: i32) -> i32 {
     }
     if !p.plane.browse.drives.listing.is_empty() || !p.plane.browse.drives.pressed.is_empty() { most = BROWSE_SOON }
     if most < 0 && !p.plane.browse.drives.mounting.is_empty() { most = BROWSE_SELDOM }
+    if p.plane.browse.drag is .Some(d) {
+        let waits: i32 = if d.sprung { BROWSE_SOON } else if d.since != 0 { std.num.max(wait_ms(spring_next(d.since, std.perf.now_ns())), 1) } else { -1 }
+        if waits >= 0 && (most < 0 || waits < most) { most = waits }
+    }
     // a stack waits for its folder: soon, and seldom for one that does not answer
     if p.stack_waits() {
         let waits: i32 = if std.perf.now_ns() - p.plane.browse.stack.asked > BROWSE_LATE_NS { BROWSE_SELDOM } else { BROWSE_SOON }
