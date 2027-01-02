@@ -3,7 +3,8 @@
 # own (PipeWire with a null output, no sound device in sight, so the computer's sound cannot be reached) and made-up
 # songs (tones, tags and covers made with ffmpeg) in a scratch home. Checked: the question; the folder picked in the
 # desk's chooser; the songs by their tags; a song heard at the null output; next; the search; albums and folders; a
-# song that ends gives way to the next; on through a minimised window; what played last is there again; the folder
+# song that ends gives way to the next; on through a minimised window; a file another adds is seen when the window gets
+# the keys; pause, seek; what played last is there again; the folder
 # taken back and the window closed leave no process; 5000 songs listed, scrolled and searched. Pictures by day and
 # night go to OUT. Under 100 s.
 #   tools/music-app.sh [OUT [glass|sky|plain]]
@@ -190,6 +191,14 @@ said "<heading=Folders · 2"
 part play
 sleep 0.5
 quiet "paused"
+# a file put there by another is seen when the window gets the keys again
+cp "$HOME/Tunes/The Sines/First Light/02 b.mp3" "$HOME/Tunes/The Sines/First Light/03 g.mp3"
+d do "app.park app=Music on=true" >/dev/null || fail "not minimised"
+d do "app.go app=Music" >/dev/null
+d settled 3000 >/dev/null
+part v0
+said "<heading=Songs · 7"
+part v3
 d do "app.close app=Music" >/dev/null
 gone "window closed"
 # the folder and what played last are there again, with no question
