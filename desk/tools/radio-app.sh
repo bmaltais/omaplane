@@ -21,6 +21,15 @@ if [ -z "${RADIO_INSIDE:-}" ]; then
   [ -x build/omaplane-runner ] || ../runner/build.sh build/omaplane-runner || exit 1
   tools/pack-app.sh ../apps/radio "$out" >"$out/pack.log" 2>&1 || { tail -20 "$out/pack.log"; exit 1; }
   timeout 30 ffmpeg -nostdin -loglevel error -y -f lavfi -i sine=frequency=440:duration=60 -b:a 64k "$out/tone.mp3" || exit 1
+  # a chain of two Ogg FLAC streams of the tone, each with its title; and pink noise for the bars
+  for part in "1 20 First" "2 40 Second"; do
+    read -r n secs word <<<"$part"
+    timeout 30 ffmpeg -nostdin -loglevel error -y -f lavfi -i "sine=frequency=440:duration=$secs:sample_rate=48000" \
+      -metadata artist=Nobody -metadata "title=A $word Made-up Song" -c:a flac -f ogg "$out/chain$n.ogg" || exit 1
+  done
+  cat "$out/chain1.ogg" "$out/chain2.ogg" >"$out/tone.mp3.ogg"
+  timeout 30 ffmpeg -nostdin -loglevel error -y -f lavfi -i "anoisesrc=color=pink:duration=60:sample_rate=48000:amplitude=0.4" \
+    -af "tremolo=f=1.5:d=0.6" -metadata "title=Rain on a Made-up Roof" -c:a flac -f ogg "$out/tone.mp3.noise.ogg" || exit 1
   dir=$(mktemp -d /tmp/desk-radio.XXXXXX)
   trap 'rm -rf "${dir:?}"' EXIT
   mkdir -p "$dir/config/wireplumber/wireplumber.conf.d" "$dir/run" "$dir/state" "$dir/home"
@@ -66,7 +75,7 @@ printf 'chooser.asked = On\nlook = %s\n' "$look" >"$XDG_CONFIG_HOME/omaplane/set
 timeout 80 python3 -I tools/radio-standin.py "$out/tone.mp3" "$out/$n-asked.log" "$S/port" >"$out/$n-server.log" 2>&1 &
 for _ in $(seq 50); do [ -s "$S/port" ] && break; sleep 0.1; done
 port=$(cat "$S/port")
-build/desk --agents all --stats --net-test "all.api.radio-browser.info=127.0.0.1:$port" --net-test "radio.test=127.0.0.1:$port" >"$out/$n-desk.log" 2>&1 &
+build/desk --agents all --stats --net-test "all.api.radio-browser.info=127.0.0.1:$port" --net-test "bitdial.nl=127.0.0.1:$port" --net-test "radio.test=127.0.0.1:$port" >"$out/$n-desk.log" 2>&1 &
 desk=$!
 trap 'kill $desk 2>/dev/null || true' EXIT
 for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/omaplane-agents/$desk.sock" ] && break; sleep 0.1; done
@@ -130,30 +139,59 @@ d picture "$out/$n-2-refused.png" >/dev/null
 d do "app.menu_row app=Radio id=~right" >/dev/null
 see "Allow" 5000
 press "Allow"
-see "Made-up Jazz" 10000
+see "Made-up Tone FLAC" 10000
 d settled 4000 >/dev/null
 d picture "$out/$n-3-list.png" >/dev/null
 part s0
-said "<playing=Playing"
-tone "playing"
+said "<big-status=Playing"
+said "<big-title=Nobody - A First Made-up Song"
+tone "playing FLAC in Ogg"
+said "bars moving"
 timeout 5 pactl list sink-inputs | grep -qE '(application|media)\.name = "Radio"' || fail "playing: the stream is not named after the app"
+part star
+said "<s0=Favourites"
+part s4
+said "<big-title=Rain on a Made-up Roof"
+said "bars moving"
 d picture "$out/$n-4-playing.png" >/dev/null
 d do 'night on=true' >/dev/null
 sleep 1
 d picture "$out/$n-5-night.png" >/dev/null
 d do 'night on=false' >/dev/null
 d do "app.park app=Radio on=true" >/dev/null || fail "not minimised"
+sleep 1; grep '^bundles: ' "$out/$n-desk.log" | tail -1 | grep -o 'rights.*' >"$out/$n-parked.log"
+said "bars off"
+d do "app.go app=Radio" >/dev/null
+d settled 3000 >/dev/null
+said "bars moving"
+d do "app.park app=Radio on=true" >/dev/null
+d do "app.go app=Radio" >/dev/null
+d settled 3000 >/dev/null
+d do 'setting.set id=app.reduced value=1' >"$out/$n-reduced.log" 2>&1
+said "bars off"
+d picture "$out/$n-6-still.png" >/dev/null
+d do 'setting.set id=app.reduced value=0' >>"$out/$n-reduced.log" 2>&1
+said "bars moving"
+part play
+said "<big-status=Stopped"
+gone "stop"
+quiet "stop"
+part search
+see "Made-up Jazz" 10000
+d settled 4000 >/dev/null
+d picture "$out/$n-7-search.png" >/dev/null
+part s1
+said "<big-title=A Made-up Song"
+tone "a station of the search"
+part bitdial
+see "Made-up Tone FLAC" 10000
+part s1
+said "<big-status=Playing"
+d do "app.park app=Radio on=true" >/dev/null
 sleep 0.5
 tone "minimised"
 d do "app.go app=Radio" >/dev/null
 d settled 3000 >/dev/null
-part play
-said "<playing=Stopped"
-gone "stop"
-quiet "stop"
-part s1
-said "<playing=A Made-up Song"
-d picture "$out/$n-6-title.png" >/dev/null
 d do "app.menu_row app=Radio id=~right" >/dev/null
 gone "the yes taken back"
 quiet "the yes taken back"
@@ -161,17 +199,17 @@ said "<note=Radio may not use"
 d do "app.menu_row app=Radio id=~right" >/dev/null
 see "Allow" 5000
 press "Allow"
-see "Made-up Jazz" 10000
-part s0
-said "<playing=Playing"
+see "Made-up Tone FLAC" 10000
+part s1
+said "<big-status=Playing"
 d do "app.close app=Radio" >/dev/null
 gone "window closed"
 quiet "window closed"
 # a yes is kept: no question now; and the death of the desk ends the sound
 d do "omaplane.app file=$HOME/Applications/Radio.omaplane" >/dev/null
-see "Made-up Jazz" 10000
-part s0
-said "<playing=Playing"
+see "Made-up Tone FLAC" 10000
+part s1
+said "<big-status=Playing"
 kill -9 $desk
 gone "desk killed"
 quiet "desk killed"
