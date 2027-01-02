@@ -34,6 +34,13 @@ export SHELL=/bin/sh USER=robin
 mkdir -p "$H/Applications" "$XDG_CONFIG_HOME"
 cp "$out/Terminal.omaplane" "$H/Applications/"
 printf 'unset PROMPT_COMMAND\nPS1="$ "\nHISTFILE=/dev/null\n' >"$H/.profile"
+# what a link is opened with here: a stand-in that writes down what it was given
+mkdir -p "$S/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"%s"\n' "$H/opened" >"$S/bin/xdg-open"
+chmod +x "$S/bin/xdg-open"
+export PATH="$S/bin:$PATH"
+# the size a new window opens with, in cells
+case $name in sky) cells=120x30 ;; glass) cells=80x24 ;; *) cells='[0-9]+x[0-9]+' ;; esac
 
 mkfifo "$S/p.fifo"
 "$out/pointer" <"$S/p.fifo" &
@@ -82,6 +89,7 @@ shot asks
 [ -z "$(ours)" ] && echo "  ok: no shell before the yes" || fail "a program runs before the yes"
 wtype -k "$yes"; sleep 0.3; wtype -k Return; sleep 1
 says "given" 'terminal [0-9]+x[0-9]+ on'
+says "opens at its size in cells" "terminal $cells on"
 mode=$(stat -c '%a' "$XDG_RUNTIME_DIR/omaplane-terminals" "$XDG_RUNTIME_DIR"/omaplane-terminals/*.sock | tr '\n' ' ')
 [ "$mode" = "700 600 " ] && echo "  ok: the socket is the person's alone" || fail "modes $mode"
 typed 'echo typed-here > out1'
@@ -89,6 +97,7 @@ has "a command typed into the shell" out1 typed-here
 typed 'clear; printf "\033[1mbold\033[0m \033[4munder\033[0m wide: 漢字 é\n"; for i in 0 1 2 3 4 5 6 7; do printf "\033[3${i}m col$i\033[0m"; done; echo; printf "\033[7m reversed \033[0m \033[42m green ground \033[0m\n"'
 typed 'printf "\033]2;a title\007"; sleep 1'
 says "the title follows the program's" 'title <a title>'
+sleep 0.5
 shot day
 act 'night on=true'
 shot night
@@ -122,16 +131,67 @@ says "and forth" ' at 0 title'
 # a word chosen with a double press, copied
 typed 'clear; echo chosenword'
 # the first row, a few letters in
-x=$((mx - 360 + 30)) y=$((my - 214 + 17))
+read -r cols rows high cell <<<"$(last | sed -nE 's/.* terminal ([0-9]+)x([0-9]+) .* high ([0-9]+)[.0-9]* cell ([0-9]+).*/\1 \2 \3 \4/p')"
+x=$((mx - cols * cell / 2 + 3 * cell)) y=$((my - rows * high / 2 + high / 2))
 point "to $x $y"; point down; point up; point down; point up; sleep 0.5
 wtype -M ctrl -M shift -k c -m shift -m ctrl; sleep 0.6
 [ "$(timeout 5 wl-paste -n)" = chosenword ] && echo "  ok: a word is chosen and copied" || fail "the clipboard holds '$(timeout 5 wl-paste -n | head -c 80)'"
 # what a program prints cannot write the clipboard
 typed 'printf "\033]52;c;ZXZpbA==\007"'
 [ "$(timeout 5 wl-paste -n)" = chosenword ] && echo "  ok: a program cannot write the clipboard" || fail "a program wrote the clipboard: $(timeout 5 wl-paste -n | head -c 80)"
+chosen() { timeout 5 wl-paste -n 2>/dev/null; }
+ctrls() { wtype -M ctrl -M shift -k "$1" -m shift -m ctrl; sleep 0.6; }
+# copied as it is chosen, once the person asks for that
+printf 'nothing' | timeout 5 wl-copy
+point "to $((x + 2 * cell)) $y"; sleep 0.5; point down; point up; point down; point up; sleep 0.6
+[ "$(chosen)" = nothing ] && echo "  ok: choosing alone copies nothing" || fail "choosing copied '$(chosen)'"
+act 'setting.set id=terminal.copy_chosen value=1'
+sleep 0.5
+point down; point up; point down; point up; sleep 0.8
+[ "$(chosen)" = chosenword ] && echo "  ok: copy on select, when asked for" || fail "copy on select: '$(chosen)'"
+act 'setting.set id=terminal.copy_chosen value=0'
+# words found in what went by: counted, gone through, and never typed into the shell
+printf 'seq 300; echo Needle one; seq 300; echo needle two; seq 30\n' >"$H/needles.sh"
+typed 'clear; sh needles.sh'
+ctrls f
+wtype -d 5 NEEDLE; sleep 0.6
+says "find counts, capitals or not" ' at [1-9][0-9]* .* find 2/2'
+near=$(last | grep -oE ' at [0-9]+' | awk '{print $2}')
+wtype -k Return; sleep 0.8
+says "and goes to the one further back" ' find 1/2'
+[ "$(last | grep -oE ' at [0-9]+' | awk '{print $2}')" -gt "${near:-999999}" ] && echo "  ok: which the view goes to" || fail "the view stays at $near"
+shot find
+wtype -k Escape; sleep 0.4
+says "Escape puts the box away" 'named <[^>]*>\)? *$|named <[^>]*>[^f]*$'
+ctrls a
+ctrls c
+echo "  needle lines of all that is kept:"; timeout 5 wl-paste -n | grep -in needle | sed 's/^/    /'
+[ "$(timeout 5 wl-paste -n | grep -c .)" -gt 600 ] && echo "  ok: Select All takes all that is kept" || fail "select all: $(timeout 5 wl-paste -n | wc -l) lines"
+typed 'echo unfound > out11'
+has "and what was looked for never reached the shell" out11 unfound
+# larger, smaller, normal: the app's rows, by the desk's keys
+before=$(last | grep -oE ' cell [0-9]+(\.[0-9]+)?')
+wtype -M ctrl -k plus -m ctrl; sleep 0.4; wtype -M ctrl -k plus -m ctrl; sleep 0.8
+[ "$(last | grep -oE ' cell [0-9]+(\.[0-9]+)?')" != "$before" ] && echo "  ok: Ctrl+plus makes the letters larger" || fail "Ctrl+plus: still $before"
+wtype -M ctrl -k 0 -m ctrl; sleep 0.8
+[ "$(last | grep -oE ' cell [0-9]+(\.[0-9]+)?')" = "$before" ] && echo "  ok: Ctrl+0 is the usual size again" || fail "Ctrl+0: $(last | grep -oE ' cell [0-9.]+') not $before"
+# a link opens on Ctrl+press alone, after the question that shows it
+typed 'clear; echo https://example.org/page'
+point "to $((x + 6 * cell)) $y"; point down; point up; sleep 0.6
+[ ! -e "$H/opened" ] && echo "  ok: a press alone opens nothing" || fail "a press opened $(cat "$H/opened")"
+wtype -M ctrl -s 900 -m ctrl & held=$!
+sleep 0.3; point down; point up; wait "$held"; sleep 0.8
+[ ! -e "$H/opened" ] && echo "  ok: Ctrl+press asks first" || fail "opened without asking"
+shot link-asks
+wtype -k "$yes"; sleep 0.3; wtype -k Return; sleep 1.2
+has "and the yes opens it" opened https://example.org/page
+# cleared: nothing to go back to
+typed 'seq 200'
+ctrls k
+says "Ctrl+Shift+K drops what went by" ' back 0 at 0'
 typed 'clear'
 # a bigger window: more letters, and the shell is told
-act "app.resize app=$APP width=900 height=560"
+act "app.resize app=$APP width=1300 height=720"
 sleep 0.8
 says "a bigger window has more letters" 'terminal 1[0-9][0-9]x[3-9][0-9]'
 told=$(last | grep -o 'terminal [0-9]*x[0-9]*' | head -1 | awk '{ split($2, a, "x"); print a[2] " " a[1] }')

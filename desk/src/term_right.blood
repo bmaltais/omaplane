@@ -6,6 +6,7 @@ namespace desk.app
 /// Which question about a terminal is up (`Closing.term`).
 const TERM_ASKS_PASTE: u32 = 1
 const TERM_ASKS_CLOSE: u32 = 2
+const TERM_ASKS_LINK: u32 = 3
 
 /// A window's title as an agent is told it. A terminal's title is what its shell says, which a safe connection is not
 /// to read: it gets none.
@@ -15,13 +16,16 @@ fn Page.told_title(p: Page, id: u32, title: str) -> str {
 }
 
 /// The person's answer to a question about a terminal.
-fn Page.term_answered(mut p: Page, id: u32, asked: u32, yes: bool) needs { desk.ffi.Proc, launch.Posix, std.os.Libc } {
+fn Page.term_answered(mut p: Page, id: u32, asked: u32, yes: bool) needs { desk.ffi.Proc, launch.Posix, std.os.Libc, host.wire.Wire, host.wire.Server, std.sys.Fs } {
     let .Some(k) = p.bundle_index(id) else { return }
     p.settings_redraw()
     if p.plane.bundles.wins[k].term.is_empty() { return }
     if asked == TERM_ASKS_PASTE {
         let text: str = std.mem.take(mut p.plane.bundles.wins[k].term[0].unsure)
         if yes && !text.is_empty() { p.plane.bundles.wins[k].term[0].say(termwire.To { k: "paste", text, yes: true }) }
+    } else if asked == TERM_ASKS_LINK {
+        let url: str = std.mem.take(mut p.plane.bundles.wins[k].term[0].link)
+        if yes && term_link_fit(url) { p.do_(desk.act.call("app.start").word("what", "xdg-open ${shell_quoted(url)}")) }
     } else if asked == TERM_ASKS_CLOSE {
         p.plane.bundles.wins[k].term[0].closing = false
         if !yes { return }
@@ -60,7 +64,8 @@ fn Page.term_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std
     if !p.plane.socket.is_empty() { env.push("WAYLAND_DISPLAY=${p.plane.socket}") }
     let cols = p.plane.bundles.wins[k].term[0].cols
     let rows = p.plane.bundles.wins[k].term[0].rows
-    let argv: Vec<str> = [program.clone(), path.clone(), p.plane.bundles.wins[k].info.path.clone(), p.plane.bundles.wins[k].info.id.clone(), "$cols", "$rows"]
+    let history = p.plane.bundles.wins[k].term[0].history
+    let argv: Vec<str> = [program.clone(), path.clone(), p.plane.bundles.wins[k].info.path.clone(), p.plane.bundles.wins[k].info.id.clone(), "$cols", "$rows", "$history"]
     try {
         let pid = launch.spawn(launch.Run { program, argv: move argv, env: move env, dir: bundle_home(), output: "", out: -1i32, input: -1i32 })?
         p.plane.uncollected.push(pid)
@@ -145,7 +150,7 @@ fn Page.term_heard(mut p: Page, k: u64, said: termwire.From) needs { desk.ffi.Pr
     let kind: str = said.k.clone()
     if kind == "screen" {
         p.plane.bundles.wins[k].term[0].take_screen(said)
-        let title: str = p.plane.bundles.wins[k].term[0].title.clone()
+        let title: str = term_named(p.plane.bundles.wins[k].term[0])
         if p.plane.slab_index(id) is .Some(s) {
             let shown: str = if title.is_empty() { p.plane.bundles.wins[k].info.name.clone() } else { title }
             if p.plane.slabs[s].title != shown {
@@ -155,6 +160,15 @@ fn Page.term_heard(mut p: Page, k: u64, said: termwire.From) needs { desk.ffi.Pr
         }
     } else if kind == "copy" {
         if std.mem.take(mut p.plane.bundles.wins[k].term[0].copying) && said.text.len() <= termwire.MOST_TEXT { p.desktop.files.said = said.text.clone() }
+    } else if kind == "found" {
+        p.plane.bundles.wins[k].term[0].found = said.n
+        p.plane.bundles.wins[k].term[0].found_at = said.at
+    } else if kind == "link" {
+        // only the answer to the person's own Ctrl+press is heeded, and only an address of the web or mail
+        if !std.mem.take(mut p.plane.bundles.wins[k].term[0].linking) || !term_link_fit(said.text) || p.closing_up() { return }
+        p.plane.bundles.wins[k].term[0].link = said.text.clone()
+        let host: str = term_link_host(said.text)
+        p.put_question(Closing { of: id, near: p.seen_box(id), question: "Open a link to $host?", means: said.text.clone(), keep: true, no: "Cancel", yes: "Open", term: TERM_ASKS_LINK })
     } else if kind == "unsure" {
         if p.closing_up() { return }
         p.plane.bundles.wins[k].term[0].unsure = said.text.clone()
@@ -177,7 +191,7 @@ fn Page.term_heard(mut p: Page, k: u64, said: termwire.From) needs { desk.ffi.Pr
 }
 
 /// Once a turn of the loop, for window `k`.
-fn Page.term_turn(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.term_turn(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.os.Libc } {
     // its window has not come yet
     if p.plane.bundles.wins[k].id == 0 { return }
     if p.plane.bundles.wins[k].term.is_empty() || !p.plane.bundles.wins[k].allowed {
@@ -197,6 +211,13 @@ fn Page.term_turn(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.
     let due = t.try_at != 0 && std.perf.now_ns() >= t.try_at
     // not before its room is measured
     if cols == 0 { return }
+    // a new terminal's window first takes the size the look says in cells
+    if fresh && !t.sized && t.open_cells[0] > 0 && t.open_cells[1] > 0 {
+        p.plane.bundles.wins[k].term[0].sized = true
+        p.term_open_size(k)
+        return
+    }
+    p.term_blink(k)
     if fresh {
         p.term_start(k)
         return
@@ -232,10 +253,50 @@ fn Page.term_turn(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.
     }
 }
 
+/// Window `k` made as large as its terminal's cells need, as far as the screen has room.
+fn Page.term_open_size(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let t = p.plane.bundles.wins[k].term[0]
+    let (view, id) = (p.plane.bundles.wins[k].view, p.plane.bundles.wins[k].id)
+    let wide = std.f32.ceil(t.open_cells[0].to_f32() * t.cell * t.size + 2.0 * t.pad + t.gutter)
+    let tall = std.f32.ceil(t.open_cells[1].to_f32() * t.high + 2.0 * t.pad)
+    let width = std.f32.min(view[0].to_f32() + wide - t.room[0], p.v.w.to_f32() - 32.0)
+    let height = std.f32.min(view[1].to_f32() + tall - t.room[1], p.v.h.to_f32() - 96.0)
+    p.do_(desk.act.call("app.resize").word("app", space.slab_name(id)).num("width", width).num("height", height))
+    p.settings_redraw()
+}
+
+/// The window's title: what the look says of it, else the program's own.
+fn term_named(t: TermBox) -> str {
+    if t.titled.is_empty() { t.title.clone() } else { term_title(t.titled, t.title, t.runs, t.folder, t.cols, t.rows) }
+}
+
+fn term_may_blink(t: TermBox, now: u64) -> bool { t.blinks && t.cursor == 4 && t.at == 0 && !t.find_typing && now - t.stirred < TERM_BLINKS_NS }
+
+/// The cursor's blink, while the keys are the terminal's and something happened a little while ago.
+fn Page.term_blink(mut p: Page, k: u64) {
+    let now = std.perf.now_ns()
+    let dark = p.plane.bundles.wins[k].term[0].dark
+    let next = p.plane.bundles.wins[k].term[0].blink_at
+    let on = term_may_blink(p.plane.bundles.wins[k].term[0], now) && p.term_typing(k) && p.keys_app() == p.plane.bundles.wins[k].id
+    if !on {
+        p.plane.bundles.wins[k].term[0].blink_at = 0
+        if dark {
+            p.plane.bundles.wins[k].term[0].dark = false
+            p.settings_redraw()
+        }
+        return
+    }
+    if now < next { return }
+    p.plane.bundles.wins[k].term[0].dark = next != 0 && !dark
+    p.plane.bundles.wins[k].term[0].blink_at = now + TERM_BLINK_NS
+    p.settings_redraw()
+}
+
 /// When a window's terminal next has something to do (std.perf ns; 0: nothing).
 fn Page.term_due(p: Page, k: u64) -> u64 {
     if p.plane.bundles.wins[k].term.is_empty() { return 0 }
-    p.plane.bundles.wins[k].term[0].try_at
+    let t = p.plane.bundles.wins[k].term[0]
+    if t.try_at != 0 { t.try_at } else { t.blink_at }
 }
 
 /// The desk ends: terminals end with it, but for those it leaves for the next one.

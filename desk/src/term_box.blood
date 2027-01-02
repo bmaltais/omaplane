@@ -10,6 +10,9 @@ const TERM_GIVE_UP_NS: u64 = 5000000000
 const TERM_AGAIN_NS: u64 = 400000000
 /// What waits to go to a program at the most.
 const TERM_OUT_MOST: u64 = 4194304
+/// Half a blink of the cursor, and how long it blinks after something happened: a terminal at rest draws nothing.
+const TERM_BLINK_NS: u64 = 530000000
+const TERM_BLINKS_NS: u64 = 15000000000
 
 struct TermBox {
     /// The socket's path, our end of it (-1: none), what came in part and what is still to go.
@@ -47,12 +50,47 @@ struct TermBox {
     pressed_on: [u32; 2] = [0; 2]
     presses: u32 = 0
     dragging: bool = false
+    /// The press that is still down chose a word or a line.
+    picked: bool = false
     /// A copy was asked for: only then is what the program sends put on the clipboard.
     copying: bool = false
     /// The paste that waits for the person's yes.
     unsure: str = ""
     /// The window was asked to close and the program is being asked what runs; then the person said yes.
     closing: bool = false
+    /// What the look says of the screen: its padding and a row's height in points, the room a scroll bar that always
+    /// shows takes, how many rows are kept (0: the program's own), the cursor for a program that chose none (1 block,
+    /// 2 underline, 3 bar) and whether it blinks, the cells a new window opens with and the title's words ("": the
+    /// program's title).
+    pad: f32 = 8.0
+    high: f32 = 18.0
+    gutter: f32 = 0.0
+    history: u64 = 0
+    shape: u32 = 1
+    blinks: bool = false
+    open_cells: [u32; 2] = [0; 2]
+    titled: str = ""
+    /// The part's room when it was last drawn, and whether the window has been given its size in cells.
+    room: [f32; 2] = [0.0; 2]
+    sized: bool = false
+    /// The name of the program in front and of its folder.
+    runs: str = ""
+    folder: str = ""
+    /// The cursor is in the dark half of a blink, when the next half is (0: none) and until when it blinks.
+    dark: bool = false
+    blink_at: u64 = 0
+    stirred: u64 = 0
+    /// Finding: whether the box is up, whether typing goes to it, the words, the matches and which is shown.
+    finding: bool = false
+    find_typing: bool = false
+    query: str = ""
+    found: u64 = 0
+    found_at: u64 = 0
+    /// The address under a Ctrl+press was asked for; then the one that waits for the person's yes.
+    linking: bool = false
+    link: str = ""
+    /// The scroll bar is held.
+    rolling: bool = false
 }
 
 fn term_folder() -> str needs { std.sys.Env } {
@@ -155,6 +193,8 @@ fn term_said(line: str) -> Option<termwire.From> {
         if row.from > said.cols || row.to > said.cols { return .None }
         for run in row.runs { if run.c >= said.cols || run.e > said.cols || run.e < run.c || run.t.len() > 8192 { return .None } }
         for g in row.grounds { if g.c >= said.cols || g.e > said.cols || g.e < g.c { return .None } }
+        if row.finds.len() > termwire.MOST_COLS { return .None }
+        for g in row.finds { if g.c >= said.cols || g.e > said.cols || g.e < g.c { return .None } }
     }
     .Some(said)
 }
@@ -164,7 +204,9 @@ fn term_row_copy(row: termwire.Row) -> termwire.Row {
     for r in row.runs { runs.push(termwire.Run { c: r.c, e: r.e, t: bundle_words_kept(r.t), f: r.f, b: r.b, a: r.a }) }
     let grounds: Vec<termwire.Ground> = []
     for g in row.grounds { grounds.push(termwire.Ground { c: g.c, e: g.e, b: g.b }) }
-    termwire.Row { r: row.r, grounds, runs, from: row.from, to: row.to }
+    let finds: Vec<termwire.Ground> = []
+    for g in row.finds { finds.push(termwire.Ground { c: g.c, e: g.e, b: g.b }) }
+    termwire.Row { r: row.r, grounds, runs, from: row.from, to: row.to, finds }
 }
 
 /// A run's letters without control ones: the program sends none, and none is drawn.
@@ -182,7 +224,7 @@ fn TermBox.take_screen(mut t: TermBox, said: termwire.From) {
     let rows = said.rows.to_u64()
     if t.lines.len() != rows {
         t.lines = []
-        for i in 0..rows { t.lines.push(termwire.Row { r: i.to_u32(), grounds: [], runs: [], from: 0u32, to: 0u32 }) }
+        for i in 0..rows { t.lines.push(termwire.Row { r: i.to_u32(), grounds: [], runs: [], from: 0u32, to: 0u32, finds: [] }) }
     }
     for row in said.lines { t.lines[row.r.to_u64()] = term_row_copy(row) }
     t.crow = said.crow
@@ -191,4 +233,42 @@ fn TermBox.take_screen(mut t: TermBox, said: termwire.From) {
     t.at = said.at
     t.back = said.back
     t.title = bundle_words(said.title, 80)
+    t.runs = bundle_words(said.runs, 40)
+    t.folder = bundle_words(said.folder, 40)
+    t.stirred = std.perf.now_ns()
+    t.dark = false
+}
+
+/// A window's title by the look's words: `{name}` is the program's title, or the name of the program in front where
+/// it gave none. A part with nothing to say is left out, with its dash.
+fn term_title(words: str, title: str, runs: str, folder: str, cols: u64, rows: u64) -> str {
+    let out: str = ""
+    for piece in std.text.split(words, " — ") {
+        let name: str = if title.is_empty() { runs.clone() } else { title.clone() }
+        let said: str = piece.replace("{name}", name).replace("{folder}", folder).replace("{cols}", "$cols").replace("{rows}", "$rows")
+        if said.is_empty() { continue }
+        out = if out.is_empty() { said } else { "$out — $said" }
+    }
+    out
+}
+
+/// An address that may be opened: of the web or mail, of printed letters alone.
+fn term_link_fit(url: str) -> bool {
+    if url.len() > 2048 || !["http://", "https://", "mailto:"].any({ s => url.len() > s.len() && url.is_char_boundary(s.len()) && std.text.ascii_lower_str(url[0..s.len()].clone()) == s }) { return false }
+    for i in 0..url.len() {
+        let b = url.byte(i)
+        if b <= ' ' || b >= 127u8 || b == '"' || b == '\'' || b == '\\' || b == '`' { return false }
+    }
+    true
+}
+
+/// The host an address leads to, for the question that shows it whole.
+fn term_link_host(url: str) -> str {
+    let rest: str = url.clone()
+    if rest.contains("//") { rest = std.text.split(rest.clone(), "//")[1].clone() }
+    else if rest.contains(":") { rest = std.text.split(rest.clone(), ":")[1].clone() }
+    for mark in ["/", "?", "#"] { rest = std.text.split(rest.clone(), mark)[0].clone() }
+    // what stands before an `@` is a name, not the host
+    let parts = std.text.split(rest.clone(), "@")
+    parts[parts.len() - 1].clone()
 }
