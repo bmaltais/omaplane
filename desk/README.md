@@ -832,7 +832,8 @@ heading to sort, arrows move the choice and unfold, `Enter` or a double press go
 
 - **The reader** is a program of its own, `omaplane-monitor` (`../monitor`): a line of JSON for each line it is sent,
   every 2 s. It runs only while the window is seen and ends with the desk. It reads `/proc` and `/sys`, and
-  `nvidia-smi` at most every 5 s. No command line or environment is read.
+  `nvidia-smi` at most every 5 s. No command line or environment is read. One that answers nothing for 8 s, or stops,
+  is started again after 5 s, and the window says so.
 - **Looks** are `looks/monitor/*.toml`: Glass has the tabs in the toolbar and totals in the foot, Skylight a side column
   (Processes, Performance, Details), the others a plain one.
 - **Ending** (`Delete`, or the End key; `Shift+Delete` forces) asks first, Cancel chosen. An app with windows is asked to

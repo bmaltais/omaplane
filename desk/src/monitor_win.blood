@@ -7,6 +7,8 @@ const MONITOR_PROGRAM: str = "omaplane-monitor"
 const MONITOR_EVERY_NS: u64 = 2000000000
 const MONITOR_SECOND_NS: u64 = 500000000
 const MONITOR_AGAIN_NS: u64 = 5000000000
+/// An ask this long unanswered (four periods) ends the reader.
+const MONITOR_SILENT_NS: u64 = 8000000000
 /// The samples a graph holds: a minute.
 const MONITOR_POINTS: u64 = 30
 
@@ -30,6 +32,8 @@ struct Monitoring {
     next: u64 = 0
     asks: u64 = 0
     retry: u64 = 0
+    /// When the first ask not yet answered was made (0: none is open).
+    waiting: u64 = 0
     sample: monwire.Sample = monwire.Sample {}
     history: Vec<MonPoint> = []
     rows: Vec<MonRow> = []
@@ -162,7 +166,10 @@ fn Page.monitor_rest(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
     p.plane.monitor.next = 0
     p.plane.monitor.asks = 0
     p.plane.monitor.retry = 0
+    p.plane.monitor.waiting = 0
 }
+
+fn monitor_silent(waiting: u64, now: u64) -> bool { waiting != 0 && now >= waiting + MONITOR_SILENT_NS }
 
 /// Whether the window is seen: open, not minimised, not put away.
 fn Page.monitor_seen(p: Page) -> bool {
@@ -211,10 +218,13 @@ fn Page.monitor_turn(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.
         p.plane.monitor.run.put = 0
         p.plane.monitor.next = now + if p.plane.monitor.asks == 0 { MONITOR_SECOND_NS } else { MONITOR_EVERY_NS }
         p.plane.monitor.asks += 1
+        if p.plane.monitor.waiting == 0 { p.plane.monitor.waiting = now }
     }
     p.plane.monitor.run.flush()
     let closed = p.plane.monitor.run.listen(monwire.MOST_LINE)
     while p.plane.monitor.run.line() is .Some(line) {
+        p.plane.monitor.waiting = 0
+        if p.plane.monitor.said.starts_with("The reader") { p.plane.monitor.said = "" }
         try {
             let sample: monwire.Sample = std.json.decode<monwire.Sample>(line)?
             p.monitor_got(move sample)
@@ -225,10 +235,14 @@ fn Page.monitor_turn(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.
             }
         }
     }
-    if closed {
+    let silent = monitor_silent(p.plane.monitor.waiting, now)
+    if closed || silent {
         p.plane.monitor.run.end(mut p.plane.uncollected)
         p.plane.monitor.retry = now + MONITOR_AGAIN_NS
-        p.plane.monitor.said = "The reader stopped"
+        p.plane.monitor.waiting = 0
+        p.plane.monitor.asks = 0
+        p.plane.monitor.next = 0
+        p.plane.monitor.said = if silent { "The reader stopped answering; it is started again shortly" } else { "The reader stopped; it is started again shortly" }
         p.settings_redraw()
     }
 }
@@ -241,12 +255,17 @@ fn Page.monitor_got(mut p: Page, move s: monwire.Sample) {
     p.monitor_again()
 }
 
-/// How long the loop may wait, `ms` being what else allows: until the next ask (an answer comes on the pipe).
-fn Page.monitor_wait(p: Page, ms: i32) -> i32 {
-    if p.plane.monitor.run.pid == 0 { return ms }
-    let now = std.perf.now_ns()
-    let most: i32 = if p.plane.monitor.next > now { ((p.plane.monitor.next - now) / 1000000 + 1).to_u32().to_i32() } else { 10i32 }
+/// How long the loop may wait, `ms` being what else allows (-1: any time): while the reader runs until the next ask
+/// (an answer comes on the pipe), and until it is tried again where it is to be.
+fn monitor_sleep(running: bool, next: u64, retry: u64, now: u64, ms: i32) -> i32 {
+    let at: u64 = if running { next } else { retry }
+    if !running && retry <= now { return ms }
+    let most: i32 = if at > now { ((at - now) / 1000000 + 1).to_u32().to_i32() } else { 10i32 }
     if ms < 0 { most } else { std.num.min(ms, most) }
+}
+
+fn Page.monitor_wait(p: Page, ms: i32) -> i32 {
+    monitor_sleep(p.plane.monitor.run.pid != 0, p.plane.monitor.next, p.plane.monitor.retry, std.perf.now_ns(), ms)
 }
 
 fn Page.monitor_files(p: Page, mut files: Vec<i32>) { if p.plane.monitor.run.from >= 0 { files.push(p.plane.monitor.run.from) } }
