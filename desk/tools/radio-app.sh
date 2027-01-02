@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Radio (apps/radio) and an app's right to the net and to sound, in one hidden session against a sound server of its
-# own (PipeWire with a null output, no sound device in sight, so the computer's sound cannot be reached) and a small
-# made-up station list and tone on this computer, which the desk reaches only by `--net-test`. Checked: the
-# question; "Don't allow" asks nothing of the net and says why; a yes, the search, a station heard at the null
-# output, its title; on through a minimised window; the yes taken back; the close of the window and the death of the desk leave no
+# own (PipeWire with a null output, no sound device in sight, so the computer's sound cannot be reached) and made-up
+# station lists and tones on this computer, which the desk reaches only by `--net-test`. Checked: the question;
+# "Don't allow" asks nothing of the net and says why; a yes, BitDial's list, FLAC in Ogg heard at the null output,
+# its titles, a favourite; the bars moving, off while minimised and with reduced motion; the search and an MP3 of it;
+# the wheel, a narrow window; the yes taken back; the close of the window and the death of the desk leave no
 # process. Pictures by day and night go to OUT. Under a minute.
 #   tools/radio-app.sh [OUT [glass|sky|plain]]
 # shellcheck disable=SC2329  # the parts are run by name and by the traps
@@ -189,7 +190,7 @@ part s1
 said "<big-status=Playing"
 # the wheel moves the list; a narrow window has what plays along its foot
 slab=$(d see window Radio | sed -n 's/^window slab\.\([0-9]*\) .*/\1/p')
-d scroll "ab:$slab:s3" 12 >>"$out/$n-press.log" 2>&1 || fail "not scrolled"
+d scroll "ab:$slab:s3" -12 >>"$out/$n-press.log" 2>&1 || fail "not scrolled"
 d settled 3000 >/dev/null
 d picture "$out/$n-8-scrolled.png" >/dev/null
 d do "app.resize app=Radio width=460 height=560" >/dev/null || fail "not resized"
