@@ -2383,7 +2383,7 @@ them (an app of one file then has a sign in its title bar, "Apps in one file").
 
 | Window | Gives |
 |---|---|
-| Files | File (with Find, and Stop Copying while there is a copy), Edit, View (icons or list, sort, hidden files), Go (back, forward, up, the places): `files.do` on that window |
+| Files | File (with Find, and Stop Copying while there is a copy), Edit, View (icons or list, sort, hidden files, the preview pane), Go (back, forward, up, the places): `files.do` on that window |
 | The viewer | File, Edit (turn), View (size), Go (previous, next, first, last): `viewer.do` |
 | Settings | File (close), Edit (Undo, Redo, Find), View (back, forward, the pages): `settings.do what=back\|forward\|find` |
 | An app of one file | File (close), Edit (Copy, Paste, while it runs; with a box of text also Undo, Redo, Cut and Select All, which the desk does itself): `app.edit`, and the menus it says of itself ("Apps in one file", `app.menu_row`) |
