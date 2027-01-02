@@ -293,6 +293,25 @@ drag() { # from window part, to window part
 copying=alt; [ "$look" = Glass ] || copying=ctrl
 press side:documents
 says "documents, snapped" "folder <$H/Documents>"
+# files held at the foot of a long list scroll it, and the wheel does too; nothing is dropped
+mkdir -p "$H/Documents/Many" && for n in $(seq -w 1 80); do : >"$H/Documents/Many/m$n"; done
+twice file:Many; says "a long folder" 'items 80 '
+ctrl 2
+y0() { at "file:m30" | awk '{print $2}'; }
+held_over() { local u v; read -r u v <<<"$(at "$1")"; point "to ${u:-0} $((${v:-0} + ${2:-0}))"; }
+read -r x y <<<"$(at "file:m02")"; read -r u v <<<"$(at ground-hit)"; read -r fx fy <<<"$(at crumb:0)"
+before=$(y0)
+grab "$x" "$y" "$x" $((fy - 24)); sleep 0.8
+after=$(y0)
+if [ "${after:-0}" -lt "$((before - 60))" ]; then echo "  ok: held at the foot it scrolls ($before to $after)"; else fail "held at the foot the list stayed: $before, $after"; fi
+point "to $x $((y + 120))"; sleep 0.3; before=$(y0); sleep 0.4
+if [ "$(y0)" = "$before" ]; then echo "  ok: and rests away from the ends"; else fail "it went on scrolling away from the ends"; fi
+point "wheel 3"; sleep 0.5; after=$(y0)
+if [ "${after:-0}" != "${before:-0}" ]; then echo "  ok: the wheel scrolls during a drag ($before to $after)"; else fail "the wheel did nothing during a drag: $before"; fi
+key Escape; point up; sleep 0.5
+if [ "$(find "$H/Documents/Many" -type f | wc -l)" = 80 ]; then echo "  ok: and nothing was moved"; else fail "a file was moved by the drag"; fi
+press back; says "documents again" "folder <$H/Documents>"
+rm -rf "$H/Documents/Many"
 drag 0 "file:Report 2.txt" 0 "file:Projects"; shot day-drag; point up
 there "dragged onto a folder" "$H/Documents/Projects/Report 2.txt"
 gone "and moved" "$H/Documents/Report 2.txt"

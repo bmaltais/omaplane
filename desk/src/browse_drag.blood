@@ -24,7 +24,23 @@ const CLICK_LETS_GO: u32 = 2
 /// `from`: the window they are dragged from (0: the desktop) and `folder`, where they are. `file` and `click`: the one pressed and what that
 /// was. Under the
 /// pointer: `into`, the folder, of window `on` (0: the desktop's), and what it does (`kind`).
-struct FilesDrag { from: u32, folder: str, at: str = "", paths: Vec<str>, start: [f32; 2] = [0.0, 0.0], file: str = "", click: u32 = 0, moved: bool = false, into: str = "", on: u32 = 0, kind: u32 = 0, copy: bool = false, band: bool = false, edge: str = "", now: [f32; 2] = [0.0, 0.0], picked: Vec<str> = [], widths: Vec<(str, f32)> = [], spring: str = "", since: u64 = 0, dim: bool = false, sprung: bool = false, view: u64 = 0 }
+struct FilesDrag { from: u32, folder: str, at: str = "", paths: Vec<str>, start: [f32; 2] = [0.0, 0.0], file: str = "", click: u32 = 0, moved: bool = false, into: str = "", on: u32 = 0, kind: u32 = 0, copy: bool = false, band: bool = false, edge: str = "", now: [f32; 2] = [0.0, 0.0], picked: Vec<str> = [], widths: Vec<(str, f32)> = [], spring: str = "", since: u64 = 0, dim: bool = false, sprung: bool = false, view: u64 = 0, rolled: u64 = 0, rolling: bool = false }
+
+/// Files held within `EDGE_NEAR` of a list's head or foot scroll it, up to `EDGE_RATE` notches a second at the end
+/// itself and as far as `EDGE_PAST` beyond it (on the headings, on the line below).
+const EDGE_NEAR: f32 = 40.0
+const EDGE_PAST: f32 = 30.0
+const EDGE_RATE: f32 = 14.0
+
+/// The notches a second for files held at `y` of a list that shows from `top` to `foot`: none away from its ends,
+/// towards the head below 0, faster the nearer the end.
+fn edge_rate(y: f32, top: f32, foot: f32) -> f32 {
+    let near = std.f32.min(EDGE_NEAR, (foot - top) * 0.3)
+    if near <= 0.0 || y < top - EDGE_PAST || y > foot + EDGE_PAST { return 0.0 }
+    if y < top + near { return -EDGE_RATE * std.f32.min((top + near - y) / near, 1.0) }
+    if y > foot - near { return EDGE_RATE * std.f32.min((y - foot + near) / near, 1.0) }
+    0.0
+}
 
 /// A folder that files are held over opens after `SPRING_NS`, as on a Mac; its light goes out once just before.
 const SPRING_NS: u64 = 700000000
@@ -171,6 +187,59 @@ fn Page.browse_drag_over(mut p: Page, move from: FilesDrag, x: f32, y: f32, mods
     if anew { p.settings_redraw() }
 }
 
+/// Once a turn of the loop: files held near an end of the list, the icons or the side column scroll it.
+fn Page.browse_edge_roll(mut p: Page) {
+    let .Some(d) = p.plane.browse.drag.clone() else { return }
+    if !d.moved || d.band || !d.edge.is_empty() { return }
+    let now = std.perf.now_ns()
+    let back = p.at
+    p.turn_to(d.view)
+    let rate: f32 = 0.0
+    let side = false
+    if p.browse_index(d.on) is .Some(k) && p.plane.slab_index(d.on) is .Some(i) {
+        let at = p.in_window(i, p.on_slab(i, d.now[0], d.now[1]))
+        let w: FilesWin = p.plane.browse.wins[k].brief()
+        side = at.0 < w.side_wide
+        let ends: [f32; 2] = if side { w.side_ends } else { w.ends }
+        rate = edge_rate(at.1, ends[0], ends[1])
+        // the gallery's files go across
+        if !side && w.view == VIEW_GALLERY { rate = 0.0 }
+        // the first step is a frame's, whatever the time since the last one
+        let seconds = if d.rolling { std.f32.min((now - d.rolled).to_f32() * 0.000000001, 0.1) } else { 0.016 }
+        if rate != 0.0 {
+            if side {
+                let to = std.f32.clamp(p.plane.browse.wins[k].side_scroll + rate * seconds * p.plane.browse.look.column_row * 2.0, 0.0, p.plane.browse.wins[k].side_most)
+                if to != p.plane.browse.wins[k].side_scroll {
+                    p.plane.browse.wins[k].side_scroll = to
+                    p.settings_redraw()
+                }
+            } else {
+                p.v.at = d.now
+                p.browse_wheel(d.on, rate * seconds)
+            }
+        }
+    }
+    d.rolling = rate != 0.0
+    d.rolled = now
+    // what is under the pointer has moved: read again, once it is drawn
+    if d.rolling { d.sprung = true }
+    p.plane.browse.drag = .Some(d)
+    p.turn_to(back)
+}
+
+/// The wheel while files are in the hand: it scrolls what it is over, and what is under them is read again.
+fn Page.browse_drag_wheel(mut p: Page, move d: FilesDrag, down: f32) {
+    let words = std.text.split(p.name_of(p.hit(d.now[0], d.now[1])), ":")
+    let win: u32 = if words.len() > 2 && words[0] == "fw" { (words[1].parse_i64() ?? 0).to_u32() } else { 0u32 }
+    if win == 0 { return }
+    p.v.at = d.now
+    p.browse_wheel(win, down)
+    d.sprung = true
+    d.view = p.at
+    d.on = win
+    p.plane.browse.drag = .Some(d)
+}
+
 /// Once a turn of the loop: the folder held over blinks and opens. Letting go then drops into what is open.
 fn Page.browse_spring(mut p: Page) {
     let .Some(d) = p.plane.browse.drag.clone() else { return }
@@ -237,6 +306,10 @@ fn Page.browse_drag_event(mut p: Page, ev: outside.Event) -> bool needs { host.w
         p.v.front.at = [ev.x, ev.y]
         p.v.at = [ev.x, ev.y]
         p.browse_drag_over(d.clone(), ev.x, ev.y, ev.mods)
+        return true
+    }
+    if kind == outside.WHEEL && d.moved {
+        p.browse_drag_wheel(d.clone(), -ev.y)
         return true
     }
     if kind == outside.UP {
