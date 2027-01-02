@@ -195,6 +195,7 @@ says "Ctrl+Shift+K drops what went by" ' back 0 at 0'
 typed 'clear; head -c 1500000 /dev/zero | tr "\0" a; echo'
 sleep 1.5; ctrls a; ctrls c; sleep 1
 last front | grep -q 'Too much to copy' && echo "  ok: a copy of over 1 MB says it is too much" || fail "nothing said of a copy too long"
+shot too-much
 wtype -k Escape; sleep 0.5; ctrls k
 typed 'clear'
 # the right button's menu, with the key of each row
