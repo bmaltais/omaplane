@@ -1,0 +1,296 @@
+/// What follows the pointer while files are dragged (browse_drag.blood): a see-through picture of them on the front
+/// layer, over every window, the dock and the bar, of the view the pointer is on. It is no part of the page, so the
+/// pointer never meets it. Its words are inked once and moved with the pointer; they are inked again only when what
+/// they say changes. Which of the two forms, its sizes and colours are the look's files window file (`carried*`).
+namespace desk.app
+
+/// The most pictures of several files.
+const CARRIED_MOST: u64 = 3
+/// The most a name takes across, px.
+const CARRIED_NAME: f32 = 220.0
+/// The largest the named form is drawn: a gallery's large picture would hide what it is dragged to.
+const CARRIED_LARGEST: f32 = 128.0
+
+/// What was taken up, as it was then: a picture's name and what stands until it is there, the pressed file's first;
+/// that file's name; where the pointer took it (the picture's corner from the pointer) and how large it was (0: it
+/// had no picture), and whether the name stood beside it (a list) or under.
+struct InHand { pictures: Vec<(str, str)> = [], name: str = "", grip: [f32; 2] = [0.0, 0.0], side: f32 = 0.0, beside: bool = false }
+
+/// A view's picture of it: what its words were inked for ("": none), its page (none or one, off the view, which is
+/// moved whole between screens), and whether the card's last picture has it.
+struct HeldUp { made: str = "", tray: Vec<Tray> = [], sent: bool = false }
+
+/// Where the pictures are from the pointer, the last one the front one: `above` it and centred (Explorer's), or
+/// where it took the file, the others fanned behind and a little up (Finder's).
+fn carried_rects(above: bool, side: f32, grip: [f32; 2], pictures: u64, fan: f32) -> Vec<engine.geom.Rect> {
+    if above { return [engine.geom.rect(std.f32.round(-side * 0.5), -side - 2.0, side, side)] }
+    let step = std.f32.round(std.f32.min(fan, side * 0.2))
+    let out: Vec<engine.geom.Rect> = []
+    let n = std.num.clamp(pictures, 1u64, CARRIED_MOST)
+    for i in 0..n {
+        let back = (n - 1 - i).to_f32() * step
+        out.push(engine.geom.rect(std.f32.round(grip[0]) + back, std.f32.round(grip[1]) - back, side, side))
+    }
+    out
+}
+
+/// The grip kept by the picture: a press far along a row of a list still has the picture at the pointer.
+fn carried_grip(grip: [f32; 2], side: f32, beside: bool) -> [f32; 2] {
+    let along: f32 = if beside { side + 60.0 } else { side }
+    let down: f32 = if beside { side } else { side + 40.0 }
+    [std.f32.clamp(grip[0], -along, 0.0), std.f32.clamp(grip[1], -down, 0.0)]
+}
+
+/// What letting go does, where that is said: `name` takes them; "" where nothing does.
+fn carried_says(kind: u32, copy: bool, name: str, bin: str) -> str {
+    if kind == DROP_TRASH { return "Move to $bin" }
+    if kind == DROP_APP { return "Open" }
+    if kind != DROP_ITEM && kind != DROP_SIDE && kind != DROP_FOLDER { return "" }
+    "${if copy { "Copy" } else { "Move" }} to $name"
+}
+
+/// What of window `k` is taken up by a press on `file` at `x y`: the pictures as the window shows them.
+fn Page.carried_from_window(mut p: Page, k: u64, file: str, x: f32, y: f32) -> InHand {
+    let w: FilesWin = p.plane.browse.wins[k].brief()
+    let beside = w.view == VIEW_LIST || w.view == VIEW_COLUMNS
+    let side: f32 = if beside { 20.0 } else { p.plane.browse.look.icon }
+    let grip: [f32; 2] = [-side * 0.5, -side * 0.5]
+    let files: Vec<str> = [file.clone()]
+    for f in p.browse_chosen(k) { if f != file && files.len() < CARRIED_MOST { files.push(f.clone()) } }
+    let out = InHand { name: p.file_shown(last_name(p.browse_path(k, file))), beside }
+    for f in files {
+        let n: u64 = p.plane.browse.wins[k].shown.len()
+        let at: u64 = n
+        for i in 0..n { if p.plane.browse.wins[k].shown[i].file == f { at = i } }
+        let named = "fw:${p.plane.browse.wins[k].id}:icon:$at"
+        let picture: (str, str) = (if at < n && p.plane.browse.wins[k].shown[at].dir { "folder" } else { kind_icon(f) }, "")
+        for part in p.v.parts {
+            if part.name != named { continue }
+            picture = (part.other.clone(), part.text.clone())
+            if f == file {
+                side = part.r.w
+                grip = [-side * 0.5, -side * 0.5]
+                if p.plane.slab_index(p.plane.browse.wins[k].id) is .Some(s) {
+                    let on = p.on_slab(s, x, y)
+                    grip = [part.r.x - on.0, part.r.y - on.1]
+                }
+            }
+        }
+        out.pictures.push(picture)
+    }
+    out.side = side
+    out.grip = carried_grip(grip, side, beside)
+    out
+}
+
+/// What of the desktop's chosen icons is taken up, as they were pressed.
+fn Page.carried_from_desktop(mut p: Page) -> InHand {
+    let .Some(h) = p.desktop.held.clone() else { return InHand {} }
+    let .Some(first) = p.desktop_item(h.on) else { return InHand {} }
+    let side = p.desktop_picture_side()
+    let out = InHand { name: p.file_shown(p.desktop.listing.items[first].name), side }
+    let items: Vec<u64> = [first]
+    for file in p.desktop_chosen() { if p.desktop_item(file) is .Some(i) && i != first && items.len() < CARRIED_MOST { items.push(i) } }
+    for i in items { out.pictures.push(p.desktop_names(i, side)) }
+    let grip: [f32; 2] = [-side * 0.5, -side * 0.5]
+    if p.desktop_cell_rest(first) is .Some(cell) {
+        let at = p.desktop_picture(cell)
+        grip = [at.x - h.from[0], at.y - h.from[1]]
+    }
+    out.grip = carried_grip(grip, side, false)
+    out
+}
+
+/// What of a file with no picture of its own on the screen is taken up (a row of the dock's stack).
+fn Page.carried_from_path(mut p: Page, path: str) -> InHand {
+    InHand { name: p.file_shown(last_name(path)), pictures: [(p.file_icon(path, 0, kind_icon(path)), kind_icon(path))] }
+}
+
+/// The drag whose files this view has at its pointer. The desktop's own icons follow the pointer themselves, so
+/// theirs is shown only where they cannot be seen: over a window or what lies before the desktop.
+fn Page.carried_drag(p: Page) -> Option<FilesDrag> {
+    let .Some(d) = p.plane.browse.drag.clone() else { return .None }
+    if !d.moved || d.band || !d.edge.is_empty() || d.view != p.at || d.paths.is_empty() { return .None }
+    if d.from == 0 {
+        let .Some(h) = p.desktop.held else { return .None }
+        if !h.moved || h.frame || (p.desktop_bare(d.now[0], d.now[1]) && !p.hud_covers(d.now[0], d.now[1])) { return .None }
+    }
+    .Some(d)
+}
+
+/// The name of what takes the files: a place of the column by its own, the home folder by the look's word for it,
+/// else the folder's.
+fn Page.carried_into(p: Page, into: str) -> str {
+    let home: str = p.plane.browse.look.home_called.clone()
+    for s in p.plane.browse.places {
+        if s.path != into || s.name.is_empty() { continue }
+        return if s.what == "home" && !home.is_empty() { home } else { s.name.clone() }
+    }
+    // (the root, a crumb of the path, has no name of its own)
+    if into == "/" { return "/" }
+    p.file_shown(last_name(into))
+}
+
+/// `text` no wider than `room` at `size`, cut with three dots, and how wide it is.
+fn carried_cut(mut ty: engine.text.Type, text: str, size: f32, room: f32) -> (str, f32) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let style = ty.style(400, false)
+    let wide = ty.run(style, text).width * size
+    if wide <= room { return (text.clone(), wide) }
+    let letters: u64 = 0
+    for _ in text.chars() { letters += 1 }
+    let keep = std.num.max((letters.to_f32() * room / wide).to_u64(), 2u64) - 1
+    let cut: str = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n == keep { break }
+        cut.push_char(c)
+        n += 1
+    }
+    cut.push("…")
+    let cut_wide = ty.run(style, cut).width * size
+    (cut, cut_wide)
+}
+
+/// Inks the words of the picture about `at`: the name's plate or the label, and the count of several.
+fn Page.carried_ink(mut p: Page, mut t: Tray, d: FilesDrag, says: str, front: engine.geom.Rect, at: [f32; 2]) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let how = p.tray_look()
+    let seat = desk.scene.Seat { hover: 0, pressed: 0, focus: 0, role: 0 }
+    let view = front_view()
+    let anim = engine.anim.Anim.new(0)
+    let none: Vec<desk.scene.Part> = []
+    t.scene.card.view = view
+    t.scene.solid(p.look, none.view_of(), p.plane.model, seat, mut anim, how.w, how.h)
+    // (what ink lies on, and nothing of an earlier one)
+    t.scene.front_ink(mut p.text, p.look, none.view_of(), p.plane.model, seat, desk.scene.Editor.new())
+    let on = t.scene.faces[0].on()
+    let look = p.plane.browse.look
+    let size = look.text
+    let gone = 1.0 - look.carried_seen
+    let icon = front.moved(at[0], at[1])
+    let above = look.carried == "above"
+    let plate: Option<(str, f32, f32, f32)> = .None
+    if above {
+        if !says.is_empty() {
+            let (text, wide) = carried_cut(mut p.text, says, size, CARRIED_NAME + 60.0)
+            plate = .Some((text, wide, at[0] + 14.0, at[1] + 26.0))
+        }
+    } else {
+        let (text, wide) = carried_cut(mut p.text, d.hand.name, size, CARRIED_NAME)
+        plate = if d.hand.beside {
+            .Some((text, wide, icon.x + icon.w + 8.0, icon.cy()))
+        } else {
+            .Some((text, wide, std.f32.round(icon.cx() - wide * 0.5), icon.y + icon.h + size))
+        }
+    }
+    // the count's place: the picture's middle (Explorer's), else the top right corner of what is shown, which along a
+    // row of a list is the end of the name
+    let corner: (f32, f32) = if above { (icon.cx(), icon.cy()) } else { (icon.x + icon.w, icon.y) }
+    if plate is .Some(words) {
+        if !above && d.hand.beside { corner = (words.2 + words.1 + 6.0, words.3 - size * 0.75) }
+        let high = std.f32.round(size * if above { 1.7 } else { 1.5 })
+        let r = engine.geom.rect(std.f32.round(words.2 - 6.0), std.f32.round(words.3 - high * 0.5), std.f32.ceil(words.1 + 12.0), high)
+        // the label is a solid box of its own, to be read over anything; the name is as see-through as its icon
+        let (plate_colour, line) = if !above { (0u32, 0u32) } else if how.night { (look.carried_plate_night, look.carried_line_night) } else { (look.carried_plate, look.carried_line) }
+        t.scene.card.veil = if above { 0.0 } else { gone }
+        if line != 0 { t.scene.card.swatch(on, r.grow(1.0), 5.0, line - 1) }
+        if plate_colour == 0 { t.scene.card.rect(on, r, 4.0, engine.palette.RAISED) } else { t.scene.card.swatch(on, r, 4.0, plate_colour - 1) }
+        t.scene.card.veil = if above { 0.0 } else { gone * 0.4 }
+        let _ = t.scene.card.text(mut p.text, on, words.0, size, 400, r.x + 6.0, std.f32.round(words.3 + 0.35 * size), engine.palette.INK)
+    }
+    if d.paths.len() > 1 {
+        let high = look.carried_badge_size
+        let digits = "${d.paths.len()}"
+        let style = p.text.style(700, true)
+        let wide = std.f32.max(high, std.f32.ceil(p.text.run(style, digits).width * size) + 10.0)
+        // a square in the picture's middle, or a round one on a corner
+        let r = engine.geom.rect(std.f32.round(corner.0 - wide * 0.5), std.f32.round(corner.1 - high * 0.5), wide, high)
+        let round: f32 = if above { 2.0 } else { high * 0.5 }
+        t.scene.card.veil = gone * 0.3
+        if look.carried_badge == 0 { t.scene.card.rect(on, r, round, engine.palette.FILL) } else { t.scene.card.swatch(on, r, round, look.carried_badge - 1) }
+        t.scene.card.veil = 0.0
+        if look.carried_badge != 0 { t.scene.card.own = 0xFFFFFF + 1 }
+        let _ = t.scene.card.label(mut p.text, on, digits, size, 700, true, r.cx(), r.cy(), if look.carried_badge == 0 { engine.palette.ON_FILL } else { engine.palette.INK })
+        t.scene.card.own = 0
+    }
+    t.scene.card.veil = 0.0
+    t.scene.shade(p.look, how.w, how.h)
+    kit.look.globals(mut t.globals, p.look, how.night, how.accent, how.w, how.h, view, t.scene.card.sheets.len())
+    kit.look.sections(mut t.globals, p.look.paint.theme(how.night), how.accent, how.tint)
+    t.unsent = true
+}
+
+/// The picture for this view, as page `page` and its quads added to `quads`; none where nothing is dragged.
+fn Page.carried_send(mut p: Page, g: u64, page: u32, mut quads: Vec<engine.ffi.FrontVertex>) -> Option<engine.ffi.FrontPage> needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let .Some(d) = p.carried_drag() else {
+        p.v.carried = HeldUp {}
+        return .None
+    }
+    let look = p.plane.browse.look
+    let above = look.carried == "above"
+    let side = if look.carried_icon > 0.0 { look.carried_icon } else if d.hand.side > 0.0 { std.f32.min(d.hand.side, CARRIED_LARGEST) } else { look.icon }
+    let k: f32 = if d.hand.side > 0.0 { side / d.hand.side } else { 1.0 }
+    let grip: [f32; 2] = if d.hand.side > 0.0 { [d.hand.grip[0] * std.f32.min(k, 1.0), d.hand.grip[1] * std.f32.min(k, 1.0)] } else { [-side * 0.5, -side * 0.5] }
+    let rects = carried_rects(above, side, grip, d.hand.pictures.len(), look.carried_fan)
+    if rects.is_empty() || d.hand.pictures.is_empty() { return .None }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    // inked about the window's middle, where none of it is cut off, and moved from there
+    let at: [f32; 2] = [std.f32.floor(w * 0.5), std.f32.floor(h * 0.5)]
+    let says = if above { carried_says(d.kind, d.copy, p.carried_into(d.into), p.browse_bin_name()) } else { "" }
+    let made = "${d.hand.name}|${d.paths.len()}|$says|$side|${grip[0]}|${grip[1]}|$w|$h|${p.night}"
+    let tray = p.v.carried.tray.pop() ?? Tray.new()
+    engine.ffi.Front.words_page(g, page)
+    if p.v.carried.made != made {
+        let front = rects[rects.len() - 1]
+        p.carried_ink(mut tray, d, says, front, at)
+        // the atlas ran full while they were inked: once more, and what else was built with it is old
+        if p.text.refilled() {
+            p.atlas_old()
+            p.carried_ink(mut tray, d, says, front, at)
+        }
+        p.v.carried.made = made
+    }
+    if tray.unsent {
+        p.text.upload(g)
+        engine.ffi.Front.mesh(g, page, tray.scene.card.mesh.verts, tray.scene.card.mesh.index)
+        engine.ffi.Front.shade(g, page, tray.scene.card.elems, tray.scene.card.surfs, tray.scene.card.cells, tray.scene.card.near, tray.scene.card.covers)
+        engine.ffi.Front.ink(g, page, tray.scene.card.inks)
+        engine.ffi.Front.globals(g, page, tray.globals)
+        tray.unsent = false
+    }
+    p.v.carried.tray.push(move tray)
+    let x = std.f32.round(d.now[0])
+    let y = std.f32.round(d.now[1])
+    let icons: u32 = 0
+    // the back one first; the pressed file's is the front one
+    for n in 0..rects.len() {
+        let one: (str, str) = d.hand.pictures[rects.len() - 1 - n].clone()
+        let slot = p.icons.get(one.0, side)
+        if slot == 0 && !one.1.is_empty() { slot = p.icons.get(one.1, side) }
+        // the size it had on the screen, until the larger one is there
+        if slot == 0 && d.hand.side > 0.0 { slot = p.icons.get(one.0, d.hand.side) }
+        if slot == 0 { continue }
+        picture_quad(mut quads, w, h, slot, rects[n].moved(x, y), 0.0, 1.0 - look.carried_seen)
+        icons += 1
+    }
+    p.v.carried.sent = true
+    .Some(engine.ffi.FrontPage { there: true, dx: x - at[0], dy: y - at[1], seen: 1.0, icons, icons_under: true })
+}
+
+test "the pictures of several lie fanned behind the one taken, or one stands over the pointer" {
+    let named = carried_rects(false, 60.0, [-20.0, -30.0], 5, 6.0)
+    assert named.len() == 3
+    assert named[2].x == -20.0 && named[2].y == -30.0
+    assert named[0].x == -8.0 && named[0].y == -42.0
+    let above = carried_rects(true, 96.0, [-20.0, -30.0], 5, 6.0)
+    assert above.len() == 1
+    assert above[0].x == -48.0 && above[0].y + above[0].h < 0.0
+}
+
+test "a press far along a row still has its picture at the pointer, and what letting go does is said where it does" {
+    assert carried_grip([-500.0, -8.0], 20.0, true) == [-80.0, -8.0]
+    assert carried_says(DROP_ITEM, false, "Work", "Trash") == "Move to Work"
+    assert carried_says(DROP_SIDE, true, "Work", "Trash") == "Copy to Work"
+    assert carried_says(DROP_TRASH, false, "x", "Recycle Bin") == "Move to Recycle Bin"
+    assert carried_says(DROP_NONE, false, "Work", "Trash").is_empty() && carried_says(DROP_HOME, false, "Work", "Trash").is_empty()
+}

@@ -340,7 +340,8 @@ The files and folders of the desktop folder lie on the bare ground of a flat des
 The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_icons=2`): As the look, Off, On.
 
 - The folder is `XDG_DESKTOP_DIR` of `user-dirs.dirs`, else `~/Desktop`. Where it is not there there are no icons, and
-  it is not made; one that names the home folder switches it off. Hidden files are left out.
+  it is made by the first thing put there (a drop, a paste, New Folder); where that file names the home itself (it says so that there is no
+  desktop, and Omarchy's does) it is `~/Desktop` too. Hidden files are left out.
 - They are on the first screen, from the look's corner down a column and then the next. Each has the look's or the
   icon theme's picture for its kind (a trusted `.desktop` file its own icon and name, below) and its name on at most two lines, cut in the middle.
 - A press selects, with `Ctrl` or `Shift` adds; a drag over bare ground frames what it selects; a press on bare
@@ -778,10 +779,20 @@ folder). The dock's file key and the person's default file manager are as they w
   left with it held) ends what it began, so the wheel is not kept from the lists (`buttons_heard`, `src/hands.blood`).
 - **Get Info closed** gives the keys back to the window that had them.
 - **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
-  Trash too), a name of the path, the Up key, a column beside the window's own, another Files window or the desktop, and the desktop's icons onto a window. A drag
+  Trash too), a name of the path, the Up key, a column beside the window's own, another Files window or the desktop, and the desktop's icons onto a window. They go over
+  a screen's edge as a window does, and the bare ground of every screen is the desktop (the icons stay on the first). Of the dock only its
+  Trash takes them; an app's icon does not yet. A drag
   moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
   another of the column's drives. What takes them is marked (`drop`) and the pointer says copy or no; `Esc` ends it.
-  It is one step of Undo. No picture of the files follows the pointer, and nothing is dragged to or from another app.
+  It is one step of Undo. Nothing is dragged to or from another app.
+- **What is in the hand** (`src/carried.blood`). A see-through picture follows the pointer until the files are let go,
+  over every window, the dock and the bar, and it takes no press. In Glass, as Finder: the file's icon, or its
+  thumbnail as the window shows it, with its name, held where it was pressed (a press far along a row of a list holds
+  it near the icon), up to three fanned with a red count for several. In Skylight, as Explorer (from memory, not
+  measured): a large icon over the pointer with a square count in its middle, and under it, in a solid box, "Move to NAME" or "Copy to
+  NAME", nothing where nothing takes it. The desktop's own icons follow the pointer on the desktop and are pictured
+  this way over a window, the dock or the bar. The form, sizes, how much is seen and the count's colour are the look's
+  files window file (`carried*`).
 - **Apps of one file** (`src/file_icons.blood`). A `Name.omaplane` shows the icon it carries, in Files and among the
   desktop's icons; without one, or a broken one, the look's general app icon. Glass and Skylight show the name without
   `.omaplane` (`hide_app_ending` of the look's file), and a rename keeps it. One lying outside `~/Applications` is read

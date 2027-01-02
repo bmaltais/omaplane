@@ -93,20 +93,20 @@ fn tap(p: vec2f) -> vec4f {
     let low = mix(textureLoad(icons, i + vec2i(0, 1), 0), textureLoad(icons, i + vec2i(1, 1), 0), t.x);
     return mix(top, low, t.y);
 }
-// b's first number darkens it.
+// b's first number darkens it, its second leaves that much of it out.
 @fragment fn fs_icon(f: V) -> @location(0) vec4f {
     let dx = dpdx(f.p);
     let dy = dpdy(f.p);
     if (abs(dx.x - 1.0) < 0.001 && abs(dy.y - 1.0) < 0.001 && abs(dx.y) + abs(dy.x) < 0.001) {
         let one = textureLoad(icons, vec2i(floor(f.p)), 0);
-        return vec4f(one.rgb * (1.0 - f.b.x), one.a);
+        return vec4f(one.rgb * (1.0 - f.b.x), one.a) * (1.0 - f.b.y);
     }
     var c = vec4f(0.0);
     for (var i = 0; i < 4; i++) {
         let off = (vec2f(f32(i & 1), f32(i >> 1u)) - 0.5) * 0.5;
         c += tap(f.p + dx * off.x + dy * off.y);
     }
-    return vec4f(c.rgb * (1.0 - f.b.x), c.a) * 0.25;
+    return vec4f(c.rgb * (1.0 - f.b.x), c.a) * 0.25 * (1.0 - f.b.y);
 }
 
 // The pointer lying on the surface (src/pointing.blood): a: clip x y over w, and the picture's own pixel;
