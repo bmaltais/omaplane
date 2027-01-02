@@ -5,7 +5,7 @@ priv fn page_of(blocks: str) -> BundleSaid { bundle_said("{\"parts\":[{\"id\":\"
 priv fn doc_of(blocks: str) -> Vec<PBlock> {
     let said = page_of(blocks)
     assert said.why.is_empty()
-    let .Some(doc) = said.page else { assert false }
+    let .Some(doc) = said.page.blocks else { assert false }
     doc.clone()
 }
 
@@ -55,7 +55,7 @@ test "a hostile page stops the app, never the desk" {
     let nested: str = std.text.from_utf8_lossy(open.view_of())
     assert !page_refused(nested).is_empty()
     // words with no blocks leave the page as it was
-    assert page_of("null").page.is_none() && page_of("null").why.is_empty()
+    assert page_of("null").page.blocks.is_none() && page_of("null").why.is_empty()
 }
 
 /// Letters half as wide as they are high.
@@ -116,4 +116,48 @@ test "a look's page values are checked" {
     let said: Vec<str> = []
     t.read(2, "[page]\nsize = 16\nwidth = 700\nsize = 900\nwhat = 1\n[day.page]\nlink = \"#0066cc\"\nlink = \"no\"\n", mut said)
     assert said.len() == 3 && page_sizes(t).size == 16.0 && page_sizes(t).width == 700.0 && t.get("day.page", "link").is_some()
+}
+
+// ---- a page that is typed in ----
+
+priv fn typed_of(part: str) -> BundleSaid { bundle_said("{\"parts\":[{\"id\":\"p\",\"kind\":\"page\",\"edit\":true,$part}]}") }
+
+priv fn typed_doc(blocks: str) -> Vec<PBlock> {
+    let said = typed_of("\"blocks\":$blocks")
+    assert said.why.is_empty() && said.parts[0].edit
+    let .Some(doc) = said.page.blocks else { assert false }
+    doc.clone()
+}
+
+test "a typed page keeps every byte's place, and takes underline, sizes, colours and sides" {
+    let doc = typed_doc(r##"[{"align":"c","z":22,"runs":[{"t":"a\tb\u0007","u":true,"z":40,"k":"#ff0000"}]},{"align":"r","text":""}]"##)
+    // what is not shown stands as spaces of the same length
+    assert doc[0].text == "a b " && doc[0].way == 1 && doc[0].z == 22 && doc[1].way == 2
+    assert doc[0].runs[0].z == 40 && doc[0].runs[0].colour != 0
+}
+
+test "a splice changes only the blocks it names, within the bounds" {
+    let doc = typed_doc(r#"[{"runs":"one"},{"runs":"two"},{"runs":"three"}]"#)
+    let said = typed_of(r#""splice":{"from":1,"gone":1,"blocks":[{"runs":"2"},{"runs":"2b"}]},"caret":[2,2]"#)
+    let .Some(s) = said.page.splice else { assert false }
+    let after = match page_spliced(doc.view_of(), PSplice { from: s.from, gone: s.gone, blocks: s.blocks.clone() }) { .Ok(d) => d.clone(), .Err(_) => [] }
+    assert after.len() == 4 && after[0].text == "one" && after[1].text == "2" && after[2].text == "2b" && after[3].text == "three"
+    assert page_spliced(doc.view_of(), PSplice { from: 4, gone: 0, blocks: [] }).is_err()
+    assert page_spliced(doc.view_of(), PSplice { from: 2, gone: 2, blocks: [] }).is_err()
+}
+
+test "a place the app names is kept inside the text, and what is chosen is read" {
+    let doc = typed_doc("[{\"runs\":\"été\"},{\"runs\":\"x y\"}]")
+    let at = typed_of("\"caret\":[9,900]").page.caret
+    let p = page_place(doc.view_of(), at) ?? PPos {}
+    assert p.block == 1 && p.at == 3
+    // never inside a letter
+    let inside = page_place(doc.view_of(), typed_of("\"caret\":[0,1]").page.caret) ?? PPos { at: 99 }
+    assert inside.at == 0
+    assert page_taken(doc.view_of(), PPos { at: 2 }, PPos { block: 1, at: 1 }) == "té\nx"
+    let n = page_next(doc.view_of(), PPos { at: 5 }, false)
+    assert n.block == 1 && n.at == 0
+    let b = page_prev(doc.view_of(), PPos { block: 1 }, false)
+    assert b.block == 0 && b.at == 5
+    assert page_change_line("p", PPos {}, PPos { at: 2 }, "a\"\n") == "{\"change\":{\"id\":\"p\",\"from\":[0,0],\"to\":[0,2],\"text\":\"a\\\"\\n\"}}"
 }

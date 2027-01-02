@@ -1,0 +1,394 @@
+/// A page that is typed in (`"edit":true`, README "A page that is typed in"). The desk has the caret, what is chosen
+/// and how both move; the app has the text. A key, a paste or a cut becomes one change (a range and the words in its
+/// place) that the app is told; it answers with the blocks that changed and where the caret is now. While that answer
+/// is out, or a move waits for its rows to be laid, further keys are held and then done in their order, so that a place
+/// is always a place of the text as it is.
+namespace desk.app
+
+/// The most a paste into a page is.
+const PAGE_PASTE_MOST: u64 = 100000
+/// Keys held while an answer is out; more are dropped (an app that does not answer is stopped long before).
+const PAGE_HELD_MOST: u64 = 4096
+
+/// A move that needs the rows laid.
+const M_NONE: u32 = 0
+const M_UP: u32 = 1
+const M_DOWN: u32 = 2
+const M_ROW_START: u32 = 3
+const M_ROW_END: u32 = 4
+const M_PAGE_UP: u32 = 5
+const M_PAGE_DOWN: u32 = 6
+
+@derive(Copy)
+struct PKey { key: u32, mods: u32, ch: u32 }
+
+// ---- places in the text ----
+
+/// One letter on (`word`: to the next word's end), across blocks.
+fn page_next(doc: [PBlock], at: PPos, word: bool) -> PPos {
+    let text: str = doc[at.block].text.clone()
+    if at.at >= text.len() { return if at.block + 1 < doc.len() { PPos { block: at.block + 1, at: 0 } } else { at } }
+    let i = std.text.next_grapheme(text, at.at)
+    if word {
+        i = at.at
+        while i < text.len() && !page_wordy(text.byte(i).to_u32()) { i += 1 }
+        while i < text.len() && page_wordy(text.byte(i).to_u32()) { i += 1 }
+    }
+    PPos { block: at.block, at: i }
+}
+
+/// One letter back (`word`: to the former word's start).
+fn page_prev(doc: [PBlock], at: PPos, word: bool) -> PPos {
+    if at.at == 0 {
+        if at.block == 0 { return at }
+        return PPos { block: at.block - 1, at: doc[at.block - 1].text.len() }
+    }
+    let text: str = doc[at.block].text.clone()
+    let head: str = text[0..at.at].clone()
+    let i = std.text.prev_grapheme(head, head.len())
+    if word {
+        i = at.at
+        while i > 0 && !page_wordy(text.byte(i - 1).to_u32()) { i -= 1 }
+        while i > 0 && page_wordy(text.byte(i - 1).to_u32()) { i -= 1 }
+    }
+    PPos { block: at.block, at: i }
+}
+
+fn page_end(doc: [PBlock]) -> PPos { PPos { block: doc.len() - 1, at: doc[doc.len() - 1].text.len() } }
+
+/// A copy from a page that is typed in: its letters, a line to a block, so that a paste gives the same paragraphs.
+fn page_taken(doc: [PBlock], anchor: PPos, caret: PPos) -> str {
+    let (a, b) = page_ordered(anchor, caret)
+    let out: str = ""
+    for i in a.block..std.num.min(b.block + 1, doc.len()) {
+        let from = if i == a.block { std.num.min(a.at, doc[i].text.len()) } else { 0u64 }
+        let to = if i == b.block { std.num.min(b.at, doc[i].text.len()) } else { doc[i].text.len() }
+        if i > a.block { out.push("\n") }
+        if to > from { out.push(doc[i].text[from..to]) }
+    }
+    out
+}
+
+fn page_said_place(p: PPos) -> str { "[${p.block},${p.at}]" }
+
+/// The line an app hears of a change: the text from `a` to `b` is to be `text`.
+fn page_change_line(id: str, a: PPos, b: PPos, text: str) -> str {
+    "{\"change\":{\"id\":\"$id\",\"from\":${page_said_place(a)},\"to\":${page_said_place(b)},\"text\":${quoted_json(text)}}}"
+}
+
+/// What a key does to a page that is typed in.
+enum PageKey { No, Done, Move { to: u32, keep: bool }, Change { a: PPos, b: PPos, text: str }, Copy { text: str }, Cut { a: PPos, b: PPos, text: str } }
+
+/// A key while the page has the keys: what it is, with the caret moved where no rows are needed for that.
+fn PageBox.key(mut g: PageBox, key: u32, mods: u32, ch: u32) -> PageKey {
+    if g.doc.is_empty() || mods & outside.ALT != 0 { return .No }
+    let shift = mods & outside.SHIFT != 0
+    let ctrl = mods & outside.CTRL != 0
+    let letter: u32 = if key >= 65 && key <= 90 { key + 32 } else { key }
+    let (a, z) = page_ordered(g.anchor, g.caret)
+    let chosen = a != z
+    let keeps = key == outside.XK_UP || key == outside.XK_DOWN || key == KEY_PAGE_UP || key == KEY_PAGE_DOWN
+    if !keeps && (ctrl || key != 0) { g.goal = -1.0 }
+    if ctrl && (letter == code_of("c") || key == outside.XK_INSERT) {
+        return if chosen { .Copy { text: page_taken(g.doc.view_of(), a, z) } } else { .Done }
+    }
+    if ctrl && letter == code_of("x") {
+        return if chosen { .Cut { a, b: z, text: page_taken(g.doc.view_of(), a, z) } } else { .Done }
+    }
+    if ctrl && letter == code_of("a") {
+        g.anchor = PPos {}
+        g.caret = page_end(g.doc.view_of())
+        return .Done
+    }
+    if key == outside.XK_LEFT {
+        g.place(if chosen && !shift && !ctrl { a } else { page_prev(g.doc.view_of(), g.caret, ctrl) }, shift)
+    } else if key == outside.XK_RIGHT {
+        g.place(if chosen && !shift && !ctrl { z } else { page_next(g.doc.view_of(), g.caret, ctrl) }, shift)
+    } else if key == outside.XK_UP { return .Move { to: M_UP, keep: shift } }
+    else if key == outside.XK_DOWN { return .Move { to: M_DOWN, keep: shift } }
+    else if key == KEY_PAGE_UP { return .Move { to: M_PAGE_UP, keep: shift } }
+    else if key == KEY_PAGE_DOWN { return .Move { to: M_PAGE_DOWN, keep: shift } }
+    else if key == outside.XK_HOME {
+        if !ctrl { return .Move { to: M_ROW_START, keep: shift } }
+        g.place(PPos {}, shift)
+    } else if key == outside.XK_END {
+        if !ctrl { return .Move { to: M_ROW_END, keep: shift } }
+        g.place(page_end(g.doc.view_of()), shift)
+    } else if key == outside.XK_BACKSPACE {
+        // at the very start there is nothing before, which the app is told too (a list's mark goes)
+        return .Change { a: if chosen { a } else { page_prev(g.doc.view_of(), g.caret, ctrl) }, b: z, text: "" }
+    } else if key == outside.XK_DELETE {
+        let to = if chosen { z } else { page_next(g.doc.view_of(), g.caret, ctrl) }
+        return if a == to { .Done } else { .Change { a, b: to, text: "" } }
+    } else if ctrl { return .No }
+    else if key == EDIT_RETURN || key == EDIT_PAD_ENTER { return .Change { a, b: z, text: "\n" } }
+    else if key == KEY_TAB { return .Change { a, b: z, text: "\t" } }
+    else {
+        let what = desk.scene.character(ch)
+        if what.is_empty() { return .No }
+        return .Change { a, b: z, text: what }
+    }
+    .Done
+}
+
+/// The caret goes to `at`; `keep`: what is chosen reaches to it.
+fn PageBox.place(mut g: PageBox, at: PPos, keep: bool) {
+    g.caret = at
+    if !keep { g.anchor = at }
+    g.follow = true
+    g.stale = true
+}
+
+// ---- rows ----
+
+/// The row of block `i` (laid) that byte `at` stands in: at a wrap, the later one.
+fn page_row_of(lines: [PLine], at: u64) -> u64 {
+    let found: u64 = 0
+    for n in 0..lines.len() { if lines[n].from <= at { found = n } }
+    found
+}
+
+/// The block's rows with their letters measured. The block must have been laid.
+fn PageBox.rows(g: PageBox, i: u64) -> Vec<PLine> {
+    let out: Vec<PLine> = []
+    if g.laid.get_view(i) is .Some(b) {
+        for line in b.lines { out.push(PLine { y: line.y, h: line.h, from: line.from, to: line.to, x: line.x, pieces: line.pieces.clone() }) }
+    }
+    out
+}
+
+/// Where byte `at` stands across, from the part's left, in the row `line` of block `i`.
+fn PageBox.x_of(g: PageBox, i: u64, line: PLine, at: u64) -> f32 {
+    let x = g.left + line.x
+    for piece in line.pieces {
+        if at >= piece.from && at <= piece.to {
+            let chars = g.wides(i, piece)
+            let words: str = g.doc[i].text[piece.from..piece.to].clone()
+            return g.left + piece.x + page_x_of(words, chars.view_of(), at - piece.from)
+        }
+        if at > piece.to { x = g.left + piece.x + piece.w }
+    }
+    x
+}
+
+/// The byte of row `n` of `lines` nearest `x`.
+fn PageBox.at_x(g: PageBox, i: u64, lines: [PLine], n: u64, x: f32) -> u64 {
+    let at = lines[n].from
+    for piece in lines[n].pieces {
+        let px = g.left + piece.x
+        if x < px { break }
+        let chars = g.wides(i, piece)
+        let words: str = g.doc[i].text[piece.from..piece.to].clone()
+        at = piece.from + page_char_at(words, chars.view_of(), x - px)
+    }
+    g.row_kept(i, lines, n, at)
+}
+
+/// `at` held in row `n`: the end of a row that goes on stands at the start of the next, so one letter back.
+fn PageBox.row_kept(g: PageBox, i: u64, lines: [PLine], n: u64, at: u64) -> u64 {
+    let end = lines[n].to
+    if at < end || n + 1 >= lines.len() || end <= lines[n].from { return at }
+    let head: str = g.doc[i].text[0..end].clone()
+    std.text.prev_grapheme(head, head.len())
+}
+
+/// Block `i` laid with its letters' widths known.
+fn PageBox.ready(mut g: PageBox, mut ty: engine.text.Type, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    g.lay(mut ty, i)
+    g.learn(mut ty, i)
+}
+
+/// The move that waits for rows is made.
+fn PageBox.moved(mut g: PageBox, mut ty: engine.text.Type) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let how = g.motion
+    g.motion = M_NONE
+    if how == M_NONE || g.doc.is_empty() { return }
+    let caret = page_clamp(g.doc.view_of(), g.caret)
+    let i = caret.block
+    g.ready(mut ty, i)
+    let lines = g.rows(i)
+    if lines.is_empty() {
+        // a rule: nothing to stand in
+        let to = if how == M_UP || how == M_PAGE_UP { page_prev(g.doc.view_of(), PPos { block: i, at: 0 }, false) } else { page_next(g.doc.view_of(), PPos { block: i, at: g.doc[i].text.len() }, false) }
+        g.place(to, g.keeps)
+        return
+    }
+    let n = page_row_of(lines.view_of(), caret.at)
+    if how == M_ROW_START {
+        g.place(PPos { block: i, at: lines[n].from }, g.keeps)
+        return
+    }
+    if how == M_ROW_END {
+        let end = lines[n].to
+        while end > lines[n].from && g.doc[i].text.byte(end - 1) == '\n' { end -= 1 }
+        g.place(PPos { block: i, at: g.row_kept(i, lines.view_of(), n, end) }, g.keeps)
+        return
+    }
+    let goal: f32 = if g.goal >= 0.0 { g.goal } else { g.x_of(i, lines[n], caret.at) }
+    let up = how == M_UP || how == M_PAGE_UP
+    let left: f32 = if how == M_PAGE_UP || how == M_PAGE_DOWN { std.f32.max(g.h - 60.0, 20.0) } else { 1.0 }
+    let to = caret
+    while left > 0.0 {
+        if up {
+            if n > 0 { n -= 1 }
+            else if i > 0 {
+                i -= 1
+                g.ready(mut ty, i)
+                lines = g.rows(i)
+                if lines.is_empty() { continue }
+                n = lines.len() - 1
+            } else {
+                to = PPos {}
+                break
+            }
+        } else {
+            if n + 1 < lines.len() { n += 1 }
+            else if i + 1 < g.doc.len() {
+                i += 1
+                g.ready(mut ty, i)
+                lines = g.rows(i)
+                n = 0
+                if lines.is_empty() { continue }
+            } else {
+                to = page_end(g.doc.view_of())
+                break
+            }
+        }
+        left -= lines[n].h
+        to = PPos { block: i, at: g.at_x(i, lines.view_of(), n, goal) }
+    }
+    g.place(to, g.keeps)
+    g.goal = goal
+}
+
+/// What is scrolled by is set so that the caret is seen. Before the view is put in order (`settle`).
+fn PageBox.followed(mut g: PageBox, mut ty: engine.text.Type) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    g.follow = false
+    if g.doc.is_empty() { return }
+    let i = std.num.min(g.caret.block, g.doc.len() - 1)
+    if i < g.top || i - g.top > 200 {
+        g.top = i
+        g.off = 0.0
+    }
+    g.ready(mut ty, i)
+    let lines = g.rows(i)
+    if lines.is_empty() { return }
+    let line = page_row_of(lines.view_of(), g.caret.at)
+    let y = -g.off
+    for k in g.top..i { y += g.high(mut ty, k) }
+    y += lines[line].y + if i == 0 { g.first_room() } else { 0.0 }
+    if y < 8.0 { g.off += std.f32.floor(y - 8.0) }
+    else if y + lines[line].h > g.h - 8.0 { g.off += std.f32.ceil(y + lines[line].h - (g.h - 8.0)) }
+}
+
+/// The room over the first block and under the last: on a sheet, the paper's too.
+fn PageBox.first_room(g: PageBox) -> f32 { g.set.margin + g.set.pad }
+
+// ---- the window's ----
+
+fn Page.bundle_writes(p: Page, k: u64) -> bool { !p.plane.bundles.wins[k].page.is_empty() && p.plane.bundles.wins[k].page[0].edit && p.bundle_has_page(k) }
+
+/// The page of window `k` that is typed in has the keys: whenever no field does.
+fn Page.bundle_writing(p: Page, k: u64) -> bool {
+    p.bundle_writes(k) && p.plane.bundles.wins[k].why.is_empty() && p.plane.bundles.wins[k].menu.is_empty() && p.plane.bundles.wins[k].focus.is_empty()
+}
+
+fn Page.bundle_page_busy(p: Page, k: u64) -> bool { p.plane.bundles.wins[k].page[0].wait > 0 || p.plane.bundles.wins[k].page[0].motion != M_NONE }
+
+/// A key that comes while the page is not ready for it is kept for its turn. False: it is to be done now.
+fn Page.bundle_page_hold(mut p: Page, k: u64, key: u32, mods: u32, ch: u32) -> bool {
+    if !p.bundle_writing(k) || !p.bundle_page_busy(k) && p.plane.bundles.wins[k].page[0].held.is_empty() { return false }
+    if p.plane.bundles.wins[k].page[0].held.len() < PAGE_HELD_MOST { p.plane.bundles.wins[k].page[0].held.push(PKey { key, mods, ch }) }
+    true
+}
+
+/// Tells the app of a change, and holds what comes until it has answered.
+fn Page.bundle_page_change(mut p: Page, k: u64, a: PPos, b: PPos, text: str) {
+    let id: str = p.plane.bundles.wins[k].page[0].id.clone()
+    let line: str = if text.len() > PAGE_PASTE_MOST { "{\"change\":{\"id\":\"$id\",\"long\":true}}" } else { page_change_line(id, a, b, text) }
+    let before = p.plane.bundles.wins[k].waits.len()
+    p.bundle_send(k, line, true)
+    let after = p.plane.bundles.wins[k].waits.len()
+    p.plane.bundles.wins[k].page[0].wait = if after > before { after } else { 0u64 }
+    p.plane.bundles.wins[k].page[0].follow = true
+    if p.plane.bundles.wins[k].page[0].asked_at == 0 { p.plane.bundles.wins[k].page[0].asked_at = std.perf.now_ns() }
+}
+
+/// For `--times`, after a picture was drawn: how long after a key the page shows what it typed.
+fn Page.bundle_page_timed(mut p: Page) -> str {
+    let out: str = ""
+    for k in 0..p.plane.bundles.wins.len() {
+        if p.plane.bundles.wins[k].page.is_empty() { continue }
+        let since = p.plane.bundles.wins[k].page[0].asked_at
+        if since == 0 || p.plane.bundles.wins[k].page[0].wait > 0 || p.plane.bundles.wins[k].page[0].stale { continue }
+        out.push("page: ${(std.perf.now_ns() - since) / 1000} us from the key to the picture\n")
+        p.plane.bundles.wins[k].page[0].asked_at = 0
+    }
+    out
+}
+
+/// A key of the page that is typed in. False: it is not the page's, and the app hears it.
+fn Page.bundle_page_write_key(mut p: Page, k: u64, key: u32, mods: u32, ch: u32) -> bool {
+    match p.plane.bundles.wins[k].page[0].key(key, mods, ch) {
+        .No => return false
+        .Done => {}
+        .Move { to, keep } => {
+            p.plane.bundles.wins[k].page[0].motion = to
+            p.plane.bundles.wins[k].page[0].keeps = keep
+            p.plane.bundles.wins[k].page[0].stale = true
+        }
+        .Change { a, b, text } => p.bundle_page_change(k, a, b, text)
+        .Copy { text } => { p.desktop.files.said = text.clone() }
+        .Cut { a, b, text } => {
+            p.desktop.files.said = text.clone()
+            p.bundle_page_change(k, a, b, "")
+        }
+    }
+    p.settings_redraw()
+    true
+}
+
+/// The held keys are done, as far as the page is ready for them. Letters one after another go as one change.
+fn Page.bundle_page_replay(mut p: Page, k: u64) {
+    while p.bundle_writes(k) && !p.bundle_page_busy(k) && !p.plane.bundles.wins[k].page[0].held.is_empty() {
+        let held = std.mem.take(mut p.plane.bundles.wins[k].page[0].held)
+        let letters: str = ""
+        let n: u64 = 0
+        while n < held.len() && held[n].mods & (outside.CTRL | outside.ALT) == 0 {
+            let what = desk.scene.character(held[n].ch)
+            if what.is_empty() || letters.len() > 2000 { break }
+            letters.push(what)
+            n += 1
+        }
+        let first = held[0]
+        for i in std.num.max(n, 1u64)..held.len() { p.plane.bundles.wins[k].page[0].held.push(held[i]) }
+        if n > 0 {
+            let (a, z) = page_ordered(p.plane.bundles.wins[k].page[0].anchor, p.plane.bundles.wins[k].page[0].caret)
+            p.plane.bundles.wins[k].page[0].goal = -1.0
+            p.bundle_page_change(k, a, z, letters)
+        } else if !p.bundle_page_write_key(k, first.key, first.mods, first.ch) {
+            p.bundle_key_told(k, first.key, first.mods, first.ch)
+        }
+    }
+}
+
+/// All of what is pasted, in place of what is chosen.
+fn Page.bundle_page_pasted(mut p: Page, k: u64, text: str) {
+    let (a, z) = page_ordered(p.plane.bundles.wins[k].page[0].anchor, p.plane.bundles.wins[k].page[0].caret)
+    if p.bundle_page_busy(k) || text.is_empty() { return }
+    let lines: str = text.replace("\r\n", "\n").replace("\r", "\n")
+    p.bundle_page_change(k, a, z, lines)
+    p.settings_redraw()
+}
+
+/// The app hears where the caret is and what is chosen, when that is not what it was last told.
+fn Page.bundle_page_tell(mut p: Page, k: u64) {
+    if !p.bundle_writes(k) || p.bundle_page_busy(k) { return }
+    let g = p.plane.bundles.wins[k].page[0]
+    if g.told_caret == g.caret && g.told_anchor == g.anchor || p.plane.bundles.wins[k].waits.len() >= 8 { return }
+    let line: str = "{\"caret\":{\"id\":\"${g.id}\",\"anchor\":${page_said_place(g.anchor)},\"caret\":${page_said_place(g.caret)}}}"
+    let (a, c) = (g.anchor, g.caret)
+    p.plane.bundles.wins[k].page[0].told_anchor = a
+    p.plane.bundles.wins[k].page[0].told_caret = c
+    p.bundle_push(k, line, false)
+}
