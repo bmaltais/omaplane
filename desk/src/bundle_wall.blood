@@ -47,6 +47,8 @@ struct AppWall {
     /// It ended or answered wrongly: not asked again until chosen anew.
     failed: bool = false
     pictures: u64 = 0
+    /// What the app says falls over it, `(kind, amount of 100)`.
+    weather: [u32; 2] = [0; 2]
     /// The picture before it, to tell how far apart the two are; when that one was asked, and how long the next
     /// waits by it.
     before: Vec<u8> = []
@@ -57,6 +59,16 @@ struct AppWall {
     power_due: u64 = 0
     /// For `--times`: the next frame drawn shows a new picture.
     fresh: bool = false
+}
+
+/// `{"kind":"rain","amount":70}`: what falls over the wallpaper, its kind by name and how much of 100. Anything
+/// else is none said.
+fn weather_said(v: std.json.Value) -> Option<(u32, u32)> {
+    let name: str = json_member(v, "kind").as_str() ?? ""
+    let kind = if name == "rain" { SKY_RAIN } else if name == "snow" { SKY_SNOW } else if name == "none" { SKY_NONE } else { return .None }
+    let amount = json_member(v, "amount").as_i64() ?? -1i64
+    if amount < 0 || amount > 100 { return .None }
+    .Some((kind, amount.to_u64().to_u32()))
 }
 
 /// Whether an answer may set or take the wallpaper: only the answer to the person's own press or key, and only of an
@@ -248,6 +260,8 @@ fn Page.appwall_answer(mut p: Page, line: str, first: bool) needs { desk.ffi.Pro
         return
     }
     if first { return }
+    let (kind, amount) = said.weather ?? (SKY_NONE, 0u32)
+    p.plane.bundles.wall.weather = [kind, amount]
     let last = p.plane.bundles.wall.last
     p.plane.bundles.wall.due = appwall_next(last, said.timer, std.num.max(p.plane.bundles.wall.step, APPWALL_STEP_NS))
     let .Some(paint) = said.paint else { return }
@@ -297,8 +311,24 @@ fn Page.appwall_upload(mut p: Page, g: u64) needs { std.sys.Stdio, engine.ffi.Wa
     }
 }
 
+/// What falls now: the wallpaper's app's, while it is the wallpaper and says any, else the desk's own.
+fn Page.appwall_sky(mut p: Page, g: u64) needs { engine.ffi.Gpu, std.sys.Stdio } {
+    let live = p.plane.bundles.wall
+    let none = live.path.is_empty() || live.failed
+    let (kind, amount) = (if none { SKY_NONE } else { live.weather[0] }, live.weather[1])
+    let want = if kind == SKY_NONE || amount == 0 { p.sky_own } else { Sky { kind, amount: amount.to_f32() * 0.01, since: p.sky.since } }
+    if want.kind == p.sky.kind && want.amount == p.sky.amount { return }
+    let was = p.sky.kind
+    p.sky = want
+    if was != want.kind { p.sky.since = std.perf.now_ns() }
+    // what fell is taken off the card
+    if want.kind == SKY_NONE && g != 0 { engine.ffi.Gpu.weather(g, [], false) }
+    p.settings_redraw()
+    p.wall_news(WallNews { changed: true })
+}
+
 /// Once a turn of the loop.
-fn Page.appwall_turn(mut p: Page, g: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, engine.ffi.Wallpaper } {
+fn Page.appwall_turn(mut p: Page, g: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, engine.ffi.Wallpaper, engine.ffi.Gpu } {
     if !p.plane.bundles.wall.read {
         p.plane.bundles.wall.read = true
         if appwall_choice_file() is .Some(file) {
@@ -308,6 +338,7 @@ fn Page.appwall_turn(mut p: Page, g: u64) needs { desk.ffi.Proc, launch.Posix, s
         }
     }
     p.appwall_tell()
+    p.appwall_sky(g)
     if p.plane.bundles.wall.path.is_empty() { return }
     // the person chose a wallpaper since: that one is shown
     if p.appwall_over() != p.plane.bundles.wall.over {
@@ -382,5 +413,5 @@ fn Page.appwall_line(p: Page) -> str {
     let live = p.plane.bundles.wall
     if live.path.is_empty() { return "" }
     let state: str = if live.failed { "stopped" } else if live.run.pid == 0 { "not-running" } else { "running" }
-    " wallpaper-app $state pid ${live.run.pid} pictures ${live.pictures} shown ${live.shown} seen ${p.appwall_seen()} step ${live.step / 1000000} saving ${p.appwall_saving()}"
+    " wallpaper-app $state pid ${live.run.pid} pictures ${live.pictures} shown ${live.shown} seen ${p.appwall_seen()} step ${live.step / 1000000} saving ${p.appwall_saving()} sky ${p.sky.kind} ${std.f32.round(p.sky.amount * 100.0).to_i64()}"
 }
