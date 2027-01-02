@@ -3483,7 +3483,8 @@ after that has moved, turn it off and on. Check: `tools/login.sh`, with a system
   file the bars show until omaplane leaves full screen and comes back (`F` twice).
 - **From a text console** (Ctrl+Alt+F3, log in): `systemctl --user disable --now omaplane`.
 - **A desk that runs already** is left to run: the unit's start ends at once. Started by hand beside the unit's, a
-  second desk opens, as two started by hand do.
+  second desk opens, as two started by hand do. A checkout's own `build/desk` does not: over a desk that runs it
+  says so and ends, as it would write that one's files. Try it in a hidden session (`tools/headless.sh`).
 - **The apps** are kept by their host in a scope of its own, as for a desk started by hand: a crash, *Restart
   omaplane* and *Quit* with "Keep them running" leave them. Logout ends them, with user lingering on or off.
 
