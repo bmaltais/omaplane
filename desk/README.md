@@ -2293,8 +2293,9 @@ middle = apps.menu {app}
 start = 80
 ```
 
-A name the program does not know is said and skipped. A wrong value breaks the file: it is said with its line, and
-the last good one stays.
+A name the program does not know is said and skipped, and so is a menu's row that means nothing and an action a
+theme may not name: the rest of the bar stands. A wrong value breaks the file: it is said with its line, and the
+last good one stays.
 
 ### A bar along the top edge
 
@@ -2318,7 +2319,8 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
 - `words`: `say`, `size`, `weight`, `else` (when `say` comes to nothing). In `say`: `{app.name}` (the app in use),
   `{day}` and `{time}` (as the clock says them: 12 or 24 hours, seconds), `{time:FORM}` (`yyyy MMMM MMM MM M dddd
   ddd dd d HH H hh h mm AP`), `{time:date}` (the date in short as the person's region writes it, by `LC_ALL`,
-  `LC_TIME` or `LANG`: 1/2/2027 in `en_US`, 02/01/2027 in `en_GB`, 2027-01-02 where the region is not known).
+  `LC_TIME` or `LANG`: 1/2/2027 in `en_US`, 02/01/2027 in `en_GB`, 2027-01-02 where the region is not known), `{time:day-date}` and `{time:long-date}` (the long date without and with
+  the year, day before month where the region says so).
 - `key`: a sign, `strokes = x y x y | x y ...` (lines in a box of 32) or `sign = {sound.sign}` / `{models.sign}`
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
   box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the
@@ -3570,6 +3572,16 @@ desktop entry, app id or name. It is one component of the HUD (below).
   alone, and they are not dragged, kept or removed. An opener (`xdg-open`, here or from anywhere
   else) is no app: nothing of it is in the dock while it works, and one that ended well leaves no empty window. The trash shows full while the home trash has anything in it
   (the kernel's watch says so; nothing is drawn meanwhile). Emptying is the file manager's.
+- **The Downloads stack** (the Mac's; Glass, `stack = 5 104 100 56` of the bar's `apps`: cells side by side, a cell's
+  width and height, its picture): a press on Downloads opens what is in the folder over the dock instead of the file
+  manager, with "Open in Files" at the end (and how many more there are). A press on a file opens it (`xdg-open`; a
+  folder in Files); a file dragged out is a Files drag, so it moves (or copies) as there, with Undo. The grid is at
+  most five lines, the list at most 40 rows. The arrows go through both. The key's right press has "Sort by" (Name,
+  Date Added: when the file came into the folder, Date Modified, Kind), "View content as" (Grid, List, Automatic: a
+  list up to six things, else the grid) and "Open "Downloads""; both choices are settings (`dock.stack_sort`,
+  `dock.stack_view`). The folder is read when the stack opens, by the Files windows' readers: the pane opens at
+  once with what was read before (nothing the first time, "…" beside "Open in Files") and is filled when the answer
+  comes. The Mac's fan is not there.
 - **Drag** a key to order the row; drop an open app among the kept ones to keep it.
 - **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them
   (not its windows in a look with `[window] ring = 0`, as Glass).
