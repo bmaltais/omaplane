@@ -12,7 +12,10 @@ const EDIT_KEEP_NS: u64 = 500000000
 const EDIT_KEEP_MOST_NS: u64 = 2000000000
 /// Presses this close in time and place are one run: a word at the second, a line at the third.
 const EDIT_AGAIN_NS: u64 = 400000000
-const EDIT_FOUND_MOST: u64 = 100000
+/// Places counted for `matches`; with more, that it is more is said. A search and Replace All see every place.
+const EDIT_COUNT_MOST: u64 = 10000
+/// Places marked in one row as it is seen.
+const EDIT_MARK_MOST: u64 = 500
 
 const EDIT_RETURN: u32 = 65293
 const EDIT_PAD_ENTER: u32 = 65421
@@ -45,6 +48,11 @@ struct EditBox {
     full: bool = false
     /// What a search found, until it is told.
     found: Option<bool> = .None
+    /// The search whose places are all marked, and the places as counted (to one past EDIT_COUNT_MOST), with the
+    /// change of the text they were counted in.
+    marked: Option<scarlet.text.Query> = .None
+    hits: Vec<scarlet.text.Hit> = []
+    hits_rev: u64 = 18446744073709551615
     /// The last `edited`: the change and the choice it told of, and when.
     told_rev: u64 = 18446744073709551615
     told_sel: scarlet.text.Sel = scarlet.text.Sel {}
@@ -90,6 +98,7 @@ fn EditBox.set(mut e: EditBox, text: str, serial: u64) {
     e.follow = true
     // the new document knows no letter's width yet
     e.cell = 0.0
+    e.hits_rev = 18446744073709551615
     // a new text is told of and kept, whatever its count of changes
     e.told_rev = 18446744073709551615
     e.kept_rev = 18446744073709551615
@@ -318,45 +327,101 @@ fn EditBox.key(mut e: EditBox, key: u32, mods: u32, ch: u32) -> EditKey {
     .Done
 }
 
-/// Looks for `what` on from the caret (`back`: before it) and chooses it. With `with` what is chosen is replaced when
-/// it is one of the places, or all places at once.
+/// Looks for `what` on from the caret (`back`: before it) and chooses it, going round at the ends. With `with` what
+/// is chosen is replaced when it is one of the places, or all places at once, as one step of undo.
 fn EditBox.find(mut e: EditBox, asked: BFind) {
     let (what, back, with, all): (str, bool, Option<str>, bool) = (asked.text.clone(), asked.back, asked.with.clone(), asked.all)
     e.full = false
-    let q = scarlet.text.Query { text: what.clone() }
-    let hits = e.doc.buf.find_all(q, EDIT_FOUND_MOST)
+    let q = scarlet.text.Query { text: what.clone(), case: asked.case, word: asked.word }
+    let marked: Option<scarlet.text.Query> = if asked.mark && !what.is_empty() { .Some(scarlet.text.Query { text: what.clone(), case: asked.case, word: asked.word }) } else { .None }
+    if marked != e.marked {
+        e.marked = move marked
+        e.hits_rev = 18446744073709551615
+        // told anew, with its count or without one
+        e.told_rev = 18446744073709551615
+    }
+    if what.is_empty() { return }
+    // (a text of EDIT_MOST bytes has no more places than that)
+    let hits = e.doc.buf.find_all(q, EDIT_MOST)
     let at = e.doc.sel.from()
     let end = e.doc.sel.to()
     if with is .Some(w) {
         if all {
-            let edits: Vec<scarlet.text.Edit> = []
-            let gone: u64 = 0
-            for h in hits {
-                edits.push(scarlet.text.Edit { from: h.from, to: h.to, text: w.clone() })
-                gone += h.to - h.from
-            }
             e.found = .Some(!hits.is_empty())
-            if e.doc.buf.len() - gone + edits.len() * w.len() > EDIT_MOST {
-                e.full = true
-            } else if !edits.is_empty() {
-                let first = edits[0].from
-                // refused only for places that are not the text's own, which these are
-                e.doc.apply(e.doc.rev(), edits, scarlet.text.Sel.at(first), .Other) ?? {}
-                e.follow = true
-            }
+            e.replace_all(hits.view_of(), w)
             return
         }
         if hits.any({ h => h.from == at && h.to == end }) {
             e.put(w, .Other)
-            hits = e.doc.buf.find_all(q, EDIT_FOUND_MOST)
+            hits = e.doc.buf.find_all(q, EDIT_MOST)
         }
     }
-    let from = if back { e.doc.sel.from() } else { e.doc.sel.to() }
+    let from = if asked.stay || back { e.doc.sel.from() } else { e.doc.sel.to() }
     e.found = .Some(!hits.is_empty())
     if scarlet.text.hit_from(hits, from, back) is .Some(i) {
         e.doc.select(scarlet.text.Sel { anchor: hits[i].from, caret: hits[i].to })
         e.follow = true
     }
+}
+
+/// Every one of `hits` becomes `with`: one edit from the first to the last, so one step of undo, and as quick for
+/// many places as for one.
+priv fn EditBox.replace_all(mut e: EditBox, hits: [scarlet.text.Hit], with: str) {
+    if hits.is_empty() { return }
+    let (first, last) = (hits[0].from, hits[hits.len() - 1].to)
+    let gone: u64 = 0
+    for h in hits { gone += h.to - h.from }
+    // (in this order nothing goes under nought, and places times words cannot pass 2^63)
+    if e.doc.buf.len() - gone + hits.len() * with.len() > EDIT_MOST {
+        e.full = true
+        return
+    }
+    let old: str = e.doc.buf.slice(first, last)
+    let made: str = ""
+    let done: u64 = 0
+    for h in hits {
+        made.push(old[done..h.from - first].clone())
+        made.push(with)
+        done = h.to - first
+    }
+    let edits: Vec<scarlet.text.Edit> = [scarlet.text.Edit { from: first, to: last, text: move made }]
+    // refused only for places that are not the text's own, which these are
+    e.doc.apply(e.doc.rev(), edits, scarlet.text.Sel.at(first), .Other) ?? {}
+    e.follow = true
+}
+
+/// Of the marked search: which place is chosen (from 1; 0: none of those counted), how many there are, and whether
+/// there are more than that.
+fn EditBox.count(mut e: EditBox) -> Option<(u64, u64, bool)> {
+    let .Some(q) = e.marked else { return .None }
+    if e.hits_rev != e.doc.rev() {
+        e.hits = e.doc.buf.find_all(q, EDIT_COUNT_MOST + 1)
+        e.hits_rev = e.doc.rev()
+    }
+    let many = std.num.min(e.hits.len(), EDIT_COUNT_MOST)
+    let (from, to) = (e.doc.sel.from(), e.doc.sel.to())
+    // the places are in order
+    let (lo, hi) = (0u64, many)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if e.hits[mid].from < from { lo = mid + 1 } else { hi = mid }
+    }
+    let on: u64 = if lo < many && e.hits[lo].from == from && e.hits[lo].to == to { lo + 1 } else { 0 }
+    .Some((on, many, e.hits.len() > many))
+}
+
+/// The marked places about the part `lo..hi` of the row that stands at `start..end` of the text, in a line that
+/// stands at `line..stop`. Only that much is searched, however long the text or the line.
+fn EditBox.marks(e: EditBox, lo: u64, hi: u64, line: u64, stop: u64) -> Vec<scarlet.text.Hit> {
+    let out: Vec<scarlet.text.Hit> = []
+    let .Some(q) = e.marked else { return out }
+    // a place may begin before the row or end after it, and a whole word is told by its neighbours
+    let pad = q.text.len() * 2 + 8
+    let from = e.doc.buf.snap(if lo > line + pad { lo - pad } else { line })
+    let to = e.doc.buf.snap(std.num.min(hi + pad, stop))
+    let piece = scarlet.text.Buffer.new(e.doc.buf.slice(from, to))
+    for h in piece.find_all(q, EDIT_MARK_MOST) { out.push(scarlet.text.Hit { from: from + h.from, to: from + h.to }) }
+    out
 }
 
 /// A press at place `at`: the caret goes there (`keep`: what is chosen reaches to it); the second of a run takes the
@@ -397,6 +462,13 @@ fn edit_counts(text: str) -> (u64, u64) {
 /// Whether there is something the app has not been told.
 fn EditBox.untold(e: EditBox) -> bool { e.doc.rev() != e.told_rev || e.doc.sel != e.told_sel || e.found.is_some() }
 
+/// The chosen words, for a field of a search: "" when none are, or more than one line or a field's worth.
+fn EditBox.chosen_words(e: EditBox) -> str {
+    if e.chosen() == 0 || e.chosen() > 1600 { return "" }
+    let text: str = e.doc.buf.slice(e.doc.sel.from(), e.doc.sel.to())
+    if bundle_words(text, 400) == text { text } else { "" }
+}
+
 /// The `edited` line, and what it told of is remembered. The counts are over the whole text, at most four times a
 /// second and never for each letter.
 fn EditBox.edited(mut e: EditBox, now: u64) -> str {
@@ -405,11 +477,12 @@ fn EditBox.edited(mut e: EditBox, now: u64) -> str {
     let line = e.doc.buf.line_of(e.doc.sel.caret) + 1
     let column = e.doc.buf.nth_in_line(e.doc.sel.caret) + 1
     let found: str = match e.found { .Some(f) => ",\"found\":$f", .None => "" }
+    let counted: str = match e.count() { .Some(c) => ",\"match\":${c.0},\"matches\":${c.1},\"more\":${c.2}", .None => "" }
     e.found = .None
     e.told_rev = e.doc.rev()
     e.told_sel = e.doc.sel
     e.told_at = now
-    "{\"edited\":{\"id\":\"${e.id}\",\"bytes\":${e.doc.buf.len()},\"line\":$line,\"column\":$column,\"selected\":$chosen,\"chars\":$chars,\"words\":$words,\"differs\":${e.doc.is_changed()}$found}}"
+    "{\"edited\":{\"id\":\"${e.id}\",\"bytes\":${e.doc.buf.len()},\"line\":$line,\"column\":$column,\"selected\":$chosen,\"chars\":$chars,\"words\":$words,\"differs\":${e.doc.is_changed()}$found$counted}}"
 }
 
 /// Whether the text is to be written to the disk now.
