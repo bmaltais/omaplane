@@ -365,6 +365,27 @@ says "documents again" "folder <$H/Documents>"
 drag 0 "file:Report 2.txt" 0 "side:downloads"; point up
 there "onto a place of the column" "$H/Downloads/Report 2.txt"
 ctrl z; there "undone too" "$H/Documents/Report 2.txt"
+# into the folder above: its name in the path, Explorer's Up, a column beside the window's own
+drag 0 "file:Report 2.txt" 0 "crumb:0"; shot day-drag-crumb; point up
+there "onto a name of the path" "$H/Report 2.txt"
+ctrl z; there "undone as well" "$H/Documents/Report 2.txt"
+press side:documents
+if [ -n "$(at up)" ]; then
+  drag 0 "file:Report 2.txt" 0 up; shot day-drag-up; point up
+  there "onto Up" "$H/Report 2.txt"
+  ctrl z; there "and that undone" "$H/Documents/Report 2.txt"
+fi
+if [ "$look" = Glass ]; then
+  : >"$H/Documents/Projects/inner.txt"
+  twice "file:Projects"; ctrl 3; says "columns for a drag" "view columns .*folder <$H/Documents/Projects>"
+  # (chosen, its preview moves the columns along: where they lie is read after that)
+  press "file:inner.txt"; sleep 0.8
+  low=$(files | grep -oE '\[col:1:[0-9]{1,3} ' | tail -1 | tr -d '[ ')
+  drag 0 "file:inner.txt" 0 "$low"; shot day-drag-column; point up
+  there "onto the column of the folder above" "$H/Documents/inner.txt"
+  rm -f "$H/Documents/inner.txt"
+  press side:documents; ctrl 2
+fi
 drag 0 "file:Report 2.txt" 0 "file:Projects"; key Escape; point up; sleep 0.6
 if [ -e "$H/Documents/Report 2.txt" ] && [ ! -e "$H/Documents/Projects/Report 2.txt" ]; then echo "  ok: Esc ends a drag"; else fail "Esc did not end the drag"; fi
 wtype -M "$copying" -s 5000 -m "$copying" & held=$!

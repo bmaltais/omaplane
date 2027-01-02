@@ -778,7 +778,7 @@ folder). The dock's file key and the person's default file manager are as they w
   left with it held) ends what it began, so the wheel is not kept from the lists (`buttons_heard`, `src/hands.blood`).
 - **Get Info closed** gives the keys back to the window that had them.
 - **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
-  Trash too), a crumb of the path, another Files window or the desktop, and the desktop's icons onto a window. A drag
+  Trash too), a name of the path, the Up key, a column beside the window's own, another Files window or the desktop, and the desktop's icons onto a window. A drag
   moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
   another of the column's drives. What takes them is marked (`drop`) and the pointer says copy or no; `Esc` ends it.
   It is one step of Undo. No picture of the files follows the pointer, and nothing is dragged to or from another app.
@@ -808,7 +808,10 @@ folder). The dock's file key and the person's default file manager are as they w
   it: it is no `files.do`, no button and no menu row, and a `safe` agent connection has no keys. It is refused, whole,
   where a drive is mounted at or inside one of them, in the Trash, in Recents, for the home or what holds it, and for
   a file seen through a link that leads out of the window's folder (a link itself is deleted, never what it leads
-  to). What changed or was mounted while the card stood is not deleted. There is no Undo.
+  to). What changed or was mounted while the card stood is not deleted. What a card names is its own: with one up on
+  two screens, each answers for its own files. Each file is looked at once more when the card is answered, all of them
+  before the first goes: one saved anew under a chosen name while a large folder before it is being deleted goes too.
+  There is no Undo.
 - **The side column** scrolls under the pointer where its places do not all fit (many drives, a low window).
 - **Drives** (`src/browse_drives.blood`). Those mounted under `/run/media` and `/mnt` are in the column, and so are
   the drives plugged in and mounted nowhere, in muted ink, by their label or else their size ("250 GB drive"). A
@@ -1466,7 +1469,7 @@ omaplane steps --file my.steps        # a step a line
 
 `steps` uses one connection, lets each thing settle, and stops at the first that fails with `see` and a picture of that
 moment (`omaplane-failed.png`). The hand refuses a thing that is not there (saying what is) or is covered, and while
-a password, a pairing or a question of Omarchy's is up it can only press Escape. Lines of `see` read `kind name "words" [state] x,y WxH`:
+a password, a pairing, a question of Omarchy's or one before something is deleted for good is up (on any screen), it can only press Escape. Lines of `see` read `kind name "words" [state] x,y WxH`:
 
 ```
 bar top 0,0 1440x30
