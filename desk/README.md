@@ -684,10 +684,14 @@ folder). The dock's file key and the person's default file manager are as they w
   old one to the Trash first and gives the new one its name. JPEG stays JPEG (quality 90), PNG stays PNG. One at a
   time on the hand's thread, said in the strip where a copy is, with its stop; those made stay, and one Undo takes all
   of them back. A picture is read as Quick Look reads one (at most 256 MB and 120 million pixels) and turned as its
-  EXIF says; a broken or larger one is said and the rest go on. **The new file has the pixels only**: camera, place,
-  date, colour profile and every other note of the old one are not carried over, and 16 bits become 8. Sizes, modes
-  and names are those of Microsoft PowerToys' Image Resizer (MIT, `LICENSE-PowerToys`), written anew here (it keeps
-  the metadata; this does not).
+  EXIF says; a broken or larger one is said and the rest go on, and so is an animated PNG, which is left as it is
+  (16 bits become 8). **The new file keeps what the old one says of the picture** (`src/pictures_keep.blood`): camera,
+  date taken, place, captions and colour profile (JPEG: Exif, XMP, IPTC, ICC and the density; PNG: its colour, size,
+  text, time and Exif pieces). It is corrected where the pixels changed (the sizes, and in a JPEG "upright"). No old
+  small picture is carried: no thumbnail, maker's preview, second picture or extended XMP, so nothing cut away stays
+  in the file. A broken piece is left out and the resize goes on. Not carried: a JPEG's comment, a colour profile that
+  is grey or CMYK, a PNG's compressed XMP and "Raw profile type" dumps, and any piece not named here. Sizes, modes and
+  names are those of Microsoft PowerToys' Image Resizer (MIT, `LICENSE-PowerToys`), written anew here.
 - **Keys.** Arrows (`Shift` extends), `Enter` (opens; in Glass renames), `Ctrl+O` or `Ctrl+Down` opens,
   `Backspace`, `Alt+Up` up, `Alt+Left` and `Alt+Right` (or `Ctrl+[` and `Ctrl+]`) back and forward, `F2` rename,
   `Del` (Glass also `Ctrl+Backspace`) to the Trash, `Space` Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D`
