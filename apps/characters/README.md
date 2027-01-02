@@ -1,6 +1,6 @@
 # Characters
 
-A map of signs for omaplane, in one file (`Characters.omaplane`, about 100 KB): arrows, maths, currency, punctuation,
+A map of signs for omaplane, in one file (`Characters.omaplane`, about 125 KB, 3,392 signs): arrows, maths, currency, punctuation,
 Greek, Latin with accents, Cyrillic, boxes, shapes, keys and other symbols, with their Unicode names.
 
 Make it from `desk/`: `tools/pack-app.sh ../apps/characters`. Put the file in `~/Applications`.
