@@ -1,0 +1,105 @@
+/// The folders the person keeps in the side column, where file managers here keep them: `gtk-3.0/bookmarks` of the
+/// settings' folder, a folder a line, `file:///path` and maybe a name after a space. A folder's menu adds a line, a
+/// right press on the place takes it out; every other line stays as it was.
+namespace desk.app
+
+/// The rows of a bookmarked place's menu.
+const MENU_PLACE: u32 = 6
+
+/// The mode of a file of bookmarks we make (0644).
+const BOOKMARKS_MODE: u32 = 420
+
+fn bookmarks_file(config: str) -> str { "$config/gtk-3.0/bookmarks" }
+
+/// The folder and the name a line gives; no folder: a line that names none of this computer.
+fn bookmark_of(line: str) -> (str, str) {
+    let words = std.text.split(line.trim(), " ")
+    if words.is_empty() { return ("", "") }
+    let uri: str = words[0].clone()
+    let paths = files_named(uri)
+    if paths.is_empty() { return ("", "") }
+    let path: str = paths[0].clone()
+    while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    (path, line.trim()[uri.len()..line.trim().len()].trim().clone())
+}
+
+/// The column's places of the bookmarks in `text`, those in `out` already left out. None is looked at: one on a mount
+/// that does not answer would stall the reader.
+fn bookmark_places(text: str, mut out: Vec<SidePlace>) {
+    for line in std.text.split(text, "\n") {
+        let (path, name) = bookmark_of(line)
+        if path.is_empty() || out.any({ p => p.path == path }) { continue }
+        let shown: str = if !name.is_empty() { name.clone() } else if path == "/" { "/" } else { shown_name(last_name(path)) }
+        out.push(SidePlace { what: "bookmark", path: path.clone(), name: shown })
+    }
+}
+
+/// `text` with a line for `path` at its end. None: it has one.
+fn bookmarks_with(text: str, path: str) -> Option<str> {
+    for line in std.text.split(text, "\n") { if bookmark_of(line).0 == path { return .None } }
+    let gap: str = if text.is_empty() || text.ends_with("\n") { "" } else { "\n" }
+    .Some("$text${gap}file://${percent(path)}\n")
+}
+
+/// `text` without the lines that name `path`.
+fn bookmarks_without(text: str, path: str) -> str {
+    let kept: Vec<str> = []
+    for line in std.text.split(text, "\n") { if bookmark_of(line).0 != path { kept.push(line.clone()) } }
+    std.text.join(kept, "\n")
+}
+
+/// Puts `path` among the bookmarks (`keep`) or takes it out; why not, else "". A link there is followed; a file that
+/// is there and cannot be read is left alone; the new one is written beside it and takes its name.
+fn bookmarks_change(config: str, path: str, keep: bool) -> str needs { std.sys.Fs, std.os.Libc, desk.ffi.Proc } {
+    let file = bookmarks_file(config)
+    let linked = try { let _ = std.sys.Fs.read_link(file)?; true } catch { std.sys.IoError { .. } => false }
+    let missing = !linked && (try { let _ = std.sys.Fs.stat(file)?; false } catch { std.sys.IoError { kind, .. } => kind is .NotFound })
+    let at: str = file.clone()
+    let text: str = ""
+    let mode = BOOKMARKS_MODE
+    if !missing {
+        at = std.sys.Fs.resolve(file) catch { std.sys.IoError { .. } => { return "the bookmarks cannot be found" } }
+        text = std.sys.Fs.read_text(at) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return "the bookmarks cannot be read" } }
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(at)) catch { std.sys.IoError { .. } => { return "the bookmarks cannot be read" } }
+        mode = (st.mode & 4095u16).to_u32()
+    }
+    let next: str = if !keep { bookmarks_without(text, path) } else if bookmarks_with(text, path) is .Some(more) { more.clone() } else { text.clone() }
+    if next == text { return "" }
+    write_as(at, next, mode)
+}
+
+/// The words of the two rows, as the look says them.
+fn Page.browse_pin_words(p: Page) -> (str, str) {
+    if p.plane.browse.look.enter_renames { ("Add to Sidebar", "Remove from Sidebar") } else { ("Pin to Quick access", "Unpin from Quick access") }
+}
+
+/// The folder chosen that may be added to the column: one alone, not there yet, in a look whose column shows them.
+fn Page.browse_pinnable(p: Page, k: u64, chosen: [str]) -> Option<str> {
+    if chosen.len() != 1 || !p.plane.browse.look.sections.any({ s => s.holds.contains("bookmark") }) { return .None }
+    let .Some(i) = p.browse_entry(k, chosen[0]) else { return .None }
+    if !p.plane.browse.wins[k].shown[i].dir { return .None }
+    let path: str = p.browse_path(k, chosen[0])
+    if p.browse_trashed(path) || p.plane.browse.places.any({ s => s.path == path }) { return .None }
+    .Some(move path)
+}
+
+/// `files.do pin` and `unpin` (`of`: the place's folder; "": the window's own); why not, else "".
+fn Page.browse_pin_do(mut p: Page, k: u64, what: str, of: str, chosen: [str]) -> str needs { std.sys.Fs, std.os.Libc, desk.ffi.Proc } {
+    let path: str = if what == "unpin" { if of.is_empty() { p.plane.browse.wins[k].folder.clone() } else { of.clone() } } else {
+        match p.browse_pinnable(k, chosen) {
+            .Some(folder) => folder.clone()
+            .None => { return "choose one folder that is not in the column" }
+        }
+    }
+    let why = bookmarks_change(p.plane.browse.config, path, what == "pin")
+    p.browse_read(k)
+    why
+}
+
+/// The menu of a bookmarked place, by a right press on it.
+fn Page.browse_place_menu(mut p: Page, path: str, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.os.Libc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let title: str = ""
+    for s in p.plane.browse.places { if s.path == path { title = s.name.clone() } }
+    let rows: Vec<desk.scene.MenuRow> = [desk.scene.row(0u32, p.browse_pin_words().1, files_call("unpin").word("app", path))]
+    p.menu_show("files", title, move rows, x, y)
+}

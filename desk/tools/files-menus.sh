@@ -2,7 +2,8 @@
 # Every row of the Files window's menus that is safe with made-up files, pressed as a person presses it, in a hidden
 # sway on a made-up home, and what it did read on disk, on the clipboard or from the window. Share and "open in the
 # default program" go to stand-ins.
-#   tools/files-menus.sh [OUT [glass|sky|plain [1|2]]]   (1: the file's and the ground's menus; 2: the rest)
+#   tools/files-menus.sh [OUT [glass|sky|plain [1|2|3|4]]]   (1: the file's and the ground's menus; 2: the rest;
+#   3: folders that open under a dragged file, Group by; 4: the column's bookmarks, dragged tabs, the preview pane)
 # shellcheck disable=SC2329  # `stop` is run by the trap
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -13,7 +14,7 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh
   clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer" || exit 1
-  for part in ${3:-1 2}; do nice tools/headless.sh timeout 95 "$PWD/tools/files-menus.sh" "$out" "${2:-glass}" "$part" || exit 1; done
+  for part in ${3:-1 2 3 4}; do nice tools/headless.sh timeout 95 "$PWD/tools/files-menus.sh" "$out" "${2:-glass}" "$part" || exit 1; done
   exit 0
 fi
 out=$1
@@ -183,7 +184,7 @@ sleep 0.3
 ground file:sunset.png; row "New Window"; says "New Window" '\{[0-9]+ ready .*;\{[0-9]+ ready'; ctrl w
 sleep 0.4
 
-else
+elif [ "$part" = 2 ]; then
 echo "the bar's menus"
 if [ -n "$(at view-menu)" ]; then
   press view-menu; row "$(w Icons 'Medium icons')"; says "View: Icons" ' view icons '
@@ -275,6 +276,63 @@ mkdir -p "$trash" "$XDG_DATA_HOME/Trash/info"
 echo binned >"$trash/made.txt"; printf '[Trash Info]\nPath=%s\nDeletionDate=2027-01-01T00:00:00\n' "$D/made.txt" >"$XDG_DATA_HOME/Trash/info/made.txt.trashinfo"
 on file:made.txt; row "$(w 'Put Back' 'Restore')"; until_ "Put Back" test -f "$D/made.txt"
 echo more >"$trash/more.txt"; sleep 0.8; ground file:more.txt; row "$(w 'Empty' 'Empty Recycle Bin')"; shot empty; key Escape
+
+elif [ "$part" = 3 ]; then
+echo "a folder held over by a dragged file opens"
+take() { sleep 0.6; spot "$1" || return 1; point "to $X $Y"; point down; point "to $((X + 8)) $((Y + 8))"; }
+over() { spot "$1" && point "to $X $Y"; }
+take file:delta.txt; over file:Projects; says "held over in the list, it opens" "folder <$D/Projects>"; shot sprung; point up
+until_ "let go, it is in what opened" test -f "$D/Projects/delta.txt"
+until_ "and gone from where it was" test ! -e "$D/delta.txt"
+ctrl z; until_ "and undone" test -f "$D/delta.txt"
+press side:documents; says "documents" "folder <$D>"
+take file:delta.txt; over side:downloads; says "held over in the column, it opens" "folder <$H/Downloads>"; key Escape; point up; sleep 0.8
+until_ "Escape puts nothing anywhere" sh -c "test -f '$D/delta.txt' && test ! -e '$H/Downloads/delta.txt'"
+press side:documents; says "documents" "folder <$D>"
+ctrl 1; says "icons" ' view icons '
+take file:echo.txt; over file:Projects; says "held over in the icons, it opens" "folder <$D/Projects>"; key Escape; point up
+press side:documents; says "documents" "folder <$D>"
+ctrl 2; says "list" ' view list '
+
+echo "Group by"
+touch -d '3 days ago' "$D/alpha.txt" "$D/bravo.txt"
+touch -d '400 days ago' "$D/charlie.txt"
+ground file:sunset.png; subrow "Group by" Kind; says "by kind" 'groups <Folder\|'; shot group-kind
+ground file:sunset.png; subrow "Group by" "Date Modified"; says "by date" 'groups <Today\|Previous 7 Days\|[0-9]{4}>'; shot group-date
+press file:sunset.png; key Down; if [ -n "$mac" ]; then key Return; else key F2; fi; says "Down crosses a heading" 'renaming <alpha\.txt>'; key Escape
+ctrl 1; says "icons, still grouped" ' view icons .*groups <Today'; shot group-icons
+ground file:sunset.png; subrow "Group by" Size; says "by size" 'groups <Under 1 MB'
+ground file:sunset.png; subrow "Group by" None; ctrl 2; sleep 0.5
+files | grep -q 'groups <' && fail "None leaves headings" || echo "  ok: None"
+
+else
+echo "the column's bookmarks"
+marks=$XDG_CONFIG_HOME/gtk-3.0/bookmarks
+mkdir -p "${marks%/*}"
+printf 'sftp://elsewhere/x Elsewhere' >"$marks"
+on file:Projects; row "$(w 'Add to Sidebar' 'Pin to Quick access')"; until_ "added to the column" in_file "file://$D/Projects" "$marks"
+until_ "the other line stays" sh -c "head -1 '$marks' | grep -qx 'sftp://elsewhere/x Elsewhere'"
+press side:bookmark; says "its place goes there" "folder <$D/Projects>"; shot bookmark
+press side:documents; says "documents" "folder <$D>"
+on side:bookmark; shot bookmark-menu; row "$(w 'Remove from Sidebar' 'Unpin from Quick access')"; until_ "taken out" sh -c "! grep -q Projects '$marks'"
+until_ "and only that line" sh -c "printf 'sftp://elsewhere/x Elsewhere\n' | cmp -s - '$marks'"
+
+echo "tabs dragged"
+windows() { files | grep -oE '\{[0-9]+ ready' | wc -l; }
+one() { [ "$(windows)" = 1 ]; }
+drag() { sleep 0.4; spot "$1" || return 1; point "to $X $Y"; point down; point "to $((X + 12)) $Y"; }
+on file:Projects; row "Open in New Tab"; says "a second tab" "folder <$D/Projects>.*tab 2/2"
+drag tab:1 && { spot tab:0; point "to $X $Y"; point up; }
+says "dragged along the bar to the first place" "folder <$D/Projects>.*tab 1/2"
+drag tab:0 && { spot tab:1; point "to $X $Y"; says "on its way" 'tab 2/2'; key Escape; point up; }
+says "Escape puts it back" "folder <$D/Projects>.*tab 1/2"
+drag tab:0 && { point "to 300 600"; point "to 150 300"; key Escape; point up; }
+sleep 0.5; until_ "Escape outside makes no window" one
+drag tab:0 && { point "to 300 600"; point "to 150 300"; point up; }
+says "let go outside, a window of its own" '\{[0-9]+ ready .*;\{[0-9]+ ready'
+sleep 0.8; shot torn
+says "the tab left its window" "folder <$D> size.*folder <$D/Projects>|folder <$D/Projects>.*folder <$D> size"
+files | grep -q 'tab [0-9]/' && fail "one tab each leaves no strip" || echo "  ok: one tab each"
 
 fi
 [ "$failed" = 0 ] && echo "files-menus: $name $part ok" || echo "files-menus: $name $part FAILED"

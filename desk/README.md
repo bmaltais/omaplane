@@ -677,10 +677,14 @@ folder). The dock's file key and the person's default file manager are as they w
 - **Signs that are glyphs.** Wherever a look's file draws a sign in strokes (`[signs]` of a settings file, `strokes`
   of a bar's), `@hex` is instead a glyph of the Fluent System Icons (`../looks/icons/fluent/`, whose `codes.txt` names
   the codes): the regular one, filled where the key is the chosen one; `@hex!` filled at rest too.
+- **Bookmarks** (`src/browse_marks.blood`; where the look's `[column]` names `bookmark`). The folders of
+  `gtk-3.0/bookmarks`, as other file managers list them. "Add to Sidebar" (Skylight: "Pin to Quick access") in a
+  folder's menu adds a line; a right press on such a place takes it out. Every other line stays as it was.
 - **Tabs** (`src/browse_tabs.blood`). `Ctrl+T` or the `+` opens one (on the home), "Open in New Tab" one on a
   folder, `Ctrl+Tab` and `Ctrl+Shift+Tab` go round, `Ctrl+W` or its `✕` closes one (the last closes the window).
   Each keeps its folder, history, view, order and choice. Skylight's stand in the title bar, Glass's under the
-  toolbar from two on. Up to 12; none is dragged out or reordered.
+  toolbar from two on. Up to 12. One is dragged along the strip to another place, or out of its window into one
+  of its own with all it keeps; `Escape` puts it back.
 - **Columns** (`src/browse_cols.blood`, Glass: `Ctrl+3`). A column for each folder from the home (or the top) down,
   and beside the last what the chosen file is. A press on a folder shows it in the next column; the arrows walk
   them. A folder is not dragged from a column view (the press goes into it).
@@ -2436,8 +2440,8 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
   app's key. Keys touch: each has half the gap beside it. `group_edge` shows a second edge on the plate of an app
   with several windows, in place of their number; `press_icon` is the share a held key's picture shrinks to;
   `mark_wide_asks` is the mark under an app that asks, and `flash = 0` marks no app that asks (Skylight's taskbar
-  settings: Smaller taskbar buttons, `dock.small`, and Show flashing on taskbar apps, `dock.flash`; combining, badges
-  and another edge have nothing behind them and are not offered). `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
+  settings: Smaller taskbar buttons, `dock.small`, Show badges on taskbar apps, `dock.badges`, and Show flashing on
+  taskbar apps, `dock.flash`; combining and another edge have nothing behind them and are not offered). `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
   (each also `_night`) are colours of the bar's own, and so are `mark_colour_active` (the mark under the app in use,
   else the accent), `plate_line` (a line round the flat plate) and `plate_foot` (its darker foot); `keep` and `unkeep` are the words of the app menu's row.
 - `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
@@ -2700,6 +2704,29 @@ cut, no control characters; a program that does not answer has no sign and holds
 name, a file in the program's own folder, or the pixels it gives. Not done: a name over a pointed sign, pictures in
 menu rows, the recolouring of dark symbolic icons, and submenus a program fills only when each is about to show.
 `tools/tray.sh` tries it, on a bus of its own with made-up programs (`tools/tray_standin.py`).
+
+### Counts on dock icons
+
+A program that counts something (mail, a chat) says so with `com.canonical.Unity.LauncherEntry.Update` on the session
+bus, and a dock whose file has `badge` under `[apps]` draws it on that program's icon: Glass's, as the Mac's red disc
+at the top right, a pill for two or three digits, `999+` above 999, growing with the icon. `badge` is the disc's
+height as a share of the icon (0 or unsaid: none), with `badge_past`, `badge_up`, `badge_letter`, `badge_weight`,
+`badge_fill`, `badge_ink`; `badge_shown` is the person's switch, Notifications, "Badges on Dock icons". A key shows
+the count of the desktop file it stands for (`mail.desktop`, or a window's app id of that name); windows' thumbnails
+show none. A count goes when its program hides it or leaves the bus. One said before the desk was started is not
+known until it is said again. We also queue for the name `com.canonical.Unity`, without which some programs say
+nothing.
+
+Skylight's taskbar has the same disc at the icon's lower right (`badge_low = yes`, with `badge_up` then counted past
+the icon's foot), `99+` above 99 (`badge_most`), and the switch is the Taskbar page's "Show badges on taskbar apps".
+It also shows the other two things a program says:
+
+- **Progress** (`progress_wide`, the line's width; `progress_fill`, `_night`): a line in the running mark's place,
+  grey for the whole and filled from the left, on an open app's key while the program says progress.
+- **Urgent** (`urgent = yes`): when a program begins to say it, its first window is marked as one that asks
+  (`app.attention`), unless one of its windows has the keys. The mark goes when that window gets the keys or the
+  program says no more, and "Show flashing on taskbar apps" rules its key as for any window. A program with no window
+  has none to mark.
 
 ## Settings pages
 
