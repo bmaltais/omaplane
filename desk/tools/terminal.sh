@@ -186,10 +186,16 @@ sleep 0.3; point down; point up; wait "$held"; sleep 0.8
 shot link-asks
 wtype -k "$yes"; sleep 0.3; wtype -k Return; sleep 1.2
 has "and the yes opens it" opened https://example.org/page
+grep -q 'title=xdg-open' "$S/desk.log" && fail "the link is kept as an app the desk started" || echo "  ok: and no record of it is kept"
 # cleared: nothing to go back to
 typed 'seq 200'
 ctrls k
 says "Ctrl+Shift+K drops what went by" ' back 0 at 0'
+# a choice too long to hand over is said, not dropped in silence
+typed 'clear; head -c 1500000 /dev/zero | tr "\0" a; echo'
+sleep 1.5; ctrls a; ctrls c; sleep 1
+last front | grep -q 'Too much to copy' && echo "  ok: a copy of over 1 MB says it is too much" || fail "nothing said of a copy too long"
+wtype -k Escape; sleep 0.5; ctrls k
 typed 'clear'
 # the right button's menu, with the key of each row
 point "to $mx $my"; sleep 0.3; point rdown; point rup; sleep 0.6

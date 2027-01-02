@@ -194,18 +194,18 @@ fn term_said(line: str) -> Option<termwire.From> {
         for run in row.runs { if run.c >= said.cols || run.e > said.cols || run.e < run.c || run.t.len() > 8192 { return .None } }
         for g in row.grounds { if g.c >= said.cols || g.e > said.cols || g.e < g.c { return .None } }
         if row.finds.len() > termwire.MOST_COLS { return .None }
-        for g in row.finds { if g.c >= said.cols || g.e > said.cols || g.e < g.c { return .None } }
     }
     .Some(said)
 }
 
-fn term_row_copy(row: termwire.Row) -> termwire.Row {
+fn term_row_copy(row: termwire.Row, cols: u32) -> termwire.Row {
     let runs: Vec<termwire.Run> = []
     for r in row.runs { runs.push(termwire.Run { c: r.c, e: r.e, t: bundle_words_kept(r.t), f: r.f, b: r.b, a: r.a }) }
     let grounds: Vec<termwire.Ground> = []
     for g in row.grounds { grounds.push(termwire.Ground { c: g.c, e: g.e, b: g.b }) }
     let finds: Vec<termwire.Ground> = []
-    for g in row.finds { finds.push(termwire.Ground { c: g.c, e: g.e, b: g.b }) }
+    // a mark of a find outside the screen is left out: it is not worth the terminal, which a refused screen ends
+    for g in row.finds { if g.c < g.e && g.e <= cols { finds.push(termwire.Ground { c: g.c, e: g.e, b: g.b }) } }
     termwire.Row { r: row.r, grounds, runs, from: row.from, to: row.to, finds }
 }
 
@@ -226,7 +226,7 @@ fn TermBox.take_screen(mut t: TermBox, said: termwire.From) {
         t.lines = []
         for i in 0..rows { t.lines.push(termwire.Row { r: i.to_u32(), grounds: [], runs: [], from: 0u32, to: 0u32, finds: [] }) }
     }
-    for row in said.lines { t.lines[row.r.to_u64()] = term_row_copy(row) }
+    for row in said.lines { t.lines[row.r.to_u64()] = term_row_copy(row, said.cols) }
     t.crow = said.crow
     t.ccol = said.ccol
     t.cursor = said.cursor
@@ -253,29 +253,47 @@ fn term_title(words: str, name: str, folder: str, cols: u64, rows: u64) -> str {
     out
 }
 
-/// An address that may be opened: of the web or mail, of printed letters alone.
+/// An address the person may be asked to open: of the web or mail, of plain bytes, and one whose card can say
+/// where it leads (`term_link_host`).
 fn term_link_fit(url: str) -> bool {
-    if url.len() > 2048 || !["http://", "https://", "mailto:"].any({ s => url.len() > s.len() && url.is_char_boundary(s.len()) && std.text.ascii_lower_str(url[0..s.len()].clone()) == s }) { return false }
+    if url.len() > 2048 { return false }
     for i in 0..url.len() {
         let b = url.byte(i)
         if b <= ' ' || b >= 127u8 || b == '"' || b == '\'' || b == '\\' || b == '`' { return false }
     }
-    true
+    !term_link_host(url).is_empty()
 }
 
-/// The host an address leads to, for the question that shows it whole.
+/// Where an address leads, as the question says it: the host of one of the web, the one recipient of one of mail.
+/// "" for one whose words could name another place than it leads to: a name before an `@` in a web address, no
+/// host or one over 253 bytes, more than one recipient.
 fn term_link_host(url: str) -> str {
-    let rest: str = url.clone()
-    if rest.contains("//") { rest = std.text.split(rest, "//")[1].clone() }
-    else if rest.contains(":") { rest = std.text.split(rest, ":")[1].clone() }
-    for mark in ["/", "?", "#"] { rest = std.text.split(rest, mark)[0].clone() }
-    // what stands before an `@` is a name, not the host
-    let parts = std.text.split(rest, "@")
-    parts[parts.len() - 1].clone()
+    let low = std.text.ascii_lower_str(url)
+    let to: str = if low.starts_with("mailto:") {
+        let rest: str = url[7..url.len()].clone()
+        let parts = std.text.split(rest, "?")
+        let named: str = parts[0].clone()
+        let asked: str = if parts.len() > 1 { std.text.ascii_lower_str(rest[named.len() + 1..rest.len()].clone()) } else { "" }
+        // a field of the query can add recipients, and its name can be written in codes
+        let more = std.text.split(asked, "&").any({ field =>
+            let name: str = std.text.split(field, "=")[0].clone()
+            name.contains("%") || name == "to" || name == "cc" || name == "bcc"
+        })
+        let code = std.text.ascii_lower_str(named)
+        if more || !named.contains("@") || std.text.split(named, "@").len() != 2 || named.contains(",") || named.contains(";") || code.contains("%2c") || code.contains("%3b") || code.contains("%40") { return "" }
+        named
+    } else {
+        let from: u64 = if low.starts_with("http://") { 7 } else if low.starts_with("https://") { 8 } else { return "" }
+        let named: str = url[from..url.len()].clone()
+        for mark in ["/", "?", "#"] { named = std.text.split(named, mark)[0].clone() }
+        if named.contains("@") || named.starts_with(":") { return "" }
+        named
+    }
+    if to.len() > 253 { "" } else { to }
 }
 
-/// An address as the card shows it: whole, or its start, which holds the whole host, for one too long to read.
+/// An address as the card shows it: whole, or for one too long to read its start, which holds where it leads.
 fn term_link_shown(url: str) -> str {
-    let most = term_link_host(url).len() + 300
+    let most = term_link_host(url).len() + 200
     if url.len() <= most { url.clone() } else { "${url[0..most]}…" }
 }

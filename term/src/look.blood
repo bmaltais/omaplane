@@ -16,30 +16,65 @@ fn line_text(t: vt.Terminal, line: u64) -> str {
     if line < back { t.scrollback_row_text(line) } else { t.row_text(line - back) }
 }
 
-/// The cells a text covers.
-fn cells_of(text: str) -> u64 {
-    let n: u64 = 0
-    for c in text.chars() {
-        let u: u32 = c
-        n += ui.tokens.scalar_width(u)
+/// For each byte of `text`, the letters of view row `row`, the cells its letter covers (the first, and the one
+/// after), as `vt` laid them: a joined emoji is one letter of many scalars in two cells.
+fn row_cells(t: vt.Terminal, row: u64, text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let plain = 0u64
+    while plain < text.len() && text.byte(plain) < 128u8 { plain += 1 }
+    if plain == text.len() {
+        for i in 0..std.num.min(text.len(), t.cols()) { out.push((i, i + 1)) }
+        return out
     }
-    n
+    for col in 0..t.cols() {
+        if out.len() >= text.len() { break }
+        let cell = t.cell(row, col)
+        let wide = cell.width()
+        if wide is .WideTail || wide is .WideHead { continue }
+        let end = std.num.min(col + if wide is .Wide { 2u64 } else { 1 }, t.cols())
+        let joined = t.grapheme_at(row, col)
+        let u = cell.codepoint()
+        let n: u64 = if !joined.is_empty() { joined.len() } else if u < 0x80u32 { 1 } else if u < 0x800u32 { 2 } else if u < 0x10000u32 { 3 } else { 4 }
+        for _ in 0..n { out.push((col, end)) }
+    }
+    out
 }
 
-/// Every place `needle` stands in a row, capitals or not: its first cell and the one after.
-fn in_line(text: str, needle: str) -> Vec<(u64, u64)> {
+/// That for row `line` of all that is kept, with the view at the bottom, where it is left.
+fn line_cells(mut t: vt.Terminal, line: u64, text: str) -> Vec<(u64, u64)> {
+    let back = t.scrollback_len()
+    if line >= back { return row_cells(t, line - back, text) }
+    // only a row that is in view has its cells' letters
+    t.scroll(.Delta((back - line).to_i64()))
+    let out = row_cells(t, 0, text)
+    t.scroll(.Bottom)
+    out
+}
+
+/// Every place `needle` stands in `text`, capitals or not: its first byte and the one after.
+fn in_text(text: str, needle: str) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let (low, want) = (std.text.ascii_lower_str(text), std.text.ascii_lower_str(needle))
     if want.is_empty() || want.len() > low.len() { return out }
     let i: u64 = 0
     while i + want.len() <= low.len() {
         if low.is_char_boundary(i) && low.is_char_boundary(i + want.len()) && low[i..i + want.len()] == want {
-            let from = cells_of(text[0..i].clone())
-            out.push((from, from + cells_of(text[i..i + want.len()].clone())))
+            out.push((i, i + want.len()))
             i += want.len()
         } else {
             i += 1
         }
+    }
+    out
+}
+
+/// The cells of those places, by the row's `cells`.
+fn in_cells(cells: [(u64, u64)], at: [(u64, u64)]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for m in at {
+        if m.1 > cells.len() { break }
+        let (from, to) = (cells[m.0].0, cells[m.1 - 1].1)
+        if from < to { out.push((from, to)) }
     }
     out
 }
@@ -51,8 +86,13 @@ fn hits(mut t: vt.Terminal, needle: str) -> Vec<Hit> {
     let seen = t.viewport_offset()
     t.scroll(.Bottom)
     for line in 0..t.total_rows() {
-        for at in in_line(line_text(t, line), needle) {
-            if out.len() < FOUND_MOST { out.push(Hit { line, from: at.0, to: at.1 }) }
+        if out.len() >= FOUND_MOST { break }
+        let text = line_text(t, line)
+        let at = in_text(text, needle)
+        if at.is_empty() { continue }
+        let cells = line_cells(mut t, line, text)
+        for m in in_cells(cells.view_of(), at.view_of()) {
+            if out.len() < FOUND_MOST { out.push(Hit { line, from: m.0, to: m.1 }) }
         }
     }
     t.scroll(.Delta(seen.to_i64()))
@@ -92,6 +132,9 @@ fn show_line(mut t: vt.Terminal, line: u64) {
 /// Whether row `line` goes on in the next one.
 fn goes_on(mut t: vt.Terminal, line: u64) -> bool {
     if line + 1 >= t.total_rows() { return false }
+    let back = t.scrollback_len()
+    // a row of the screen says so itself; of one gone by, `vt` tells it only by how a choice is copied
+    if line >= back { return t.row_wrapped(line - back) }
     let kept = t.selection()
     let cols = t.cols()
     t.set_selection(vt.Selection { anchor: vt.AbsPoint { abs_row: line, col: 0 }, focus: vt.AbsPoint { abs_row: line + 1, col: cols - 1 }, kind: .Char })
@@ -153,18 +196,10 @@ fn link_at(mut t: vt.Terminal, line: u64, col: u64) -> str {
     loop {
         let words = line_text(t, last)
         if last == line {
-            let before: u64 = 0
+            let cells = line_cells(mut t, line, words)
             let byte: u64 = 0
-            for c in words.chars() {
-                let u: u32 = c
-                let w = ui.tokens.scalar_width(u)
-                if before + w > col { break }
-                before += w
-                let one: str = ""
-                std.text.push_char(mut one, c)
-                byte += one.len()
-            }
-            if byte >= words.len() { return "" }
+            while byte < cells.len() && cells[byte].1 <= col { byte += 1 }
+            if byte >= cells.len() { return "" }
             at = text.len() + byte
         }
         text = "$text$words"
@@ -201,4 +236,14 @@ fn shaped(was: bool, printed: [u8]) -> bool {
         if j + 1 < printed.len() && printed[j] == ' ' && printed[j + 1] == 'q' { out = n != 0 }
     }
     out
+}
+
+/// The same over what is read piece by piece: `tail` keeps the end of the last piece, for a code cut in two.
+fn shaped_on(mut tail: Vec<u8>, was: bool, printed: [u8]) -> bool {
+    tail.push_bytes(printed)
+    let now = shaped(was, tail.view_of())
+    // the longest code but its last byte
+    let from = tail.len() - std.num.min(tail.len(), 6u64)
+    tail = tail.view_of()[from..tail.len()].to_vec()
+    now
 }
