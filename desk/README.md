@@ -340,7 +340,8 @@ The files and folders of the desktop folder lie on the bare ground of a flat des
 The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_icons=2`): As the look, Off, On.
 
 - The folder is `XDG_DESKTOP_DIR` of `user-dirs.dirs`, else `~/Desktop`. Where it is not there there are no icons, and
-  it is not made; one that names the home folder switches it off. Hidden files are left out.
+  it is made by the first thing put there (a drop, a paste, New Folder); where that file names the home itself (it says so that there is no
+  desktop, and Omarchy's does) it is `~/Desktop` too. Hidden files are left out.
 - They are on the first screen, from the look's corner down a column and then the next. Each has the look's or the
   icon theme's picture for its kind (a trusted `.desktop` file its own icon and name, below) and its name on at most two lines, cut in the middle.
 - A press selects, with `Ctrl` or `Shift` adds; a drag over bare ground frames what it selects; a press on bare
@@ -778,7 +779,8 @@ folder). The dock's file key and the person's default file manager are as they w
   left with it held) ends what it began, so the wheel is not kept from the lists (`buttons_heard`, `src/hands.blood`).
 - **Get Info closed** gives the keys back to the window that had them.
 - **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
-  Trash too), a name of the path, the Up key, a column beside the window's own, another Files window or the desktop, and the desktop's icons onto a window. A drag
+  Trash too), a name of the path, the Up key, a column beside the window's own, another Files window or the desktop, and the desktop's icons onto a window. They go over
+  a screen's edge as a window does, and the bare ground of every screen is the desktop (the icons stay on the first). A drag
   moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
   another of the column's drives. What takes them is marked (`drop`) and the pointer says copy or no; `Esc` ends it.
   It is one step of Undo. Nothing is dragged to or from another app.

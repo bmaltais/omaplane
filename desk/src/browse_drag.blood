@@ -108,6 +108,28 @@ fn Page.browse_drag_start(mut p: Page, k: u64, file: str, x: f32, y: f32, click:
     p.plane.browse.drag = .Some(FilesDrag { from: p.plane.browse.wins[k].id, at: folder, folder: held, paths, start: [x, y], file: file.clone(), click, hand: p.carried_from_window(k, file, x, y) })
 }
 
+/// The pointer has the drag at `x y` of the window it was pressed in, whose edges it may be past: the view of the
+/// screen it is then over says what is there, as for a window moved across (crossing.blood).
+fn Page.browse_drag_across(mut p: Page, win: u64, move from: FilesDrag, x: f32, y: f32, mods: u32) needs { outside.Win } {
+    let back = p.at
+    let (k, at_x, at_y): (u64, f32, f32) = (back, x, y)
+    if p.views.len() > 1 && (x < 0.0 || y < 0.0 || x >= p.v.w.to_f32() || y >= p.v.h.to_f32()) {
+        if p.view_under(win, back, true, x, y) is .Some(other) {
+            k = other.0
+            at_x = other.1
+            at_y = other.2
+        }
+    }
+    // the picture of the files leaves the view it was in
+    if from.view != k && from.view < p.views.len() { p.views[from.view].dirty = true }
+    p.turn_to(k)
+    p.v.front.at = [at_x, at_y]
+    p.v.at = [at_x, at_y]
+    p.browse_drag_over(from, at_x, at_y, mods)
+    p.turn_to(back)
+    if k != back { p.views[k].dirty = true }
+}
+
 /// The pointer has the drag at window position `x y` with the keys `mods`: what is there, and what it would do.
 fn Page.browse_drag_over(mut p: Page, move from: FilesDrag, x: f32, y: f32, mods: u32) {
     let d = from
@@ -171,10 +193,11 @@ fn Page.browse_drag_over(mut p: Page, move from: FilesDrag, x: f32, y: f32, mods
         if p.browse_trashed(into) { kind = DROP_TRASH }
         // (never what is shown already, what is dragged or a folder of it, or the Trash)
         if !spring.starts_with("/") || spring == p.plane.browse.wins[k].folder || kind == DROP_TRASH || d.paths.any({ path => spring == path || spring.starts_with("$path/") }) { spring = "" }
-    } else if d.from != 0 && p.desktop.on && p.desktop_bare(x, y) {
+    } else if d.from != 0 && p.desktop_takes_at(x, y) {
         into = p.desktop.listing.folder.clone()
         kind = DROP_FOLDER
-        if p.desktop_at([x + p.v.camera.to.pan_x, y + p.v.camera.to.pan_y]) is .Some(i) {
+        // (the icons lie on the first screen)
+        if p.desktop_here() && p.desktop_at([x + p.v.camera.to.pan_x, y + p.v.camera.to.pan_y]) is .Some(i) {
             let file: str = p.desktop.listing.items[i].file.clone()
             if file == BIN { kind = DROP_TRASH } else if p.desktop.listing.items[i].icon == "folder" && !p.desktop.listing.items[i].entry { into = p.desktop_path(file) }
         }
@@ -303,7 +326,7 @@ fn Page.browse_spring(mut p: Page) {
 }
 
 /// The pointer while something is dragged. True: the event is the drag's alone.
-fn Page.browse_drag_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, std.sys.Fs } {
+fn Page.browse_drag_event(mut p: Page, win: u64, ev: outside.Event) -> bool needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, std.sys.Fs } {
     let .Some(d) = p.plane.browse.drag.clone() else { return false }
     let kind = ev.kind
     // a box, or a heading's edge: no file is in the hand
@@ -336,9 +359,7 @@ fn Page.browse_drag_event(mut p: Page, ev: outside.Event) -> bool needs { host.w
             return false
         }
         if !d.moved && std.f32.hypot(ev.x - d.start[0], ev.y - d.start[1]) <= DESK_DRAG_PX { return false }
-        p.v.front.at = [ev.x, ev.y]
-        p.v.at = [ev.x, ev.y]
-        p.browse_drag_over(d.clone(), ev.x, ev.y, ev.mods)
+        p.browse_drag_across(win, d.clone(), ev.x, ev.y, ev.mods)
         return true
     }
     if kind == outside.WHEEL && d.moved {
@@ -357,7 +378,7 @@ fn Page.browse_drag_event(mut p: Page, ev: outside.Event) -> bool needs { host.w
             return false
         }
         // (a release says no keys: those of the last move, or a change of them since)
-        p.browse_drag_over(d.clone(), ev.x, ev.y, p.v.hands.mods)
+        p.browse_drag_across(win, d.clone(), ev.x, ev.y, p.v.hands.mods)
         if std.mem.take(mut p.plane.browse.drag) is .Some(last) { p.browse_drop(last) }
         p.v.hands.hold = .Nothing
         p.settings_redraw()
@@ -382,12 +403,13 @@ fn Page.browse_drag_event(mut p: Page, ev: outside.Event) -> bool needs { host.w
 }
 
 /// What the drag ends in, where it was let go.
-fn Page.browse_drop(mut p: Page, d: FilesDrag) needs { desk.ffi.Proc } {
+fn Page.browse_drop(mut p: Page, d: FilesDrag) needs { desk.ffi.Proc, std.sys.Fs } {
     if d.kind == DROP_NONE || d.kind == DROP_HOME { return }
     if d.kind == DROP_APP {
         p.bundle_drop(d.on, d.paths[0])
         return
     }
+    if d.into == p.desktop.listing.folder { p.desktop_folder_made() }
     if d.kind == DROP_TRASH {
         p.plane.browse.acts.push(BrowseAct { what: ACT_TRASH, win: d.from, folder: d.folder.clone(), paths: d.paths.clone(), trash: p.plane.browse.trash.clone(), zone: p.plane.browse.zone.now })
     } else if d.copy {
@@ -398,19 +420,20 @@ fn Page.browse_drop(mut p: Page, d: FilesDrag) needs { desk.ffi.Proc } {
 }
 
 /// The desktop's chosen icons are dragged, at window position `x y`: over a files window it shows what it takes.
-fn Page.browse_drag_desktop(mut p: Page, x: f32, y: f32, mods: u32) {
+fn Page.browse_drag_desktop(mut p: Page, win: u64, x: f32, y: f32, mods: u32) needs { outside.Win } {
     let d = FilesDrag { from: 0, folder: p.desktop.listing.folder.clone(), paths: [] }
     for file in p.desktop_chosen() { if !a_pseudo(file) && !a_stack(file) { d.paths.push(p.desktop_path(file)) } }
     if d.paths.is_empty() { return }
     // what was taken up is read once, as the drag begins
     d.hand = if p.plane.browse.drag is .Some(h) && h.from == 0 { h.hand.clone() } else { p.carried_from_desktop() }
-    p.browse_drag_over(d, x, y, mods)
+    if p.plane.browse.drag is .Some(was) { d.view = was.view }
+    p.browse_drag_across(win, d, x, y, mods)
 }
 
 /// They are let go at `x y`: true where a files window has them (else the desktop's own rules do).
-fn Page.browse_drop_desktop(mut p: Page, x: f32, y: f32) -> bool needs { desk.ffi.Proc } {
+fn Page.browse_drop_desktop(mut p: Page, win: u64, x: f32, y: f32) -> bool needs { outside.Win, desk.ffi.Proc, std.sys.Fs } {
     if p.plane.browse.drag.is_none() { return false }
-    p.browse_drag_desktop(x, y, p.v.hands.mods)
+    p.browse_drag_desktop(win, x, y, p.v.hands.mods)
     let .Some(d) = std.mem.take(mut p.plane.browse.drag) else { return false }
     p.settings_redraw()
     if d.on == 0 { return false }
