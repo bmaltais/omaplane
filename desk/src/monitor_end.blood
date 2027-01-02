@@ -1,0 +1,108 @@
+/// Ending a process from System Monitor. The question is the desk's own card and there is no action for it, so that
+/// no look, bar, command or agent can name it; an agent's hand neither opens it (monitor_hands) nor answers it
+/// (agent_link_see.blood, `link_secret_up`).
+namespace desk.app
+
+const MONITOR_TERM: i32 = 15
+const MONITOR_KILL: i32 = 9
+
+/// A number of `/proc`'s, the largest where it is none: nobody's.
+fn monitor_num(word: str) -> u32 {
+    let n: u64 = std.num.parse_u64(word) catch { std.Malformed { .. } | std.Overflow { .. } => { std.u32.MAX.to_u64() } }
+    n.to_u32()
+}
+
+/// A small file of `/proc`, whatever its bytes; "" where it cannot be read.
+fn monitor_proc_text(path: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { return "" } }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// The parents of `pid`, to the first.
+fn monitor_above(pid: u32) -> Vec<u32> needs { std.sys.Fs } {
+    let out: Vec<u32> = []
+    let at = pid
+    for _ in 0..64 {
+        let .Some((_, rest)) = monwire.stat_parts(monitor_proc_text("/proc/$at/stat")) else { break }
+        at = monitor_num(rest[1])
+        if at <= 1 { break }
+        out.push(at)
+    }
+    out
+}
+
+/// Why the process that has `pid` now, and started at `start`, is not ended; "" where it may be.
+fn monitor_may(pid: u32, start: u64) -> str needs { std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+    let .Some((name, rest)) = monwire.stat_parts(monitor_proc_text("/proc/$pid/stat")) else { return "it has ended" }
+    if rest[19] != "$start" { return "it has ended" }
+    let uid: u32 = std.u32.MAX
+    for line in monitor_proc_text("/proc/$pid/status").lines() {
+        let w = std.text.split(line.replace("\t", " "), " ")
+        if w.len() > 1 && w[0] == "Uid:" { uid = monitor_num(w[1]) }
+    }
+    let exe: str = std.sys.Fs.read_link("/proc/$pid/exe") catch { std.sys.IoError { .. } => { "" } }
+    let own: u32 = launch.Posix.getpid().to_u32()
+    monitor_refused(pid, uid, name, exe, desk.ffi.Proc.getuid(), own, monitor_above(own).view_of(), own_folder())
+}
+
+/// `signal` to that process and no other: its descriptor is taken first, so a number given again meanwhile is not
+/// hit. "" when sent.
+fn monitor_send(pid: u32, start: u64, signal: i32) -> str needs { std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+    let fd = launch.Posix.pidfd(pid.to_i32(), 0u32)
+    if fd < 0 { return "it has ended" }
+    let why = monitor_may(pid, start)
+    if why.is_empty() && desk.ffi.Proc.pidfd_send(fd, signal, 0u64, 0u32) != 0 { why = "the system refused" }
+    let _ = launch.Posix.close(fd)
+    why
+}
+
+/// The card that asks about the chosen line. `force`: it is killed, not asked to end.
+fn Page.monitor_ask(mut p: Page, force: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+    // an agent's hand asks for nothing to be ended
+    if p.agent_link.handing { return }
+    let row: Option<MonRow> = for r in p.plane.monitor.rows { if r.key == p.plane.monitor.selected && !r.heading { break .Some(r.clone()) } } else { .None }
+    let .Some(r) = row else { return }
+    let targets: Vec<(u32, u64)> = []
+    let why: str = ""
+    for t in r.roots {
+        let no = monitor_may(t.0, t.1)
+        if no.is_empty() { targets.push(t) } else { why = no }
+    }
+    if targets.is_empty() {
+        p.plane.monitor.said = "${r.name} is not ended: $why"
+        p.settings_redraw()
+        return
+    }
+    let more: str = if targets.len() > 1 { " and ${targets.len() - 1} more" } else { "" }
+    let which = "Process ${targets[0].0}$more."
+    let question: str = if force { "Force ${r.name} to quit?" } else { "End ${r.name}?" }
+    let means: str = if force { "$which It is stopped at once. Unsaved work in it is lost." } else { "$which Unsaved work in it is lost." }
+    p.plane.monitor.ask = .Some(MonAsk { key: r.key.clone(), name: r.name.clone(), targets, wins: r.wins.clone(), force })
+    let id = p.plane.monitor.id
+    p.leave()
+    p.point_nowhere()
+    p.v.seat.hover = 0
+    p.v.front.menu = Menu {}
+    p.put_question(Closing { of: id, near: p.seen_box(id), question, means, keep: true, no: "Cancel", yes: if force { "Force" } else { "End" }, task: true })
+}
+
+/// The card was answered with its right key. An app with windows is first asked to close them; asked again, and for
+/// what has none, the processes are told to end.
+fn Page.monitor_agreed(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, desk.ffi.Proc, launch.Posix, std.os.Libc } {
+    let .Some(a) = std.mem.replace(mut p.plane.monitor.ask, .None) else { return }
+    if !a.force && !a.wins.is_empty() && !p.plane.monitor.closed.contains(a.key) {
+        p.plane.monitor.closed.push(a.key.clone())
+        for win in a.wins { if p.plane.slab_index(win) is .Some(_) { p.do_(desk.act.call("app.close").word("app", space.slab_name(win))) } }
+        p.plane.monitor.said = "${a.name} was asked to close. Still there? ${p.plane.monitor.look.end} again ends it."
+    } else {
+        let why: str = ""
+        for t in a.targets {
+            let no = monitor_send(t.0, t.1, if a.force { MONITOR_KILL } else { MONITOR_TERM })
+            if !no.is_empty() { why = no }
+        }
+        p.plane.monitor.said = if why.is_empty() { "${a.name} was ${if a.force { "forced to quit" } else { "told to end" }}" } else { "${a.name}: $why" }
+        // and read again at once, to show it gone
+        p.plane.monitor.next = std.perf.now_ns() + MONITOR_SECOND_NS
+    }
+    p.settings_redraw()
+}

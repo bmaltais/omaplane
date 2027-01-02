@@ -1,0 +1,191 @@
+/// System Monitor's list on plain data: processes by app, their order, what is looked for, and which may never be
+/// ended.
+namespace desk.app
+
+/// A window of the desk's and the process behind it (`start`: the one the desk started for it).
+struct MonApp { win: u32, pid: i32, start: i32, name: str, icon: str }
+
+/// A line of the list. `key` stays with what the line is of while the list moves: `a:NAME` an app, `p:PID:START` a
+/// process, `h:...` a heading. `wins`: the app's windows.
+struct MonRow {
+    key: str
+    name: str
+    icon: str = ""
+    depth: u32 = 0
+    heading: bool = false
+    group: bool = false
+    open: bool = false
+    wins: Vec<u32> = []
+    pid: u32 = 0
+    start: u64 = 0
+    uid: u32 = 0
+    user: str = ""
+    state: str = ""
+    threads: u32 = 0
+    cpu: f32 = 0.0
+    mem: u64 = 0
+    /// An app's processes that no other of its processes started.
+    roots: Vec<(u32, u64)> = []
+}
+
+fn monitor_key(p: monwire.Proc) -> str { "p:${p.pid}:${p.start}" }
+
+/// The app each process belongs to: the first of it and its ancestors that has a window or was started for one
+/// (`""`: none). The desk's other children are its own.
+fn monitor_owners(procs: [monwire.Proc], apps: [MonApp], desk: u32) -> Vec<str> {
+    let parent: Map<u32, u32> = Map.new()
+    for p in procs { parent.insert(p.pid, p.parent) }
+    let of: Map<u32, str> = Map.new()
+    for a in apps {
+        if a.pid > 0 { of.insert(a.pid.to_u64().to_u32(), a.name.clone()) }
+        if a.start > 0 { of.insert(a.start.to_u64().to_u32(), a.name.clone()) }
+    }
+    of.insert(desk, "omaplane")
+    let out: Vec<str> = []
+    for p in procs {
+        let at = p.pid
+        let found: str = ""
+        for _ in 0..64 {
+            if of.lookup(at) is .Some(name) {
+                found = name
+                break
+            }
+            at = parent.lookup(at) ?? 0u32
+            if at <= 1 { break }
+        }
+        out.push(found)
+    }
+    out
+}
+
+/// Whether a process is among what is looked for (`q` in small letters): by its name or its number.
+fn monitor_fits(q: str, name: str, pid: u32) -> bool { q.is_empty() || name.lower().contains(q) || "$pid" == q }
+
+fn monitor_line(p: monwire.Proc, depth: u32) -> MonRow {
+    MonRow { key: monitor_key(p), name: p.name.clone(), depth, pid: p.pid, start: p.start, uid: p.uid, user: p.user.clone(), state: p.state.clone(), threads: p.threads, cpu: p.cpu, mem: p.mem, roots: [(p.pid, p.start)] }
+}
+
+/// Which of two lines comes first when sorted by `by`; `turned`: the other way round. Numbers are largest first.
+fn monitor_order(a: MonRow, b: MonRow, by: str, turned: bool) -> std.Ordering {
+    let o: std.Ordering = if by == "cpu" { (b.cpu * 100.0).to_u32().cmp((a.cpu * 100.0).to_u32()) }
+        else if by == "memory" { b.mem.cmp(a.mem) }
+        else if by == "pid" { a.pid.cmp(b.pid) }
+        else if by == "threads" { b.threads.cmp(a.threads) }
+        else if by == "user" { a.user.cmp(b.user) }
+        else { a.name.lower().cmp(b.name.lower()) }
+    let o2 = o.then(a.name.lower().cmp(b.name.lower())).then(a.pid.cmp(b.pid))
+    if turned { o2.reverse() } else { o2 }
+}
+
+/// The lines shown. `grouped`: the apps with their sums, each unfolded when its key is in `open`, then the rest under
+/// a heading; else every process. `query`: only what has it in its name or is its number.
+fn monitor_rows(procs: [monwire.Proc], apps: [MonApp], desk: u32, grouped: bool, by: str, turned: bool, query: str, open: [str]) -> Vec<MonRow> {
+    let q = query.lower()
+    let loose: Vec<MonRow> = []
+    let out: Vec<MonRow> = []
+    if !grouped {
+        for p in procs { if monitor_fits(q, p.name, p.pid) { loose.push(monitor_line(p, 0)) } }
+        loose.sort_by({ a, b => monitor_order(a, b, by, turned) })
+        return loose
+    }
+    let owners = monitor_owners(procs, apps, desk)
+    let groups: Vec<MonRow> = []
+    let members: Vec<Vec<MonRow>> = []
+    let at: Map<str, u64> = Map.new()
+    let mine: Map<u32, str> = Map.new()
+    for i in 0..procs.len() { mine.insert(procs[i].pid, owners[i].clone()) }
+    for i in 0..procs.len() {
+        let p = procs[i].clone()
+        let name: str = owners[i].clone()
+        if name.is_empty() {
+            if monitor_fits(q, p.name, p.pid) { loose.push(monitor_line(p, 1)) }
+            continue
+        }
+        let g: u64 = match at.lookup(name) {
+            .Some(g) => g
+            .None => {
+                let row = MonRow { key: "a:$name", name: name.clone(), group: true }
+                for a in apps {
+                    if a.name != name { continue }
+                    row.icon = a.icon.clone()
+                    row.wins.push(a.win)
+                }
+                groups.push(row)
+                members.push([])
+                at.insert(name.clone(), groups.len() - 1)
+                groups.len() - 1
+            }
+        }
+        groups[g].cpu += p.cpu
+        groups[g].mem += p.mem
+        groups[g].threads += p.threads
+        // the app's own number: of the processes no other of its processes started
+        if (mine.lookup(p.parent) ?? "") != name {
+            groups[g].roots.push((p.pid, p.start))
+            if groups[g].pid == 0 || p.pid < groups[g].pid {
+                groups[g].pid = p.pid
+                groups[g].start = p.start
+                groups[g].uid = p.uid
+                groups[g].user = p.user.clone()
+            }
+        }
+        members[g].push(monitor_line(p, 1))
+    }
+    let order: Vec<(MonRow, u64)> = []
+    for g in 0..groups.len() {
+        if monitor_fits(q, groups[g].name, groups[g].pid) || members[g].any({ m => monitor_fits(q, m.name, m.pid) }) { order.push((groups[g].clone(), g)) }
+    }
+    order.sort_by({ a, b => monitor_order(a.0, b.0, by, turned) })
+    if !order.is_empty() { out.push(MonRow { key: "h:apps", name: "Apps (${order.len()})", heading: true }) }
+    for (kept, g) in order {
+        let row: MonRow = kept.clone()
+        row.open = open.any({ k => k == row.key }) || (!q.is_empty() && !monitor_fits(q, row.name, row.pid))
+        let unfolded = row.open
+        out.push(row.clone())
+        if !unfolded { continue }
+        let inside = members[g].clone()
+        inside.sort_by({ a, b => monitor_order(a, b, by, turned) })
+        for m in inside { if monitor_fits(q, m.name, m.pid) || monitor_fits(q, groups[g].name, groups[g].pid) { out.push(m.clone()) } }
+    }
+    loose.sort_by({ a, b => monitor_order(a, b, by, turned) })
+    if !loose.is_empty() {
+        out.push(MonRow { key: "h:rest", name: "Background (${loose.len()})", heading: true })
+        for r in loose { out.push(r.clone()) }
+    }
+    out
+}
+
+/// Why a process is never ended, "" where it may be. `exe`: its program's file ("" unread); `above`: the desk's
+/// ancestors; `ours`: the folder the desk's programs are in.
+fn monitor_refused(pid: u32, uid: u32, name: str, exe: str, me: u32, desk: u32, above: [u32], ours: str) -> str {
+    let parts = std.text.split(exe, "/")
+    let file: str = if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+    if pid <= 1 { return "it is the system's first process" }
+    if uid != me { return "it is not yours" }
+    if pid == desk || name.starts_with("omaplane") || file.starts_with("omaplane") || (!ours.is_empty() && exe.starts_with("$ours/")) { return "it is omaplane's own" }
+    if above.any({ a => a == pid }) { return "omaplane itself runs under it" }
+    for n in [name.clone(), file] {
+        if n == "Hyprland" || n == "hyprland" || n == "start-hyprland" || n == "systemd" || n == "(sd-pam)" || n.starts_with("dbus") { return "the session needs it" }
+    }
+    ""
+}
+
+/// Bytes as a person reads them.
+fn monitor_bytes(n: u64) -> str {
+    if n < 1000 { return "$n B" }
+    let units = ["KB", "MB", "GB", "TB"]
+    let v: f32 = n.to_f32() / 1024.0
+    let u: u64 = 0
+    while v >= 1000.0 && u < 3 {
+        v = v / 1024.0
+        u += 1
+    }
+    "${monitor_tenths(v)} ${units[u]}"
+}
+
+/// A number with one figure after the point, none from 100 on.
+fn monitor_tenths(v: f32) -> str {
+    if v >= 100.0 { return "${std.f32.round(v).to_u32()}" }
+    let t = std.f32.round(v * 10.0).to_u32()
+    "${t / 10}.${t % 10}"
+}
