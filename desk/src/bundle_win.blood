@@ -59,6 +59,8 @@ struct BundleWin {
     flashed: u64 = 0
     /// Whether it was told that it is the wallpaper, or is not (bundle_wall.blood); none yet.
     told_wall: Option<bool> = .None
+    /// What it says for the bar (bundle_bar.blood).
+    bar: BarSaid = BarSaid {}
     /// The size last asked for, by the boxes that show.
     sized: [u32; 2] = [0; 2]
     /// The part under the pointer.
@@ -90,6 +92,8 @@ struct Bundles {
     stale: bool = true
     /// The app chosen as the wallpaper (bundle_wall.blood).
     wall: AppWall = AppWall {}
+    /// The apps' signs in the bar and their panel (bundle_bar.blood).
+    bar: AppBar = AppBar {}
     /// Runners of closed windows that still hear the end of a stroke.
     leaving: Vec<CanvasLeaving> = []
     /// The window a paste was asked for.
@@ -352,12 +356,12 @@ fn Page.bundle_resize(mut p: Page, k: u64, want: [u32; 2]) needs { host.wire.Wir
     p.do_(desk.act.call("app.resize").word("app", space.slab_name(id)).num("width", std.f32.min(want[0].to_f32(), p.v.w.to_f32() - 32.0)).num("height", std.f32.min(tall, p.v.h.to_f32() - 96.0)))
 }
 
-/// The bar of window `id` as its app has it: its theme may round the corners its own way, and a fixed size has the
-/// maximise key greyed, where that key is a disc.
+/// The bar of window `id` as its app has it: its theme may round the corners its own way, and one that is not
+/// maximised has that key greyed, where that key is a disc.
 fn Page.bundle_chrome(p: Page, id: u32, mut chrome: kit.look.Chrome) {
     let .Some(k) = p.bundle_index(id) else { return }
     chrome.radius = p.plane.bundles.wins[k].theme.number("window", "radius", chrome.radius)
-    if chrome.disc(1) && !p.bundle_resizable(k) { chrome.places[1] = p.look.chrome.places[1] }
+    if chrome.disc(1) && !p.maxable(id) { chrome.places[1] = p.look.chrome.places[1] }
 }
 
 /// The radius of the window's corners.
@@ -387,6 +391,17 @@ fn Page.sizeable(p: Page, id: u32) -> bool {
         .None => true
     }
 }
+
+/// Whether it may fill the screen, a half of it or a tile: where its size may change, and neither the look's file nor
+/// the app says `maximize = false`.
+fn Page.maxable(p: Page, id: u32) -> bool {
+    match p.bundle_index(id) {
+        .Some(k) => p.bundle_resizable(k) && p.plane.bundles.wins[k].theme.flag("window", "maximize", !p.plane.bundles.wins[k].info.small)
+        .None => true
+    }
+}
+
+fn Page.fixed_why(p: Page, id: u32) -> str { if p.sizeable(id) { "it is not maximised: the app says so, or its look" } else { FIXED_SIZE.clone() } }
 
 /// The least size a window of app `k` is dragged to, as `w h` of its content.
 fn Page.bundle_least(p: Page, k: u64) -> (f32, f32) {
@@ -434,6 +449,7 @@ fn Page.bundle_start(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, s
     p.plane.bundles.wins[k].why = ""
     p.plane.bundles.wins[k].answered = false
     p.plane.bundles.wins[k].told_wall = .None
+    p.plane.bundles.wins[k].bar = BarSaid {}
     p.plane.bundles.wins[k].unsaved = false
     p.plane.bundles.wins[k].focus = ""
     p.plane.bundles.wins[k].menu = ""
@@ -534,6 +550,7 @@ fn Page.bundle_heard(mut p: Page, k: u64, line: str) needs { desk.ffi.Proc, laun
     p.bundle_files_heard(k, said.files.view_of(), by_hand)
     p.bundle_fonts_heard(k, said.fonts)
     p.appwall_heard(k, said.state, said.wallpaper, by_hand)
+    if said.bar is .Some(bar) { p.appbar_new(.Some(k), bar.clone()) }
     if said.pick_colour { p.bundle_pick_asked(k, by_hand) }
     if said.focus is .Some(id) {
         p.plane.bundles.wins[k].focus = if p.plane.bundles.wins[k].parts.any({ part => part.id == id && part.kind == B_FIELD }) { id.clone() } else { "" }
@@ -588,7 +605,7 @@ fn bundle_info_copy(a: BundleInfo) -> BundleInfo {
     for l in a.looks { looks.push(BundleLook { name: l.name.clone(), text: l.text.clone() }) }
     let boxes: Vec<BundleBox> = []
     for b in a.boxes { boxes.push(BundleBox { name: b.name.clone(), wide: b.wide, tall: b.tall, add: b.add }) }
-    BundleInfo { path: a.path.clone(), id: a.id.clone(), files: a.files, opens: a.opens.clone(), name: a.name.clone(), maker: a.maker.clone(), icon: a.icon.clone(), why: a.why.clone(), wide: a.wide, tall: a.tall, least_wide: a.least_wide, least_tall: a.least_tall, fixed: a.fixed, menus_shown: a.menus_shown, wallpaper: a.wallpaper, page: a.page, terminal: a.terminal, hash: a.hash.clone(), values, looks, boxes }
+    BundleInfo { path: a.path.clone(), id: a.id.clone(), files: a.files, opens: a.opens.clone(), name: a.name.clone(), maker: a.maker.clone(), icon: a.icon.clone(), why: a.why.clone(), wide: a.wide, tall: a.tall, least_wide: a.least_wide, least_tall: a.least_tall, fixed: a.fixed, small: a.small, menus_shown: a.menus_shown, wallpaper: a.wallpaper, page: a.page, terminal: a.terminal, hash: a.hash.clone(), values, looks, boxes }
 }
 
 /// Once a turn of the loop.
@@ -624,6 +641,7 @@ fn Page.bundle_turn(mut p: Page) needs { DeskWatch, host.wire.Wire, host.wire.Se
         p.bundle_watch()
         p.bundle_scan("")
     }
+    p.appbar_turn()
     p.bundle_files_turn()
     p.bundle_fonts_turn()
     p.term_orphans()
@@ -760,5 +778,6 @@ fn Page.bundle_line(p: Page) -> str {
         out.push(p.parts_said("ab:${w.id}:"))
     }
     out.push(p.appwall_line())
+    out.push(p.appbar_line())
     out
 }

@@ -684,10 +684,14 @@ folder). The dock's file key and the person's default file manager are as they w
   old one to the Trash first and gives the new one its name. JPEG stays JPEG (quality 90), PNG stays PNG. One at a
   time on the hand's thread, said in the strip where a copy is, with its stop; those made stay, and one Undo takes all
   of them back. A picture is read as Quick Look reads one (at most 256 MB and 120 million pixels) and turned as its
-  EXIF says; a broken or larger one is said and the rest go on. **The new file has the pixels only**: camera, place,
-  date, colour profile and every other note of the old one are not carried over, and 16 bits become 8. Sizes, modes
-  and names are those of Microsoft PowerToys' Image Resizer (MIT, `LICENSE-PowerToys`), written anew here (it keeps
-  the metadata; this does not).
+  EXIF says; a broken or larger one is said and the rest go on, and so is an animated PNG, which is left as it is
+  (16 bits become 8). **The new file keeps what the old one says of the picture** (`src/pictures_keep.blood`): camera,
+  date taken, place, captions and colour profile (JPEG: Exif, XMP, IPTC, ICC and the density; PNG: its colour, size,
+  text, time and Exif pieces). It is corrected where the pixels changed (the sizes, and in a JPEG "upright"). No old
+  small picture is carried: no thumbnail, maker's preview, second picture or extended XMP, so nothing cut away stays
+  in the file. A broken piece is left out and the resize goes on. Not carried: a JPEG's comment, a colour profile that
+  is grey or CMYK, a PNG's compressed XMP and "Raw profile type" dumps, and any piece not named here. Sizes, modes and
+  names are those of Microsoft PowerToys' Image Resizer (MIT, `LICENSE-PowerToys`), written anew here.
 - **Keys.** Arrows (`Shift` extends), `Enter` (opens; in Glass renames), `Ctrl+O` or `Ctrl+Down` opens,
   `Backspace`, `Alt+Up` up, `Alt+Left` and `Alt+Right` (or `Ctrl+[` and `Ctrl+]`) back and forward, `F2` rename,
   `Del` (Glass also `Ctrl+Backspace`) to the Trash, `Space` Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D`
@@ -756,11 +760,28 @@ Files window (double click, `Ctrl+O`, Skylight's `Enter`) or from an icon on the
   the wheel zoom, the wheel about the pointer; `Ctrl+0`, `Ctrl+9` fit, `Ctrl+1` actual size; a drag moves a picture
   larger than the window. `Ctrl+R` and `Ctrl+L` turn it, for the view only. `Ctrl+W` closes; `Esc` fits a zoomed
   picture, else closes. `viewer.do what=…` does the same.
-- **Files are safe.** The viewer only reads. It never writes to, renames or deletes a file.
-- **Limits.** A file over 128 MB or 80 million pixels is not shown. One longer than 4096 px on a side is made smaller
+- **Editing** (PNG and JPEG; the toolbar's Edit or `Ctrl+E`). Turn left and right (`Ctrl+L`, `Ctrl+R`), flip,
+  crop by dragging the frame (free, the picture's own shape, 1:1, 4:3, 16:9), straighten by a slider, and light,
+  contrast, saturation and warmth. Compare, or `M`, held, shows the picture as it was. Undo and Redo (`Ctrl+Z`,
+  `Ctrl+Shift+Z`) are the edit's own, Reset takes it all back. `Enter` ends the crop, `Esc` ends the crop or cancels.
+  "Save a copy" (`Ctrl+S`) writes `NAME (Edited).jpg` beside it, never over a file, and shows it; "Replace" sends the
+  old one to the Trash and gives the new one its name. One `Ctrl+Z` in the viewer or in Files takes either back. The
+  new file keeps what the old one said of the picture ("Resize Pictures" above). Cancel, closing, or going to another
+  picture with edits not saved asks first (quitting omaplane does not). The edit is shown on a copy no larger than the
+  window, made on the reading threads; saving does it to the whole picture on the hand's thread. An animated PNG, and
+  WebP and BMP, are not edited. In Glass the tools are in the toolbar and the sliders in a panel at the right with the
+  save keys under them; in Skylight Crop and Adjust and the save keys are on the bar. The sizes and colours are the
+  look's file's (`edit_*`, `crop_*`). From `--do` and agents: `viewer.do what=edit|flip|crop|ratio|straighten|light|
+  contrast|saturation|warmth|reset|undo-edit|redo-edit|save|replace|cancel`, with `with=` for a value. The set of
+  edits follows [Microsoft's photo editor sample](https://github.com/microsoft/Windows-appsample-photo-editor) (MIT),
+  written anew here.
+- **Files are safe.** The viewer only reads until Save is pressed. A save never writes over a file, and what it
+  replaces goes to the Trash first.
+- **Limits.** A file over 128 MB or 120 million pixels is not shown or edited. One longer than 4096 px on a side is made smaller
   for the graphics card, so its actual size is not as sharp as the file. A broken, empty or vanished file says so.
 - **Reading** is on two threads of its own, so a drive that hangs holds neither the desk nor the next picture.
-- **Safe connections** are refused `viewer.open` and `viewer.do`, and a look's file may not name them.
+- **Safe connections** are refused `viewer.open` and `viewer.do` (so they can neither save nor replace), and a
+  look's file may not name them.
 - **For other kinds of page.** The window asks only how many pages a file has, how large a page is and for its
   pixels at a scale (`src/viewer_pages.blood`); a picture is one page.
 - **PDF documents** open in it from the Files window's menu ("Open in viewer") and by `viewer.open file=…`; a double
@@ -780,8 +801,8 @@ Files window (double click, `Ctrl+O`, Skylight's `Enter`) or from an icon on the
 - **Not yet:** maximise, full screen and snapping of the window, a second window, thumbnails, a slide show, the
   picture shown again after a restart, and noticing that the folder changed while a picture is shown.
 
-The checks: `tools/viewer-window.sh [OUT [glass|sky|plain]]` on made-up pictures and `tools/viewer-pdf.sh` (the same
-arguments) on made-up PDFs, in a hidden session.
+The checks: `tools/viewer-window.sh [OUT [glass|sky|plain]]` on made-up pictures, `tools/viewer-edit.sh` (the same
+arguments) for editing, and `tools/viewer-pdf.sh` on made-up PDFs, in a hidden session.
 
 ## Apps in one file
 
@@ -813,6 +834,7 @@ window. It is a first version.
   look file holds values only:
   - `[app]`: the app's own `[values.*]`.
   - `[window]`: `width`, `height` (the whole window, its title bar counted), `min_width`, `min_height`, `resizable`,
+    `maximize` (`false`: it is resized, but never fills the screen, a half or a tile),
     `radius`, `title` (`merged`: no bar), `keys = [x, y]` (where the first window key lies with no bar).
   - `[window.BOX]`: `width`, `height`, `add_width`, while box BOX shows.
   - `[box.BOX]` (`root` is the window): `gap`, `margin`, `row_height` (also of one part: `[box.ID]`), `width`,
@@ -826,7 +848,8 @@ window. It is a first version.
     one round a box or a canvas), `mark` (`arrows`: a pop-up key, whose list opens with the chosen row over it;
     `none`: no ▾; `sign`: a key's sign beside its words), `sheet` (a box shown over the window, the rest dimmed and not
     pressed), `under` (a canvas drawn under the window's words and keys, up to its top where it has no title bar;
-    not in a maximised window, where it lies over them), `shadow` on words: a shade behind them.
+    not in a maximised window, where it lies over them), `moves` (words, a box or a canvas the window is moved by, as by
+    a title bar; in a merged title every such part is, unless it opens a menu), `shadow` on words: a shade behind them.
   - `[day]`, `[night]`: `ground`; `[day.role.NAME]`: `fill`, `hover`, `pressed`, `on`, `chosen`, `words`, `border`,
     `border_top`, `border_bottom` (without a `border`: a hairline along that edge).
 
@@ -1002,6 +1025,21 @@ window. It is a first version.
   - It comes back after a restart. Only an app in `~/Applications` can be one. Turned off, or with another wallpaper
     chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
   - The check: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`.
+- **An app's sign in the bar** (`apps/ebb`). Any app may say one; none has to. An answer may carry
+  `"bar":{"sign":[…],"parts":[…]}`: the sign drawn as a key's, and the parts of a small panel.
+  - Off at first. The person turns it on in the app's menu ("Show in Menu Bar", in the words of the look), and off
+    there or by the sign's right button. Settings has "Signs of apps" with the other things on the HUD: Never takes
+    all of them away. The choice is kept in `~/.local/state/omaplane/apps/bar`.
+  - It stands where the bar's `signs` piece says (Glass: the top bar, the panel under it; Skylight: by the clock,
+    the panel over it; a look without that piece shows none). The piece's `panel_wide` and `panel_pad` size the panel.
+  - It is there while the app has a window or is the wallpaper. The desk adds the panel's last key, "Open NAME".
+  - Parts: `box`, `key` (a `sign`, a `swatch`), `words`, `switch`, `slider`, `tabs` and `row`, 48 at most, drawn with
+    the app's look, at most 480 high; what does not fit is left out. Anything else wrong and there is no sign.
+  - What is pressed comes back as `press`, `choose` or `slide` with `"bar":true`, to the window's run, or with no
+    window to the wallpaper's, whose answer is read for `bar` and `state` alone. Such an answer counts as no press:
+    it can copy nothing, ask for no file and set no wallpaper. A run says `bar` again, whole, when it changes (also
+    in its answer to a `wallpaper` line that told it a new `state`).
+  - A sign is drawn again only when it changes, never with the wallpaper's pictures.
 
   **The weather.** Nothing vanishes from one picture to the next: what is there dries, runs off the edge or falls
   out, also when the amount is lowered or the kind changes (reduced motion clears it at once). There is one wind, a
@@ -2433,7 +2471,8 @@ a look whose bar file has a `piece = signs`; a look without one never talks to t
 bar (`cell`, `columns`, `pad`, `over`, `round`, `icon`; the action `open signs`). Glass (`glass-top.toml`) has a key
 each, left of the desk's own, and leaves out those that say they are passive.
 
-A left press is the program's `Activate` (one that is only a menu, or cannot be activated, opens its menu), the right
+A left press is the program's `Activate` (one that is only a menu, or cannot be activated, opens its menu; with
+`menu_first = yes`, as in Glass, every one that has a menu), the right
 one opens its menu as rows of the desk's own, with submenus, separators, dim rows and ticks (`ContextMenu` where it
 has none), the middle one is `SecondaryActivate`. A row sends its program its own `clicked` and does nothing else.
 

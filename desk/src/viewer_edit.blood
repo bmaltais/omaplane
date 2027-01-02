@@ -1,0 +1,403 @@
+/// An edit of a picture, and its sums. A `Recipe` says what is done to a picture, in this order: mirrored left to
+/// right, turned by quarters, straightened (the largest rectangle of its shape with no empty corner is kept), cut,
+/// and its light and colour. The viewer shows it on a copy no larger than its window (`edit_preview`); saving does
+/// the same to the full picture (`picture_edited`). The set of edits follows Microsoft's photo editor sample
+/// (microsoft/Windows-appsample-photo-editor, MIT), written anew here.
+namespace desk.app
+
+/// The longest side of the copy that is edited, and the least of a side that a cut may keep (a share of it).
+const EDIT_SIDE: u32 = 2048
+const CROP_LEAST: f32 = 0.05
+/// The farthest a picture is straightened, degrees either way.
+const ANGLE_MOST: f32 = 45.0
+
+/// `angle`: degrees clockwise. `crop`: x, y, wide, high as shares of the straightened picture. The rest: -100 to 100,
+/// 0 as it is.
+@derive(Copy)
+struct Recipe {
+    turns: u32 = 0
+    flip: bool = false
+    angle: f32 = 0.0
+    crop: [f32; 4] = [0.0, 0.0, 1.0, 1.0]
+    light: i32 = 0
+    contrast: i32 = 0
+    saturation: i32 = 0
+    warmth: i32 = 0
+}
+
+fn recipe_same(a: Recipe, b: Recipe) -> bool {
+    a.turns == b.turns && a.flip == b.flip && a.angle == b.angle && a.crop == b.crop && a.light == b.light && a.contrast == b.contrast && a.saturation == b.saturation && a.warmth == b.warmth
+}
+
+/// Whether it changes nothing.
+fn recipe_plain(r: Recipe) -> bool { recipe_same(r, Recipe {}) }
+
+/// Turned a quarter as it is seen, the cut with it.
+fn recipe_turn(r: Recipe, right: bool) -> Recipe {
+    let c = r.crop
+    let crop: [f32; 4] = if right { [1.0 - c[1] - c[3], c[0], c[3], c[2]] } else { [c[1], 1.0 - c[0] - c[2], c[3], c[2]] }
+    let out = r
+    out.turns = (r.turns + if right { 1u32 } else { 3u32 }) % 4
+    out.crop = crop
+    out
+}
+
+/// Mirrored left to right as it is seen (the order of the steps is kept: a mirrored turn goes the other way).
+fn recipe_flip(r: Recipe) -> Recipe {
+    let out = r
+    out.flip = !r.flip
+    out.turns = (4 - r.turns) % 4
+    out.angle = 0.0 - r.angle
+    out.crop = [1.0 - r.crop[0] - r.crop[2], r.crop[1], r.crop[2], r.crop[3]]
+    out
+}
+
+// Sizes.
+
+fn turned_size(w: u32, h: u32, turns: u32) -> (u32, u32) { if turns % 2 == 1 { (h, w) } else { (w, h) } }
+
+/// The size of what is left of a `w` by `h` picture straightened by `angle`: its own shape, no empty corner.
+fn straight_size(w: u32, h: u32, angle: f32) -> (u32, u32) {
+    if angle == 0.0 || w == 0 || h == 0 { return (w, h) }
+    let a: f32 = std.f32.abs(angle) * 0.017453292
+    let (s, c) = (std.f32.sin(a), std.f32.cos(a))
+    let (wf, hf) = (w.to_f32(), h.to_f32())
+    let k = std.f32.min(wf / (wf * c + hf * s), hf / (wf * s + hf * c))
+    (std.num.max(std.f32.floor(wf * k).to_u32(), 1u32), std.num.max(std.f32.floor(hf * k).to_u32(), 1u32))
+}
+
+/// The pixels a cut keeps of a `w` by `h` picture: x, y, wide, high, never none.
+fn crop_pixels(crop: [f32; 4], w: u32, h: u32) -> (u32, u32, u32, u32) {
+    let x = std.num.min(std.f32.round(std.f32.clamp(crop[0], 0.0, 1.0) * w.to_f32()).to_u32(), std.num.max(w, 1u32) - 1)
+    let y = std.num.min(std.f32.round(std.f32.clamp(crop[1], 0.0, 1.0) * h.to_f32()).to_u32(), std.num.max(h, 1u32) - 1)
+    let cw = std.num.min(std.num.max(std.f32.round(std.f32.clamp(crop[2], 0.0, 1.0) * w.to_f32()).to_u32(), 1u32), std.num.max(w, 1u32) - x)
+    let ch = std.num.min(std.num.max(std.f32.round(std.f32.clamp(crop[3], 0.0, 1.0) * h.to_f32()).to_u32(), 1u32), std.num.max(h, 1u32) - y)
+    (x, y, cw, ch)
+}
+
+/// The size `r` makes of a `w` by `h` picture; `cut`: with its cut.
+fn edit_size(r: Recipe, w: u32, h: u32, cut: bool) -> (u32, u32) {
+    let (tw, th) = turned_size(w, h, r.turns)
+    let (sw, sh) = straight_size(tw, th, r.angle)
+    if !cut { return (sw, sh) }
+    let (_, _, cw, ch) = crop_pixels(r.crop, sw, sh)
+    (cw, ch)
+}
+
+// Cuts.
+
+/// The shapes a cut may be held to, by number: any, the picture's own, 1:1, 4:3, 16:9.
+const SHAPE_FREE: u32 = 0
+const SHAPE_OWN: u32 = 1
+const SHAPE_ONE: u32 = 2
+const SHAPE_FOUR: u32 = 3
+const SHAPE_WIDE: u32 = 4
+
+fn shape_word(shape: u32) -> str {
+    if shape == SHAPE_OWN { "original" } else if shape == SHAPE_ONE { "square" } else if shape == SHAPE_FOUR { "4:3" } else if shape == SHAPE_WIDE { "16:9" } else { "free" }
+}
+
+/// Wide over high of the shape on a `w` by `h` picture, lying as the picture does; 0: any.
+fn shape_ratio(shape: u32, w: u32, h: u32) -> f32 {
+    if shape == SHAPE_FREE || w == 0 || h == 0 { return 0.0 }
+    let r: f32 = if shape == SHAPE_OWN { return w.to_f32() / h.to_f32() } else if shape == SHAPE_ONE { 1.0 } else if shape == SHAPE_FOUR { 4.0 / 3.0 } else { 16.0 / 9.0 }
+    if h > w { 1.0 / r } else { r }
+}
+
+/// The largest cut of the shape, in the middle.
+fn crop_shaped(shape: u32, w: u32, h: u32) -> [f32; 4] {
+    let ratio = shape_ratio(shape, w, h)
+    if ratio <= 0.0 { return [0.0, 0.0, 1.0, 1.0] }
+    let own = w.to_f32() / h.to_f32()
+    let wide = if own > ratio { ratio / own } else { 1.0 }
+    let high = if own > ratio { 1.0 } else { own / ratio }
+    [(1.0 - wide) * 0.5, (1.0 - high) * 0.5, wide, high]
+}
+
+/// What of a cut's frame is held: its sides, or all of it.
+const HOLD_LEFT: u32 = 1
+const HOLD_RIGHT: u32 = 2
+const HOLD_TOP: u32 = 4
+const HOLD_BOTTOM: u32 = 8
+const HOLD_ALL: u32 = 16
+
+/// What a press at `x`, `y` (shares of the picture) takes of the frame `c`, within `near_x`, `near_y` of a side.
+fn crop_hold(c: [f32; 4], x: f32, y: f32, near_x: f32, near_y: f32) -> u32 {
+    let (l, t, r, b) = (c[0], c[1], c[0] + c[2], c[1] + c[3])
+    if x < l - near_x || x > r + near_x || y < t - near_y || y > b + near_y { return 0 }
+    let out: u32 = 0
+    if std.f32.abs(x - l) <= near_x && std.f32.abs(x - l) <= std.f32.abs(x - r) { out = HOLD_LEFT } else if std.f32.abs(x - r) <= near_x { out = HOLD_RIGHT }
+    if std.f32.abs(y - t) <= near_y && std.f32.abs(y - t) <= std.f32.abs(y - b) { out |= HOLD_TOP } else if std.f32.abs(y - b) <= near_y { out |= HOLD_BOTTOM }
+    if out == 0 { HOLD_ALL } else { out }
+}
+
+/// The frame `c` with what is held moved by `dx`, `dy`. `ratio`: the share of wide to the share of high it keeps
+/// (0: any); a side held keeps the other way's middle.
+fn crop_moved(c: [f32; 4], held: u32, dx: f32, dy: f32, ratio: f32) -> [f32; 4] {
+    if held == HOLD_ALL {
+        return [std.f32.clamp(c[0] + dx, 0.0, 1.0 - c[2]), std.f32.clamp(c[1] + dy, 0.0, 1.0 - c[3]), c[2], c[3]]
+    }
+    let l = c[0]
+    let t = c[1]
+    let r = c[0] + c[2]
+    let b = c[1] + c[3]
+    if held & HOLD_LEFT != 0 { l = std.f32.clamp(l + dx, 0.0, r - CROP_LEAST) }
+    if held & HOLD_RIGHT != 0 { r = std.f32.clamp(r + dx, l + CROP_LEAST, 1.0) }
+    if held & HOLD_TOP != 0 { t = std.f32.clamp(t + dy, 0.0, b - CROP_LEAST) }
+    if held & HOLD_BOTTOM != 0 { b = std.f32.clamp(b + dy, t + CROP_LEAST, 1.0) }
+    let w = r - l
+    let h = b - t
+    if ratio <= 0.0 { return [l, t, w, h] }
+    // which way leads: the width, but for a top or a bottom alone
+    if held & (HOLD_LEFT | HOLD_RIGHT) != 0 { h = w / ratio } else { w = h * ratio }
+    // the room from the side that stays, or about the middle
+    let room_w = if held & HOLD_LEFT != 0 { c[0] + c[2] } else if held & HOLD_RIGHT != 0 { 1.0 - c[0] } else { 2.0 * std.f32.min(c[0] + c[2] * 0.5, 1.0 - c[0] - c[2] * 0.5) }
+    let room_h = if held & HOLD_TOP != 0 { c[1] + c[3] } else if held & HOLD_BOTTOM != 0 { 1.0 - c[1] } else { 2.0 * std.f32.min(c[1] + c[3] * 0.5, 1.0 - c[1] - c[3] * 0.5) }
+    let k = std.f32.min(1.0, std.f32.min(room_w / w, room_h / h))
+    w = w * k
+    h = h * k
+    let x = if held & HOLD_LEFT != 0 { c[0] + c[2] - w } else if held & HOLD_RIGHT != 0 { c[0] } else { c[0] + (c[2] - w) * 0.5 }
+    let y = if held & HOLD_TOP != 0 { c[1] + c[3] - h } else if held & HOLD_BOTTOM != 0 { c[1] } else { c[1] + (c[3] - h) * 0.5 }
+    [x, y, w, h]
+}
+
+// Pixels.
+
+/// `source` turned `angle` degrees clockwise about its middle, as large as `straight_size` says.
+fn straightened(move source: image.Image, angle: f32) -> image.Image {
+    if angle == 0.0 { return source }
+    let (ow, oh) = straight_size(source.w, source.h, angle)
+    let a: f32 = angle * 0.017453292
+    let (s, c) = (std.f32.sin(a), std.f32.cos(a))
+    let (sw, sh) = (source.w.to_u64(), source.h.to_u64())
+    let (cx, cy) = (sw.to_f32() * 0.5, sh.to_f32() * 0.5)
+    let (far_x, far_y) = (sw.to_f32() - 1.0, sh.to_f32() - 1.0)
+    let out: Vec<u8> = Vec.filled(ow.to_u64() * oh.to_u64() * 4, 0u8)
+    let from = source.pixels.view_of()
+    for y in 0..oh.to_u64() {
+        let dy = y.to_f32() + 0.5 - oh.to_f32() * 0.5
+        for x in 0..ow.to_u64() {
+            let dx = x.to_f32() + 0.5 - ow.to_f32() * 0.5
+            // back by the angle, to the four pixels round that point
+            let px = std.f32.clamp(cx + dx * c + dy * s - 0.5, 0.0, far_x)
+            let py = std.f32.clamp(cy - dx * s + dy * c - 0.5, 0.0, far_y)
+            let x0 = px.to_u64()
+            let y0 = py.to_u64()
+            let x1 = std.num.min(x0 + 1, sw - 1)
+            let y1 = std.num.min(y0 + 1, sh - 1)
+            let fx = ((px - x0.to_f32()) * 256.0).to_u32()
+            let fy = ((py - y0.to_f32()) * 256.0).to_u32()
+            let to = (y * ow.to_u64() + x) * 4
+            let i00 = (y0 * sw + x0) * 4
+            let i10 = (y0 * sw + x1) * 4
+            let i01 = (y1 * sw + x0) * 4
+            let i11 = (y1 * sw + x1) * 4
+            for k in 0..4u64 {
+                let top = from[i00 + k].to_u32() * (256 - fx) + from[i10 + k].to_u32() * fx
+                let low = from[i01 + k].to_u32() * (256 - fx) + from[i11 + k].to_u32() * fx
+                out[to + k] = ((top * (256 - fy) + low * fy + 32768) >> 16).to_u8()
+            }
+        }
+    }
+    image.Image { w: ow, h: oh, pixels: out }
+}
+
+/// What each value of one colour becomes by light, contrast and warmth. `warm`: how much of the warmth it takes.
+fn tone_table(r: Recipe, warm: f32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(256u64, 0u8)
+    // light bends the middle tones and leaves black and white
+    let power = std.f32.pow(2.0, 0.0 - r.light.to_f32() / 100.0)
+    let steep = 1.0 + r.contrast.to_f32() / 100.0
+    let gain = 1.0 + warm * r.warmth.to_f32() / 100.0
+    for i in 0..256u64 {
+        let v: f32 = std.f32.pow(i.to_f32() / 255.0, power)
+        v = (v - 0.5) * steep + 0.5
+        v = v * gain
+        out[i] = std.f32.round(std.f32.clamp(v, 0.0, 1.0) * 255.0).to_u32().to_u8()
+    }
+    out
+}
+
+/// Light, contrast, warmth and then saturation, where it lies; what is see-through stays so.
+fn coloured(mut picture: image.Image, r: Recipe) {
+    if r.light == 0 && r.contrast == 0 && r.saturation == 0 && r.warmth == 0 { return }
+    let red = tone_table(r, 0.2)
+    let green = tone_table(r, 0.0)
+    let blue = tone_table(r, -0.2)
+    let keep = (100 + r.saturation).to_i64()
+    let n = picture.w.to_u64() * picture.h.to_u64()
+    for i in 0..n {
+        let at = i * 4
+        let a = red[picture.pixels[at].to_u64()].to_i64()
+        let b = green[picture.pixels[at + 1].to_u64()].to_i64()
+        let c = blue[picture.pixels[at + 2].to_u64()].to_i64()
+        if keep == 100 {
+            picture.pixels[at] = a.to_u32().to_u8()
+            picture.pixels[at + 1] = b.to_u32().to_u8()
+            picture.pixels[at + 2] = c.to_u32().to_u8()
+        } else {
+            let grey = (a * 299 + b * 587 + c * 114 + 500) / 1000
+            picture.pixels[at] = std.num.clamp(grey + (a - grey) * keep / 100, 0i64, 255i64).to_u32().to_u8()
+            picture.pixels[at + 1] = std.num.clamp(grey + (b - grey) * keep / 100, 0i64, 255i64).to_u32().to_u8()
+            picture.pixels[at + 2] = std.num.clamp(grey + (c - grey) * keep / 100, 0i64, 255i64).to_u32().to_u8()
+        }
+    }
+}
+
+/// `source` (upright) as `r` makes it; `cut`: with its cut. None: it cannot be made.
+fn edited(move source: image.Image, r: Recipe, cut: bool) -> Option<image.Image> {
+    let flipped = engine.wallpaper.upright(move source, if r.flip { 2u32 } else { 1u32 })
+    // the ways a camera's own turning has
+    let way: u32 = [1u32, 6, 3, 8][(r.turns % 4).to_u64()]
+    let out = straightened(engine.wallpaper.upright(move flipped, way), r.angle)
+    if cut {
+        let (x, y, w, h) = crop_pixels(r.crop, out.w, out.h)
+        if w != out.w || h != out.h {
+            let part = image.crop(out, image.Rect { x, y, w, h }) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
+            out = part
+        }
+    }
+    coloured(mut out, r)
+    .Some(out)
+}
+
+/// The picture in `bytes` with `r` done to it, as a file of the same kind with what its file said of it. Err: why
+/// not.
+fn picture_edited(bytes: [u8], r: Recipe) -> Result<Vec<u8>, str> {
+    let png = keep_png(bytes)
+    if !png && !keep_jpeg(bytes) { return .Err("it is not a PNG or JPEG picture") }
+    if is_animated(bytes) { return .Err("it is animated") }
+    try {
+        let decoded = image.decode(bytes, image.Caps { max_pixels: QUICK_PIXELS })?
+        let upright = engine.wallpaper.upright(move decoded, engine.wallpaper.turned(bytes))
+        let .Some(made) = edited(move upright, r, true) else { return .Err("it cannot be made") }
+        let file: Vec<u8> = if png { image.png.encode(made)? } else { image.jpeg_encode_420(made, 90u32)? }
+        .Ok(with_details(bytes, file.view_of(), made.w, made.h))
+    } catch {
+        image.Error.PixelLimit { .. } => { .Err("it has too many pixels") }
+        image.Error.Malformed | image.Error.Unsupported => { .Err("it is broken, or of a kind that is not read") }
+    }
+}
+
+// The preview: asked of the viewer's reading threads.
+
+/// `side` over 0: read the file and keep a copy no longer than that. Else: `r` done to the copy `pixels` (`r g b a`,
+/// `w` by `h`) of a picture `full`; `framing`: the whole of it with the cut's frame drawn in it, in the colour
+/// `frame` (rgb), what is cut away darker by `dim` percent.
+struct EditJob {
+    r: Recipe = Recipe {}
+    side: u32 = 0
+    pixels: Vec<u8> = []
+    w: u32 = 0
+    h: u32 = 0
+    full: [u32; 2] = [0, 0]
+    framing: bool = false
+    frame: u32 = 16777215
+    dim: u32 = 50
+}
+
+/// The copy that is edited: upright, no longer than `side`, and the size of the picture itself.
+struct EditCopy { picture: image.Image, full: [u32; 2], why: str = "" }
+
+fn edit_none(why: str) -> EditCopy { EditCopy { picture: image.Image { w: 0, h: 0, pixels: [] }, full: [0, 0], why: why.clone() } }
+
+fn edit_copy(bytes: [u8], side: u32) -> EditCopy {
+    if !keep_png(bytes) && !keep_jpeg(bytes) { return edit_none("Only PNG and JPEG pictures can be edited") }
+    if is_animated(bytes) { return edit_none("It is animated: it cannot be edited") }
+    let decoded = image.decode(bytes, image.Caps { max_pixels: QUICK_PIXELS }) catch {
+        image.Error.Malformed | image.Error.Unsupported => { return edit_none("This picture is damaged, or of a kind that cannot be read") }
+        image.Error.PixelLimit { .. } => { return edit_none("This picture is too large to edit") }
+    }
+    let upright = engine.wallpaper.upright(move decoded, engine.wallpaper.turned(bytes))
+    if upright.w == 0 || upright.h == 0 { return edit_none("This file is empty") }
+    let full: [u32; 2] = [upright.w, upright.h]
+    let long = std.num.max(upright.w, upright.h)
+    let most = std.num.max(std.num.min(side, EDIT_SIDE), 64u32)
+    if long <= most { return EditCopy { picture: upright, full } }
+    let w = std.num.max((upright.w.to_u64() * most.to_u64() / long.to_u64()).to_u32(), 1u32)
+    let h = std.num.max((upright.h.to_u64() * most.to_u64() / long.to_u64()).to_u32(), 1u32)
+    let small = image.resize(upright, w, h) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return edit_none("This picture cannot be made smaller") } }
+    EditCopy { picture: small, full }
+}
+
+/// The frame of the cut drawn into `picture`: what is outside darker, a line round it, its thirds and its corners.
+fn crop_framed(mut picture: image.Image, c: [f32; 4], colour: u32, dim: u32) {
+    let (x, y, w, h) = crop_pixels(c, picture.w, picture.h)
+    let (x0, y0, x1, y1) = (x.to_u64(), y.to_u64(), (x + w).to_u64(), (y + h).to_u64())
+    let pw = picture.w.to_u64()
+    let long = std.num.max(picture.w, picture.h).to_u64()
+    let line = std.num.max(long / 500, 1u64)
+    let thick = line * 3
+    let arm = std.num.min(long / 18 + 2, std.num.min(w.to_u64(), h.to_u64()) / 3 + 1)
+    let light = 100 - std.num.min(dim, 100u32)
+    let ink: [u32; 3] = [(colour >> 16) & 255, (colour >> 8) & 255, colour & 255]
+    for py in 0..picture.h.to_u64() {
+        for px in 0..pw {
+            let at = (py * pw + px) * 4
+            if px < x0 || px >= x1 || py < y0 || py >= y1 {
+                for k in 0..3u64 { picture.pixels[at + k] = (picture.pixels[at + k].to_u32() * light / 100).to_u8() }
+                continue
+            }
+            let (ix, iy) = (px - x0, py - y0)
+            let (rx, ry) = (x1 - 1 - px, y1 - 1 - py)
+            let near_x = std.num.min(ix, rx)
+            let near_y = std.num.min(iy, ry)
+            let corner = near_x < thick && near_y < arm || near_y < thick && near_x < arm
+            let edge = near_x < line || near_y < line
+            let third = ix * 3 / w.to_u64() != (ix + line) * 3 / w.to_u64() && ix + line < w.to_u64() || iy * 3 / h.to_u64() != (iy + line) * 3 / h.to_u64() && iy + line < h.to_u64()
+            let strength: u32 = if corner || edge { 100 } else if third { 45 } else { 0 }
+            if strength == 0 { continue }
+            for k in 0..3u64 { picture.pixels[at + k] = ((picture.pixels[at + k].to_u32() * (100 - strength) + ink[k] * strength) / 100).to_u8() }
+        }
+    }
+}
+
+/// The answer to an edit job: the copy read (`r g b a`), or it with the recipe done (`b g r a` over the grey `back`),
+/// `pw` by `ph` the size the picture itself would have.
+fn edit_read(job: PageJob, work: EditJob) -> PageRead needs { QuickFile, std.sys.Fs } {
+    let out = PageRead { serial: job.serial, edit: true }
+    if work.side > 0 {
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(job.path)) catch { std.sys.IoError { .. } => {
+            out.why = "This picture is not there any more"
+            return out
+        } }
+        if st.len > PAGE_FILE {
+            out.why = "This picture is too large to edit"
+            return out
+        }
+        let .Some(bytes) = quick_bytes(job.path, PAGE_FILE) else {
+            out.why = "This file cannot be read"
+            return out
+        }
+        let made = edit_copy(bytes.view_of(), work.side)
+        if !made.why.is_empty() {
+            out.why = made.why.clone()
+            return out
+        }
+        out.loaded = true
+        out.w = made.picture.w
+        out.h = made.picture.h
+        out.pw = made.full[0]
+        out.ph = made.full[1]
+        out.pixels = made.picture.pixels.clone()
+        return out
+    }
+    let pixels: Vec<u8> = work.pixels.clone()
+    let picture = image.Image { w: work.w, h: work.h, pixels }
+    let .Some(made) = edited(move picture, work.r, !work.framing) else {
+        out.why = "This edit cannot be shown"
+        return out
+    }
+    if work.framing { crop_framed(mut made, work.r.crop, work.frame, work.dim) }
+    let size = edit_size(work.r, work.full[0], work.full[1], !work.framing)
+    out.pw = size.0
+    out.ph = size.1
+    let .Some(card) = quick_fitted(made, EDIT_SIDE * 2, EDIT_SIDE * 2, job.back) else {
+        out.why = "This edit cannot be shown"
+        return out
+    }
+    out.w = card.1
+    out.h = card.2
+    out.pixels = card.0.clone()
+    out
+}

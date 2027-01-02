@@ -75,6 +75,8 @@ pub struct Part {
     steps: u32 = 0
     @std.Json(omit_empty) low: Vec<Stroke> = []
     @std.Json(omit_empty) high: Vec<Stroke> = []
+    /// Of a key: drawn as a well of this colour.
+    @std.Json(omit_empty) swatch: str = ""
 }
 
 /// A stroke of a sign: a line `[x1, y1, x2, y2]` or a solid piece `[x, y, wide, high]`, in a box of 32.
@@ -99,6 +101,9 @@ pub struct Timer { ms: u32 }
 pub struct Wall { on: bool }
 @derive(std.Json, Copy)
 pub struct Ask { timer: Option<Timer> = .None, wallpaper: Option<Wall> = .None }
+/// The sign in the desk's bar and what its panel holds (the person turns it on).
+@derive(std.Json)
+pub struct Bar { sign: Vec<Stroke>, parts: Vec<Part> }
 @derive(std.Json)
 pub struct Answer {
     parts: Vec<Part>
@@ -107,6 +112,7 @@ pub struct Answer {
     state: Option<str> = .None
     @std.Json(omit_empty) menus: Vec<Menu> = []
     @std.Json(omit_empty) weather: Option<Weather> = .None
+    @std.Json(omit_empty) bar: Option<Bar> = .None
 }
 
 fn fresh() -> Chosen { Chosen { palette: 1, blobs: 6, speed: 50, paused: 0, rest: 0, jump: 0, weather: 0, amount: 60, blend: 0, grain: 0, mix: 0 } }
@@ -384,6 +390,8 @@ fn sign(which: str) -> Vec<Stroke> {
         path([[27, 14], [23, 11]], mut out)
         path([[10, 22], [6, 18], [6, 12], [10, 8], [17, 8], [21, 12], [21, 18], [17, 22], [10, 22]], mut out)
         path([[11, 16], [13, 13], [16, 13], [17, 16], [15, 18]], mut out)
+    } else if which == "waves" {
+        for y in [6u32, 14u32, 22u32] { path([[4, y + 3], [9, y], [16, y + 3], [23, y + 6], [28, y + 3]], mut out) }
     } else { path([[19, 3], [7, 18], [15, 18], [12, 29], [25, 13], [17, 13], [19, 3]], mut out) }
     out
 }
@@ -463,6 +471,41 @@ fn window(s: State) -> Vec<Part> {
     parts
 }
 
+/// `0xrrggbb` as `#rrggbb`.
+fn hex(rgb: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out: str = "#"
+    for n in 0..6u32 {
+        let d = ((rgb >> (20 - 4 * n)) & 15u32).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
+/// The panel of the sign in the bar: the palettes as wells of paint, the next one, pause, shuffle and the speed.
+/// The desk adds its own key to the window.
+fn bar(s: State) -> Bar {
+    let c = s.chosen
+    let parts: Vec<Part> = [words("bar-name", "Ebb", ""), words("bar-doing", if c.palette < OWN { NAMES[c.palette.to_u64()] } else { "Own mix" }, "")]
+    parts[0].role = "name"
+    parts[1].role = "under"
+    parts.push(boxed("wells", "row"))
+    for i in 0..OWN {
+        parts.push(Part { id: "palette-$i", role: "round", within: "wells", on: c.palette == i, swatch: hex(PALETTES[i.to_u64()][0]) })
+    }
+    parts.push(words("bar-gap", "", ""))
+    parts.push(boxed("keys", "row"))
+    let pause = Part { id: "pause", words: if c.paused != 0 { "Play" } else { "Pause" }, role: "plain", within: "keys", sign: sign(if c.paused != 0 { "play" } else { "pause" }) }
+    parts.push(move pause)
+    parts.push(Part { id: "next", words: "Next palette", role: "plain", within: "keys" })
+    parts.push(Part { id: "shuffle", words: "Shuffle", role: "plain", within: "keys", sign: sign("shuffle") })
+    let speed = slider("speed", c.speed, 3, 100, "")
+    speed.low = sign("snail")
+    speed.high = sign("bolt")
+    parts.push(move speed)
+    Bar { sign: sign("waves"), parts }
+}
+
 /// The credit is here alone.
 fn menus() -> Vec<Menu> {
     let about = MenuRow { id: "about", words: "About Ebb" }
@@ -507,6 +550,10 @@ fn press(mut s: State, id: str) -> bool {
         s.chosen.blend = 1 - s.chosen.blend
         s.mixing = 0.0
     } else if id == "pause" { s.chosen.paused = 1 - s.chosen.paused }
+    else if id == "next" {
+        s.chosen.palette = on_the_way(s.chosen, 1)
+        s.mixing = 0.0
+    }
     else if id == "shuffle" { s.chosen.jump += 1 }
     else { return false }
     true
@@ -545,7 +592,7 @@ pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     let v = member(heard(ev), "start")
     s.chosen = fresh()
     read(member(v, "state").as_str() ?? "", mut s.chosen)
-    put(Answer { parts: window(s), paint: painted("head"), asks: tick_in(s), menus: menus() }, mut out)
+    put(Answer { parts: window(s), paint: painted("head"), asks: tick_in(s), menus: menus(), bar: .Some(bar(s)) }, mut out)
 }
 
 @export("oa_event")
@@ -554,11 +601,13 @@ pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     // as the wallpaper: the time gone by, what was chosen meanwhile, and a picture
     let wall = member(v, "wallpaper")
     if wall is .Object { .. } {
-        if member(wall, "state").as_str() is .Some(text) { read(text, mut s.chosen) }
+        let told = member(wall, "state").as_str()
+        if told is .Some(text) { read(text, mut s.chosen) }
+        let said: Option<Bar> = if told is .Some(_) { .Some(bar(s)) } else { .None }
         drift(mut s, std.f64.clamp(member(wall, "ms").as_f64() ?? 0.0, 0.0, 60000.0).to_f32() * 0.001)
         let ms = next_ms(s)
         let asks: Vec<Ask> = if ms > 0 { [Ask { timer: .Some(Timer { ms }) }] } else { [] }
-        return put(Answer { parts: [], paint: painted("wallpaper"), asks, weather: .Some(sky(s.chosen)) }, mut out)
+        return put(Answer { parts: [], paint: painted("wallpaper"), asks, weather: .Some(sky(s.chosen)), bar: said }, mut out)
     }
     if member(v, "tick") is .Object { .. } {
         let was = doing(s)
@@ -582,7 +631,7 @@ pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     let slide = member(v, "slide")
     if slide is .Object { .. } {
         if !slid(mut s, member(slide, "id").as_str() ?? "", member(slide, "value").as_f64() ?? 0.0) { return put(Answer { parts: [] }, mut out) }
-        return put(Answer { parts: window(s), paint: painted("head"), state: .Some(kept(s.chosen)) }, mut out)
+        return put(Answer { parts: window(s), paint: painted("head"), state: .Some(kept(s.chosen)), bar: .Some(bar(s)) }, mut out)
     }
     if id == "use" {
         // the desk says whether it is so (`wallpaper_is`)
@@ -591,7 +640,7 @@ pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
     if !press(mut s, id) { return put(Answer { parts: [] }, mut out) }
     // (the tick that was asked for stays; a new one only after a pause)
     let asks: Vec<Ask> = if id == "pause" { tick_in(s) } else { [] }
-    put(Answer { parts: window(s), paint: painted("head"), asks, state: .Some(kept(s.chosen)) }, mut out)
+    put(Answer { parts: window(s), paint: painted("head"), asks, state: .Some(kept(s.chosen)), bar: .Some(bar(s)) }, mut out)
 }
 
 /// The rows of the picture; the canvas and the wallpaper are the same one.
@@ -644,4 +693,11 @@ test "the spark makes a palette of its own, and blending goes from one to the ne
     assert now(s)[0] == PALETTES[1][0]
     drift(mut s, BLEND * 0.5)
     assert now(s)[0] != PALETTES[1][0] && now(s)[0] != PALETTES[2][0]
+}
+
+test "the panel's keys choose, and its sign is there" {
+    let s = State { chosen: fresh(), on: 0, time: 0.0, cycle: 0.0, mixing: 0.0, wide: 0 }
+    let b = bar(s)
+    assert !b.sign.is_empty() && b.parts.len() < 48 && hex(0x0a1b2cu32) == "#0a1b2c"
+    assert press(mut s, "next") && s.chosen.palette == fresh().palette + 1
 }

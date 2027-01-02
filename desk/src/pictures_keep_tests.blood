@@ -1,0 +1,245 @@
+namespace desk.app
+
+fn keep_holds(b: [u8], word: str) -> bool {
+    if word.len() > b.len() { return false }
+    for at in 0..b.len() - word.len() + 1 { if has_at(b, at, word) { return true } }
+    false
+}
+
+fn keep_be(mut out: Vec<u8>, v: u64, bytes: u64) {
+    for i in 0..bytes { out.push(((v >> ((bytes - 1 - i) * 8)) & 255).to_u8()) }
+}
+
+fn keep_entry(mut out: Vec<u8>, tag: u64, kind: u64, count: u64, value: u64) {
+    keep_be(mut out, tag, 2)
+    keep_be(mut out, kind, 2)
+    keep_be(mut out, count, 4)
+    if kind == 3 {
+        keep_be(mut out, value, 2)
+        keep_be(mut out, 0, 2)
+    } else {
+        keep_be(mut out, value, 4)
+    }
+}
+
+/// A made-up camera's block: held on its side (6), 400 by 200, a date, a place, a maker's preview and a thumbnail.
+fn made_tiff() -> Vec<u8> {
+    let t: Vec<u8> = []
+    put_str(mut t, "MM")
+    keep_be(mut t, 42, 2)
+    keep_be(mut t, 8, 4)
+    keep_be(mut t, 5, 2)
+    keep_entry(mut t, 0x0100, 4, 1, 400)
+    keep_entry(mut t, 0x0101, 4, 1, 200)
+    keep_entry(mut t, 0x0112, 3, 1, 6)
+    keep_entry(mut t, 0x8769, 4, 1, 74)
+    keep_entry(mut t, 0x8825, 4, 1, 116)
+    keep_be(mut t, 162, 4)
+    // 74: Exif
+    keep_be(mut t, 3, 2)
+    keep_entry(mut t, 0x9003, 2, 20, 134)
+    keep_entry(mut t, 0xa002, 3, 1, 400)
+    keep_entry(mut t, 0xa003, 3, 1, 200)
+    keep_be(mut t, 0, 4)
+    // 116: GPS
+    keep_be(mut t, 1, 2)
+    keep_entry(mut t, 1, 2, 2, 0x4e000000)
+    keep_be(mut t, 0, 4)
+    // 134: the date
+    put_str(mut t, "2020:01:02 03:04:05\x00")
+    // 154: a maker's preview
+    keep_be(mut t, 0xffd8ff, 3)
+    put_str(mut t, "SEC")
+    keep_be(mut t, 0xffd9, 2)
+    // 162: the thumbnail's directory, and 192: the thumbnail
+    keep_be(mut t, 2, 2)
+    keep_entry(mut t, 0x0201, 4, 1, 192)
+    keep_entry(mut t, 0x0202, 4, 1, 11)
+    keep_be(mut t, 0, 4)
+    keep_be(mut t, 0xffd8ff, 3)
+    keep_be(mut t, 0xe0, 1)
+    put_str(mut t, "THUMB")
+    keep_be(mut t, 0xffd9, 2)
+    t
+}
+
+const MADE_XMP: str = "<x:xmpmeta><rdf:Description tiff:Orientation=\"6\" tiff:ImageWidth=\"400\" exif:PixelYDimension='200' photoshop:City=\"Nowhere\"><exif:PixelXDimension>400</exif:PixelXDimension><xmp:Thumbnails><xmpGImg:image>OLDLOOK</xmpGImg:image></xmp:Thumbnails></rdf:Description></x:xmpmeta>"
+
+fn made_profile(space: str) -> Vec<u8> {
+    let p: Vec<u8> = Vec.filled(16u64, 7u8)
+    put_str(mut p, space)
+    put_str(mut p, "first half|second half")
+    p
+}
+
+fn keep_icc_part(mut out: Vec<u8>, number: u64, count: u64, body: [u8]) {
+    let part: Vec<u8> = []
+    part.push(number.to_u8())
+    part.push(count.to_u8())
+    put(mut part, body)
+    segment(mut out, 0xe2u8, "ICC_PROFILE\x00", part.view_of())
+}
+
+fn keep_resource(mut out: Vec<u8>, id: u64, body: str) {
+    put_str(mut out, "8BIM")
+    keep_be(mut out, id, 2)
+    keep_be(mut out, 0, 2)
+    keep_be(mut out, body.len(), 4)
+    put_str(mut out, body)
+    if body.len() % 2 == 1 { out.push(0u8) }
+}
+
+fn plain_jpeg(w: u32, h: u32) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 90u8)
+    let out: Vec<u8> = image.jpeg_encode_420(image.Image { w, h, pixels }, 90u32) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => [] }
+    out
+}
+
+/// A JPEG with all that a camera and an editor write into one.
+fn rich_jpeg(w: u32, h: u32, space: str, parts: u64) -> Vec<u8> {
+    let out: Vec<u8> = [0xffu8, 0xd8u8]
+    segment(mut out, 0xe0u8, "JFIF\x00", [1u8, 2u8, 1u8, 0u8, 240u8, 0u8, 240u8, 0u8, 0u8])
+    segment(mut out, 0xe1u8, "Exif\x00\x00", made_tiff().view_of())
+    segment(mut out, 0xe1u8, XMP_HEAD, std.bytes.of_str(MADE_XMP).view_of())
+    segment(mut out, 0xe1u8, "http://ns.adobe.com/xmp/extension/\x00", std.bytes.of_str("THEWHOLEOLDPICTURE").view_of())
+    let p = made_profile(space)
+    keep_icc_part(mut out, 1, 2, p.view_of()[0..31])
+    if parts == 2 { keep_icc_part(mut out, 2, 2, p.view_of()[31..p.len()]) }
+    let ps: Vec<u8> = []
+    keep_resource(mut ps, 0x040c, "PSTHUMB")
+    keep_resource(mut ps, 0x0404, "IPTCCAPTION")
+    segment(mut out, 0xedu8, "Photoshop 3.0\x00", ps.view_of())
+    segment(mut out, 0xe2u8, "MPF\x00", std.bytes.of_str("ANOTHERPICTURE").view_of())
+    let plain = plain_jpeg(w, h)
+    // past the encoder's own head
+    let at = if plain.len() > 6 && plain[3] == 0xe0u8 { 4 + num2(plain.view_of(), 4, false) } else { 2 }
+    put(mut out, plain.view_of()[at..plain.len()])
+    out
+}
+
+fn size_of_file(b: [u8]) -> (u32, u32) {
+    let img = image.decode(b, image.Caps { max_pixels: QUICK_PIXELS }) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return (0, 0) } }
+    (img.w, img.h)
+}
+
+fn resized_to(source: [u8], wide: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    match picture_resized(source, Resizing { size: SIZE_OWN, wide, high: 0 }) {
+        .Ok(made) => { put(mut out, made.view_of()) }
+        .Err(_) => {}
+    }
+    out
+}
+
+/// The number of `tag` in the directory at `at` of the Exif block of the JPEG `b`.
+fn exif_says(b: [u8], at: u64, tag: u64) -> u64 {
+    let i: u64 = 0
+    while i + 10 < b.len() && !has_at(b, i, "Exif\x00\x00") { i += 1 }
+    if i + 14 > b.len() { return 999999 }
+    let t = b[i + 6..b.len()]
+    let .Some((first, n)) = tiff_dir(t, at, false) else { return 999999 }
+    for k in 0..n {
+        let e = first + k * 12
+        if num2(t, e, false) == tag { return tiff_value(t, e, false) ?? 999999 }
+    }
+    999999
+}
+
+test "a resized JPEG keeps camera, date, place, captions and colour, turned and without old small pictures" {
+    let source = rich_jpeg(400, 200, "RGB ", 2)
+    assert engine.wallpaper.turned(source.view_of()) == 6u32 && size_of_file(source.view_of()) == (400, 200)
+    let made = resized_to(source.view_of(), 100)
+    let b = made.view_of()
+    assert size_of_file(b) == (100, 200) && engine.wallpaper.turned(b) == 1u32
+    assert keep_holds(b, "2020:01:02 03:04:05")
+    assert exif_says(b, 8, 0x0112) == 1 && exif_says(b, 8, 0x0100) == 100 && exif_says(b, 8, 0x0101) == 200
+    assert exif_says(b, 74, 0xa002) == 100 && exif_says(b, 74, 0xa003) == 200 && exif_says(b, 8, 0x8825) == 116
+    assert keep_holds(b, "tiff:Orientation=\"1\"") && keep_holds(b, "tiff:ImageWidth=\"100\"")
+    assert keep_holds(b, "exif:PixelYDimension='200'") && keep_holds(b, "<exif:PixelXDimension>100</exif:PixelXDimension>")
+    assert keep_holds(b, "photoshop:City=\"Nowhere\"")
+    assert keep_holds(b, "ICC_PROFILE") && keep_holds(b, "first half|") && keep_holds(b, "second half")
+    assert keep_holds(b, "IPTCCAPTION")
+    for gone in ["THUMB", "SEC", "OLDLOOK", "PSTHUMB", "THEWHOLEOLDPICTURE", "ANOTHERPICTURE", "MPF\x00"] { assert !keep_holds(b, gone) }
+    // the density of the old one's head
+    assert b[3] == 0xe0u8 && b[13] == 1u8 && b[15] == 240u8
+}
+
+test "a colour profile that is not whole, or not for colour, is left out and the rest is kept" {
+    for bad in [rich_jpeg(40, 20, "RGB ", 1), rich_jpeg(40, 20, "CMYK", 2), rich_jpeg(40, 20, "GRAY", 2)] {
+        let made = resized_to(bad.view_of(), 10)
+        assert size_of_file(made.view_of()) == (10, 20) && !keep_holds(made.view_of(), "ICC_PROFILE")
+        assert keep_holds(made.view_of(), "2020:01:02 03:04:05")
+    }
+}
+
+test "broken and cut metadata never traps and never fails the new file" {
+    let source = rich_jpeg(16, 8, "RGB ", 2)
+    let made = plain_jpeg(8, 4)
+    // each byte of the head in turn made wild, and the file cut short at every length
+    let head = std.num.min(source.len(), 900u64)
+    for at in 2..head {
+        for v in [0u8, 1u8, 0x7fu8, 255u8] {
+            let bad: Vec<u8> = []
+            put(mut bad, source.view_of())
+            bad[at] = v
+            let out = with_details(bad.view_of(), made.view_of(), 8, 4)
+            assert out.len() >= made.len()
+        }
+        let out = with_details(source.view_of()[0..at], made.view_of(), 8, 4)
+        assert size_of_file(out.view_of()) == (8, 4)
+    }
+    // an Exif block whose offsets lie outside is left out whole
+    assert tiff_renewed(std.bytes.of_str("MM\x00*\x7f\x7f\x7f\x7f").view_of(), 1, 1, true).is_none()
+    assert tiff_renewed(std.bytes.of_str("nonsense").view_of(), 1, 1, true).is_none()
+    assert xmp_renewed(std.bytes.of_str("<xmp:Thumbnails> never closed").view_of(), 1, 1, true).is_none()
+}
+
+fn rich_png(w: u32, h: u32, animated: bool) -> Vec<u8> {
+    let plain = small_png(w, h)
+    let out: Vec<u8> = []
+    put(mut out, plain.view_of()[0..33])
+    if animated { put_chunk(mut out, "acTL", [0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 0u8]) }
+    put_chunk(mut out, "iCCP", std.bytes.of_str("A Profile\x00\x00PROFILEBYTES").view_of())
+    put_chunk(mut out, "gAMA", [0u8, 0u8, 0xb1u8, 0x8fu8])
+    put_chunk(mut out, "cHRM", Vec.filled(32u64, 3u8).view_of())
+    put_chunk(mut out, "pHYs", [0u8, 0u8, 0x0bu8, 0x13u8, 0u8, 0u8, 0x0bu8, 0x13u8, 1u8])
+    put_chunk(mut out, "eXIf", made_tiff().view_of())
+    put_chunk(mut out, "tEXt", std.bytes.of_str("Comment\x00a made-up caption").view_of())
+    put_chunk(mut out, "zTXt", std.bytes.of_str("Other\x00\x00PACKED").view_of())
+    put_chunk(mut out, "iTXt", std.bytes.of_str("XML:com.adobe.xmp\x00\x00\x00\x00\x00$MADE_XMP").view_of())
+    put_chunk(mut out, "tEXt", std.bytes.of_str("Raw profile type APP1\x00RAWDUMP").view_of())
+    put_chunk(mut out, "tIME", [7u8, 228u8, 1u8, 2u8, 3u8, 4u8, 5u8])
+    put_chunk(mut out, "prVt", std.bytes.of_str("PRIVATE").view_of())
+    // one whose sum is wrong
+    put_chunk(mut out, "tEXt", std.bytes.of_str("Bad\x00BROKENSUM").view_of())
+    out[out.len() - 1] = out[out.len() - 1] ^ 1u8
+    put(mut out, plain.view_of()[33..plain.len()])
+    out
+}
+
+test "a resized PNG keeps its notes, and a broken or private one is left out" {
+    let source = rich_png(40, 20, false)
+    let made = resized_to(source.view_of(), 10)
+    let b = made.view_of()
+    assert size_of_file(b) == (10, 5)
+    for kept in ["iCCP", "PROFILEBYTES", "gAMA", "cHRM", "pHYs", "eXIf", "2020:01:02 03:04:05", "a made-up caption", "zTXt", "PACKED", "tiff:ImageWidth=\"10\"", "tIME"] { assert keep_holds(b, kept) }
+    // its pixels are not turned, so what it says of that stays
+    assert keep_holds(b, "tiff:Orientation=\"6\"")
+    for gone in ["THUMB", "SEC", "OLDLOOK", "RAWDUMP", "PRIVATE", "BROKENSUM"] { assert !keep_holds(b, gone) }
+    // cut short anywhere, it never traps
+    for at in 8..source.len() { assert with_details(source.view_of()[0..at], small_png(4, 2).view_of(), 4, 2).len() > 8 }
+    // a grey picture's profile does not fit the new one, which is in colour
+    let grey: Vec<u8> = []
+    put(mut grey, source.view_of())
+    grey[25] = 0u8
+    assert !keep_holds(with_details(grey.view_of(), small_png(4, 2).view_of(), 4, 2).view_of(), "PROFILEBYTES")
+}
+
+test "an animated PNG is said to be and left as it is" {
+    let source = rich_png(40, 20, true)
+    assert is_animated(source.view_of()) && !is_animated(rich_png(40, 20, false).view_of())
+    match picture_resized(source.view_of(), Resizing {}) {
+        .Ok(_) => { assert false }
+        .Err(why) => { assert why == "it is animated" }
+    }
+}

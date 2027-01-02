@@ -13,6 +13,9 @@ it, then the choices in three groups, which scroll when the window is low, and t
 - **Motion**: speed, and Rest & drift (still for 30 s, drifting for 30 s).
 - **Shape**: grain, and 2 to 8 pools.
 
+Turn on **Show in Menu Bar** (Skylight: **Show on the taskbar**) in its menu for a sign in the bar: palettes, next
+palette, pause, shuffle, speed and a key to the window, also with the window closed while it is the wallpaper.
+
 Pause (also Space) and shuffle are at the foot. It draws a picture of 240 by 135 on the processor, which the desk
 lays over every screen, so the grain is coarse there. `looks/` has its three faces.
 

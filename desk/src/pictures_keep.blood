@@ -1,0 +1,495 @@
+/// What a picture's file says beside its pixels (camera, date taken, place, colour profile, captions), carried over
+/// to a new file made from it. The old file is a stranger's: every length is checked, what is kept is bounded, and
+/// a piece that is broken is left out, never a reason to fail. No old small picture of it (a thumbnail, a maker's
+/// preview) is carried: it would show what a crop took away.
+namespace desk.app
+
+/// What is kept at most: of a colour profile, of all that is carried, and how many pieces of a PNG.
+const KEEP_PROFILE: u64 = 4194304
+const KEEP_ALL: u64 = 8388608
+const KEEP_PIECES: u64 = 256
+/// What one segment of a JPEG holds.
+const SEGMENT_MOST: u64 = 65533
+
+const XMP_HEAD: str = "http://ns.adobe.com/xap/1.0/\x00"
+
+fn keep_png(b: [u8]) -> bool { b.len() > 8 && b[0] == 0x89u8 && b[1] == 0x50u8 && b[2] == 0x4eu8 && b[3] == 0x47u8 }
+
+fn keep_jpeg(b: [u8]) -> bool { b.len() > 3 && b[0] == 0xffu8 && b[1] == 0xd8u8 && b[2] == 0xffu8 }
+
+/// Whether `b` has `word` at `at`.
+fn has_at(b: [u8], at: u64, word: str) -> bool {
+    if at > b.len() || word.len() > b.len() - at { return false }
+    for i in 0..word.len() { if b[at + i] != word.byte(i) { return false } }
+    true
+}
+
+fn put(mut out: Vec<u8>, b: [u8]) { for i in 0..b.len() { out.push(b[i]) } }
+
+fn put_str(mut out: Vec<u8>, s: str) { for i in 0..s.len() { out.push(s.byte(i)) } }
+
+// Numbers of 2 and 4 bytes, in either order. The caller has checked the room.
+
+fn num2(b: [u8], at: u64, little: bool) -> u64 {
+    if little { b[at].to_u64() | (b[at + 1].to_u64() << 8u64) } else { (b[at].to_u64() << 8u64) | b[at + 1].to_u64() }
+}
+fn num4(b: [u8], at: u64, little: bool) -> u64 {
+    if little { num2(b, at, little) | (num2(b, at + 2, little) << 16u64) } else { (num2(b, at, little) << 16u64) | num2(b, at + 2, little) }
+}
+fn set_num(mut b: Vec<u8>, at: u64, value: u64, bytes: u64, little: bool) {
+    for i in 0..bytes {
+        let shift = if little { i * 8 } else { (bytes - 1 - i) * 8 }
+        b[at + i] = ((value >> shift) & 255).to_u8()
+    }
+}
+
+// Exif: a TIFF block, changed where it lies, so that every offset in it (a maker's notes too) still holds.
+
+/// Where the entries of the directory at `at` begin and how many there are, when all of it lies in the block.
+fn tiff_dir(t: [u8], at: u64, little: bool) -> Option<(u64, u64)> {
+    if at < 8 || at >= t.len() || t.len() - at < 2 { return .None }
+    let n = num2(t, at, little)
+    if n > (t.len() - at - 2) / 12 { return .None }
+    .Some((at + 2, n))
+}
+
+/// The number of the entry at `e`: a SHORT or a LONG, one of them.
+fn tiff_value(t: [u8], e: u64, little: bool) -> Option<u64> {
+    if num4(t, e + 4, little) != 1 { return .None }
+    let kind = num2(t, e + 2, little)
+    if kind == 3 { return .Some(num2(t, e + 8, little)) }
+    if kind == 4 { return .Some(num4(t, e + 8, little)) }
+    .None
+}
+
+fn tiff_set(mut t: Vec<u8>, e: u64, value: u64, little: bool) {
+    let kind = num2(t.view_of(), e + 2, little)
+    if num4(t.view_of(), e + 4, little) != 1 || kind != 3 && kind != 4 { return }
+    let v = if kind == 3 { std.num.min(value, 65535u64) } else { value }
+    set_num(mut t, e + 8, 0, 4, little)
+    set_num(mut t, e + 8, v, if kind == 3 { 2u64 } else { 4u64 }, little)
+}
+
+fn tiff_blank(mut t: Vec<u8>, at: u64, len: u64) {
+    if at < 8 || at >= t.len() { return }
+    let end = at + std.num.min(len, t.len() - at)
+    for i in at..end { t[i] = 0u8 }
+}
+
+/// The numbers of the entry at `e`, at most 64: a thumbnail's strips.
+fn tiff_list(t: [u8], e: u64, little: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let kind = num2(t, e + 2, little)
+    let n = num4(t, e + 4, little)
+    let size: u64 = if kind == 3 { 2 } else if kind == 4 { 4 } else { 0 }
+    if size == 0 || n == 0 || n > 64 { return out }
+    let at = if n * size <= 4 { e + 8 } else { num4(t, e + 8, little) }
+    if at > t.len() || n * size > t.len() - at { return out }
+    for i in 0..n { out.push(if size == 2 { num2(t, at + i * 2, little) } else { num4(t, at + i * 4, little) }) }
+    out
+}
+
+/// The thumbnail's directory at `at`: its picture and itself are made empty.
+fn tiff_no_thumbnail(mut t: Vec<u8>, at: u64, little: bool) {
+    let .Some((first, n)) = tiff_dir(t.view_of(), at, little) else { return }
+    let from: Vec<u64> = []
+    let lens: Vec<u64> = []
+    for i in 0..n {
+        let e = first + i * 12
+        let tag = num2(t.view_of(), e, little)
+        // JPEGInterchangeFormat and its length; StripOffsets and StripByteCounts
+        if tag == 0x0201 || tag == 0x0111 { for v in tiff_list(t.view_of(), e, little) { from.push(v) } }
+        if tag == 0x0202 || tag == 0x0117 { for v in tiff_list(t.view_of(), e, little) { lens.push(v) } }
+    }
+    for i in 0..std.num.min(from.len(), lens.len()) { tiff_blank(mut t, from[i], lens[i]) }
+    tiff_blank(mut t, at, n * 12 + 2)
+    // what lay at the end is cut off
+    if from.len() == 1 && lens.len() == 1 && from[0] >= 8 && from[0] < t.len() && lens[0] >= t.len() - from[0] {
+        let _ = t.truncate(from[0])
+    }
+}
+
+/// Any other small picture in the block (a maker's notes may hold one) is made empty.
+fn tiff_no_previews(mut t: Vec<u8>) {
+    let i: u64 = 8
+    while i + 3 <= t.len() {
+        if t[i] != 0xffu8 || t[i + 1] != 0xd8u8 || t[i + 2] != 0xffu8 {
+            i += 1
+            continue
+        }
+        let j = i + 2
+        while j + 1 < t.len() && !(t[j] == 0xffu8 && t[j + 1] == 0xd9u8) { j += 1 }
+        let end = std.num.min(j + 2, t.len())
+        for k in i..end { t[k] = 0u8 }
+        i = end
+    }
+}
+
+/// An Exif block for a picture now `wide` by `high`; `turned`: its pixels have been turned the right way up, so it
+/// says so. None: it is broken.
+fn tiff_renewed(source: [u8], wide: u32, high: u32, turned: bool) -> Option<Vec<u8>> {
+    if source.len() < 8 { return .None }
+    let little = source[0] == 'I'
+    if !(little && source[1] == 'I' || source[0] == 'M' && source[1] == 'M') || num2(source, 2, little) != 42 { return .None }
+    let t: Vec<u8> = []
+    put(mut t, source)
+    let .Some((first, n)) = tiff_dir(t.view_of(), num4(source, 4, little), little) else { return .None }
+    let inner: u64 = 0
+    for i in 0..n {
+        let e = first + i * 12
+        let tag = num2(t.view_of(), e, little)
+        if tag == 0x0112 && turned { tiff_set(mut t, e, 1, little) }
+        if tag == 0x0100 { tiff_set(mut t, e, wide.to_u64(), little) }
+        if tag == 0x0101 { tiff_set(mut t, e, high.to_u64(), little) }
+        if tag == 0x8769 { inner = tiff_value(t.view_of(), e, little) ?? 0 }
+    }
+    if tiff_dir(t.view_of(), inner, little) is .Some((at, m)) {
+        for i in 0..m {
+            let e = at + i * 12
+            let tag = num2(t.view_of(), e, little)
+            if tag == 0xa002 { tiff_set(mut t, e, wide.to_u64(), little) }
+            if tag == 0xa003 { tiff_set(mut t, e, high.to_u64(), little) }
+        }
+    }
+    let next = first + n * 12
+    if next + 4 <= t.len() {
+        let thumb = num4(t.view_of(), next, little)
+        set_num(mut t, next, 0, 4, little)
+        if thumb != 0 { tiff_no_thumbnail(mut t, thumb, little) }
+    }
+    tiff_no_previews(mut t)
+    .Some(t)
+}
+
+// XMP: text.
+
+/// `x` without its `<name>…</name>`. None: one is opened and not closed.
+fn xmp_without(x: str, name: str) -> Option<str> {
+    let out: str = x.clone()
+    let open = "<$name>"
+    let close = "</$name>"
+    for _ in 0..8u32 {
+        if !out.contains(open) { return .Some(out) }
+        let a: u64 = out.find(open) catch { std.NotFound {} => { return .Some(out) } }
+        let b: u64 = out.find_from(close, a) catch { std.NotFound {} => { return .None } }
+        out = "${out[0..a]}${out[b + close.len()..out.len()]}"
+    }
+    .None
+}
+
+/// `x` with the number after each `name="` or `<name>` made `value`.
+fn xmp_number(x: str, name: str, value: u32) -> str {
+    let out: str = ""
+    let done: u64 = 0
+    let from: u64 = 0
+    for _ in 0..16u32 {
+        let at: u64 = x.find_from(name, from) catch { std.NotFound {} => { break } }
+        let p = at + name.len()
+        from = p
+        let start: u64 = 0
+        if p + 2 <= x.len() && x.byte(p) == '=' && (x.byte(p + 1) == '"' || x.byte(p + 1) == '\'') {
+            start = p + 2
+        } else if p < x.len() && x.byte(p) == '>' && at > 0 && x.byte(at - 1) == '<' {
+            start = p + 1
+        }
+        if start == 0 { continue }
+        let end = start
+        while end < x.len() && x.byte(end) >= '0' && x.byte(end) <= '9' { end += 1 }
+        if end == start { continue }
+        out.push(x[done..start])
+        out.push("$value")
+        done = end
+        from = end
+    }
+    out.push(x[done..x.len()])
+    out
+}
+
+/// An XMP packet for the new picture, as `tiff_renewed`. None: it is not text, or cannot be cleared of old
+/// thumbnails.
+fn xmp_renewed(source: [u8], wide: u32, high: u32, turned: bool) -> Option<str> {
+    let text: str = std.text.from_utf8_slice(source) catch { std.Malformed { .. } => { return .None } }
+    let .Some(a) = xmp_without(text, "xmp:Thumbnails") else { return .None }
+    let .Some(x) = xmp_without(a, "xap:Thumbnails") else { return .None }
+    if turned { x = xmp_number(x, "tiff:Orientation", 1) }
+    x = xmp_number(x, "tiff:ImageWidth", wide)
+    x = xmp_number(x, "tiff:ImageLength", high)
+    x = xmp_number(x, "exif:PixelXDimension", wide)
+    x = xmp_number(x, "exif:PixelYDimension", high)
+    .Some(x)
+}
+
+// JPEG.
+
+/// What of a Photoshop block is the IPTC notes (resource 0x0404); the rest, its thumbnails too, is not carried.
+fn iptc_only(blocks: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at + 12 <= blocks.len() && has_at(blocks, at, "8BIM") {
+        let id = num2(blocks, at + 4, false)
+        // the name, with its length byte, padded to an even count
+        let named = (blocks[at + 6].to_u64() + 2) / 2 * 2
+        let sized = at + 6 + named
+        if sized + 4 > blocks.len() { break }
+        let len = num4(blocks, sized, false)
+        if len > blocks.len() - sized - 4 { break }
+        if id == 0x0404 {
+            put(mut out, blocks[at..sized + 4 + len])
+            if len % 2 == 1 { out.push(0u8) }
+        }
+        at = sized + 4 + len + len % 2
+    }
+    out
+}
+
+fn segment(mut out: Vec<u8>, marker: u8, head: str, body: [u8]) {
+    let len = head.len() + body.len() + 2
+    if len > 65535 { return }
+    out.push(0xffu8)
+    out.push(marker)
+    out.push((len >> 8u64).to_u8())
+    out.push((len & 255).to_u8())
+    put_str(mut out, head)
+    put(mut out, body)
+}
+
+/// The segments carried over from the JPEG `source`, and what its JFIF head says of the density (unit, x, y).
+struct JpegKept { segments: Vec<u8>, density: Vec<u8> }
+
+fn jpeg_kept(b: [u8], wide: u32, high: u32) -> JpegKept {
+    let n = b.len()
+    let turned = engine.wallpaper.turned(b) != 1u32
+    let exif: Vec<u8> = []
+    let xmp: str = ""
+    let density: Vec<u8> = []
+    let photoshop: Vec<u8> = []
+    // the parts of the colour profile: where each lies, by its number
+    let parts_at: Vec<u64> = Vec.filled(256u64, 0u64)
+    let parts_len: Vec<u64> = Vec.filled(256u64, 0u64)
+    let parts: u64 = 0
+    let seen: u64 = 0
+    let profile_len: u64 = 0
+    let profile_bad = false
+    let at: u64 = 2
+    while at + 4 <= n && b[at] == 0xffu8 {
+        let marker = b[at + 1].to_u32()
+        if marker == 0xffu32 {
+            at += 1
+            continue
+        }
+        // the picture itself, or its end
+        if marker == 0xdau32 || marker == 0xd9u32 { break }
+        if marker == 1u32 || marker >= 0xd0u32 && marker <= 0xd8u32 {
+            at += 2
+            continue
+        }
+        let len = num2(b, at + 2, false)
+        if len < 2 || len > n - at - 2 { break }
+        let body = at + 4
+        let end = at + 2 + len
+        at = end
+        if marker == 0xe0u32 && density.is_empty() && end - body >= 12 && has_at(b, body, "JFIF\x00") {
+            put(mut density, b[body + 7..body + 12])
+        } else if marker == 0xe1u32 && exif.is_empty() && end - body > 6 && has_at(b, body, "Exif\x00\x00") {
+            if tiff_renewed(b[body + 6..end], wide, high, turned) is .Some(t) { exif = t.clone() }
+        } else if marker == 0xe1u32 && xmp.is_empty() && end - body > XMP_HEAD.len() && has_at(b, body, XMP_HEAD) {
+            if xmp_renewed(b[body + XMP_HEAD.len()..end], wide, high, turned) is .Some(x) { xmp = x.clone() }
+        } else if marker == 0xe2u32 && end - body > 14 && has_at(b, body, "ICC_PROFILE\x00") {
+            let number = b[body + 12].to_u64()
+            let count = b[body + 13].to_u64()
+            if number == 0 || number > count || parts != 0 && count != parts || parts_len[number] != 0 {
+                profile_bad = true
+            } else {
+                parts = count
+                seen += 1
+                parts_at[number] = body + 14
+                parts_len[number] = end - body - 14
+                profile_len += end - body - 14
+            }
+        } else if marker == 0xedu32 && end - body > 14 && has_at(b, body, "Photoshop 3.0\x00") && photoshop.len() < KEEP_ALL {
+            put(mut photoshop, b[body + 14..end])
+        }
+    }
+    let out: Vec<u8> = []
+    if !exif.is_empty() { segment(mut out, 0xe1u8, "Exif\x00\x00", exif.view_of()) }
+    if !xmp.is_empty() && xmp.len() + XMP_HEAD.len() <= SEGMENT_MOST { segment(mut out, 0xe1u8, XMP_HEAD, std.bytes.of_str(xmp).view_of()) }
+    // all of its parts, and a profile for colour: the new file is never grey nor CMYK
+    let whole = parts != 0 && seen == parts && !profile_bad && profile_len <= KEEP_PROFILE
+    if whole && parts_len[1] >= 20 && has_at(b, parts_at[1] + 16, "RGB ") {
+        for i in 1..parts + 1 {
+            let head: Vec<u8> = []
+            put_str(mut head, "ICC_PROFILE\x00")
+            head.push(i.to_u8())
+            head.push(parts.to_u8())
+            put(mut head, b[parts_at[i]..parts_at[i] + parts_len[i]])
+            segment(mut out, 0xe2u8, "", head.view_of())
+        }
+    }
+    let iptc = iptc_only(photoshop.view_of())
+    let from: u64 = 0
+    while from < iptc.len() {
+        let some = std.num.min(iptc.len() - from, 65000u64)
+        segment(mut out, 0xedu8, "Photoshop 3.0\x00", iptc.view_of()[from..from + some])
+        from += some
+    }
+    JpegKept { segments: out, density }
+}
+
+fn jpeg_with(source: [u8], made: [u8], wide: u32, high: u32) -> Vec<u8> {
+    let kept = jpeg_kept(source, wide, high)
+    let out: Vec<u8> = []
+    if !keep_jpeg(made) {
+        put(mut out, made)
+        return out
+    }
+    put(mut out, made[0..2])
+    let at: u64 = 2
+    // the new file's own head stays first, with the old one's density
+    if made.len() > 20 && made[2] == 0xffu8 && made[3] == 0xe0u8 && has_at(made, 6, "JFIF\x00") {
+        let end = 4 + num2(made, 4, false)
+        if end <= made.len() && end >= 18 {
+            let head: Vec<u8> = []
+            put(mut head, made[2..end])
+            if kept.density.len() == 5 { for i in 0..5u64 { head[11 + i] = kept.density[i] } }
+            put(mut out, head.view_of())
+            at = end
+        }
+    }
+    put(mut out, kept.segments.view_of())
+    put(mut out, made[at..made.len()])
+    out
+}
+
+// PNG.
+
+/// One piece of a PNG at `at`: its kind and where its bytes lie. None: it does not fit in the file.
+struct Chunk { kind: str, body: u64, end: u64, sound: bool }
+
+fn chunk_at(b: [u8], at: u64) -> Option<Chunk> {
+    if at > b.len() || b.len() - at < 12 { return .None }
+    let len = num4(b, at, false)
+    if len > b.len() - at - 12 { return .None }
+    let kind: str = ""
+    for i in at + 4..at + 8 {
+        let c = b[i]
+        if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' {
+            if c < 128u8 { kind.push_byte(c) }
+        } else {
+            return .None
+        }
+    }
+    let body = at + 8
+    let sound = std.hash.crc32(b[at + 4..body + len]).to_u64() == num4(b, body + len, false)
+    .Some(Chunk { kind, body, end: body + len, sound })
+}
+
+/// Whether it is a PNG that moves (an `acTL` before its pixels).
+fn is_animated(b: [u8]) -> bool {
+    if !keep_png(b) { return false }
+    let at: u64 = 8
+    while true {
+        let .Some(c) = chunk_at(b, at) else { break }
+        if c.kind == "acTL" { return true }
+        if c.kind == "IDAT" || c.kind == "IEND" { break }
+        at = c.end + 4
+    }
+    false
+}
+
+fn put_four(mut out: Vec<u8>, v: u64) { for i in 0..4u64 { out.push(((v >> ((3 - i) * 8)) & 255).to_u8()) } }
+
+fn put_chunk(mut out: Vec<u8>, kind: str, body: [u8]) {
+    put_four(mut out, body.len())
+    let from = out.len()
+    put_str(mut out, kind)
+    put(mut out, body)
+    let sum = std.hash.crc32(out.view_of()[from..out.len()]).to_u64()
+    put_four(mut out, sum)
+}
+
+/// A PNG's text as it is carried: XMP made ready for the new picture. None: it is left out.
+fn text_renewed(kind: str, body: [u8], wide: u32, high: u32) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    // a program's dump of other blocks, thumbnails and all, that cannot be cleared here
+    if has_at(body, 0, "Raw profile type ") { return .None }
+    if !has_at(body, 0, "XML:com.adobe.xmp\x00") {
+        put(mut out, body)
+        return .Some(out)
+    }
+    // keyword, compressed or not, method, language, translated keyword; only plain text can be cleared
+    if kind != "iTXt" || body.len() < 22 || body[18] != 0u8 { return .None }
+    let at: u64 = 20
+    let ends: u32 = 0
+    while at < body.len() && ends < 2 {
+        if body[at] == 0u8 { ends += 1 }
+        at += 1
+    }
+    if ends < 2 { return .None }
+    let .Some(x) = xmp_renewed(body[at..body.len()], wide, high, false) else { return .None }
+    put(mut out, body[0..at])
+    put_str(mut out, x)
+    .Some(out)
+}
+
+fn png_kept(b: [u8], wide: u32, high: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let seen: Vec<str> = []
+    let grey = false
+    let count: u64 = 0
+    let at: u64 = 8
+    while true {
+        let .Some(c) = chunk_at(b, at) else { break }
+        at = c.end + 4
+        if c.kind == "IEND" { break }
+        let body = b[c.body..c.end]
+        if c.kind == "IHDR" && body.len() == 13 { grey = body[9] == 0u8 || body[9] == 4u8 }
+        let text = c.kind == "tEXt" || c.kind == "iTXt" || c.kind == "zTXt"
+        // the size each must have; 0: any
+        let size: u64 = if c.kind == "sRGB" { 1 } else if c.kind == "gAMA" { 4 } else if c.kind == "cHRM" { 32 } else if c.kind == "pHYs" { 9 } else if c.kind == "tIME" { 7 } else { 0 }
+        let once = size != 0 || c.kind == "iCCP" || c.kind == "eXIf"
+        if !text && !once { continue }
+        if !c.sound || size != 0 && body.len() != size || body.len() > KEEP_PROFILE { continue }
+        if count >= KEEP_PIECES || out.len() + body.len() > KEEP_ALL { continue }
+        if once && seen.contains(c.kind) { continue }
+        // a grey picture's profile is no profile for the new one, which is in colour
+        if c.kind == "iCCP" && grey { continue }
+        // a file has one or the other
+        if c.kind == "sRGB" && seen.contains("iCCP") || c.kind == "iCCP" && seen.contains("sRGB") { continue }
+        if c.kind == "eXIf" {
+            // its pixels were not turned, so what it says of that stays
+            let .Some(t) = tiff_renewed(body, wide, high, false) else { continue }
+            put_chunk(mut out, c.kind, t.view_of())
+        } else if text {
+            let .Some(t) = text_renewed(c.kind, body, wide, high) else { continue }
+            put_chunk(mut out, c.kind, t.view_of())
+        } else {
+            put_chunk(mut out, c.kind, body)
+        }
+        count += 1
+        seen.push(c.kind.clone())
+    }
+    out
+}
+
+fn png_with(source: [u8], made: [u8], wide: u32, high: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    // after the head, before the pixels
+    if !keep_png(made) || made.len() < 33 {
+        put(mut out, made)
+        return out
+    }
+    put(mut out, made[0..33])
+    put(mut out, png_kept(source, wide, high).view_of())
+    put(mut out, made[33..made.len()])
+    out
+}
+
+/// The new file `made` (`wide` by `high`, its pixels already the right way up) with what `source`, the file it was
+/// made from, said beside its pixels. Both are of one kind, PNG or JPEG; anything else is left as made.
+fn with_details(source: [u8], made: [u8], wide: u32, high: u32) -> Vec<u8> {
+    if keep_jpeg(source) && keep_jpeg(made) { return jpeg_with(source, made, wide, high) }
+    if keep_png(source) && keep_png(made) { return png_with(source, made, wide, high) }
+    let out: Vec<u8> = []
+    put(mut out, made)
+    out
+}

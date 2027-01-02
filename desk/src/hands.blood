@@ -134,10 +134,12 @@ fn Page.under(p: Page, x: f32, y: f32) -> Under {
     }
     // while an app fills the view nothing but the windows is taken hold of
     let still = p.v.of_plane.large.is_none() || p.desktop_shown()
+    // and nothing that is out of sight, whatever place it has kept
+    let seen = [o for o in p.plane.space.objects if !p.out_of_sight(o.id)]
     let met = if still {
-        met_first(p.plane.space.objects, p.plane.space.studs, p.menus(), p.off_plane(), p.bodies_met(x, y), p.v.scene.card.canvas.z, p.sight(x, y))
+        met_first(seen, p.plane.space.studs, p.menus(), p.off_plane(), p.bodies_met(x, y), p.v.scene.card.canvas.z, p.sight(x, y))
     } else {
-        top_met(p.plane.space.objects, p.menus(), p.off_plane(), p.v.scene.card.canvas.z, p.sight(x, y))
+        top_met(seen, p.menus(), p.off_plane(), p.v.scene.card.canvas.z, p.sight(x, y))
     }
     // off every body, the outline of a marked stander is its handle
     if still && !(met is .Some(body) && body.face == .Ball) {
@@ -179,7 +181,7 @@ fn Page.grip_under(p: Page, x: f32, y: f32, met: u32) -> Option<Under> {
     let order: Vec<(f32, u64)> = []
     for i in 0..p.plane.slabs.len() {
         let o = p.plane.space.object(p.plane.slabs[i].id)
-        if !o.gone && !o.parked() && !p.desktop_shown() && p.plane.lifted(p.v.of_plane) != .Some(i) { order.push((-o.z, i)) }
+        if !o.gone && !o.parked() && !p.out_of_sight(o.id) && p.plane.lifted(p.v.of_plane) != .Some(i) { order.push((-o.z, i)) }
     }
     order.sort_by_key { e => e.0 }
     // what is met and no window, nor a tray under them all, covers the windows lower than it
@@ -774,8 +776,11 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
     let left_button = code == outside.LEFT_BUTTON
     let turns = left_button || code == outside.RIGHT_BUTTON
     if !(p.v.drag is .Free) || (turns && mods & outside.CTRL != 0 && !p.v.of_plane.covered() && !p.held()) { return false }
-    if p.bundle_canvas_press(x, y, code, mods) { return true }
     let under = p.under(x, y)
+    // an app's window is moved by what only shows, as by a title bar
+    let grips = left_button && p.bundle_grips(under, x, y)
+    if grips && under is .Slab { win: on, .. } { under = .Slab { win: on, spot: .Bar } }
+    if !grips && p.bundle_canvas_press(x, y, code, mods) { return true }
     // Quick Look's window leaves the keys with the icons, and has a key of its own in its title bar
     if left_button && under is .Slab { win: on, spot } && p.is_quick(on) && (spot == .Window || spot == .Bar) {
         if p.quick_press(p.name_of(p.pointed(x, y))) || spot == .Window {
@@ -813,7 +818,7 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
         return true
     }
     // and an app's of one file
-    if under is .Slab { win: on, spot: .Bar } && p.plane.is_bundle(on) && p.bundle_has(x, y) {
+    if under is .Slab { win: on, spot: .Bar } && p.plane.is_bundle(on) && !grips && p.bundle_has(x, y) {
         p.pick(on)
         p.point(on, x, y)
         p.past.last = .Bar(on)
@@ -946,6 +951,7 @@ fn Page.app_release(mut p: Page, x: f32, y: f32, code: u32) -> bool needs { host
             if code == outside.LEFT_BUTTON {
                 p.v.hands.hold = .Nothing
                 p.plane.viewer.drag = .None
+                p.viewer_edit_let_go()
                 p.bundle_edit_let_go()
                 p.bundle_page_let_go()
                 p.term_let_go()
@@ -1443,7 +1449,7 @@ fn Page.slab_bar(mut p: Page, k: u64, level: engine.lists.On, window: engine.geo
     let bar = desk.scene.Bar {
         name: slab.name.clone(), title: if slab.full { "graphics card full, waiting for room" } else { slab.title.clone() }, pictured: p.icons.get(slab.icon, engine.ffi.ICON_PX.to_f32() * 0.5) != 0, asks: slab.wants
         keys: slab.id != 0 && (p.v.hands.keys == slab.id || p.pane_over() == slab.id || p.is_quick(slab.id)), large: p.v.of_plane.is_large(slab.id) || p.plane.lies_full(slab.id) || (slab.phase == .Own && p.own_filled(slab.id)), fills: p.chrome_of(k).0, view: p.v.w.to_f32() / p.v.h.to_f32(), pointed: keys.pointed, held: keys.held, rim: if p.night && !p.in_whole(slab.id) { p.chrome_of(k).1.rim_night } else { 0.0 }, night: p.night, at: keys.at, inset: p.bar_inset(k), until: p.browse_until(slab.id) - p.bar_from(k), chrome: p.chrome_of(k).1, bare: slab.phase == .Own && p.bare_keys(slab.id).is_some(), plain: p.is_quick(slab.id) && p.quick_plate() > 0.0
-        ground: p.bar_ground(), off: p.key_off(slab.id), unfilled: (p.is_info(slab.id) && p.look.chrome.info_maximize == 1) || !p.sizeable(slab.id), plus: keys.pointed.is_some() && (p.own_maxes(slab.id) || (p.v.hands.mods & outside.ALT != 0 && slab.phase != .Own && !p.in_whole(slab.id))) && p.settings.full_key(p.look.chrome.full_key)
+        ground: p.bar_ground(), off: p.key_off(slab.id), unfilled: (p.is_info(slab.id) && p.look.chrome.info_maximize == 1) || !p.maxable(slab.id), plus: keys.pointed.is_some() && (p.own_maxes(slab.id) || (p.v.hands.mods & outside.ALT != 0 && slab.phase != .Own && !p.in_whole(slab.id))) && p.settings.full_key(p.look.chrome.full_key)
     }
     p.v.scene.slab_bar(mut p.text, level, window, bar)
     if slab.win == 0 && slab.phase != .Own && keys.at.away < 1.0 {
