@@ -2288,8 +2288,9 @@ middle = apps.menu {app}
 start = 80
 ```
 
-A name the program does not know is said and skipped. A wrong value breaks the file: it is said with its line, and
-the last good one stays.
+A name the program does not know is said and skipped, and so is a menu's row that means nothing and an action a
+theme may not name: the rest of the bar stands. A wrong value breaks the file: it is said with its line, and the
+last good one stays.
 
 ### A bar along the top edge
 
@@ -2313,7 +2314,8 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
 - `words`: `say`, `size`, `weight`, `else` (when `say` comes to nothing). In `say`: `{app.name}` (the app in use),
   `{day}` and `{time}` (as the clock says them: 12 or 24 hours, seconds), `{time:FORM}` (`yyyy MMMM MMM MM M dddd
   ddd dd d HH H hh h mm AP`), `{time:date}` (the date in short as the person's region writes it, by `LC_ALL`,
-  `LC_TIME` or `LANG`: 1/2/2027 in `en_US`, 02/01/2027 in `en_GB`, 2027-01-02 where the region is not known).
+  `LC_TIME` or `LANG`: 1/2/2027 in `en_US`, 02/01/2027 in `en_GB`, 2027-01-02 where the region is not known), `{time:day-date}` and `{time:long-date}` (the long date without and with
+  the year, day before month where the region says so).
 - `key`: a sign, `strokes = x y x y | x y ...` (lines in a box of 32) or `sign = {sound.sign}` / `{models.sign}`
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
   box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the
