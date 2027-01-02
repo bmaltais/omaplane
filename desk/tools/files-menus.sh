@@ -266,6 +266,11 @@ for s in sys.stdin.read().split(";"):
 fi
 
 if [ "$look" = Skylight ]; then
+  echo "the Details key"
+  press details; says "Details turns the pane on" 'pane <[^>]'; shot details-key
+  press details; sleep 0.5
+  files | grep -q 'pane <' && fail "Details leaves the pane" || echo "  ok: and off"
+  on file:alpha.txt && { grep '^menu:' "$now" | tail -1 | grep -q '\[row Cut ' && grep '^menu:' "$now" | tail -1 | grep -q '\[row Share ' && echo "  ok: the keys over the file's menu" || fail "no keys over the file's menu"; shot menu-keys; key Escape; }
   echo "the Home page"
   press file:bravo.txt; ctrl o
   press side:start; says "Home page" 'folder <start:>'
