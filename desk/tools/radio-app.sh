@@ -193,8 +193,10 @@ slab=$(d see window Radio | sed -n 's/^window slab\.\([0-9]*\) .*/\1/p')
 d scroll "ab:$slab:s3" -12 >>"$out/$n-press.log" 2>&1 || fail "not scrolled"
 d settled 3000 >/dev/null
 d picture "$out/$n-8-scrolled.png" >/dev/null
+d scroll "ab:$slab:s20" 12 >>"$out/$n-press.log" 2>&1
+d settled 3000 >/dev/null
 d do "app.resize app=Radio width=460 height=560" >/dev/null || fail "not resized"
-said "<station=Made-up Tone FLAC"
+said "<station-name=Made-up Tone FLAC"
 said "bars moving"
 d settled 3000 >/dev/null
 d picture "$out/$n-9-narrow.png" >/dev/null
