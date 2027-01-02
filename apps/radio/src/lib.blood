@@ -1,0 +1,893 @@
+/// Radio, an app of one file: the lossless stations of BitDial (bitdial.nl), and a search of Radio Browser
+/// (api.radio-browser.info, a free public list) by name, country and kind, played by the desk. The app has no net and
+/// no sound of its own: it asks the desk to fetch and to play, and may do so only after the person said yes.
+namespace radio
+
+// ---- what goes out ----
+
+@derive(std.Json)
+pub struct Stroke { @std.Json(omit_empty) line: Option<Vec<u32>>, @std.Json(omit_empty) fill: Option<Vec<u32>> }
+
+@derive(std.Json)
+pub struct Part {
+    id: str,
+    kind: str,
+    @std.Json(omit_empty) words: str,
+    @std.Json(omit_empty) hint: str,
+    @std.Json(omit_empty) role: str,
+    @std.Json(omit_empty) r#in: str,
+    @std.Json(omit_empty) lay: str,
+    chosen: bool,
+    enabled: bool,
+    @std.Json(omit_empty) sign: Vec<Stroke>,
+    @std.Json(omit_empty) value: Option<u32>,
+    @std.Json(omit_empty) count: Option<u64>,
+    @std.Json(omit_empty) n: Option<u64>,
+}
+
+@derive(std.Json)
+pub struct Row { id: str, words: str, key: str, group: u32, on: bool, @std.Json(omit_empty) rows: Vec<Row> }
+
+@derive(std.Json)
+pub struct Menu { id: str, title: str, rows: Vec<Row> }
+
+@derive(std.Json)
+pub struct Fetch { id: u64, url: str }
+
+@derive(std.Json)
+pub struct Sound {
+    @std.Json(omit_empty) volume: Option<u32>,
+    @std.Json(omit_empty) play: Option<str>,
+    @std.Json(omit_empty) stop: Option<bool>,
+}
+
+@derive(std.Json)
+pub struct Ask { @std.Json(omit_empty) fetch: Option<Fetch>, @std.Json(omit_empty) sound: Option<Sound> }
+
+@derive(std.Json)
+pub struct Answer {
+    @std.Json(omit_empty) parts: Vec<Part>,
+    @std.Json(omit_empty) gone: Vec<str>,
+    @std.Json(omit_empty) order: Vec<str>,
+    @std.Json(omit_empty) state: Option<str>,
+    @std.Json(omit_empty) menus: Vec<Menu>,
+    @std.Json(omit_empty) asks: Vec<Ask>,
+}
+
+// ---- what it holds ----
+
+const API: str = "https://all.api.radio-browser.info"
+/// All of BitDial's lossless stations, fetched once at each start.
+const BITDIAL: str = "https://bitdial.nl/playlists/Lossless-Radio.m3u"
+const MOST: u64 = 60
+const LISTED: u64 = 500
+const FAVOURITES: u64 = 100
+const RECENT: u64 = 5
+/// Rows given to the desk at once, and those among them above the first seen.
+const GIVEN: u64 = 70
+const ABOVE: u64 = 10
+/// The window is wide from here: what plays stands beside the list, not under it.
+const WIDE: u64 = 660
+
+/// Fields, in the order `queries` keeps them.
+const FIELDS: [str; 3] = ["name", "country", "kind"]
+
+const STOPPED: u32 = 0
+const CONNECTING: u32 = 1
+const PLAYING: u32 = 2
+
+const ALL: u32 = 0
+const DEEP: u32 = 1
+const HIGH: u32 = 2
+
+pub struct Station { uuid: str, name: str, url: str, country: str, genre: str = "", codec: str, rate: u64 = 0, bits: u64 = 0, hz: u64 = 0 }
+
+/// A row of the list: a heading (no station) or a station.
+pub struct Line { head: str = "", station: Option<Station> = .None }
+
+/// `bitdial`: the playlist's stations; `listing`: whether it is awaited. `found`: of the last search. `asked`: the
+/// number of the search that is still awaited (0: none). `recent`: the last played, newest first; `shelf`: as the
+/// list shows them, taken when the window or a tab is opened, so that a press does not move the rows. `from`: the
+/// first row the list shows. `ids`: the parts there are. `now`: what plays or played last. `title`: what the stream
+/// says plays.
+pub struct App {
+    net: bool = false,
+    sound: bool = false,
+    searching: bool = false,
+    wide: bool = true,
+    bitdial: Vec<Station> = [],
+    listing: bool = false,
+    listed: bool = false,
+    find: str = "",
+    quality: u32 = 0,
+    queries: Vec<str> = [],
+    found: Vec<Station> = [],
+    favourites: Vec<Station> = [],
+    recent: Vec<Station> = [],
+    shelf: Vec<Station> = [],
+    from: u64 = 0,
+    ids: Vec<str> = [],
+    asked: u64 = 0,
+    number: u64 = 0,
+    searched: bool = false,
+    now: Option<Station> = .None,
+    playing: u32 = 0,
+    seconds: u64 = 0,
+    title: str = "",
+    volume: u32 = 80,
+    trouble: str = "",
+}
+
+fn station_copy(s: Station) -> Station { Station { uuid: s.uuid.clone(), name: s.name.clone(), url: s.url.clone(), country: s.country.clone(), genre: s.genre.clone(), codec: s.codec.clone(), rate: s.rate, bits: s.bits, hz: s.hz } }
+
+fn copies(list: [Station]) -> Vec<Station> {
+    let out: Vec<Station> = []
+    for i in 0..list.len() { out.push(station_copy(list[i])) }
+    out
+}
+
+// ---- reading ----
+
+fn member(v: std.json.Value, name: str) -> std.json.Value { v.get(name) catch { std.NotFound { .. } => .Null } }
+
+fn text_of(v: std.json.Value, name: str) -> str { member(v, name).as_str() ?? "" }
+
+fn number_of(v: std.json.Value, name: str) -> u64 { std.num.clamp(member(v, name).as_i64() ?? 0i64, 0i64, 1000000000i64).to_u64() }
+
+fn list_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let .List { items } = v else { return [] }
+    let out: Vec<std.json.Value> = []
+    for i in 0..items.len() { out.push(items[i].clone()) }
+    out
+}
+
+/// One line of a stranger's words, `most` letters of it.
+fn line_of(text: str, most: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for c in text.trim().chars() {
+        if n >= most { break }
+        let code: u32 = c
+        if code < 32 { continue }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out
+}
+
+/// A station of Radio Browser's answer; none without a name and an address, or of a kind that cannot be played
+/// (a playlist of pieces, HLS).
+fn station(v: std.json.Value) -> Option<Station> {
+    let name: str = line_of(text_of(v, "name"), 80)
+    let resolved: str = text_of(v, "url_resolved")
+    let url: str = if resolved.is_empty() { text_of(v, "url") } else { resolved }
+    if name.is_empty() || url.is_empty() || url.len() > 2000 || number_of(v, "hls") != 0 { return .None }
+    .Some(Station { uuid: line_of(text_of(v, "stationuuid"), 40), name, url, country: line_of(text_of(v, "country"), 40), codec: line_of(text_of(v, "codec"), 8), rate: number_of(v, "bitrate") })
+}
+
+// ---- BitDial's playlist ----
+
+fn is_link(text: str) -> bool { (text.starts_with("https://") || text.starts_with("http://")) && text.len() <= 2000 && !text.contains(" ") }
+
+/// "44.1" of "44.1 kHz", as 44100; 0: not a rate.
+fn hz_of(text: str) -> u64 {
+    let parts = std.text.split(text, ".")
+    if parts.len() > 2 { return 0 }
+    let whole = std.num.parse_u64(parts[0]) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+    if whole == 0 || whole > 768 { return 0 }
+    let tenths: u64 = 0
+    if parts.len() == 2 {
+        if parts[1].len() != 1 { return 0 }
+        tenths = std.num.parse_u64(parts[1]) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+    }
+    whole * 1000 + tenths * 100
+}
+
+/// A station as the playlist's `#EXTINF` line says it, without its address yet:
+/// `Name [Country | Genre | FLAC 24-bit / 48 kHz]`; the country may be missing, and all of the label.
+fn label(text: str) -> Station {
+    let name: str = text.trim().clone()
+    let inside: str = ""
+    if name.ends_with("]") {
+        let from: u64 = name.len()
+        for i in 0..name.len() { if name.byte(i) == '[' { from = i } }
+        if from < name.len() {
+            inside = name[from + 1..name.len() - 1].clone()
+            name = name[0..from].trim().clone()
+        }
+    }
+    let s = Station { uuid: "", name: line_of(name, 80), url: "", country: "", genre: "", codec: "FLAC" }
+    if inside.is_empty() { return s }
+    let parts = std.text.split(inside, "|")
+    let n = parts.len()
+    let words = std.text.split(parts[n - 1].trim().clone(), " ")
+    for i in 0..words.len() {
+        if words[i].ends_with("-bit") { s.bits = std.num.parse_u64(words[i][0..words[i].len() - 4].clone()) catch { std.Malformed { .. } | std.Overflow => 0u64 } }
+        if words[i] == "kHz" && i > 0 { s.hz = hz_of(words[i - 1]) }
+    }
+    if s.bits > 32 { s.bits = 0 }
+    if n >= 3 {
+        s.country = line_of(parts[0], 40)
+        s.genre = line_of(parts[1], 60)
+    } else if n == 2 { s.genre = line_of(parts[0], 60) }
+    s
+}
+
+/// The stations of a playlist, in its order. A line that cannot be used is left out, and an address counts once.
+fn playlist(text: str) -> Vec<Station> {
+    let out: Vec<Station> = []
+    let named: Option<Station> = .None
+    for raw in std.text.split(text, "\n") {
+        if out.len() >= LISTED { break }
+        let line: str = raw.trim().clone()
+        if line.len() > 2100 { continue }
+        if line.starts_with("#EXTINF:") {
+            let comma = line.find(",") ?? line.len()
+            named = if comma < line.len() { .Some(label(line[comma + 1..line.len()].clone())) } else { .None }
+        } else if !line.is_empty() && !line.starts_with("#") {
+            if named is .Some(s) {
+                if !s.name.is_empty() && is_link(line) && !out.any({ o => o.url == line }) {
+                    let one = station_copy(s)
+                    one.url = line.clone()
+                    out.push(move one)
+                }
+            }
+            named = .None
+        }
+    }
+    out
+}
+
+fn khz(hz: u64) -> str { if hz % 1000 == 0 { "${hz / 1000} kHz" } else { "${hz / 1000}.${hz % 1000 / 100} kHz" } }
+
+/// "FLAC 24-bit / 48 kHz", or "MP3 128 kbit/s".
+fn quality_words(s: Station) -> str {
+    if s.bits > 0 && s.hz > 0 { "${s.codec} ${s.bits}-bit / ${khz(s.hz)}" }
+    else if s.rate > 0 { "${s.codec} ${s.rate} kbit/s" }
+    else { s.codec.clone() }
+}
+
+fn dotted(a: str, b: str) -> str { if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "$a · $b" } }
+
+/// Whether every word of the filter is in what is known of the station, whatever the case.
+fn found_by(s: Station, find: str) -> bool {
+    let all: str = std.text.ascii_lower_str("${s.name} ${s.country} ${s.genre} ${quality_words(s)}")
+    for word in std.text.split(std.text.ascii_lower_str(find.trim().clone()), " ") { if !all.contains(word) { return false } }
+    true
+}
+
+fn fits(s: Station, quality: u32) -> bool {
+    quality == ALL || quality == DEEP && s.bits >= 24 || quality == HIGH && s.bits >= 24 && s.hz >= 96000
+}
+
+// ---- what is kept ----
+
+/// The fields added later may be missing in what an older one kept.
+@derive(std.Json)
+pub struct Kept { queries: Vec<str>, volume: u32, favourites: Vec<KeptStation>, recent: Option<Vec<KeptStation>> }
+
+@derive(std.Json)
+pub struct KeptStation { uuid: str, name: str, url: str, country: str, codec: str, rate: u64, genre: Option<str>, bits: Option<u64>, hz: Option<u64> }
+
+fn to_keep(list: [Station]) -> Vec<KeptStation> {
+    let out: Vec<KeptStation> = []
+    for i in 0..list.len() {
+        let s = list[i]
+        out.push(KeptStation { uuid: s.uuid.clone(), name: s.name.clone(), url: s.url.clone(), country: s.country.clone(), codec: s.codec.clone(), rate: s.rate, genre: .Some(s.genre.clone()), bits: .Some(s.bits), hz: .Some(s.hz) })
+    }
+    out
+}
+
+fn from_kept(list: [KeptStation], most: u64) -> Vec<Station> {
+    let out: Vec<Station> = []
+    for i in 0..std.num.min(list.len(), most) {
+        let s = list[i]
+        if !is_link(s.url) { continue }
+        let genre: str = if s.genre is .Some(g) { line_of(g, 60) } else { "" }
+        out.push(Station { uuid: line_of(s.uuid, 40), name: line_of(s.name, 80), url: s.url.clone(), country: line_of(s.country, 40), genre, codec: line_of(s.codec, 8), rate: s.rate, bits: s.bits ?? 0, hz: s.hz ?? 0 })
+    }
+    out
+}
+
+fn kept(a: App) -> str {
+    let out: str = std.json.encode(Kept { queries: a.queries.clone(), volume: a.volume, favourites: to_keep(a.favourites.view_of()), recent: .Some(to_keep(a.recent.view_of())) })
+    out
+}
+
+fn App.restore(mut a: App, text: str) {
+    let k: Kept = std.json.decode<Kept>(text) catch { std.json.Bad { .. } => { return } }
+    for i in 0..std.num.min(k.queries.len(), a.queries.len()) { a.queries[i] = line_of(k.queries[i], 80) }
+    a.volume = std.num.min(k.volume, 100u32)
+    a.favourites = from_kept(k.favourites.view_of(), FAVOURITES)
+    if k.recent is .Some(list) { a.recent = from_kept(list.view_of(), RECENT) }
+    a.shelf = copies(a.recent.view_of())
+}
+
+// ---- asking ----
+
+/// A value of a query, as an address carries it.
+fn percent(text: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out: str = ""
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let one: u64 = c.to_u64()
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' { out.push(text[i..i + 1]) }
+        else {
+            out.push("%")
+            out.push(hex[one / 16..one / 16 + 1])
+            out.push(hex[one % 16..one % 16 + 1])
+        }
+    }
+    out
+}
+
+/// The address of the search for what the fields hold: the most listened to first, those that are broken left out.
+fn search_url(queries: [str]) -> str {
+    let url: str = "$API/json/stations/search?limit=$MOST&hidebroken=true&order=clickcount&reverse=true"
+    let names: [str; 3] = ["name", "country", "tag"]
+    for i in 0..3u64 {
+        let value: str = queries[i].trim().clone()
+        if value.is_empty() { continue }
+        url.push("&")
+        url.push(names[i])
+        url.push("=")
+        url.push(percent(std.text.ascii_lower_str(value)))
+    }
+    url
+}
+
+/// Asks for the playlist, once: again only if it did not come.
+fn App.list(mut a: App, mut out: Answer) {
+    if !a.net || a.listing || a.listed { return }
+    a.listing = true
+    a.trouble = ""
+    out.asks.push(Ask { fetch: .Some(Fetch { id: 1, url: BITDIAL }), sound: .None })
+}
+
+fn App.search(mut a: App, mut out: Answer) {
+    if !a.net { return }
+    // 1 is the playlist's number
+    a.number += 2
+    a.asked = a.number
+    a.from = 0
+    a.trouble = ""
+    out.asks.push(Ask { fetch: .Some(Fetch { id: a.number, url: search_url(a.queries.view_of()) }), sound: .None })
+}
+
+fn App.play(mut a: App, s: Station, mut out: Answer) {
+    a.playing = CONNECTING
+    a.seconds = 0
+    a.title = ""
+    a.trouble = ""
+    out.asks.push(Ask { fetch: .None, sound: .Some(Sound { volume: .Some(a.volume), play: .Some(s.url.clone()), stop: .None }) })
+    // the list asks its clients to say when a station is played: it counts what is listened to
+    if a.net && !s.uuid.is_empty() { out.asks.push(Ask { fetch: .Some(Fetch { id: 0, url: "$API/json/url/${percent(s.uuid)}" }), sound: .None }) }
+    let first: Vec<Station> = [station_copy(s)]
+    for i in 0..a.recent.len() { if first.len() < RECENT && a.recent[i].url != s.url { first.push(station_copy(a.recent[i])) } }
+    a.recent = move first
+    a.now = .Some(station_copy(s))
+}
+
+fn App.stop(mut a: App, mut out: Answer) {
+    a.playing = STOPPED
+    a.title = ""
+    out.asks.push(Ask { fetch: .None, sound: .Some(Sound { volume: .None, play: .None, stop: .Some(true) }) })
+}
+
+fn App.toggle(mut a: App, mut out: Answer) {
+    if a.playing != STOPPED {
+        a.stop(mut out)
+        return
+    }
+    if a.now is .Some(s) {
+        let again = station_copy(s)
+        a.play(again, mut out)
+    }
+}
+
+fn App.favourite(a: App) -> bool {
+    if a.now is .Some(s) {
+        for f in a.favourites { if f.url == s.url { return true } }
+    }
+    false
+}
+
+fn App.star(mut a: App) {
+    let .Some(s) = a.now else { return }
+    let one = station_copy(s)
+    if a.favourite() { a.favourites.retain { f => f.url != one.url } }
+    else if a.favourites.len() < FAVOURITES { a.favourites.push(move one) }
+}
+
+// ---- the list ----
+
+fn heading(words: str) -> Line { Line { head: words.clone() } }
+
+fn lines_of(mut out: Vec<Line>, list: [Station]) { for i in 0..list.len() { out.push(Line { station: .Some(station_copy(list[i])) }) } }
+
+/// The rows the list has now: favourites and the last played first, then BitDial's; or what the search found.
+fn App.lines(a: App) -> Vec<Line> {
+    let out: Vec<Line> = []
+    if a.searching {
+        if a.find.is_empty() { lines_of(mut out, a.found.view_of()) }
+        return out
+    }
+    let whole = a.find.trim().is_empty() && a.quality == ALL
+    if whole {
+        if !a.favourites.is_empty() {
+            out.push(heading("Favourites"))
+            lines_of(mut out, a.favourites.view_of())
+        }
+        let recent: Vec<Station> = []
+        for i in 0..a.shelf.len() { if !a.favourites.any({ f => f.url == a.shelf[i].url }) { recent.push(station_copy(a.shelf[i])) } }
+        if !recent.is_empty() {
+            out.push(heading("Recently Played"))
+            lines_of(mut out, recent.view_of())
+        }
+        if !out.is_empty() && !a.bitdial.is_empty() { out.push(heading("All Lossless Stations")) }
+    }
+    for i in 0..a.bitdial.len() {
+        if !fits(a.bitdial[i], a.quality) || !found_by(a.bitdial[i], a.find) { continue }
+        out.push(Line { station: .Some(station_copy(a.bitdial[i])) })
+    }
+    out
+}
+
+// ---- drawing ----
+
+fn part(id: str, kind: str, of: str) -> Part { Part { id: id.clone(), kind: kind.clone(), words: "", hint: "", role: "", r#in: of.clone(), lay: "", chosen: false, enabled: true, sign: [], value: .None, count: .None, n: .None } }
+
+fn line(a: u32, b: u32, c: u32, d: u32) -> Stroke { Stroke { line: .Some([a, b, c, d]), fill: .None } }
+
+fn fill(x: u32, y: u32, w: u32, h: u32) -> Stroke { Stroke { line: .None, fill: .Some([x, y, w, h]) } }
+
+fn play_sign() -> Vec<Stroke> {
+    let out: Vec<Stroke> = []
+    // a solid triangle, of upright lines
+    for i in 0..18u32 { out.push(line(9 + i, 5 + i * 3 / 5, 9 + i, 27 - i * 3 / 5)) }
+    out
+}
+
+fn stop_sign() -> Vec<Stroke> { [fill(8, 8, 16, 16)] }
+
+fn star_sign(full: bool) -> Vec<Stroke> {
+    let at: [u32; 20] = [16, 4, 19, 13, 28, 13, 21, 18, 24, 27, 16, 21, 8, 27, 11, 18, 4, 13, 13, 13]
+    let out: Vec<Stroke> = []
+    for i in 0..10u64 {
+        let j = (i + 1) % 10
+        out.push(line(at[i * 2], at[i * 2 + 1], at[j * 2], at[j * 2 + 1]))
+    }
+    if full { for s in [fill(12, 13, 8, 8), fill(9, 14, 14, 3), fill(14, 8, 4, 8), fill(11, 20, 3, 4), fill(18, 20, 3, 4)] { out.push(s.clone()) } }
+    out
+}
+
+fn clock(seconds: u64) -> str {
+    let s = seconds % 60
+    "${seconds / 60}:${if s < 10 { "0" } else { "" }}$s"
+}
+
+fn App.note(a: App, rows: u64) -> str {
+    if !a.net || !a.sound { return "Radio may not use the internet and play sound. It asks when it opens; its menu has “Allow Network and Sound”." }
+    if !a.trouble.is_empty() { return a.trouble.clone() }
+    if a.searching {
+        if a.asked != 0 { return "Searching…" }
+        if a.searched && rows == 0 { return "No station was found." }
+        return ""
+    }
+    if a.listing { return "Fetching BitDial's stations…" }
+    if rows == 0 { return "No station fits." }
+    ""
+}
+
+fn App.status(a: App) -> str {
+    if a.playing == STOPPED { return if a.now is .Some(_) { "Stopped" } else { "Choose a station" } }
+    if a.playing == CONNECTING { return "Connecting…" }
+    "Playing · ${clock(a.seconds)}"
+}
+
+fn menus(a: App) -> Vec<Menu> {
+    let about = Row { id: "about", words: "About Radio", key: "", group: 1, on: true, rows: [
+        Row { id: "about-lossless", words: "Lossless stations: BitDial (bitdial.nl)", key: "", group: 0, on: true, rows: [] }
+        Row { id: "about-list", words: "Search: Radio Browser (radio-browser.info)", key: "", group: 0, on: true, rows: [] }
+        Row { id: "about-thanks", words: "With thanks to Vamplifier, by Jack Spiering", key: "", group: 0, on: true, rows: [] }
+    ] }
+    let rows: Vec<Row> = [
+        Row { id: "play", words: if a.playing == STOPPED { "Play" } else { "Stop" }, key: "Space", group: 0, on: a.now is .Some(_), rows: [] }
+        Row { id: "star", words: if a.favourite() { "Remove from Favourites" } else { "Add to Favourites" }, key: "", group: 0, on: a.now is .Some(_), rows: [] }
+        move about
+    ]
+    [Menu { id: "controls", title: "Controls", rows }]
+}
+
+/// The parts of one answer, and the ids of all there are now.
+struct Screen { parts: Vec<Part> = [], ids: Vec<str> = [] }
+
+fn Screen.put(mut s: Screen, move p: Part) {
+    s.ids.push(p.id.clone())
+    s.parts.push(move p)
+}
+
+/// A part that is there but not said again: a field being typed in.
+fn Screen.keep(mut s: Screen, id: str) { s.ids.push(id.clone()) }
+
+/// A box or a line of words; its role, which a look draws it by, is its id.
+fn Screen.boxed(mut s: Screen, id: str, of: str, lay: str) {
+    let p = part(id, "box", of)
+    p.lay = lay.clone()
+    p.role = id.clone()
+    s.put(move p)
+}
+
+fn Screen.words(mut s: Screen, id: str, of: str, words: str) {
+    let p = part(id, "words", of)
+    p.words = words.clone()
+    p.role = id.clone()
+    s.put(move p)
+}
+
+fn Screen.choice(mut s: Screen, id: str, of: str, words: str, chosen: bool) {
+    let p = part(id, "row", of)
+    p.words = words.clone()
+    p.role = "tab"
+    p.chosen = chosen
+    s.put(move p)
+}
+
+/// What is above the list: where it looks, and the filter or the search's fields.
+fn App.top(a: App, mut s: Screen, of: str, fields: bool) {
+    s.boxed("top", of, "row")
+    let tabs = part("where", "tabs", "top")
+    tabs.role = "tabs"
+    s.put(move tabs)
+    s.choice("bitdial", "where", "BitDial", !a.searching)
+    s.choice("search", "where", "Search", a.searching)
+    if !a.searching {
+        if fields {
+            let f = part("find", "field", "top")
+            f.words = a.find.clone()
+            f.hint = "Search stations"
+            f.role = "find"
+            s.put(move f)
+        } else { s.keep("find") }
+        s.boxed("quality-row", of, "row")
+        let which = part("quality", "tabs", "quality-row")
+        which.role = "tabs"
+        s.put(move which)
+        s.choice("q-all", "quality", "All", a.quality == ALL)
+        s.choice("q-deep", "quality", "24-bit", a.quality == DEEP)
+        s.choice("q-high", "quality", "Hi-Res", a.quality == HIGH)
+        s.words("q-rest", "quality-row", "")
+        return
+    }
+    s.words("top-rest", "top", "")
+    s.boxed("fields", of, "row")
+    let hints: [str; 3] = ["Station name", "Country", "Kind, as jazz"]
+    for i in 0..3u64 {
+        if !fields {
+            s.keep(FIELDS[i])
+            continue
+        }
+        let f = part(FIELDS[i], "field", "fields")
+        f.words = a.queries[i].clone()
+        f.hint = hints[i].clone()
+        s.put(move f)
+    }
+    let go = part("go", "key", "fields")
+    go.words = "Search"
+    go.role = "go"
+    go.enabled = a.net
+    s.put(move go)
+}
+
+fn App.stations(a: App, mut s: Screen, of: str) {
+    let lines = a.lines()
+    let note: str = a.note(lines.len())
+    if !note.is_empty() { s.words("note", of, note) }
+    // one list for each place, so each keeps where it was scrolled to
+    let id: str = if a.searching { "results" } else { "stations" }
+    let list = part(id, "list", of)
+    list.role = "stations"
+    list.count = .Some(lines.len())
+    s.put(move list)
+    let first = std.num.min(a.from, lines.len()).saturating_sub(ABOVE)
+    for i in first..std.num.min(first + GIVEN, lines.len()) {
+        let row = part("s$i", "row", id)
+        row.n = .Some(i)
+        if lines[i].station is .Some(one) {
+            row.words = one.name.clone()
+            let genre: str = std.text.split(one.genre, "/")[0].clone()
+            row.hint = dotted(dotted(one.country, genre), if one.bits >= 24 { "24-bit" } else if one.bits == 0 { quality_words(one) } else { "" })
+            row.role = "station"
+            row.chosen = if a.now is .Some(n) { n.url == one.url && n.name == one.name } else { false }
+        } else {
+            row.words = lines[i].head.clone()
+            row.role = "head"
+            row.enabled = false
+        }
+        s.put(move row)
+    }
+}
+
+fn App.play_key(a: App, mut s: Screen, of: str) {
+    let play = part("play", "key", of)
+    play.words = if a.playing == STOPPED { "Play" } else { "Stop" }
+    play.sign = if a.playing == STOPPED { play_sign() } else { stop_sign() }
+    play.role = "play"
+    play.enabled = a.now is .Some(_)
+    s.put(move play)
+}
+
+fn App.star_key(a: App, mut s: Screen, of: str) {
+    let star = part("star", "key", of)
+    star.words = if a.favourite() { "Remove favourite" } else { "Add favourite" }
+    star.sign = star_sign(a.favourite())
+    star.role = if a.favourite() { "star-on" } else { "star" }
+    star.enabled = a.now is .Some(_)
+    s.put(move star)
+}
+
+fn App.volume_slider(a: App, mut s: Screen, of: str) {
+    let volume = part("volume", "slider", of)
+    volume.value = .Some(a.volume)
+    volume.role = "volume"
+    s.put(move volume)
+}
+
+fn Screen.bars(mut s: Screen, of: str) {
+    let b = part("bars", "bars", of)
+    b.role = "bars"
+    s.put(move b)
+}
+
+/// What plays, beside the list.
+fn App.panel(a: App, mut s: Screen) {
+    s.boxed("panel", "frame", "column")
+    s.bars("panel")
+    let name: str = if a.now is .Some(n) { n.name.clone() } else { "Radio" }
+    s.words("big-name", "panel", name)
+    let title: str = if a.playing != STOPPED && !a.title.is_empty() { a.title.clone() } else { "" }
+    s.words("big-title", "panel", title)
+    s.words("big-status", "panel", a.status())
+    let detail: str = if a.now is .Some(n) { dotted(n.country, n.genre) } else { "" }
+    s.words("big-from", "panel", detail)
+    let quality: str = if a.now is .Some(n) { quality_words(n) } else { "" }
+    s.words("big-quality", "panel", quality)
+    s.boxed("controls", "panel", "row")
+    s.words("left", "controls", "")
+    a.star_key(mut s, "controls")
+    a.play_key(mut s, "controls")
+    // as wide as the star, so that play stands in the middle
+    s.words("balance", "controls", "")
+    s.words("right", "controls", "")
+    a.volume_slider(mut s, "panel")
+}
+
+/// What plays, along the foot.
+fn App.bar(a: App, mut s: Screen) {
+    s.boxed("bar", "", "row")
+    a.play_key(mut s, "bar")
+    s.boxed("names", "bar", "column")
+    let name: str = if a.now is .Some(n) { n.name.clone() } else { "Radio" }
+    s.words("station-name", "names", name)
+    let under: str = if a.playing == PLAYING && !a.title.is_empty() { a.title.clone() } else { a.status() }
+    s.words("playing", "names", under)
+    s.bars("bar")
+    a.star_key(mut s, "bar")
+    a.volume_slider(mut s, "bar")
+}
+
+/// The whole window as it is now. `fields`: whether the fields are said too; not while they are typed in, where an
+/// answer that comes late would put back what was there before.
+fn App.show(mut a: App, mut out: Answer, fields: bool) {
+    let s = Screen {}
+    if a.wide {
+        s.boxed("frame", "", "row")
+        s.boxed("main", "frame", "column")
+        a.top(mut s, "main", fields)
+        a.stations(mut s, "main")
+        a.panel(mut s)
+    } else {
+        s.boxed("main", "", "column")
+        a.top(mut s, "main", fields)
+        a.stations(mut s, "main")
+        a.bar(mut s)
+    }
+    for old in a.ids { if !s.ids.contains(old) { out.gone.push(old.clone()) } }
+    a.ids = s.ids.clone()
+    out.order = s.ids.clone()
+    out.parts = std.mem.take(mut s.parts)
+    out.menus = menus(a)
+}
+
+// ---- events ----
+
+fn App.fetched(mut a: App, v: std.json.Value) {
+    let id = number_of(v, "id")
+    let playlist_came = id == 1 && a.listing
+    if !playlist_came && (id == 0 || id != a.asked) { return }
+    if playlist_came { a.listing = false } else { a.asked = 0 }
+    let which: str = if playlist_came { "BitDial's list" } else { "The station list" }
+    let failed: str = line_of(text_of(v, "failed"), 120)
+    if !failed.is_empty() {
+        a.trouble = "$which could not be reached: $failed."
+        return
+    }
+    let status = number_of(v, "status")
+    let body: str = text_of(v, "text")
+    if playlist_came {
+        let list = playlist(body)
+        if status != 200 || list.is_empty() {
+            a.trouble = "$which answered wrongly ($status)."
+            return
+        }
+        a.listed = true
+        a.bitdial = move list
+        return
+    }
+    let list: std.json.Value = std.json.decode<std.json.Value>(body) catch { std.json.Bad { .. } => { .Null } }
+    if status != 200 || !(list is .List { .. }) {
+        a.trouble = "$which answered wrongly ($status)."
+        return
+    }
+    a.searched = true
+    a.found = []
+    for item in list_of(list) { if a.found.len() < MOST && station(item) is .Some(s) { a.found.push(station_copy(s)) } }
+}
+
+fn App.sounded(mut a: App, v: std.json.Value) -> bool {
+    if !(member(v, "playing") is .Null) { a.playing = PLAYING }
+    else if !(member(v, "time") is .Null) {
+        a.playing = PLAYING
+        a.seconds = number_of(v, "time")
+    } else if member(v, "title").as_str() is .Some(t) { a.title = line_of(t, 120) }
+    else if !(member(v, "ended") is .Null) { a.playing = STOPPED }
+    else if member(v, "failed").as_str() is .Some(why) {
+        a.playing = STOPPED
+        a.trouble = "It cannot be played: ${line_of(why, 120)}."
+    } else { return false }
+    true
+}
+
+/// A tab of the window: the place looked in, or which of BitDial's.
+fn App.chose(mut a: App, item: str, mut out: Answer) {
+    if item == "bitdial" || item == "search" {
+        a.searching = item == "search"
+        a.from = 0
+        a.trouble = ""
+        a.shelf = copies(a.recent.view_of())
+        if a.searching && !a.searched { a.search(mut out) }
+        if !a.searching { a.list(mut out) }
+    } else if item == "q-all" || item == "q-deep" || item == "q-high" {
+        a.quality = if item == "q-deep" { DEEP } else if item == "q-high" { HIGH } else { ALL }
+        a.from = 0
+    } else if item.starts_with("s") {
+        let figures: str = item[1..item.len()].clone()
+        let i = std.num.parse_u64(figures) catch { std.Malformed { .. } | std.Overflow => 1000000u64 }
+        let lines = a.lines()
+        if i < lines.len() && lines[i].station is .Some(one) { a.play(station_copy(one), mut out) }
+    }
+}
+
+fn App.sized(mut a: App, view: std.json.Value) { if number_of(view, "w") > 0 { a.wide = number_of(view, "w") >= WIDE } }
+
+/// One event: what changes, and the window drawn again when it does.
+pub fn App.hear(mut a: App, v: std.json.Value) -> Answer {
+    let out = Answer { parts: [], gone: [], order: [], state: .None, menus: [], asks: [] }
+    let start = member(v, "start")
+    let rights = member(v, "rights")
+    let press = text_of(member(v, "press"), "id")
+    let row = text_of(member(v, "menu_row"), "id")
+    let choose = member(v, "choose")
+    let key: str = text_of(member(v, "key"), "name")
+    let fields = true
+    if !(start is .Null) {
+        a.queries = ["", "", ""]
+        a.restore(text_of(start, "state"))
+        a.sized(member(start, "view"))
+        let given = member(start, "rights")
+        a.net = member(given, "net").as_bool() ?? false
+        a.sound = member(given, "sound").as_bool() ?? false
+        a.list(mut out)
+    } else if !(rights is .Null) {
+        a.net = member(rights, "net").as_bool() ?? false
+        a.sound = member(rights, "sound").as_bool() ?? false
+        // what was awaited is gone with the yes
+        if !a.net {
+            a.asked = 0
+            a.listing = false
+        }
+        a.trouble = ""
+        if !a.sound { a.playing = STOPPED }
+        a.list(mut out)
+    } else if !(member(v, "size") is .Null) {
+        let was = a.wide
+        a.sized(member(v, "size"))
+        if was == a.wide { return out }
+    } else if member(v, "view") is .Object { .. } {
+        a.from = number_of(member(v, "view"), "from")
+        fields = false
+    } else if member(v, "text") is .Object { .. } {
+        let text = member(v, "text")
+        fields = false
+        if text_of(text, "id") == "find" {
+            a.find = line_of(text_of(text, "value"), 80)
+            a.from = 0
+        } else {
+            for i in 0..3u64 { if FIELDS[i] == text_of(text, "id") { a.queries[i] = text_of(text, "value") } }
+            out.state = .Some(kept(a))
+            return out
+        }
+    } else if press == "go" || key == "Return" {
+        if !a.searching { return out }
+        a.search(mut out)
+        fields = false
+    } else if press == "play" || row == "play" || key == " " || key == "space" {
+        a.toggle(mut out)
+        fields = false
+    } else if press == "star" || row == "star" {
+        a.star()
+        fields = false
+    } else if !(choose is .Null) {
+        let item: str = text_of(choose, "item")
+        let station = item.starts_with("s") && item != "search"
+        a.chose(item, mut out)
+        // a station pressed leaves the fields alone; a tab brings them back
+        fields = !station
+    } else if !(member(v, "slide") is .Null) {
+        a.volume = std.num.min(number_of(member(v, "slide"), "value"), 100u64).to_u32()
+        out.asks.push(Ask { fetch: .None, sound: .Some(Sound { volume: .Some(a.volume), play: .None, stop: .None }) })
+        fields = false
+    } else if !(member(v, "fetched") is .Null) {
+        a.fetched(member(v, "fetched"))
+        fields = false
+    } else if !(member(v, "sound") is .Null) {
+        if !a.sounded(member(v, "sound")) { return out }
+        fields = false
+    } else {
+        return out
+    }
+    a.show(mut out, fields)
+    out.state = .Some(kept(a))
+    out
+}
+
+// ---- in and out ----
+
+@repr(C) @derive(Copy)
+pub struct State { at: u64 = 0 }
+
+/// The answer did not fit the host's buffer.
+const TOO_SMALL: u32 = 0xffffffff
+
+fn put(answer: Answer, mut out: [u8]) -> u32 {
+    let text: str = std.json.encode(answer)
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() > out.len() { return TOO_SMALL }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+fn heard(ev: [u8]) -> std.json.Value {
+    let text: str = std.text.from_utf8_slice(ev) catch { std.Malformed { .. } => { return .Null } }
+    std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => { .Null } }
+}
+
+@export("oa_state_size")
+pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
+
+@export("oa_start")
+pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let app = App {}
+    let answer = app.hear(heard(ev))
+    s.at = std.hot.box_new(move app)
+    put(answer, mut out)
+}
+
+@export("oa_event")
+pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let app: App = std.hot.box_take(s.at)
+    let answer = app.hear(heard(ev))
+    std.hot.box_put(s.at, move app)
+    put(answer, mut out)
+}

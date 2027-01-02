@@ -1,0 +1,2494 @@
+/// Font dictionaries, encodings and the text operators.
+namespace sg
+
+/// Codes lo..hi of `len` bytes go to CIDs from `cid` on.
+@derive(Copy)
+struct CRange { len: u8, lo: u32, hi: u32, cid: u32 }
+
+/// The CID of a code of the range. Whatever the file says, it does not go over.
+fn CRange.at(r: CRange, v: u32) -> u32 { ((r.cid.to_u64() + (v - r.lo).to_u64()) & 0xffffffff).to_u32() }
+
+/// A CID, in what a CID can be.
+priv fn number_of(o: Obj) -> u32 { std.num.clamp<i64>(o.int(), 0, 0xffffff).to_u32() }
+
+/// Rows of `CMap.bare`. A true map has a few, and they are looked at one by one for each letter without a CID.
+const MAX_BARE: u64 = 256
+/// Rows of `CMap.spaces`, with those of all the maps that one is built on: 1.6 MB. None of Adobe has more than 5, nor any of 1040 in test
+/// files more than 7. Of more than that the shortest stay, which are the ones that cover most codes.
+const MAX_SPACES: u64 = 100000
+/// And those of them with holes, as <8140> <FEFE>, where each byte goes by itself: they are looked at one by one for each letter.
+const MAX_HOLED: u64 = 1000
+
+struct CMap {
+    /// Two bytes, code = CID.
+    identity: bool = false
+    /// The codes are Unicode in units of so many bits; 0 if they are not.
+    form: u8 = 0
+    /// A name that nobody knows: what the codes mean is a guess.
+    unknown: bool = false
+    vertical: bool = false
+    /// In the order of `tidy`. `cid` is 1 for those with holes.
+    spaces: Vec<CRange> = []
+    ranges: Vec<CRange> = []
+    /// What is shown for the codes that `ranges` does not have: all of each row, the same CID. The last ones win.
+    bare: Vec<CRange> = []
+    /// `ranges` go by the length of the codes and then by where they begin. This says that they are in order whatever the length.
+    sorted: bool = false
+    /// The codes that stand for several characters, or for one beyond 16 bits.
+    long: Map<u64, Vec<u32>> = Map.new()
+    /// How many more of them may be kept: none unless the page is read.
+    room: u64 = 0
+    /// Some of it was too long to be read.
+    short: bool = false
+}
+
+pub struct Font {
+    face: Face = Face {}
+    composite: bool = false
+    type3: bool = false
+    cmap: CMap = CMap {}
+    /// Simple fonts: glyph per code.
+    gid: Vec<u32> = []
+    /// Glyph widths in thousandths; for composite fonts, by CID.
+    width: Vec<f32> = []
+    widths: Map<u64, f32> = Map.new()
+    dw: f32 = 1000.0
+    /// Vertical metrics: advance and origin.
+    dw2: [f32; 2] = [880.0, -1000.0]
+    w2: Map<u64, [f32; 3]> = Map.new()
+    /// CID to glyph: none, or two bytes per CID.
+    to_gid: Vec<u8> = []
+    /// Its program numbers its glyphs in its own way, but they are asked for by their place.
+    direct: bool = false
+    /// Not in the file: a font of ours stands in, squeezed to the declared widths.
+    stand_in: bool = false
+    /// Composite and not in the file: `Fonts.others` stand in, by Unicode, which `uni` gives for each code.
+    spare: bool = false
+    /// Which of ours looks most like it.
+    family: u64 = 0
+    uni: Option<CMap> = .None
+    /// Unicode of each CID, if they are those of an Asian collection.
+    order: Option<CMap> = .None
+    /// The font's ToUnicode, for when it is needed.
+    said: Obj = Obj {}
+    /// Something was left out when it was loaded: each page that uses it says so.
+    short: bool = false
+    /// Simple fonts: names of the codes, and what `Doc.meaning` makes of them and of `chars` when a page is read.
+    names: Vec<u64> = []
+    sense: Sense = Sense {}
+    /// Simple fonts: codes of characters that should be seen and that the font does not have.
+    lost: Vec<bool> = []
+    /// And the Unicode of each code; for composite fonts, of each glyph that only has its number.
+    chars: Vec<u32> = []
+    slant: bool = false
+    paths: Vec<Path> = []
+    boxes: Vec<Box4> = []
+    wides: Vec<f64> = []
+    /// Area of each outline, in units of the em squared.
+    inks: Vec<f64> = []
+    /// Whether each outline goes round as those of TrueType: with the clock.
+    back: Vec<bool> = []
+    /// The same by the code of a letter, below 0 if not known yet.
+    ink_at: Vec<f64> = []
+    have: Map<u64, u32> = Map.new()
+    /// The last way each outline was made straight; may be shorter than `paths`.
+    shapes: Vec<Shape> = []
+    // Type 3
+    procs: Vec<Obj> = []
+    m: Mat = Mat {}
+    res: Obj = Obj {}
+}
+
+/// An outline as straight sides around its own origin, for one matrix: where it is in `Fonts.sides`, while `age` is that of
+/// `Fonts`.
+@derive(Copy)
+priv struct Shape { a: f64 = 0.0, b: f64 = 0.0, c: f64 = 0.0, d: f64 = 0.0, from: u32 = 0, to: u32 = 0, age: u64 = 0, box: Bounds = Bounds {} }
+
+/// Sides kept from which all are forgotten. Each letter keeps one size only, so many sizes cost a copy and no more memory.
+const MAX_SIDES: u64 = 65536
+/// Outlines with more parts than this are not kept.
+const MAX_PARTS: u64 = 400
+
+pub struct Fonts {
+    /// Each in a buffer of its own, empty while its letters are being shown: a font is too large to move for each string.
+    list: Vec<Vec<Font>> = []
+    /// Outlines of letters already made straight, of all the fonts.
+    sides: Vec<Edge> = []
+    age: u64 = 1
+    ids: Map<u64, u32> = Map.new()
+    /// Where each one of the list came from.
+    asked: Vec<Obj> = []
+    /// What the ToUnicode streams say, each one once, however many fonts share it, and how much all of them take.
+    maps: Vec<CMap> = [CMap {}]
+    map_ids: Map<u64, u64> = Map.new()
+    codes: u64 = 0
+    /// Glyph name to Unicode.
+    agl: Map<u64, u32> = Map.new()
+    /// The usual name for each character, by Unicode.
+    latin: Map<u64, u64> = Map.new()
+    /// Fonts of the system for the letters that ours lack, shared by all that need them, and the letters that none has.
+    others: Vec<Font> = []
+    wanted: Map<u64, bool> = Map.new()
+    /// Families of the system that nobody had looked for when a font needed them: the copy in the file is there, but cannot be used.
+    broken: Vec<str> = []
+}
+
+/// Whether that font is there, and not away while one of its letters is drawn.
+fn Fonts.has(all: Fonts, id: u64) -> bool { all.list[id].len() > 0 }
+
+impl std.Default for Fonts { fn default() -> Fonts { Fonts {} } }
+impl std.Default for Font { fn default() -> Font { Font {} } }
+impl std.Default for Store { fn default() -> Store { Store {} } }
+impl std.Default for Path { fn default() -> Path { Path {} } }
+
+const SYMBOL: str = "space exclam universal numbersign existential percent ampersand suchthat parenleft parenright asteriskmath plus comma minus period slash zero one two three four five six seven eight nine colon semicolon less equal greater question congruent Alpha Beta Chi Delta Epsilon Phi Gamma Eta Iota theta1 Kappa Lambda Mu Nu Omicron Pi Theta Rho Sigma Tau Upsilon sigma1 Omega Xi Psi Zeta bracketleft therefore bracketright perpendicular underscore radicalex alpha beta chi delta epsilon phi gamma eta iota phi1 kappa lambda mu nu omicron pi theta rho sigma tau upsilon omega1 omega xi psi zeta braceleft bar braceright similar"
+const SYMBOL_HIGH: str = "Euro Upsilon1 minute lessequal fraction infinity florin club diamond heart spade arrowboth arrowleft arrowup arrowright arrowdown degree plusminus second greaterequal multiply proportional partialdiff bullet divide notequal equivalence approxequal ellipsis arrowvertex arrowhorizex carriagereturn aleph Ifraktur Rfraktur weierstrass circlemultiply circleplus emptyset intersection union propersuperset reflexsuperset notsubset propersubset reflexsubset element notelement angle gradient registerserif copyrightserif trademarkserif product radical dotmath logicalnot logicaland logicalor arrowdblboth arrowdblleft arrowdblup arrowdblright arrowdbldown lozenge angleleft registersans copyrightsans trademarksans summation parenlefttp parenleftex parenleftbt bracketlefttp bracketleftex bracketleftbt bracelefttp braceleftmid braceleftbt braceex - angleright integral integraltp integralex integralbt parenrighttp parenrightex parenrightbt bracketrighttp bracketrightex bracketrightbt bracerighttp bracerightmid bracerightbt"
+const DINGBATS: str = "space a1 a2 a202 a3 a4 a5 a119 a118 a117 a11 a12 a13 a14 a15 a16 a105 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a6 a7 a8 a9 a10 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 a56 a57 a58 a59 a60 a61 a62 a63 a64 a65 a66 a67 a68 a69 a70 a71 a72 a73 a74 a203 a75 a204 a76 a77 a78 a79 a81 a82 a83 a84 a97 a98 a99 a100 - a89 a90 a93 a94 a91 a92 a205 a85 a206 a86 a87 a88 a95 a96"
+const DINGBATS_HIGH: str = "a101 a102 a103 a104 a106 a107 a108 a112 a111 a110 a109 a120 a121 a122 a123 a124 a125 a126 a127 a128 a129 a130 a131 a132 a133 a134 a135 a136 a137 a138 a139 a140 a141 a142 a143 a144 a145 a146 a147 a148 a149 a150 a151 a152 a153 a154 a155 a156 a157 a158 a159 a160 a161 a163 a164 a196 a165 a192 a166 a167 a168 a169 a170 a171 a172 a173 a162 a174 a175 a176 a177 a178 a179 a193 a180 a199 a181 a200 a182 - a201 a183 a184 a197 a185 a194 a198 a186 a195 a187 a188 a189 a190 a191"
+
+/// Keys of the names of a font with its own order, by code.
+priv fn own_order(low: str, high: str, start: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(256, 0)
+    let a = split_words(low)
+    for i in 0..a.len() { out[32 + i] = a[i] }
+    let b = split_words(high)
+    for i in 0..b.len() { out[start + i] = b[i] }
+    out
+}
+
+fn Fonts.unicode(mut all: Fonts, name: [u8]) -> u32 {
+    if all.agl.len() == 0 {
+        let b: [u8] = GLYPH_LIST
+        let i: u64 = 0
+        while i < b.len() {
+            let e = std.bytes.find_byte(b, i, b.len(), ' ')
+            let q = std.bytes.find_byte(b, e + 1, b.len(), ' ')
+            all.agl.insert(name_key(b[i..e]), hex_of(b[e + 1..q]))
+            i = q + 1
+        }
+    }
+    let n = std.bytes.find_byte(name, 0, name.len(), '.')
+    let w = if n > 0 { name[0..n] } else { name }
+    if all.agl.get_cloned(name_key(w)) is .Some(u) { return u }
+    if w.len() >= 7 && w[0] == 'u' && w[1] == 'n' && w[2] == 'i' { return hex_of(w[3..7]) }
+    if w.len() >= 5 && w[0] == 'u' && hexval(w[1]) != 255 { return hex_of(w[1..w.len()]) }
+    0
+}
+
+priv fn hex_of(s: [u8]) -> u32 {
+    let v: u64 = 0
+    for c in s {
+        let h = hexval(c)
+        if h == 255 { return 0 }
+        v = (v * 16 + h.to_u64()) & 0xffffffff
+    }
+    v.to_u32()
+}
+
+/// Unicode of a code in WinAnsi or MacRoman.
+priv fn latin(c: u64, mac: bool) -> u32 {
+    // the Macintosh gave 219 to the euro later, and PDF did not follow
+    if mac { return if c < 128 { c.to_u32() } else if c == 219 { 0xa4 } else { MAC_UNICODE[c - 128].to_u32() } }
+    if c >= 128 && c < 160 { WIN_UNICODE[c - 128].to_u32() } else if c == 127 { 0x2022 } else if c == 160 { 32 } else if c == 173 { 45 } else { c.to_u32() }
+}
+
+/// Loads a font once and returns its number.
+pub fn Doc.font(mut d: Doc, o: Obj, mut all: Fonts) -> u32 needs { std.tasks.Tasks } {
+    let f = d.plain_dict(o)
+    let key = if f.k == DICT { f.b } else { 0xffffffff }
+    if all.ids.get_cloned(key) is .Some(i) {
+        // one that is being drawn is not in its place, and the page knows already
+        let has = all.list[i.to_u64()].len()
+        if has > 0 && all.list[i.to_u64()][0].short { d.short = true }
+        return i
+    }
+    let q = Font {}
+    d.prof.enter(P_FONT)
+    let was = d.short
+    d.short = false
+    if f.k == DICT { d.load_font(f, mut q, mut all) }
+    q.short = d.short
+    d.short = d.short || was
+    d.prof.leave()
+    let id = all.list.len().to_u32()
+    all.list.push([q])
+    all.asked.push(f)
+    all.ids.insert(key, id)
+    id
+}
+
+fn Doc.program(mut d: Doc, desc: Obj) -> Face needs { std.tasks.Tasks } {
+    let out = Face {}
+    for i in 0..3 {
+        if out.kind != FACE_NONE { break }
+        let s = d.get(desc, if i == 0 { "FontFile2" } else if i == 1 { "FontFile3" } else { "FontFile" })
+        if s.k == STREAM {
+            let got = d.decode_together(s, d.most)
+            out = Face.open(move got.data)
+            out.assemble()
+        }
+    }
+    out
+}
+
+fn Doc.load_font(mut d: Doc, f: Obj, mut q: Font, mut all: Fonts) needs { std.tasks.Tasks } {
+    if d.has(f, "Subtype", "Type0") {
+        d.load_composite(f, mut q, mut all)
+        return
+    }
+    let first = number_of(d.get(f, "FirstChar")).to_i64()
+    let wo = d.get(f, "Widths")
+    let ws = d.nums(wo)
+    let desc = d.get(f, "FontDescriptor")
+    let missing = d.get(desc, "MissingWidth").num().to_f32()
+    // only a letter of a Type 3 font may go backwards: in the others less than 0 is that nothing is said
+    let mine = d.has(f, "Subtype", "Type3")
+    q.width = Vec.filled(256, if ws.len() > 0 || mine { missing } else { -1.0 })
+    for i in 0..ws.len() {
+        let c = first + i.to_i64()
+        if c >= 0 && c < 256 { q.width[c.to_u64()] = ws[i].to_f32() }
+    }
+    // names of the codes: keys and Unicode
+    let names: Vec<u64> = Vec.filled(256, 0)
+    let uni: Vec<u32> = Vec.filled(256, 0)
+    let enc = d.get(f, "Encoding")
+    let base = if enc.k == NAME { enc } else { d.get(enc, "BaseEncoding") }
+    let known = base.k == NAME && (d.is(base, "WinAnsiEncoding") || d.is(base, "MacRomanEncoding") || d.is(base, "StandardEncoding"))
+    if mine {
+        d.load_type3(f, enc, if known { base } else { Obj {} }, mut q, mut all)
+        return
+    }
+    q.face = d.program(desc)
+    let flags = d.get(desc, "Flags").int()
+    let bf = d.get(f, "BaseFont")
+    let family: u64 = 0
+    if q.face.kind == FACE_NONE && d.brought(bf, mut q.face, mut all) { q.stand_in = true } else if q.face.kind == FACE_NONE {
+        family = stand_in(d.st.bytes(bf), flags)
+        let raw: [u8] = standard_font(family)
+        q.face = Face.open(std.enc.base64_decode_vec(raw, .Standard) ?? [])
+        q.stand_in = true
+    }
+    let tt = q.face.kind == FACE_TT || (q.face.kind == FACE_CFF && q.face.names.len() == 0)
+    let own: Vec<u64> = if q.stand_in && family == 12 { own_order(SYMBOL, SYMBOL_HIGH, 160) } else if q.stand_in && family == 13 { own_order(DINGBATS, DINGBATS_HIGH, 161) } else { [] }
+    if known && own.len() == 0 { d.base_names(base, mut names, mut uni, mut all) } else if q.stand_in && own.len() == 0 { standard_names(mut names, mut uni, mut all) } else if own.len() > 0 { names = own }
+    let differ: Vec<bool> = Vec.filled(256, false)
+    let direct: Vec<u32> = Vec.filled(256, 0)
+    let diff = d.get(enc, "Differences")
+    let marked: Map<u64, (u64, u64)> = Map.new()
+    if diff.k == ARR {
+        let c: i64 = 0
+        for i in 0..diff.a.to_u64() {
+            let o = d.at(diff, i)
+            if o.is_num() { c = number_of(o).to_i64() } else if o.k == NAME {
+                if c >= 0 && c < 256 {
+                    let w = d.st.bytes(o)
+                    names[c.to_u64()] = name_key(w)
+                    uni[c.to_u64()] = all.unicode(w)
+                    differ[c.to_u64()] = true
+                    direct[c.to_u64()] = glyph_number(w)
+                    if q.stand_in && w.len() > 4 { marked.insert(c.to_u64(), (name_key(w[0..1]), name_key(w[1..w.len()]))) }
+                }
+                c += 1
+            }
+        }
+    }
+    q.gid = Vec.filled(256, 0)
+    if tt {
+        let symbolic = flags & 4 != 0
+        for c in 0..256 {
+            let g: u32 = 0
+            let named = differ[c] || known || (q.stand_in && uni[c] != 0)
+            // a symbolic font goes by its own map, whatever the encoding says
+            if symbolic && q.face.sym != 0 {
+                g = q.face.symbol(c.to_u32())
+                // unless it gives a glyph with nothing in it, and the name that the document gives to the code one that is seen
+                if g != 0 && differ[c] && uni[c] != 0 && !blank(uni[c]) && q.face.kind == FACE_TT && q.face.tt_place(g.to_u64()) is .None {
+                    let by = q.face.look(q.face.sym, uni[c])
+                    if by != 0 && q.face.tt_place(by.to_u64()) is .Some(_) { g = by }
+                }
+                named = named && g == 0
+            }
+            if g == 0 && named {
+                if uni[c] != 0 { g = q.face.look(q.face.uni, uni[c]) }
+                // in a symbolic font with only the map of the Macintosh, the code itself, unless `Differences` names it: its map often is of its own
+                if g == 0 && uni[c] != 0 && q.face.mac != 0 && (!symbolic || differ[c] || q.face.uni != 0) { g = q.face.look(q.face.mac, mac_code(uni[c])) }
+                if g == 0 && names[c] != 0 { g = q.face.names.get_cloned(names[c]) ?? 0 }
+                if g == 0 && uni[c] != 0 && q.face.sym != 0 { g = q.face.look(q.face.sym, uni[c]) }
+                if g == 0 && direct[c].to_u64() < q.face.glyphs { g = direct[c] }
+            }
+            // the code itself, where no name says otherwise, and in a symbolic font also if its name leads to nothing
+            let coded = !named || symbolic
+            if g == 0 && q.face.sym != 0 {
+                g = q.face.look(q.face.sym, c.to_u32())
+                if g == 0 { g = q.face.symbol(c.to_u32()) }
+            }
+            // with both, that of Windows is the one that the encoding goes by, and that of the Macintosh may say other things
+            if g == 0 && q.face.windows && coded && (flags & 32 != 0 || diff.k == ARR) { g = q.face.look(q.face.uni, latin(c, false)) }
+            if g == 0 && q.face.mac != 0 && coded { g = q.face.look(q.face.mac, c.to_u32()) }
+            if g == 0 && q.face.uni != 0 && coded {
+                g = q.face.look(q.face.uni, latin(c, false))
+                if g == 0 { g = q.face.look(q.face.uni, 0xf000 + c.to_u32()) }
+            }
+            if g == 0 && q.face.other != 0 { g = q.face.look(q.face.other, c.to_u32()) }
+            if g == 0 && q.face.uni == 0 && q.face.sym == 0 && q.face.mac == 0 && q.face.other == 0 {
+                // no character map at all: names, those of Windows if that of the document leads to nothing, and in a font without them the codes are glyphs
+                for name in [names[c], all.latin_name(uni[c]) ?? 0, if coded { all.latin_name(latin(c, false)) ?? 0 } else { 0 }] { if g == 0 && name != 0 { g = q.face.names.get_cloned(name) ?? 0 } }
+                if g == 0 && q.face.names.len() == 0 && c < q.face.glyphs { g = c.to_u32() }
+            }
+            q.gid[c] = g
+        }
+        q.find_lost(names, uni)
+        return
+    }
+    for c in 0..256 {
+        let g: u32 = 0
+        if names[c] != 0 && (known || differ[c] || q.stand_in) {
+            g = q.face.names.get_cloned(names[c]) ?? 0
+            if g == 0 && uni[c] != 0 { g = q.face.names.get_cloned(all.latin_name(uni[c]) ?? 0) ?? 0 }
+        }
+        // our fonts only have the letters of western Europe: the rest, a letter and its mark
+        if g == 0 && marked.get_cloned(c) is .Some(k) {
+            let letter = q.face.names.get_cloned(k.0) ?? 0
+            let mark = q.face.names.get_cloned(k.1) ?? 0
+            if letter != 0 && mark != 0 && letter < 65536 && mark < 65536 { g = letter | (mark << 16) }
+        }
+        if g == 0 && !q.stand_in && !differ[c] && c < q.face.enc.len() { g = q.face.enc[c] }
+        q.gid[c] = g
+    }
+    q.find_lost(names, uni)
+}
+
+/// Names and characters of the codes in one of the encodings that PDF knows.
+fn Doc.base_names(d: Doc, base: Obj, mut names: Vec<u64>, mut uni: Vec<u32>, mut all: Fonts) {
+    if d.is(base, "StandardEncoding") {
+        standard_names(mut names, mut uni, mut all)
+        return
+    }
+    let mac = d.is(base, "MacRomanEncoding")
+    for c in 32..256 {
+        uni[c] = latin(c, mac)
+        names[c] = all.latin_name(uni[c]) ?? 0
+    }
+}
+
+/// White space, controls and marks that are not seen.
+priv fn blank(u: u32) -> bool {
+    (u > 0 && u <= 32) || (u >= 0x7f && u <= 0xa0) || u == 0xad || u == 0x3000 || (u >= 0x2000 && u <= 0x200f) || (u >= 0x2028 && u <= 0x202f) || (u >= 0x205f && u <= 0x206f) || u == 0xfeff
+}
+
+/// Notes the codes that have no glyph and should: not a space, nor of no width, nor called .notdef.
+fn Font.find_lost(mut q: Font, names: Vec<u64>, uni: Vec<u32>) {
+    q.names = names.clone()
+    q.lost = Vec.filled(256, false)
+    q.chars = uni.clone()
+    for c in 0..256 {
+        let got = if q.type3 { q.procs[c].k == STREAM } else { q.gid[c] != 0 }
+        // without a name, the code itself is all there is to go by
+        q.lost[c] = !got && q.width[c] != 0.0 && !blank(if uni[c] != 0 { uni[c] } else if names[c] == 0 { c.to_u32() } else { 0x41 }) && c != 0 && names[c] != name_key(b".notdef")
+    }
+}
+
+/// The glyph that a name like g123 gives by its number, or 0.
+priv fn glyph_number(w: [u8]) -> u32 {
+    if w.len() < 2 || w.len() > 6 || w[0] != 'g' { return 0 }
+    let n: u32 = 0
+    for c in w[1..w.len()] {
+        if c < '0' || c > '9' { return 0 }
+        n = n * 10 + (c - '0').to_u32()
+    }
+    n
+}
+
+test "a Type 3 font without a matrix has letters as large as they say" {
+    provide { std.tasks.PoolTasks } {
+        for (matrix, seen) in [("/FontMatrix[.001 0 0 .001 0 0]", false), ("", true), ("/FontMatrix/X", true)] {
+            let font = "5 0 obj<</Type/Font/Subtype/Type3$matrix/FontBBox[0 0 1 1]/FirstChar 97/LastChar 97/Widths[1]/Encoding<</Differences[97/a]>>/CharProcs<</a 6 0 R>>>>endobj\n6 0 obj<</Length 20>>stream\n1 0 d0 0 0 1 1 re f \nendstream endobj\n"
+            assert (drawn("/Font<</F 5 0 R>>", "BT /F 90 Tf (a) Tj ET", font)[5050] == 0xff000000) == seen
+        }
+    }
+}
+
+test "a name may be the number of a glyph" {
+    assert glyph_number("g5167") == 5167
+    assert glyph_number("g") == 0 && glyph_number("germandbls") == 0 && glyph_number("g123456") == 0
+}
+
+priv fn mac_code(u: u32) -> u32 {
+    if u < 128 { return u }
+    if u == 0xa4 { return 219 }
+    for i in 0..128 { if MAC_UNICODE[i].to_u32() == u { return i.to_u32() + 128 } }
+    0
+}
+
+fn Fonts.latin_name(mut all: Fonts, u: u32) -> Option<u64> {
+    if all.latin.len() == 0 { all.latin = latin_names(mut all) }
+    all.latin.get_cloned(u.to_u64())
+}
+
+fn latin_names(mut all: Fonts) -> Map<u64, u64> {
+    let out: Map<u64, u64> = Map.new()
+    let b: [u8] = CFF_STRINGS
+    let i: u64 = 0
+    let n: u64 = 0
+    // the standard strings up to 228 are the Latin ones
+    while i < b.len() && n < 229 {
+        let e = std.bytes.find_byte(b, i, b.len(), ' ')
+        let u = all.unicode(b[i..e])
+        if u != 0 && !out.contains(u.to_u64()) { out.insert(u.to_u64(), name_key(b[i..e])) }
+        i = e + 1
+        n += 1
+    }
+    out.insert(0x20ac, name_key(b"Euro"))
+    out
+}
+
+priv fn standard_names(mut names: Vec<u64>, mut uni: Vec<u32>, mut all: Fonts) {
+    let w = split_words(CFF_STRINGS)
+    if all.agl.len() == 0 { let _u = all.unicode(b"A") }
+    for c in 0..256 {
+        if STANDARD[c] == 0 { continue }
+        names[c] = w[STANDARD[c].to_u64()]
+        uni[c] = all.agl.get_cloned(names[c]) ?? 0
+    }
+}
+
+priv fn within(w: [u8], s: Vec<u8>) -> bool { std.bytes.find(s, 0, s.len(), w) < s.len() }
+
+/// Which of the fourteen looks most like a font that is not there.
+fn stand_in(name: [u8], flags: i64) -> u64 {
+    let s: Vec<u8> = []
+    let from: u64 = if name.len() > 7 && name[6] == '+' { 7 } else { 0 }
+    for c in name[from..name.len()] { if c >= 'A' && c <= 'Z' { s.push_byte(c + 32) } else if c != ' ' && c != '-' && c != '_' { s.push_byte(c) } }
+    if within(b"dingbat", s) { return 13 }
+    if within(b"symbol", s) && !within(b"segoe", s) { return 12 }
+    let bold = within(b"bold", s) || within(b"black", s) || within(b"heavy", s) || within(b"demi", s) || flags & 0x40000 != 0
+    let italic = within(b"italic", s) || within(b"oblique", s) || flags & 64 != 0
+    let family: u64 = if within(b"courier", s) || within(b"mono", s) || within(b"consol", s) || within(b"typewriter", s) || flags & 1 != 0 { 8 } else if within(b"arial", s) || within(b"helvetica", s) || within(b"sans", s) || within(b"verdana", s) || within(b"calibri", s) || within(b"tahoma", s) { 0 } else if within(b"times", s) || within(b"serif", s) || within(b"roman", s) || within(b"georgia", s) || within(b"garamond", s) || within(b"palatino", s) || within(b"book", s) || within(b"cambria", s) || within(b"minion", s) || flags & 2 != 0 { 4 } else { 0 }
+    family + (if bold { 1 } else { 0 }) + (if italic { 2 } else { 0 })
+}
+
+fn Doc.load_type3(mut d: Doc, f: Obj, enc: Obj, base: Obj, mut q: Font, mut all: Fonts) {
+    q.type3 = true
+    let mo = d.get(f, "FontMatrix")
+    // without one the letters are as large as they say, as in the other readers
+    q.m = d.matrix(mo) ?? Mat {}
+    q.res = d.get(f, "Resources")
+    q.procs = Vec.filled(256, Obj {})
+    let names: Vec<u64> = Vec.filled(256, 0)
+    let uni: Vec<u32> = Vec.filled(256, 0)
+    let list = d.get(f, "CharProcs")
+    if base.k == NAME && list.k == DICT {
+        d.base_names(base, mut names, mut uni, mut all)
+        let codes: Map<u64, u64> = Map.new()
+        for c in 0..256 { if names[c] != 0 && !codes.contains(names[c]) { codes.insert(names[c], c) } }
+        for i in 0..list.a.to_u64() {
+            let key = name_key(d.st.bytes(d.st.items[list.b + i * 2]))
+            let first = codes.get_cloned(key) ?? continue
+            let p = d.resolve(d.st.items[list.b + i * 2 + 1])
+            for c in first..256 { if names[c] == key { q.procs[c] = p } }
+        }
+    }
+    let diff = d.get(enc, "Differences")
+    if diff.k == ARR {
+        let c: i64 = 0
+        for i in 0..diff.a.to_u64() {
+            let o = d.at(diff, i)
+            if o.is_num() { c = number_of(o).to_i64() } else if o.k == NAME {
+                if c >= 0 && c < 256 {
+                    q.procs[c.to_u64()] = d.resolve(d.st.raw_name(list, o))
+                    names[c.to_u64()] = name_key(d.st.bytes(o))
+                    uni[c.to_u64()] = all.unicode(d.st.bytes(o))
+                }
+                c += 1
+            }
+        }
+    }
+    q.find_lost(names, uni)
+}
+
+// ---------------------------------------------------------------- composite fonts
+
+/// A font with the letters of most languages that comes with the system. Whoever opens a document may give it.
+/// The one of macOS; on Linux, `bring_letters` looks for them.
+pub const INSTALLED: str = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"
+
+/// The families of the system that documents ask for without carrying them, as their names are compared and as their
+/// files are called. Not Courier New: that of the system is so thin that readers draw it with the weight of Courier.
+const FAMILIES: [(str, str); 10] = [("arial", "Arial"), ("arialnarrow", "Arial Narrow"), ("arialblack", "Arial Black"), ("timesnewroman", "Times New Roman"), ("georgia", "Georgia"), ("verdana", "Verdana"), ("tahoma", "Tahoma"), ("trebuchet", "Trebuchet MS"), ("comicsans", "Comic Sans MS"), ("impact", "Impact")]
+/// The folder of macOS; on Linux, `family_file` looks for them.
+const FOLDER: str = "/System/Library/Fonts/Supplemental/"
+
+/// What the file of a font is called, going by the name in the document; empty if it is none of FAMILIES.
+fn file_of(name: [u8]) -> str {
+    let w: Vec<u8> = []
+    let from: u64 = if name.len() > 7 && name[6] == '+' { 7 } else { 0 }
+    for c in name[from..name.len()] { if c >= 'A' && c <= 'Z' { w.push_byte(c + 32) } else if c >= 'a' && c <= 'z' { w.push_byte(c) } }
+    let style: [bool; 4] = [false; 4]
+    let marks: [str; 4] = ["bold", "italic", "oblique", "regular"]
+    for i in 0..4 {
+        let m: [u8] = marks[i]
+        let at = std.bytes.find(w, 0, w.len(), m)
+        if at < w.len() {
+            style[i] = true
+            let rest = w[at + m.len()..w.len()].to_vec()
+            w.truncate(at)
+            w.push_bytes(rest)
+        }
+    }
+    for end in ["mt", "ms", "ps"] { if w.len() > 2 && w[w.len() - 2..w.len()].eq(end) { w.truncate(w.len() - 2) } }
+    for f in FAMILIES {
+        if w.view_of().eq(f.0) { return "${f.1}${if style[0] { " Bold" } else { "" }}${if style[1] || style[2] { " Italic" } else { "" }}" }
+    }
+    ""
+}
+
+test "a symbolic font goes by its own map, but not to an empty glyph if the name of the code has one that is seen" {
+    // three glyphs: a square for the letters that the font lacks, nothing, and a square. The map takes G to the second and U+00C7 and a space to the
+    // last. Another map, of the Macintosh, takes È to the last too, but it is not the one that counts
+    let file = "000100000005000000000000636d6170000000000000005c00000050676c796600000000000000ac000000446865616400000000000000f0000000366c6f63610000000000000126000000086d617870000000000000012e00000006000000020001000000000044000300000000001400040030000000080000000000000020004700c7ffff00000020004700c7ffffffe2ffbaff3b000100000000000000000006000c000000e90001000200010000000003e803e800030000010101010000000003e80000000003e80000fc1800010000000003e803e800030000010101010000000003e80000000003e80000fc180000000000000000000000005f0f3cf5000003e8000000000000000000000000000000000000000000000000000000000000000000000000001100110022000100000003>"
+    provide { std.tasks.PoolTasks } {
+        for t in [("/Ccedilla", true), ("/Egrave", false), ("/space", false)] {
+            let more = "5 0 obj<</Type/Font/Subtype/TrueType/BaseFont/X/FirstChar 71/LastChar 71/Widths[1000]/Encoding<</Differences[71${t.0}]>>/FontDescriptor 6 0 R>>endobj\n6 0 obj<</Type/FontDescriptor/FontName/X/Flags 4/FontFile2 7 0 R>>endobj\n7 0 obj<</Filter/ASCIIHexDecode/Length ${file.len}>>stream\n$file\nendstream endobj\n"
+            let px = drawn("/Font<</F 5 0 R>>", "BT /F 50 Tf 20 20 Td (G) Tj ET", more)
+            assert (px[5050] == 0xff000000) == t.1
+        }
+    }
+}
+
+test "an encoding counts in a symbolic font without a symbolic map, and a font without maps goes by the names of its glyphs" {
+    // three glyphs: two without anything and one, `endash`, that is a square. The map of the Macintosh takes 150 to an empty one and 151 to the square,
+    // and that of Unicode takes a dash to the square
+    let file = "000100000006004000020020636d6170204800e7000000c400000042676c796628e334fc00000110000000186865616431b5f1a20000006c000000366c6f63610000000c00000108000000086d61787000050006000000a400000020706f73746a757020000001280000002d00010000000100006970ee745f0f3cf5000303e800000000e75bd66d00000000e75bd66d0000000003e803e8000000030002000000000000000100000003000400010000000000020000000000000000000000000000000000000002000100000000001400030001000000220006000e0000009600020001000200040020000000040004000100002013ffff00002013ffffdfef0001000000000000000000000000000c00010000000003e803e8000300003111211103e803e8fc18000200000000000000000000000000000000000000000000000000000000000000030000010200b2046e6f6e65000000>"
+    let bare = file.replace("636d6170", "78787878")
+    provide { std.tasks.PoolTasks } {
+        // whether the font has its maps, the code, what the document says of it, and whether the square is seen
+        for t in [(true, "96", "/Encoding/WinAnsiEncoding", true), (true, "96", "", false), (true, "97", "/Encoding<</Differences[151/zzz]>>", true), (true, "97", "/Encoding/WinAnsiEncoding", true), (false, "96", "", true), (false, "96", "/Encoding/WinAnsiEncoding", true), (false, "97", "", false), (false, "97", "/Encoding<</Differences[151/uni2013]>>", true)] {
+            let hex = if t.0 { "$file" } else { "$bare" }
+            let more = "5 0 obj<</Type/Font/Subtype/TrueType/BaseFont/X/FirstChar 150/LastChar 151/Widths[1000 1000]${t.2}/FontDescriptor 6 0 R>>endobj\n6 0 obj<</Type/FontDescriptor/FontName/X/Flags 4/FontFile2 7 0 R>>endobj\n7 0 obj<</Filter/ASCIIHexDecode/Length ${hex.len}>>stream\n$hex\nendstream endobj\n"
+            assert (drawn("/Font<</F 5 0 R>>", "BT /F 50 Tf 20 20 Td <${t.1}> Tj ET", more)[5050] == 0xff000000) == t.3
+        }
+    }
+}
+
+test "a symbolic font with only the map of the Macintosh goes by the code, unless it is given a name" {
+    // the map takes 150 and 209 to a square, and 151 and 208 to an empty glyph. 150 is `endash` in Windows, 208 in the Macintosh. It has no names of glyphs
+    let file = "000100000005004000020010636d617000460128000000b40000008e676c796628e334fc0000014c000000186865616431b600730000005c000000366c6f63610000000c00000144000000086d6178700005000600000094000000200001000000010000eed024d55f0f3cf5000303e800000000e75bd66d00000000e75be53e0000000003e803e8000000030002000000000000000100000003000400010000000000020000000000000000000000000000000000000001000100000000000c0006008200000096003c0002000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100020000000000000000000c00010000000003e803e8000300003111211103e803e8fc18>"
+    provide { std.tasks.PoolTasks } {
+        for t in [("96", 4u32, "/Encoding/WinAnsiEncoding", true), ("96", 4, "/Encoding<</BaseEncoding/WinAnsiEncoding/Differences[65/A]>>", true), ("97", 4, "/Encoding/WinAnsiEncoding", false), ("97", 4, "/Encoding<</Differences[151/emdash]>>", true), ("97", 32, "/Encoding/WinAnsiEncoding", true)] {
+            let more = "5 0 obj<</Type/Font/Subtype/TrueType/BaseFont/X/FirstChar 150/LastChar 151/Widths[1000 1000]${t.2}/FontDescriptor 6 0 R>>endobj\n6 0 obj<</Type/FontDescriptor/FontName/X/Flags ${t.1}/FontFile2 7 0 R>>endobj\n7 0 obj<</Filter/ASCIIHexDecode/Length ${file.len}>>stream\n$file\nendstream endobj\n"
+            assert (drawn("/Font<</F 5 0 R>>", "BT /F 50 Tf 20 20 Td <${t.0}> Tj ET", more)[5050] == 0xff000000) == t.3
+        }
+    }
+}
+
+test "a code that nobody names goes by the map of Windows, and not by that of the Macintosh, in a font that is not symbolic" {
+    // 223 is a square, `germandbls`, in the map of Windows, and an empty glyph in the one of the Macintosh
+    let file = "000100000005004000020010636d6170ffd803c1000000b400000142676c796628e334fc00000200000000186865616431b604c40000005c000000366c6f63610000000c000001f8000000086d6178700005000600000094000000200001000000010000efac14e55f0f3cf5000303e800000000e75bd66d00000000e75be98f0000000003e803e80000000300020000000000000001000000030004000100000000000200000000000000000000000000000000000000020001000000000014000300010000011a000001060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000004002800000006000400010002004100dfffff0000004100dfffffffc0ff2300010000000000000000000000000000000c00010000000003e803e8000300003111211103e803e8fc18>"
+    provide { std.tasks.PoolTasks } {
+        for t in [(32u32, "/Encoding<</Differences[65/A]>>", true), (32, "", true), (4, "/Encoding<</Differences[65/A]>>", true), (4, "", false)] {
+            let more = "5 0 obj<</Type/Font/Subtype/TrueType/BaseFont/X/FirstChar 223/LastChar 223/Widths[1000]${t.1}/FontDescriptor 6 0 R>>endobj\n6 0 obj<</Type/FontDescriptor/FontName/X/Flags ${t.0}/FontFile2 7 0 R>>endobj\n7 0 obj<</Filter/ASCIIHexDecode/Length ${file.len}>>stream\n$file\nendstream endobj\n"
+            assert (drawn("/Font<</F 5 0 R>>", "BT /F 50 Tf 20 20 Td <df> Tj ET", more)[5050] == 0xff000000) == t.2
+        }
+    }
+}
+
+test "a CMap that uses a vertical one is not vertical if it does not say so" {
+    for t in [("", "", false), ("/WMode 1", "", true), ("", "/WMode 1 def ", true), ("/WMode 0", "", false)] {
+        let map = "/Identity-V usecmap ${t.1}1 begincidchar <0061> 5 endcidchar"
+        let d = Doc.open(page_of("/X 5 0 R", "", "5 0 obj<</Type/CMap/UseCMap/Identity-V${t.0}/Length ${map.len}>>stream\n$map\nendstream endobj\n"))
+        let o = d.load(5)
+        let c = d.cmap(o)
+        assert c.vertical == t.2 && c.next([0u8, 0x61], 0).2 == 5
+    }
+}
+
+test "glyphs of outlines with CIDs of their own are found by them, but in an OpenType file of TrueType kind" {
+    // three glyphs, of which only the last has something, a square, and its CID is 7. The same in an OpenType file
+    let bare = "0100040100010101025800010101281c01871c01881d000000000c1e1d0000004b0f1d00000054111d0000006f0c241d000000500c2500020101060e41646f62654964656e746974790000000005000700000000000301010203150e0e1c00001c0000151c03e81c03e81cfc18060e000101010c1d000000001d0000006f12"
+    let file = "4f54544f000100100000000043464620000000000000001c0000007f$bare"
+    let map = "/CIDToGIDMap 9 0 R"
+    provide { std.tasks.PoolTasks } {
+        // the program, the kind of the font and the code that shows the square. The map takes 1 to 7, and 3 to 2, and has no 7
+        for t in [(false, "0", "0007"), (true, "0", "0007"), (false, "2/CIDToGIDMap/Identity", "0007"), (true, "2/CIDToGIDMap/Identity", "0002"), (true, "2", "0002"), (false, "2$map", "0001"), (false, "2$map", "0007"), (true, "2$map", "0003"), (true, "0$map", "0003")] {
+            let hex = if t.0 { "$file>" } else { "$bare>" }
+            let more = "5 0 obj<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[8 0 R]>>endobj\n6 0 obj<</Type/FontDescriptor/FontName/X/Flags 4/FontFile2 7 0 R>>endobj\n7 0 obj<</Filter/ASCIIHexDecode/Length ${hex.len}>>stream\n$hex\nendstream endobj\n8 0 obj<</Type/Font/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 6 0 R/Subtype/CIDFontType${t.1}>>endobj\n9 0 obj<</Filter/ASCIIHexDecode/Length 17>>stream\n0000000700000002>\nendstream endobj\n"
+            assert drawn("/Font<</F 5 0 R>>", "BT /F 50 Tf 20 20 Td <${t.2}> Tj ET", more)[5050] == 0xff000000
+        }
+    }
+}
+
+test "the map of a symbolic font may have its codes from F100 or F200 on" {
+    // a square at F141 and at F242
+    let file = "000100000005004000020010636d6170f356f07c000000b400000034676c796628e334fc000000f0000000186865616431b5fed00000005c000000366c6f63610000000c000000e8000000086d617870000500060000009400000020000100000001000008ae4a855f0f3cf5000303e800000000e75bdd0400000000e75bdd040000000003e803e8000000030002000000000000000100000003000400010000000000020000000000000000000000000000000000000001000300000000000c0004002800000006000400010002f141f242ffff0000f141f242ffff0ec10dc00001000000000000000000000000000c00010000000003e803e8000300003111211103e803e8fc18"
+    provide { std.tasks.PoolTasks } {
+        for t in [("41", 4u32, true), ("42", 4, true), ("41", 32, true)] {
+            let more = "5 0 obj<</Type/Font/Subtype/TrueType/BaseFont/X/FirstChar 0/LastChar 0/Widths[0]/FontDescriptor 6 0 R>>endobj\n6 0 obj<</Type/FontDescriptor/FontName/X/MissingWidth 1000/Flags ${t.1}/FontFile2 7 0 R>>endobj\n7 0 obj<</Filter/ASCIIHexDecode/Length ${file.len}>>stream\n$file\nendstream endobj\n"
+            assert (drawn("/Font<</F 5 0 R>>", "BT /F 50 Tf 20 20 Td <${t.0}> Tj ET", more)[5050] == 0xff000000) == t.2
+        }
+    }
+}
+
+test "code 219 of MacRomanEncoding is the sign of any currency, and 128 of WinAnsiEncoding the euro" {
+    // a square for the sign of any currency, and an empty glyph for the euro
+    let file = "000100000005004000020010636d617040c6e0d8000000b400000034676c796628e334fc000000f0000000186865616431b5fed00000005c000000366c6f63610000000c000000e8000000086d61787000050006000000940000002000010000000100006dce69cd5f0f3cf5000303e800000000e75bdd0400000000e75bdd040000000003e803e8000000030002000000000000000100000003000400010000000000020000000000000000000000000000000000000001000300010000000c000400280000000600040001000200a420acffff000000a420acffffff5edf550001000000000000000000000000000c00010000000003e803e8000300003111211103e803e8fc18"
+    provide { std.tasks.PoolTasks } {
+        for t in [("db", "MacRoman", true), ("a4", "WinAnsi", true), ("80", "WinAnsi", false)] {
+            let more = "5 0 obj<</Type/Font/Subtype/TrueType/BaseFont/X/FirstChar 0/LastChar 0/Widths[0]/Encoding/${t.1}Encoding/FontDescriptor 6 0 R>>endobj\n6 0 obj<</Type/FontDescriptor/FontName/X/MissingWidth 1000/Flags 32/FontFile2 7 0 R>>endobj\n7 0 obj<</Filter/ASCIIHexDecode/Length ${file.len}>>stream\n$file\nendstream endobj\n"
+            assert (drawn("/Font<</F 5 0 R>>", "BT /F 50 Tf 20 20 Td <${t.0}> Tj ET", more)[5050] == 0xff000000) == t.2
+        }
+    }
+}
+
+test "names of fonts and their files" {
+    for v in [("ABCDEF+ArialMT", "Arial"), ("Arial,BoldItalic", "Arial Bold Italic"), ("TimesNewRomanPS-BoldMT", "Times New Roman Bold"), ("Arial Narrow", "Arial Narrow"), ("TrebuchetMS-Italic", "Trebuchet MS Italic"), ("Helvetica", ""), ("ArialUnicodeMS", ""), ("", "")] { assert file_of(v.0).eq(v.1) }
+}
+
+/// Reads from the system the fonts that page `n` (from 0) names and does not carry, for `draw` to find them: drawing opens
+/// no files. It looks into its forms, patterns, soft masks and annotations too, one inside the other.
+pub fn Doc.bring_fonts(mut d: Doc, n: u64) needs { std.sys.Fs } {
+    let p = d.page(n) ?? return
+    let names: Vec<str> = []
+    let todo: Vec<Obj> = [p.res]
+    let an = d.get(p.dict, "Annots")
+    if an.k == ARR {
+        for i in 0..std.num.min<u64>(an.a.to_u64(), MAX_LOOKS) {
+            let n = d.appearance(d.at(an, i))
+            todo.push(d.get(n, "Resources"))
+        }
+        // what fields without a drawing are written with
+        todo.push(d.get(d.get(d.trail("Root"), "AcroForm"), "DR"))
+    }
+    // the first ones are of the page itself. Nothing is looked at twice, however many times it is named
+    let seen: Map<u64, bool> = Map.new()
+    let fonts: Map<u64, bool> = Map.new()
+    let i: u64 = 0
+    while i < todo.len() && i < MAX_LOOKS {
+        let r = todo[i]
+        i += 1
+        if r.k != DICT || !fresh(mut seen, r) { continue }
+        d.absent_fonts(r, mut names, mut fonts)
+        for k in 0..4 {
+            let xs = d.get(r, if k == 0 { "XObject" } else if k == 1 { "Pattern" } else if k == 2 { "ExtGState" } else { "Font" })
+            if xs.k != DICT { continue }
+            for j in 0..std.num.min<u64>(xs.a.to_u64(), MAX_LOOKS) {
+                if todo.len() >= MAX_LOOKS { break }
+                let x = d.resolve(d.st.items[xs.b + j * 2 + 1])
+                if !fresh(mut seen, x) { continue }
+                if k == 2 { x = d.get(d.get(x, "SMask"), "G") }
+                let more = d.get(x, "Resources")
+                if more.k == DICT { todo.push(more) }
+            }
+        }
+    }
+    while names.try_pop() is .Some(w) { let _there = d.bring_family(w) }
+}
+
+/// Reads a font of the system, by what `file_of` gives. One that is not there is not looked for again.
+fn Doc.bring_family(mut d: Doc, w: str) -> bool needs { std.sys.Fs } {
+    let got = try std.sys.Fs.read("$FOLDER$w.ttf")
+    let b: Vec<u8> = got.ok() ?? []
+    if b.len() == 0 { b = d.family_file(w) }
+    let there = b.len() > 0
+    d.shelf.insert(name_key(w), b)
+    there
+}
+
+/// Whether it is the first time that this dictionary or stream comes.
+priv fn fresh(mut seen: Map<u64, bool>, o: Obj) -> bool {
+    if o.k != DICT && o.k != STREAM { return false }
+    let key = o.b * 2 + if o.k == STREAM { 1 } else { 0 }
+    if seen.contains(key) { return false }
+    seen.insert(key, true)
+    true
+}
+
+/// Annotations, resources and objects of each kind that `bring_fonts` looks at.
+const MAX_LOOKS: u64 = 1000
+
+fn Doc.absent_fonts(mut d: Doc, res: Obj, mut names: Vec<str>, mut seen: Map<u64, bool>) {
+    let fs = d.get(res, "Font")
+    if fs.k != DICT { return }
+    for i in 0..std.num.min<u64>(fs.a.to_u64(), 100) {
+        let f = d.resolve(d.st.items[fs.b + i * 2 + 1])
+        if !fresh(mut seen, f) { continue }
+        if d.has(f, "Subtype", "Type0") {
+            let kids = d.get(f, "DescendantFonts")
+            f = d.at(kids, 0)
+            if !fresh(mut seen, f) { continue }
+        }
+        let named = d.get(f, "BaseFont")
+        let w = file_of(d.st.bytes(named))
+        if w.len() == 0 || d.shelf.contains(name_key(w)) || names.contains(w) { continue }
+        let desc = d.get(f, "FontDescriptor")
+        if d.get(desc, "FontFile2").k != STREAM && d.get(desc, "FontFile3").k != STREAM && d.get(desc, "FontFile").k != STREAM { names.push(w) }
+    }
+}
+
+/// Opens the font of that name if `bring_fonts` found it. One that it did not look for is noted, for `Doc.draw_whole`.
+fn Doc.brought(mut d: Doc, name: Obj, mut face: Face, mut all: Fonts) -> bool {
+    let w = file_of(d.st.bytes(name))
+    if d.shelf.get_cloned(name_key(w)) is .Some(b) { face = Face.open(b) } else if w.len() > 0 && !all.broken.contains(w) { all.broken.push(w) }
+    face.kind != FACE_NONE
+}
+
+test "fonts of the system are looked for wherever the page can use them" {
+    let use = "/Resources<</Font<</F<</Type/Font/Subtype/TrueType/BaseFont/"
+    let form = "/Type/XObject/Subtype/Form/BBox[0 0 9 9]/Length 0"
+    let end = ">>>>>>>>stream\n\nendstream endobj\n"
+    let more = "5 0 obj<<$form/Resources<</XObject<</Y 6 0 R/X 5 0 R>>>>>>stream\n\nendstream endobj\n6 0 obj<<$form${use}Verdana${end}7 0 obj<<$form${use}Georgia-Bold${end}8 0 obj<<$form${use}Tahoma${end}"
+    // the page, a form inside a form, a soft mask, and an annotation in one of its states
+    let file = page_of("/Font<</F<</Type/Font/Subtype/TrueType/BaseFont/Arial>>/N -1>>/XObject<</N -1/X 5 0 R>>/ExtGState<</G<</SMask<</S/Alpha/G 7 0 R>>>>>>>>/Annots[<</Subtype/Widget/AS/On/AP<</N<</On 8 0 R>>>>>>]/X<<", "", more)
+    provide { std.sys.MemFs } {
+        let d = Doc.open(file)
+        std.sys.Fs.make_dir_all(FOLDER) ?? ()
+        for w in ["Arial", "Verdana", "Georgia Bold", "Tahoma"] { std.sys.Fs.write("$FOLDER$w.ttf", std.bytes.of_str(w)) ?? () }
+        d.bring_fonts(0)
+        for w in ["Arial", "Verdana", "Georgia Bold", "Tahoma"] {
+            let got = d.shelf.get_cloned(name_key(w))
+            assert got is .Some(b) && b.view_of().eq(w)
+        }
+    }
+}
+
+test "the letters of a font of two bytes come from the font of that name, if the system has it" {
+    let own = "<</Type/Font/Subtype/CIDFontType2/BaseFont/Arial,Bold/DW 1000/CIDSystemInfo<</Ordering(Identity)>>>>"
+    let file = page_of("/Font<</F<</Type/Font/Subtype/Type0/BaseFont/Arial,Bold/Encoding/Identity-H/ToUnicode 5 0 R/DescendantFonts[$own]>>>>", "BT /F 60 Tf 20 20 Td <0007> Tj ET", "5 0 obj<</Length 34>>stream\n1 beginbfchar <0007> <0416> endbfchar\nendstream endobj\n")
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all(FOLDER) ?? ()
+        std.sys.Fs.write("${FOLDER}Arial Bold.ttf", ascii_hex(ONE_LETTER)) ?? ()
+        let d = Doc.open(file)
+        d.bring_fonts(0)
+        let got = d.draw(0, 100, 0)
+        assert got is .Some(p) && !p.partial
+        if got is .Some(p) { assert p.px[50 / BAND][50 % BAND * 100 + 50] == 0xff000000 }
+    }
+}
+
+fn Doc.load_composite(mut d: Doc, f: Obj, mut q: Font, mut all: Fonts) needs { std.tasks.Tasks } {
+    q.composite = true
+    let kids = d.get(f, "DescendantFonts")
+    let df = d.at(kids, 0)
+    if kids.k == DICT { df = kids }
+    let desc = d.get(df, "FontDescriptor")
+    q.face = d.program(desc)
+    let enc = d.get(f, "Encoding")
+    q.cmap = d.cmap(enc)
+    q.said = d.get(f, "ToUnicode")
+    let info = d.get(df, "CIDSystemInfo")
+    let ordering = d.get(info, "Ordering")
+    let of = collection(d.st.bytes(ordering))
+    if of < COLLECTIONS && (q.face.kind == FACE_NONE || q.face.cid) {
+        let c = CMap {}
+        if d.table(mut c, of, b"unicode", 0) { q.order = .Some(c) }
+    }
+    // a table that gives each code itself says nothing of glyphs with numbers
+    if q.face.kind == FACE_NONE && q.said.k != NULL && d.get(df, "CIDToGIDMap").k != STREAM && d.cmap(q.said).mute() { q.said = Obj {} }
+    // without anything that says the characters, the codes are glyphs of the very font that is missing
+    let mute = of == COLLECTIONS && q.cmap.form == 0 && q.said.k == NULL
+    if q.face.kind == FACE_NONE && mute && d.brought(d.get(df, "BaseFont"), mut q.face, mut all) { q.stand_in = true } else if q.face.kind == FACE_NONE {
+        q.spare = true
+        // what the characters are is known: the font of that name has them first
+        let _there = d.brought(d.get(df, "BaseFont"), mut q.face, mut all)
+        let flags = d.get(desc, "Flags").int()
+        let named = d.get(df, "BaseFont")
+        let near = stand_in(d.st.bytes(named), flags)
+        q.family = if near < 12 { near } else { 0 }
+        q.stand_in = true
+        if q.said.k == STREAM || q.said.k == NAME { q.uni = .Some(d.cmap(q.said)) }
+        // glyph numbers of a font that nobody has: those of the usual ones follow the order of the first Macintosh
+        if mute && q.cmap.identity && d.has(df, "Subtype", "CIDFontType2") {
+            let names: [u8] = MAC_ORDER
+            let at: u64 = 0
+            while at < names.len() {
+                let e = std.bytes.find_byte(names, at, names.len(), ' ')
+                q.chars.push(all.unicode(names[at..e]))
+                at = e + 1
+            }
+        }
+    }
+    let dw = d.get(df, "DW")
+    if dw.is_num() { q.dw = dw.num().to_f32() }
+    let w = d.get(df, "W")
+    if w.k == ARR {
+        let i: u64 = 0
+        let n = w.a.to_u64()
+        while i + 1 < n {
+            let c = number_of(d.at(w, i)).to_i64()
+            let o = d.at(w, i + 1)
+            if o.k == ARR {
+                let v = d.nums(o)
+                for j in 0..v.len() { q.widths.insert((c + j.to_i64()).to_u64(), v[j].to_f32()) }
+                i += 2
+            } else {
+                let e = std.num.min<i64>(o.int(), c + 65535)
+                let v = d.at(w, i + 2).num().to_f32()
+                let k = c
+                while k <= e {
+                    q.widths.insert(k.to_u64(), v)
+                    k += 1
+                }
+                i += 3
+            }
+        }
+    }
+    let d2 = d.get(df, "DW2")
+    let v2 = d.nums(d2)
+    if v2.len() >= 2 { q.dw2 = [v2[0].to_f32(), v2[1].to_f32()] }
+    let w2 = d.get(df, "W2")
+    if w2.k == ARR {
+        let i: u64 = 0
+        let n = w2.a.to_u64()
+        while i + 1 < n {
+            let c = number_of(d.at(w2, i)).to_i64()
+            let o = d.at(w2, i + 1)
+            if o.k == ARR {
+                let v = d.nums(o)
+                for j in 0..v.len() / 3 { q.w2.insert((c + j.to_i64()).to_u64(), [v[j * 3].to_f32(), v[j * 3 + 1].to_f32(), v[j * 3 + 2].to_f32()]) }
+                i += 2
+            } else {
+                let e = std.num.min<i64>(o.int(), c + 65535)
+                let v: [f32; 3] = [0.0; 3]
+                for j in 0..3 { v[j] = d.at(w2, i + 2 + j).num().to_f32() }
+                let k = c
+                while k <= e {
+                    q.w2.insert(k.to_u64(), v)
+                    k += 1
+                }
+                i += 5
+            }
+        }
+    }
+    let map = d.get(df, "CIDToGIDMap")
+    if map.k == STREAM { q.to_gid = d.decode(map).data }
+    // A font of TrueType kind may have PostScript outlines, with CIDs of their own. In an OpenType file the map gives glyphs, as in any other. Without
+    // the file around them there is nothing but those CIDs, and it gives them.
+    q.direct = q.face.inside && (q.to_gid.len() > 0 || d.has(df, "Subtype", "CIDFontType2"))
+}
+
+/// The Unicode of a code of a composite font, as far as the font tells; 0 if it does not.
+fn Doc.char_of(mut d: Doc, mut q: Font, s: [u8], cid: u32) -> u32 {
+    if q.uni is .None { q.uni = .Some(if q.said.k == STREAM || q.said.k == NAME { d.cmap(q.said) } else { CMap { sorted: true } }) }
+    let u: u32 = 0
+    if q.cmap.form != 0 { u = q.cmap.next(s, 0).0 } else if q.uni is .Some(t) {
+        u = t.next(s, 0).2
+        if t.short { d.short = true }
+    }
+    if u == 0 { if q.order is .Some(t) { u = t.find(cid, 0) } }
+    u
+}
+
+/// How many maps may be built one on another.
+const MAX_PARENTS: u64 = 100
+
+fn Doc.cmap(mut d: Doc, o: Obj) -> CMap {
+    let c = CMap { room: if d.reads { MAX_LONG_CODES } else { 0 } }
+    // from the map itself to the one that they all begin from
+    let all: Vec<Obj> = []
+    let from = o
+    let again = false
+    while from.k == STREAM && all.len() < MAX_PARENTS && !again {
+        all.push(from)
+        from = d.get(from, "UseCMap")
+        for m in all { if from.k == STREAM && m.b == from.b { again = true } }
+    }
+    if from.k == NAME { d.named_cmap(mut c, d.st.bytes(from).to_vec()) } else if from.k != NULL || all.len() == 0 { c.identity = true }
+    if from.k == STREAM && !again { d.short = true }
+    while all.try_pop() is .Some(m) {
+        // each one may take long
+        if !d.spare_time() {
+            d.short = true
+            break
+        }
+        // the way of writing is not taken from the other one
+        c.vertical = false
+        let wm = d.get(m, "WMode")
+        if wm.is_num() { c.vertical = wm.int() == 1 }
+        let data = d.decode(m).data
+        // whoever only reads the page cannot wait for more than any true one has
+        if d.reads { data.truncate(std.num.min<u64>(data.len(), MAX_MAP)) }
+        c.read(data)
+        if c.short { d.short = true }
+    }
+    c
+}
+
+/// Whether, as a ToUnicode, it says nothing: no codes, or a long row of them that are each their own character.
+fn CMap.mute(c: CMap) -> bool {
+    let n: u64 = 0
+    for r in c.ranges {
+        if r.lo != r.cid { return false }
+        n += r.hi.to_u64().saturating_sub(r.lo.to_u64()) + 1
+    }
+    c.form == 0 && (n == 0 || n >= 256)
+}
+
+/// The Asian collections, in the order of their tables.
+const COLLECTIONS: u64 = 4
+priv fn collection(w: [u8]) -> u64 {
+    if w.eq(b"Japan1") { 0 } else if w.eq(b"GB1") { 1 } else if w.eq(b"CNS1") { 2 } else if w.eq(b"Korea1") { 3 } else { COLLECTIONS }
+}
+
+/// The predefined map of that name.
+fn Doc.named_cmap(mut d: Doc, mut c: CMap, name: [u8]) {
+    let n = name.len()
+    c.vertical = n > 0 && name[n - 1] == 'V' && (n == 1 || name[n - 2] == '-')
+    c.identity = true
+    if std.bytes.starts_with(name, b"Identity") { return }
+    // those of Unicode in UTF have one table, whatever the form of the codes
+    let form: u8 = if !std.bytes.starts_with(name, b"Uni") { 0 } else if within(b"-UTF32", name.to_vec()) { 32 } else if within(b"-UTF8", name.to_vec()) { 8 } else { 16 }
+    let key: Vec<u8> = name.to_vec()
+    if form != 0 && !within(b"-UCS2-", key) {
+        key.truncate(std.bytes.find_byte(name, 0, n, '-'))
+        if key.view_of().eq(b"UniJIS2004") || key.view_of().eq(b"UniJISX0213") || key.view_of().eq(b"UniJISX02132004") { key.truncate(6) }
+        key.push_bytes(if c.vertical { b"-UTF32-V" } else { b"-UTF32-H" })
+    }
+    for i in 0..COLLECTIONS {
+        if d.table(mut c, i, key, 0) {
+            c.form = form
+            c.identity = false
+            return
+        }
+    }
+    c.unknown = true
+}
+
+/// A number in groups of 7 bits, the low ones first.
+priv fn group(b: [u8], mut p: u64) -> u32 {
+    let v: u64 = 0
+    let k: u64 = 0
+    while p < b.len() && k < 35 {
+        let c = b[p].to_u64()
+        p += 1
+        v |= (c & 127) << k
+        k += 7
+        if c < 128 { break }
+    }
+    (v & 0xffffffff).to_u32()
+}
+
+/// Reads a table of a collection, as tools/cmaps.py writes them, over what `c` has.
+fn Doc.table(mut d: Doc, mut c: CMap, of: u64, name: [u8], depth: u32) -> bool {
+    if d.tables.len() == 0 { for _i in 0..COLLECTIONS { d.tables.push([]) } }
+    if d.tables[of].len() == 0 {
+        let raw: [u8] = if of == 0 { CMAPS_JAPAN1 } else if of == 1 { CMAPS_GB1 } else if of == 2 { CMAPS_CNS1 } else { CMAPS_KOREA1 }
+        let z = std.enc.base64_decode_vec(raw, .Standard) ?? []
+        d.tables[of] = inflate_all(z, 4000000)
+    }
+    let base: Vec<u8> = []
+    let more: Vec<CRange> = []
+    let found = false
+    let b = d.tables[of].view_of()
+    let p: u64 = 0
+    while p < b.len() && !found {
+        let n = b[p].to_u64()
+        found = b[p + 1..p + 1 + n].eq(name)
+        p += 1 + n
+        let m = b[p].to_u64()
+        if found { base.push_bytes(b[p + 1..p + 1 + m]) }
+        p += 1 + m
+        let size = group(b, mut p).to_u64()
+        if !found {
+            p += size
+            continue
+        }
+        for _i in 0..group(b, mut p) {
+            let len = group(b, mut p).to_u8()
+            let lo = group(b, mut p)
+            c.space(len, lo, group(b, mut p))
+        }
+        for len in 1u8..5 {
+            let lo: u32 = 0
+            let cid: i64 = 0
+            for _i in 0..group(b, mut p) {
+                lo += group(b, mut p)
+                let hi = lo + group(b, mut p)
+                let v = group(b, mut p).to_i64()
+                cid += if v & 1 == 0 { v / 2 } else { -(v + 1) / 2 }
+                more.push(CRange { len, lo, hi, cid: cid.to_u32() })
+                cid += (hi - lo).to_i64() + 1
+                lo = hi + 1
+            }
+        }
+    }
+    if !found { return false }
+    if base.len() > 0 && depth < 4 { let _b = d.table(mut c, of, base, depth + 1) }
+    c.ranges = laid_over(c.ranges, more)
+    c.tidy()
+    c.sorted = true
+    true
+}
+
+/// The ranges of `a` with those of `b` instead wherever they meet. Both are in order and without overlaps.
+priv fn laid_over(a: Vec<CRange>, b: Vec<CRange>) -> Vec<CRange> {
+    let out: Vec<CRange> = []
+    let j: u64 = 0
+    for r in a {
+        let lo = r.lo.to_u64()
+        let hi = r.hi.to_u64()
+        while j < b.len() && b[j].lo.to_u64() <= hi && lo <= hi {
+            let from = b[j].lo.to_u64()
+            if from > lo { out.push(CRange { len: r.len, lo: lo.to_u32(), hi: (from - 1).to_u32(), cid: r.at(lo.to_u32()) }) }
+            lo = std.num.max<u64>(lo, b[j].hi.to_u64() + 1)
+            // one that goes on past this range may meet the next too
+            if b[j].hi.to_u64() > hi { break }
+            out.push(b[j])
+            j += 1
+        }
+        if lo <= hi { out.push(CRange { len: r.len, lo: lo.to_u32(), hi: r.hi, cid: r.at(lo.to_u32()) }) }
+    }
+    while j < b.len() {
+        out.push(b[j])
+        j += 1
+    }
+    out
+}
+
+/// The same ranges in order and without any over another: where they meet, the last ones given stay.
+priv fn last_wins(r: [CRange]) -> Vec<CRange> {
+    let apart = true
+    for i in 1..r.len() { if r[i].lo <= r[i - 1].hi { apart = false } }
+    if apart { return r.to_vec() }
+    laid_over(last_wins(r[0..r.len() / 2]), last_wins(r[r.len() / 2..r.len()]))
+}
+
+test "a code that a table gives twice is what the last one says" {
+    let c = CMap {}
+    c.read("1 begincodespacerange <00> <ff> <0000> <ffff> endcodespacerange 2 begincidchar <56> 10 <0056> 7 endcidchar 3 begincidrange <52> <56> 29 <03> <06> 54 <00> <03> 90 endcidrange 1 begincidchar <54> 5 endcidchar")
+    for v in [(0x56u32, 33u32), (0x52, 29), (0x54, 5), (0x55, 32), (3, 93), (4, 55), (6, 57), (0, 90), (7, 0)] { assert c.find(v.0, 1) == v.1 }
+    assert c.find(0x56, 2) == 7
+    // many of them, one inside another
+    let r: Vec<CRange> = []
+    for i in 0u32..200000 { r.push(CRange { len: 4, lo: i, hi: 1000000 - i, cid: i }) }
+    let from = std.perf.now_ns()
+    let many = CMap { ranges: last_wins(r), sorted: true }
+    assert std.perf.now_ns() - from < 2000000000
+    assert many.find(5, 4) == 5 && many.find(199999, 4) == 199999 && many.find(500000, 4) == 500000 && many.find(999999, 4) == 999999
+}
+
+test "codes of several lengths with the same numbers are each what their own row says" {
+    let c = CMap {}
+    c.read("3 begincodespacerange <00> <7f> <8000> <80ff> <81000000> <8100ffff> endcodespacerange 4 begincidrange <00> <7f> 100 <81000041> <81000050> 400 <8000> <80ff> 200 <00000000> <0000ffff> 500 endcidrange 2 begincidchar <81000045> 7 <45> 8 endcidchar")
+    assert !c.sorted
+    for v in [(0x41u32, 1u64, 165u32), (0x45, 1, 8), (0x80, 1, 0), (0x8041, 2, 265), (0x41, 2, 0), (0x81000044, 4, 403), (0x81000045, 4, 7), (0x81000046, 4, 405), (0x41, 4, 565), (0xffff0001, 4, 0), (0x41, 3, 0), (0x45, 0, 8), (0x8041, 0, 265)] { assert c.find(v.0, v.1) == v.2 }
+}
+
+test "ranges laid over others" {
+    let a: Vec<CRange> = []
+    let b: Vec<CRange> = []
+    for v in [(10u32, 19u32, 100u32), (30, 39, 200)] { a.push(CRange { len: 2, lo: v.0, hi: v.1, cid: v.2 }) }
+    for v in [(5u32, 5u32, 1u32), (12, 13, 2), (18, 31, 3), (50, 51, 4)] { b.push(CRange { len: 2, lo: v.0, hi: v.1, cid: v.2 }) }
+    let c = CMap { ranges: laid_over(a, b), sorted: true }
+    for v in [(5u32, 1u32), (9, 0), (10, 100), (12, 2), (13, 3), (14, 104), (17, 107), (18, 3), (25, 10), (31, 16), (32, 202), (39, 209), (50, 4), (52, 0)] { assert c.find(v.0, 2) == v.1 }
+}
+
+test "the predefined maps of Asian fonts" {
+    let d = Doc.open(b"")
+    for v in [("90ms-RKSJ-H", 0x82a0u32, 843u32), ("EUC-H", 0xa4a2, 843), ("H", 0x2422, 843), ("GBK-EUC-H", 0xced2, 3809), ("ETen-B5-H", 0xa7da, 1186), ("KSC-EUC-H", 0xb0a1, 1086), ("UniJIS-UCS2-H", 0x3042, 843), ("UniJIS-UTF16-V", 0x3001, 7887)] {
+        let c = CMap {}
+        let name: [u8] = v.0
+        d.named_cmap(mut c, name)
+        let (_, n, cid) = c.next([(v.1 >> 8).to_u8(), v.1.to_u8()], 0)
+        assert !c.unknown && n == 2 && cid == v.2 && c.vertical == name[name.len() - 1].eq('V')
+    }
+    let c = CMap {}
+    d.named_cmap(mut c, b"90ms-RKSJ-H")
+    assert c.next([0x41u8, 0x82], 0).1 == 1
+    let e = CMap {}
+    d.named_cmap(mut e, b"Nothing-H")
+    assert e.unknown && e.identity
+}
+
+/// The number that a string of up to four bytes stands for.
+priv fn code_of(s: [u8]) -> u32 {
+    let v: u64 = 0
+    for b in s { v = (v * 256 + b.to_u64()) & 0xffffffff }
+    v.to_u32()
+}
+
+/// The first character of a string in UTF-16.
+priv fn first_char(st: Store, o: Obj) -> u32 {
+    if o.k != STR { return 0 }
+    let b = st.bytes(o)
+    if b.len() < 2 { code_of(b) } else { u16at(b, 0).to_u32() }
+}
+
+fn CMap.read(mut c: CMap, data: [u8]) {
+    let st = Store {}
+    let args: Vec<Obj> = []
+    let p: u64 = 0
+    let had = c.identity
+    let list: [u8] = b""
+    while p < data.len() {
+        let at = p
+        let o = st.parse(data, mut p, true, 0, 0)
+        if p == at { p += 1 }
+        if o.k == UNSET { continue }
+        if o.k != OP { if args.len() < 1000 { args.push(o) }
+            continue }
+        // the operators are longer than what a token keeps, so they are read again
+        let w = std.bytes.trim_ascii(data[at..p])
+        if w.eq(b"usecmap") { had = true } else if w.eq(b"def") && args.len() >= 2 && st.is(args[args.len() - 2], "WMode") { c.vertical = args[args.len() - 1].int() == 1 }
+        if std.bytes.starts_with(w, b"begin") {
+            c.list(list, st, args)
+            list = w[5..]
+        } else if std.bytes.starts_with(w, b"end") {
+            c.list(if items_of(w[3..]) > 0 { w[3..] } else { list }, st, args)
+            list = b""
+        } else { c.list(list, st, args) }
+        args.clear()
+        if c.ranges.len() > 2000000 { break }
+    }
+    // a list that is cut, by its end or by something that is none of it, has what it had so far
+    c.list(list, st, args)
+    if st.full { c.short = true }
+    c.identity = c.ranges.len() == 0 && (had || c.spaces.len() == 0)
+    c.tidy()
+    // a code that is given twice is what the last one says; codes of another length are others
+    let all: Vec<CRange> = []
+    std.mem.swap(mut all, mut c.ranges)
+    for n in 0u8..5 {
+        let same: Vec<CRange> = []
+        for r in all { if r.len == n && r.lo <= r.hi { same.push(r) } }
+        c.ranges.append_copy(last_wins(same))
+    }
+    c.sorted = true
+    for i in 1..c.ranges.len() { if c.ranges[i].lo <= c.ranges[i - 1].hi { c.sorted = false } }
+}
+
+/// What a list of a map says: `kind` is its operator without `begin` or `end`.
+priv fn CMap.list(mut c: CMap, kind: [u8], st: Store, args: Vec<Obj>) {
+    let k = items_of(kind)
+    if k == 0 { return }
+    let i: u64 = 0
+    while i + k <= args.len() {
+        if args[i].k != STR {
+            i += 1
+            continue
+        }
+        let a = st.bytes(args[i])
+        let len = a.len().to_u8()
+        let lo = code_of(a)
+        let o = args[i + k - 1]
+        let hi = if k == 3 || kind[0] == 'c' && kind[1] == 'o' { code_of(st.bytes(args[i + 1])) } else { lo }
+        i += k
+        if kind[0] == 'c' && kind[1] == 'o' {
+            if a.len() > 0 && a.len() <= 4 { c.space(len, lo, hi) }
+        } else if kind[0] == 'c' { c.ranges.push(CRange { len, lo, hi, cid: number_of(o) }) } else if kind[0] == 'n' {
+            if c.bare.len() < MAX_BARE { c.bare.push(CRange { len, lo, hi, cid: number_of(o) }) } else { c.short = true }
+        } else if k == 3 && o.k == ARR {
+            for j in 0..std.num.min<u64>(std.num.min<u64>(o.a.to_u64(), 65536), 0x100000000 - lo.to_u64()) {
+                c.ranges.push(CRange { len, lo: lo + j.to_u32(), hi: lo + j.to_u32(), cid: first_char(st, st.items[o.b + j]) })
+                c.keep_long(lo + j.to_u32(), st, st.items[o.b + j], 0)
+            }
+        } else {
+            c.ranges.push(CRange { len, lo, hi, cid: first_char(st, o) })
+            // only the last byte counts up
+            if hi >= lo { for j in 0..std.num.min<u32>(hi - lo, 255) + 1 { c.keep_long(lo + j, st, o, j) } }
+        }
+    }
+}
+
+/// How many things each row of such a list has, or 0 if there is none like that.
+priv fn items_of(kind: [u8]) -> u64 {
+    if kind.eq(b"codespacerange") || kind.eq(b"cidchar") || kind.eq(b"bfchar") || kind.eq(b"notdefchar") { 2 } else if kind.eq(b"cidrange") || kind.eq(b"bfrange") || kind.eq(b"notdefrange") { 3 } else { 0 }
+}
+
+test "a list of a map that is cut, or has something odd in it, gives the codes that it has" {
+    for t in ["<41> 7 <42> 8", "<41> 7 <42> 8 <4", "<41> 7 x# <42> 8 endcidchar", "<41> 7 <42> 8 end\nend", "9 <41> 7 <42> 8 endcid", "<41> 7 <42> 8 begincidchar <43> 9 endcidchar"] {
+        let c = CMap {}
+        c.read("1 begincodespacerange <00> <ff> endcodespacerange 2 begincidchar $t")
+        assert c.next(b"A", 0).2 == 7 && c.next(b"B", 0).2 == 8
+    }
+}
+
+test "a map keeps so many rows of spaces of codes, with those of the map that it is built on, and then says that it is short" {
+    let row = "1 begincodespacerange <00> <ff> endcodespacerange "
+    let half = ""
+    for _i in 0..MAX_SPACES / 2 { half.push(row) }
+    let c = CMap {}
+    c.read("$half 1 begincidchar <41> 7 endcidchar")
+    c.read(half)
+    assert !c.short && c.spaces.len() == MAX_SPACES
+    c.read("$row 1 begincidchar <42> 8 endcidchar")
+    // the codes are still those that it has
+    assert c.short && c.spaces.len() == MAX_SPACES && c.next(b"A", 0).2 == 7 && c.next(b"B", 0).2 == 8
+}
+
+test "a ToUnicode table gives characters one by one, in rows and in lists" {
+    let c = CMap {}
+    c.read("1 begincodespacerange <0000> <ffff> endcodespacerange 1 beginbfchar <0003> <0416> endbfchar 2 beginbfrange <0010> <0012> <0430> <0020> <0021> [<65e5> <672c0041>] endbfrange")
+    for v in [(3u8, 0x416u32), (0x11u8, 0x431u32), (0x20u8, 0x65e5u32), (0x21u8, 0x672cu32), (4u8, 0u32)] { assert c.next([0u8, v.0], 0).2 == v.1 }
+}
+
+test "a code without a CID takes the one of its notdef range" {
+    let c = CMap {}
+    c.read("1 begincodespacerange <0000> <ffff> endcodespacerange 2 begincidchar <2121> 7 <8003> 0 endcidchar 2 beginnotdefrange <8000> <8fff> 9 <8100> <81ff> 10 endnotdefrange 1 beginnotdefchar <8a01> 11 endnotdefchar")
+    // the same for all the row, the last one that has it, and none for a code that has a CID, even 0
+    for v in [(0x21u8, 0x21u8, 7u32), (0x80, 0, 9), (0x80, 1, 9), (0x8f, 0xff, 9), (0x81, 5, 10), (0x8a, 1, 11), (0x8a, 2, 9), (0x80, 3, 0), (0x70, 1, 0)] { 
+        let (code, n, cid) = c.next([v.0, v.1], 0)
+        assert (c.instead(code, n) ?? cid) == v.2
+        // by itself a map only gives what it has: one of ToUnicode has no use for these rows
+        assert cid == if v.2 == 7 { 7u32 } else { 0 }
+    }
+    assert !c.identity
+    // one with nothing else is a map too, where all the codes are without a CID
+    let e = CMap {}
+    e.read("1 begincodespacerange <00> <ff> endcodespacerange 1 beginnotdefrange <00> <1f> 1 endnotdefrange")
+    assert e.instead(5, 1) == .Some(1) && e.instead(0x41, 1) == .Some(0)
+}
+
+test "a notdef range shows its CID, says nothing in a ToUnicode table, and leaves nothing undrawn if the font lacks it" {
+    provide { std.tasks.PoolTasks } {
+        // a font of Japan1 that is not in the file, with a table of two of its five letters
+        let seen: Vec<Vec<u32>> = []
+        for more in ["", "1 beginnotdefrange <0000> <ffff> 1 endnotdefrange"] {
+            let map = "1 begincodespacerange <0000> <ffff> endcodespacerange 2 beginbfchar <0022> <0041> <0023> <0042> endbfchar $more"
+            let font = "5 0 obj<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/ToUnicode 6 0 R/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/X/DW 700/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 2>>>>]>>endobj\n6 0 obj<</Length ${map.len}>>stream\n$map\nendstream endobj\n"
+            seen.push(drawn("/Font<</F 5 0 R>>", "BT /F 24 Tf 5 40 Td <00220023002400250026> Tj ET", font))
+        }
+        let right: u64 = 0
+        for y in 0u64..100 { for x in 60u64..100 { if seen[0][y * 100 + x] != 0xffffffff { right += 1 } } }
+        assert right > 20 && seen[0] == seen[1]
+        // one in the file with CIDs 1 to 4, squares, and an empty mark for the others
+        let cff = "78da63646061616064616060600462a608045b4586b15d86b1a39b474e16c88be10791a9824092518647054471f1a83230c154b301319f634a7e52aa674a6a5e49664925035886898199818581156e0110cb03b11d10e7007137dfdebda2320cd364187564fe67b1c930452073f964187ea148334e409146d5cb7042e6df153caa65180fa1a9479166000390c7be88c88282421411163cb2508251400800fe5033dd>"
+        for (code, ink) in [("0009", false), ("0040", true), ("0050", true)] {
+            let map = "1 begincodespacerange <0000> <ffff> endcodespacerange 2 beginnotdefrange <0000> <001f> 30 <0050> <005f> 2 endnotdefrange 1 begincidrange <0040> <0044> 1 endcidrange"
+            let more = "5 0 obj<</Type/Font/Subtype/Type0/BaseFont/X/Encoding 6 0 R/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor<</Type/FontDescriptor/FontName/X/Flags 4/FontFile3 7 0 R>>>>]>>endobj\n6 0 obj<</Type/CMap/CMapName/Q/Length ${map.len}>>stream\n$map\nendstream endobj\n7 0 obj<</Subtype/CIDFontType0C/Filter[/ASCIIHexDecode/FlateDecode]/Length ${cff.len}>>stream\n$cff\nendstream endobj\n"
+            let d = Doc.open(page_of("/Font<</F 5 0 R>>", "BT /F 60 Tf 10 20 Td <$code> Tj ET", more))
+            let dark = false
+            let partial = true
+            if d.draw(0, 100, std.perf.now_ns() + 60000000000) is .Some(p) {
+                partial = p.partial
+                for strip in p.px { for c in strip { if c != 0xffffffff { dark = true } } }
+            }
+            assert !partial && dark == ink
+        }
+    }
+}
+
+test "a code takes the bytes of its space, however many there are" {
+    let c = CMap {}
+    let s = "100 begincodespacerange "
+    for i in 0u64..30000 {
+        s.push("<01000000> <01000000> ")
+        if i % 100 == 99 { s.push("endcodespacerange 100 begincodespacerange ") }
+    }
+    s.push("<8000> <80ff> <00> <7f> endcodespacerange")
+    c.read(s)
+    let from = std.perf.now_ns()
+    let sum: u64 = 0
+    for _i in 0..20000 { sum += c.next([0x80u8, 1, 0, 0], 0).1 + c.next([5u8, 0, 0, 0], 0).1 }
+    assert sum == 60000 && c.next([1u8, 0, 0, 0], 0).1 == 1 && c.next([0xffu8, 0, 0, 0], 0).1 == 1
+    assert std.perf.now_ns() - from < 1000000000
+}
+
+test "the shortest spaces of codes stay when there are too many, and a code of none of them is looked for in few" {
+    // all of four bytes but the last one, and then as many with holes, by themselves and after the others
+    let (plain, holed) = ("1 begincodespacerange ", "1 begincodespacerange ")
+    let hex = "0123456789abcdef"
+    for i in 0u64..200000 {
+        let v = ""
+        for j in 0u64..5 { v.push(str.from_utf8([hex.byte((i >> (16 - j * 4)) & 15)]) ?? "") }
+        plain.push("<010$v> <010$v> ")
+        if i < 3000 { holed.push("<02${v}1> <03${v}2> ") }
+        // a list has up to a hundred
+        if i % 100 == 99 {
+            plain.push("endcodespacerange 100 begincodespacerange ")
+            holed.push("endcodespacerange 100 begincodespacerange ")
+        }
+    }
+    plain.push("<0000> <00ff> endcodespacerange ")
+    holed.push("<8140> <fefe> endcodespacerange ")
+    for (text, two, most) in [("$plain$holed", 0x24u32, MAX_HOLED + 100), (plain, 0x24, 100), (holed, 0x8150, MAX_HOLED + 100)] {
+        let c = CMap {}
+        c.read(text)
+        assert c.short && c.spaces.len() <= MAX_SPACES && c.next([(two >> 8).to_u8(), (two & 255).to_u8(), 0, 0], 0).1 == 2
+        for v in [0u32, 0x01000001, 0x0200ff00, 0x80000000, 0xffffffff] { for len in 1u8..5 {
+            let looked: u64 = 0
+            let _b = c.has(v, len, mut looked)
+            assert looked <= most
+        } }
+    }
+}
+
+test "what is in the spaces of codes is what it is when they are looked at one by one" {
+    let seed: u64 = 7
+    for _ in 0..300 {
+        let c = CMap {}
+        let all: Vec<CRange> = []
+        for _ in 0..12 {
+            // few numbers for each byte, for them to meet
+            let v: [u32; 3] = [0; 3]
+            for i in 0u64..3 { for j in 0u32..4 {
+                seed = (seed * 1103515245 + 12345) & 0x7fffffff
+                v[i] = v[i] << 8 | [0u32, 1, 2, 254, 255][(seed >> 12) % 5]
+            } }
+            let len = (v[2] % 4).to_u8() + 1
+            let mask: u32 = if len == 4 { 0xffffffff } else { (1 << (len * 8).to_u32()) - 1 }
+            let r = CRange { len, lo: v[0] & mask, hi: if v[2] & 0x200 == 0 { (v[0] | 0xff) & mask } else { v[1] & mask }, cid: 0 }
+            all.push(r)
+            c.space(r.len, r.lo, r.hi)
+            if all.len() % 5 == 0 { c.tidy() }
+        }
+        c.tidy()
+        for r in all { for len in 1u8..5 { for v in [r.lo, r.hi, r.lo + (r.hi.saturating_sub(r.lo)) / 2, r.lo ^ 1, r.hi ^ 0x100] {
+            let want = false
+            for q in all { if q.len == len && inside(v, q) { want = true } }
+            let looked: u64 = 0
+            assert c.has(v, len, mut looked) == want
+        } } }
+    }
+}
+
+test "ranges at the end of 32 bits do not overflow" {
+    let c = CMap {}
+    c.read("1 begincodespacerange <00000000> <ffffffff> endcodespacerange 2 beginbfrange <00000000> <fffffffe> <0041> <ffffffff> <ffffffff> [<0042> <0043>] endbfrange 1 begincidrange <00000001> <fffffff0> -7 endcidrange")
+    let _a = c.next([255u8, 255, 255, 254], 0)
+    let _b = c.next([255u8, 255, 255, 240], 0)
+}
+
+/// Adds a row of spaces of codes.
+priv fn CMap.space(mut c: CMap, len: u8, lo: u32, hi: u32) {
+    // without holes if, after the first byte where its ends are not the same, one has all zeros and the other all ones
+    let below: u32 = if lo ^ hi < 0x100 { 0 } else if lo ^ hi < 0x10000 { 0xff } else if lo ^ hi < 0x1000000 { 0xffff } else { 0xffffff }
+    c.spaces.push(CRange { len, lo, hi, cid: if lo & below == 0 && hi & below == below { 0 } else { 1 } })
+    // now and then, and not for each one
+    if c.spaces.len() >= MAX_SPACES * 2 { c.tidy() }
+}
+
+/// Puts the rows of spaces by their length, those without holes first, and each kind by where it begins, and leaves out what is over the limits.
+/// One without holes goes as far as any of those before it, for them to be searched by halves.
+priv fn CMap.tidy(mut c: CMap) {
+    c.spaces.sort_by { (a: CRange, b: CRange) -> Ordering => if before(a, b.len, b.cid, b.lo) { .Less } else if before(b, a.len, a.cid, a.lo) { .Greater } else { .Equal } }
+    let (n, holed) = (0u64, 0u64)
+    for i in 0..c.spaces.len() {
+        let r = c.spaces[i]
+        if n == MAX_SPACES || (r.cid == 1 && holed == MAX_HOLED) {
+            c.short = true
+            continue
+        }
+        if r.cid == 1 { holed += 1 } else if n > 0 && c.spaces[n - 1].len == r.len { r.hi = std.num.max<u32>(r.hi, c.spaces[n - 1].hi) }
+        c.spaces[n] = r
+        n += 1
+    }
+    c.spaces.truncate(n)
+}
+
+@inline
+priv fn before(r: CRange, len: u8, kind: u32, lo: u32) -> bool {
+    if r.len != len { return r.len < len }
+    if r.cid != kind { return r.cid < kind }
+    r.lo < lo
+}
+
+/// Whether a number of `len` bytes is a code. `looked` counts the rows that it looks at.
+priv fn CMap.has(c: CMap, v: u32, len: u8, mut looked: u64) -> bool {
+    // the last one without holes that begins at it or before, and then all those with holes that do
+    for kind in 0u32..2 {
+        let (i, hi) = (0u64, c.spaces.len())
+        while i < hi {
+            let mid = (i + hi) / 2
+            looked += 1
+            let r = c.spaces[mid]
+            if before(r, len, kind, v) || (r.len == len && r.cid == kind && r.lo == v) { i = mid + 1 } else { hi = mid }
+        }
+        while i > 0 && c.spaces[i - 1].len == len && c.spaces[i - 1].cid == kind {
+            i -= 1
+            looked += 1
+            if kind == 0 {
+                if v <= c.spaces[i].hi { return true }
+                break
+            }
+            if inside(v, c.spaces[i]) { return true }
+        }
+    }
+    false
+}
+
+/// Next character of a string: (code, bytes, cid).
+fn CMap.next(c: CMap, s: [u8], at: u64) -> (u32, u64, u32) {
+    let left = s.len() - at
+    if c.form != 0 {
+        let (u, n) = c.character(s[at..s.len()])
+        return (u, n, c.find(u, 0))
+    }
+    let n: u64 = 2
+    if c.spaces.len() > 0 {
+        n = 0
+        let looked: u64 = 0
+        for k in 1..std.num.min<u64>(4, left) + 1 {
+            if c.has(code_of(s[at..at + k]), k.to_u8(), mut looked) {
+                n = k
+                break
+            }
+        }
+        if n == 0 {
+            // not a valid code: as many bytes as the shortest one
+            n = c.spaces[0].len.to_u64()
+        }
+    }
+    n = std.num.min<u64>(n, left)
+    let v = code_of(s[at..at + n])
+    (v, n, if c.identity { v } else { c.find(v, n) })
+}
+
+/// The CID to show for a code of `n` bytes that has none (ISO 32000-2, 9.7.6.3), and nothing if it has one. 0 if the map says nothing. It is
+/// for the map of a font only: in a ToUnicode table there are characters, and none is lacking.
+priv fn CMap.instead(c: CMap, v: u32, n: u64) -> Option<u32> {
+    if c.identity || c.place(v, n) is .Some(_) { return .None }
+    let i = c.bare.len()
+    while i > 0 {
+        i -= 1
+        let r = c.bare[i]
+        // the two ends first, that say no at once to nearly all
+        if v >= r.lo && v <= r.hi && r.len.to_u64() == n && inside(v, r) { return .Some(r.cid) }
+    }
+    .Some(0)
+}
+
+/// The character at the start of a string in Unicode, and its bytes.
+priv fn CMap.character(c: CMap, s: [u8]) -> (u32, u64) {
+    let n: u64 = 4
+    let u: u64 = 0
+    if c.form == 32 { u = u32at(s, 0) } else if c.form == 16 {
+        n = 2
+        u = u16at(s, 0)
+        if u >> 10 == 0x36 && u16at(s, 2) >> 10 == 0x37 {
+            n = 4
+            u = 0x10000 + ((u & 1023) << 10) + (u16at(s, 2) & 1023)
+        }
+    } else {
+        let a = u8at(s, 0)
+        n = if a < 0xc0 { 1 } else if a < 0xe0 { 2 } else if a < 0xf0 { 3 } else { 4 }
+        u = if n == 1 { a } else { a & (0x7f >> n) }
+        for i in 1..n { u = u << 6 | (u8at(s, i) & 63) }
+    }
+    (u.to_u32(), std.num.min<u64>(n, s.len()))
+}
+
+/// What the ranges give for a code of `n` bytes, or for one of any length if `n` is 0. 0 if nothing.
+fn CMap.find(c: CMap, v: u32, n: u64) -> u32 { c.place(v, n) ?? 0 }
+
+priv fn CMap.place(c: CMap, v: u32, n: u64) -> Option<u32> {
+    if n > 0 || c.sorted {
+        let lo: u64 = 0
+        let hi = c.ranges.len()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let r = c.ranges[mid]
+            if if c.sorted || r.len.to_u64() == n { r.hi < v } else { r.len.to_u64() < n } { lo = mid + 1 } else { hi = mid }
+        }
+        return if lo < c.ranges.len() && c.ranges[lo].lo <= v && (n == 0 || c.ranges[lo].len.to_u64() == n) { .Some(c.ranges[lo].at(v)) } else { .None }
+    }
+    // codes of several lengths with the same numbers: the one that begins last
+    let found: Option<CRange> = .None
+    for r in c.ranges { if v >= r.lo && v <= r.hi && (found is .None || r.lo >= (found ?? r).lo) { found = .Some(r) } }
+    if found is .Some(r) { .Some(r.at(v)) } else { .None }
+}
+
+/// Each byte has to be within its own range.
+priv fn inside(v: u32, r: CRange) -> bool {
+    for i in 0u32..4 {
+        let b = (v >> (i * 8)) & 255
+        if b < (r.lo >> (i * 8)) & 255 || b > (r.hi >> (i * 8)) & 255 { return false }
+    }
+    true
+}
+
+priv fn extent(p: Path) -> Box4 {
+    let b = Box4 { x0: 1e30, y0: 1e30, x1: -1e30, y1: -1e30 }
+    let i: u64 = 0
+    while i + 1 < p.pts.len() {
+        b.x0 = std.f64.min(b.x0, p.pts[i])
+        b.x1 = std.f64.max(b.x1, p.pts[i])
+        b.y0 = std.f64.min(b.y0, p.pts[i + 1])
+        b.y1 = std.f64.max(b.y1, p.pts[i + 1])
+        i += 2
+    }
+    b
+}
+
+/// Where in `paths` the outline of a glyph is.
+@inline
+fn Doc.outline(mut d: Doc, mut q: Font, gid: u32) -> u64 {
+    if q.have.get_cloned(gid.to_u64()) is .Some(i) { return i.to_u64() }
+    d.prof.enter(P_GLYPH)
+    let k = q.new_path(gid)
+    d.prof.leave()
+    k
+}
+
+@inline(never)
+fn Font.new_path(mut q: Font, gid: u32) -> u64 {
+    let (p, w) = q.face.outline(if q.stand_in && !q.composite { gid & 0xffff } else { gid })
+    q.wides.push(w * 1000.0)
+    let b = extent(p)
+    if q.stand_in && !q.composite && gid >= 65536 {
+        let (mark, _) = q.face.outline(gid >> 16)
+        let k = extent(mark)
+        // a mark above goes over the middle of the letter, higher on a capital; one below hangs from its right end
+        let above = k.y0 > 0.3
+        let dx = if above { (b.x0 + b.x1 - k.x0 - k.x1) * 0.5 } else { b.x1 - k.x1 }
+        let dy = if above { std.f64.max(0.0, b.y1 + 0.03 - k.y0) } else { 0.0 }
+        for v in mark.verbs { p.verbs.push(v) }
+        for i in 0..mark.pts.len() { p.pts.push(mark.pts[i] + if i & 1 == 0 { dx } else { dy }) }
+        b = extent(p)
+    }
+    let id = q.paths.len()
+    // at a size where curves keep their shape
+    let sides: Vec<Edge> = []
+    let _b = p.fill(Mat { a: 100.0, d: 100.0 }, mut sides)
+    let area: f64 = 0.0
+    for e in sides { area += (e.x0.to_f64() * e.y1.to_f64() - e.x1.to_f64() * e.y0.to_f64()) * 0.5 }
+    q.inks.push(std.f64.abs(area) / 10000.0)
+    q.back.push(if area == 0.0 { q.face.kind == FACE_TT } else { area < 0.0 })
+    q.paths.push(p)
+    q.boxes.push(b)
+    q.have.insert(gid.to_u64(), id.to_u32())
+    id
+}
+
+// ---------------------------------------------------------------- showing text
+
+fn Gen.next_line(mut g: Gen, x: f64, y: f64) {
+    g.tlm = Mat { e: x, f: y }.then(g.tlm)
+    g.tm = g.tlm
+}
+
+fn Gen.show(mut g: Gen, mut d: Doc, s: [u8]) needs { std.tasks.Tasks } {
+    let a = g.s.edges.len()
+    let b = Bounds {}
+    d.prof.enter(P_TEXT)
+    g.text(mut d, s, mut b)
+    g.flush_text(mut d, a, b)
+    g.flush_wild(mut d)
+    d.prof.leave()
+}
+
+fn Gen.show_list(mut g: Gen, mut d: Doc, t: Store, o: Obj) needs { std.tasks.Tasks } {
+    let a = g.s.edges.len()
+    let b = Bounds {}
+    let vert = g.g.font > 0 && g.fonts.has((g.g.font - 1).to_u64()) && g.fonts.list[(g.g.font - 1).to_u64()][0].cmap.vertical
+    d.prof.enter(P_TEXT)
+    for i in 0..o.a.to_u64() {
+        let v = t.items[o.b + i]
+        if v.is_num() {
+            let k = -v.num() / 1000.0 * g.g.size
+            g.tm = (if vert { Mat { f: k } } else { Mat { e: k * g.g.tz } }).then(g.tm)
+        } else if v.k == STR { g.text(mut d, t.bytes(v), mut b) }
+    }
+    g.flush_text(mut d, a, b)
+    g.flush_wild(mut d)
+    d.prof.leave()
+}
+
+/// A string whose letters are far smaller than a pixel is only a faint smear: a bar with the same ink.
+fn Gen.smear(mut g: Gen, x0: f64, y0: f64, ink: f64, mut b: Bounds) {
+    let x1 = g.g.m.x(g.tm.e, g.tm.f)
+    let y1 = g.g.m.y(g.tm.e, g.tm.f)
+    let n = std.f64.hypot(x1 - x0, y1 - y0)
+    if !(n > 0.0 && ink > 0.0 && std.f64.is_finite(n)) { return }
+    // the bar stands on the base line, on the side the letters rise to
+    let up = Mat { d: g.g.size }.then(g.tm).then(g.g.m)
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let k = ink / n / n
+    let back = dx * up.d - dy * up.c < 0.0
+    if back { k = -k }
+    let px = -dy * k
+    let py = dx * k
+    let xs: [f64; 4] = [x0, x1, x1 + px, x0 + px]
+    let ys: [f64; 4] = [y0, y1, y1 + py, y0 + py]
+    for i in 0u64..4 {
+        // it turns the same way as the outlines
+        let j = if back { 3 - i } else { i }
+        let to = if back { (j + 3) & 3 } else { (j + 1) & 3 }
+        side(mut g.s.edges, xs[j], ys[j], xs[to], ys[to])
+        b.add(near(xs[j]), near(ys[j]))
+    }
+}
+
+/// The glyphs gathered since `a` become one element.
+fn Gen.flush_text(mut g: Gen, mut d: Doc, a: u64, b: Bounds) needs { std.tasks.Tasks } {
+    // type 3 glyphs have painted themselves
+    if g.g.font > 0 && g.fonts.has((g.g.font - 1).to_u64()) && g.fonts.list[(g.g.font - 1).to_u64()][0].type3 { return }
+    if g.s.edges.len() > a && g.g.tr & 3 == 0 && !g.g.one_by_one() {
+        let from = g.s.ops.len()
+        g.fill_edges(mut d, a, b, false, false)
+        let em = Mat { a: g.g.size * g.g.tz, d: g.g.size }.then(g.tm).then(g.g.m)
+        if g.s.ops.len() == from + 1 && std.f64.abs(em.a) + std.f64.abs(em.b) < 1.0 && std.f64.abs(em.c) + std.f64.abs(em.d) < 1.0 {
+            if g.join_small(from) { return }
+            g.small = from + 1
+        }
+        g.spoken(from, false)
+    }
+}
+
+/// How far, in ems, a letter of a sound font may be from its place, and letters that may be painted by themselves: past that they go with their string.
+const WILD: f64 = 3.0
+const MAX_WILD: u64 = 4096
+/// And their sides: they are held twice.
+const MAX_WILD_SIDES: u64 = 1000000
+
+/// The letters that are left apart from their string: those of a damaged font, which cross themselves and lie on the others. In one shape
+/// what turns one way takes away from what turns the other.
+fn Gen.flush_wild(mut g: Gen, mut d: Doc) needs { std.tasks.Tasks } {
+    if g.wild.len() == 0 { return }
+    // a pattern may bring text of its own
+    for w in std.mem.take(mut g.wild) {
+        let from = g.s.ops.len()
+        let a = g.s.edges.len()
+        for e in w.0 { g.s.edges.push(e) }
+        g.fill_edges(mut d, a, w.1, false, false)
+        g.spoken(from, false)
+    }
+}
+
+/// Sides that strings of small letters may have together.
+const MAX_SMALL: u32 = 1000000
+
+/// Strings of letters under a pixel, one after another in one colour, are one shape: many of them pass through each pixel, and painted
+/// one over another they let through what is below, also where they cover all of it.
+fn Gen.join_small(mut g: Gen, at: u64) -> bool {
+    // those of a run of specks have to stay in the list one by one (`Gen.hold`), and share out their pixels anyway
+    if at == 0 || g.small != at || g.row > 0 { return false }
+    let p = g.s.ops[at - 1]
+    let o = g.s.ops[at]
+    if p.kind != O_FILL || p.paint != 0 || p.b != o.a || o.b - p.a > MAX_SMALL { return false }
+    if p.color != o.color || p.rest != o.rest || p.alpha != o.alpha || p.blend != o.blend || p.clip != o.clip || p.level != o.level || p.replace != o.replace || p.eo != o.eo { return false }
+    // those that let something through mix, but not in a text object
+    if (o.alpha < 1.0 || o.blend != 0 || g.g.soft != 0) && (g.words == GONE || at <= g.words) { return false }
+    p.b = o.b
+    p.r = p.r.join(o.r)
+    g.s.ops[at - 1] = p
+    let _o = g.s.ops.try_pop()
+    true
+}
+
+fn Gen.text(mut g: Gen, mut d: Doc, s: [u8], mut b: Bounds) needs { std.tasks.Tasks } {
+    let shown = s.len() > 0 && g.g.tr != 3
+    if g.g.font == 0 {
+        if shown { g.lost() }
+        return
+    }
+    let id = (g.g.font - 1).to_u64()
+    // the font of a type 3 glyph that is being drawn is away
+    if !g.fonts.has(id) {
+        if shown { g.lost() }
+        return
+    }
+    let q = std.mem.take(mut g.fonts.list[id])
+    if q[0].composite || q[0].type3 || q[0].gid.len() >= 256 { g.text_in(mut d, mut q[0], s, mut b) } else if shown { g.lost() }
+    g.fonts.list[id] = q
+}
+
+fn Gen.text_in(mut g: Gen, mut d: Doc, mut q: Font, s: [u8], mut b: Bounds) needs { std.tasks.Tasks } {
+    let id = (g.g.font - 1).to_u64()
+    let mode = g.g.tr
+    let seen = g.hide == 0 && !g.reads
+    let clip = g.s.clips[g.g.clip.to_u64()].r
+    // letters this small run together
+    let em = Mat { a: g.g.size * g.g.tz, d: g.g.size }.then(g.tm).then(g.g.m)
+    let tiny = seen && (q.face.kind != FACE_NONE || q.spare) && mode == 0 && !g.g.one_by_one() && !q.type3 && !q.cmap.vertical && g.g.tc == 0.0 && g.g.tw == 0.0 && std.f64.abs(em.a) + std.f64.abs(em.b) < 0.25 && std.f64.abs(em.c) + std.f64.abs(em.d) < 0.25
+    let ink: f64 = 0.0
+    let ax = g.g.m.x(g.tm.e, g.tm.f)
+    let ay = g.g.m.y(g.tm.e, g.tm.f)
+    if tiny && !q.composite && !q.spare {
+        // only how long it is and its ink count, if all the letters are there
+        let sum: f64 = 0.0
+        let k: u64 = 0
+        while k < s.len() && !q.lost[s[k].to_u64()] && q.width[s[k].to_u64()] >= 0.0 {
+            let c = s[k].to_u64()
+            sum += q.width[c].to_f64()
+            if q.ink_at.len() == 0 { q.ink_at = Vec.filled(256, -1.0) }
+            if q.ink_at[c] < 0.0 { q.ink_at[c] = q.inks[d.outline(mut q, q.gid[c])] }
+            ink += q.ink_at[c]
+            k += 1
+        }
+        if k == s.len() {
+            g.tm = Mat { e: sum * 0.001 * g.g.size * g.g.tz }.then(g.tm)
+            g.smear(ax, ay, ink * std.f64.abs(em.det()), mut b)
+            let _t = g.tick(k)
+            return
+        }
+        ink = 0.0
+    }
+    // edges of text used as a clip pile up apart
+    let i: u64 = 0
+    while i < s.len() && !g.stop {
+        let code = s[i].to_u32()
+        let n: u64 = 1
+        let cid: u32 = 0
+        // the CID is of a notdef range: if the font lacks it too, its mark for that is all there is to draw
+        let bare = false
+        if q.composite {
+            let (c, k, x) = q.cmap.next(s, i)
+            code = c
+            n = k
+            cid = x
+            if x == 0 && q.cmap.bare.len() > 0 { if q.cmap.instead(c, k) is .Some(v) {
+                cid = v
+                bare = true
+            } }
+        }
+        i += n
+        let size = g.g.size
+        let pos = Mat { a: size * g.g.tz, d: size, f: g.g.ts }.then(g.tm)
+        if q.type3 {
+            let w = q.width[code.to_u64()].to_f64()
+            if seen && mode != 3 {
+                if q.lost[code.to_u64()] { g.partial = true }
+                g.type3(mut d, q, code, pos)
+            }
+            if g.reads { g.letter(mut d, mut q, id, s[i - n..i], cid, 0, pos, q.m.a * w) }
+            let adv = q.m.a * w * size + g.g.tc + if code == 32 { g.g.tw } else { 0.0 }
+            g.tm = Mat { e: adv * g.g.tz }.then(g.tm)
+            continue
+        }
+        let gid: u32 = 0
+        let w: f64 = 0.0
+        let missing = q.cmap.unknown
+        // the character, if it may have to come from another font, and which one of `Fonts.others`
+        let u: u32 = 0
+        let other: u64 = 0
+        let lying = false
+        if q.spare {
+            if q.cmap.form != 0 { u = code } else {
+                if q.uni is .Some(t) { u = t.next(s, i - n).2 }
+                if u == 0 { if q.order is .Some(t) { u = t.find(cid, 0) } }
+                if u == 0 && cid.to_u64() < q.chars.len() {
+                    u = q.chars[cid.to_u64()]
+                    // very likely, but a guess
+                    if seen && mode != 3 && u > 32 { g.partial = true }
+                }
+            }
+            missing = missing || !blank(u)
+            if missing && q.face.kind != FACE_NONE && !q.cmap.vertical {
+                gid = q.face.look(q.face.uni, u)
+                if gid != 0 && q.paths[d.outline(mut q, gid)].verbs.len() == 0 { gid = 0 }
+                if gid != 0 { missing = q.cmap.unknown }
+            }
+            w = (q.widths.get_cloned(cid.to_u64()) ?? q.dw).to_f64()
+        } else if q.composite {
+            // past the end of a map that is cut, the number of the character is that of the glyph
+            gid = if cid.to_u64() * 2 + 1 < q.to_gid.len() { u16at(q.to_gid, cid.to_u64() * 2).to_u32() } else { cid }
+            if q.face.kind == FACE_CFF && q.face.cid && !q.direct { gid = q.face.cid_gid(gid) }
+            w = (q.widths.get_cloned(cid.to_u64()) ?? q.dw).to_f64()
+            if gid == 0 && cid != 0 && !bare && w != 0.0 && seen && mode != 3 {
+                u = d.char_of(mut q, s[i - n..i], cid)
+                missing = missing || !blank(u)
+            }
+        } else {
+            missing = q.lost[code.to_u64()]
+            u = q.chars[code.to_u64()]
+            gid = q.gid[code.to_u64()]
+            w = q.width[code.to_u64()].to_f64()
+        }
+        // a font of the file that lacks the letter shows its own mark for that, and then nothing is left undrawn
+        // whoever reads the page looks for it only if its width is not known: without it the word comes apart
+        if (missing || (q.spare && u > 32)) && (seen || (g.reads && w < 0.0)) && mode != 3 && (q.stand_in || q.spare || q.cmap.unknown || gid != 0 || q.face.kind == FACE_NONE || q.paths[d.outline(mut q, 0)].verbs.len() == 0) {
+            // one of the file may be empty on purpose: over a scanned page, for example
+            if gid == 0 && (q.stand_in || q.spare || q.face.kind == FACE_NONE) {
+                let form = if q.cmap.vertical { standing(u) } else { 0 }
+                if form > 1 {
+                    let (from, k) = g.fonts.letter(mut d, form, q.family)
+                    other = from
+                    gid = k
+                }
+                if other == 0 {
+                    let (from, k) = g.fonts.letter(mut d, u, q.family)
+                    other = from
+                    gid = k
+                    lying = form != 0 && other != 0
+                }
+            }
+            if seen && missing && (other == 0 || q.cmap.unknown) { g.partial = true }
+        }
+        if w < 0.0 && (!q.composite || other != 0) { w = if other == 0 { g.own_width(mut d, mut q, gid) } else if g.fonts.others[other - 1].face.advance(gid) >= 0.0 { g.fonts.others[other - 1].face.advance(gid) * 1000.0 } else {
+            let k = d.outline(mut g.fonts.others[other - 1], gid)
+            g.fonts.others[other - 1].wides[k]
+        } }
+        // no font has it: as wide as `Gen.letters` takes it
+        if w < 0.0 && g.reads { w = if is_mark(u) { 0.0 } else { 500.0 } }
+        let place = pos
+        let vx: f64 = 0.0
+        let vy: f64 = 0.0
+        let wy: f64 = 0.0
+        if q.cmap.vertical {
+            let v: [f32; 3] = [q.dw2[1], (w * 0.5).to_f32(), q.dw2[0]]
+            if q.w2.get_cloned(cid.to_u64()) is .Some(x) { v = x }
+            wy = v[0].to_f64()
+            vx = v[1].to_f64() * 0.001
+            vy = v[2].to_f64() * 0.001
+            place = Mat { e: -vx, f: -vy }.then(pos)
+            // a quarter of a turn around the middle of its square
+            if lying { place = Mat { a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: 0.12, f: 0.88 }.then(place) }
+        }
+        let vertical = q.cmap.vertical
+        // as wide as the font says, before one that stands in is squeezed
+        if g.reads { g.letter(mut d, mut q, id, s[i - n..i], cid, gid, place, w * 0.001) }
+        if other != 0 {
+            // that font takes the place of this one for a letter, and nobody else can use it meanwhile
+            std.mem.swap(mut q, mut g.fonts.others[other - 1])
+        }
+        // down a column the width says nothing
+        if q.stand_in && w > 0.0 && gid != 0 && !vertical {
+            let real = g.own_width(mut d, mut q, gid)
+            // but one of almost nothing is no width: the letter would not be seen
+            if real > w + 1.0 && real < w * 10.0 { place = Mat { a: w / real }.then(place) }
+        }
+        let had = q.paths.len()
+        if tiny {
+            let k = d.outline(mut q, gid)
+            ink += q.inks[k] * std.f64.abs(em.det())
+        } else if seen && q.face.kind != FACE_NONE && (gid != 0 || !q.stand_in) && std.f64.is_finite(place.e + place.f + place.a + place.b + place.c + place.d) { g.glyph(mut d, mut q, (id, other), gid, place, mode, clip, mut b) }
+        // the program of a letter may have two million steps
+        if q.paths.len() != had { let _t = g.tick(256) }
+        if other != 0 {
+            std.mem.swap(mut q, mut g.fonts.others[other - 1])
+        }
+        let space = if n == 1 && code == 32 { g.g.tw } else { 0.0 }
+        g.tm = (if vertical { Mat { f: wy * 0.001 * size + g.g.tc + space } } else { Mat { e: (w * 0.001 * size + g.g.tc + space) * g.g.tz } }).then(g.tm)
+        if !g.tick(1) { break }
+    }
+    if tiny { g.smear(ax, ay, ink, mut b) }
+}
+
+/// The characters that are another one in vertical writing, and which: from the block that Unicode has for that.
+const UPRIGHT: [u32; 60] = [0x3001, 0xfe11, 0x3002, 0xfe12, 0xff0c, 0xfe10, 0xff1a, 0xfe13, 0xff1b, 0xfe14, 0x3016, 0xfe17, 0x3017, 0xfe18, 0x2026, 0xfe19, 0x2025, 0xfe30, 0x2014, 0xfe31, 0x2013, 0xfe32, 0xff3f, 0xfe33, 0xff08, 0xfe35, 0xff09, 0xfe36, 0xff5b, 0xfe37, 0xff5d, 0xfe38, 0x3014, 0xfe39, 0x3015, 0xfe3a, 0x3010, 0xfe3b, 0x3011, 0xfe3c, 0x300a, 0xfe3d, 0x300b, 0xfe3e, 0x3008, 0xfe3f, 0x3009, 0xfe40, 0x300c, 0xfe41, 0x300d, 0xfe42, 0x300e, 0xfe43, 0x300f, 0xfe44, 0xff3b, 0xfe47, 0xff3d, 0xfe48]
+
+/// How a character is seen in vertical writing: as another one, 1 if it is turned, 0 if it does not change.
+priv fn standing(u: u32) -> u32 {
+    for i in 0..30 { if UPRIGHT[i * 2] == u { return UPRIGHT[i * 2 + 1] } }
+    if u == 0x30fc || u == 0x301c || u == 0xff5e || u == 0xff1d || u == 0x2015 { 1 } else { 0 }
+}
+
+/// Width of a glyph according to the font program, in thousandths.
+fn Gen.own_width(g: Gen, mut d: Doc, mut q: Font, gid: u32) -> f64 {
+    let _u = g.level
+    let a = q.face.advance(gid & 0xffff)
+    if a >= 0.0 { return a * 1000.0 }
+    let k = d.outline(mut q, gid)
+    q.wides[k]
+}
+
+priv fn turn(mut e: Vec<Edge>, a: u64) {
+    for i in a..e.len() {
+        let v = e[i]
+        e[i] = Edge { x0: v.x1, y0: v.y1, x1: v.x0, y1: v.y0 }
+    }
+}
+
+/// Adds the sides of an outline, `flip` for the other way round. A letter that comes again in the same size is only moved.
+fn Fonts.straight(mut all: Fonts, mut q: Font, k: u64, m: Mat, flip: bool, mut out: Vec<Edge>) -> Bounds {
+    let r = Mat { a: m.a, b: m.b, c: m.c, d: m.d }
+    let w = r.box(q.boxes[k])
+    let small = w.x0 > -10000.0 && w.y0 > -10000.0 && w.x1 < 10000.0 && w.y1 < 10000.0
+    if !(small && std.f64.abs(m.e) < 50000.0 && std.f64.abs(m.f) < 50000.0) || q.paths[k].verbs.len() > MAX_PARTS {
+        let a = out.len()
+        let b = q.paths[k].fill(m, mut out)
+        if flip { turn(mut out, a) }
+        return b
+    }
+    while q.shapes.len() <= k { q.shapes.push(Shape {}) }
+    let s = q.shapes[k]
+    if s.age != all.age || s.a != m.a || s.b != m.b || s.c != m.c || s.d != m.d {
+        if all.sides.len() > MAX_SIDES {
+            all.sides.clear()
+            all.age += 1
+        }
+        let from = all.sides.len()
+        let b = q.paths[k].fill(r, mut all.sides)
+        if flip { turn(mut all.sides, from) }
+        s = Shape { a: m.a, b: m.b, c: m.c, d: m.d, from: from.to_u32(), to: all.sides.len().to_u32(), age: all.age, box: b }
+        q.shapes[k] = s
+    }
+    let x = m.e.to_f32()
+    let y = m.f.to_f32()
+    for v in all.sides[s.from.to_u64()..s.to.to_u64()] { out.push(Edge { x0: v.x0 + x, y0: v.y0 + y, x1: v.x1 + x, y1: v.y1 + y }) }
+    Bounds { x0: s.box.x0 + x, y0: s.box.y0 + y, x1: s.box.x1 + x, y1: s.box.y1 + y }
+}
+
+/// Fills or strokes a letter. The cells of a pattern may use the font that is being drawn: it goes back to its place meanwhile.
+/// `home` is its number, and one more than that of the other font that is there instead, if any.
+fn Gen.fill_letter(mut g: Gen, mut d: Doc, mut q: Font, home: (u64, u64), a: u64, c: Bounds, stroke: bool) needs { std.tasks.Tasks } {
+    let lend = (if stroke { g.g.sp } else { g.g.fp }).k != NULL
+    if lend {
+        if home.1 != 0 { std.mem.swap(mut q, mut g.fonts.others[home.1 - 1]) }
+        g.fonts.list[home.0] = [std.mem.take(mut q)]
+    }
+    g.fill_edges(mut d, a, c, false, stroke)
+    if lend {
+        let own = std.mem.take(mut g.fonts.list[home.0])
+        std.mem.swap(mut q, mut own[0])
+        if home.1 != 0 { std.mem.swap(mut q, mut g.fonts.others[home.1 - 1]) }
+    }
+}
+
+fn Gen.glyph(mut g: Gen, mut d: Doc, mut q: Font, home: (u64, u64), gid: u32, place: Mat, mode: i64, clip: Rect, mut b: Bounds) needs { std.tasks.Tasks } {
+    let k = d.outline(mut q, gid)
+    if q.paths[k].verbs.len() == 0 {
+        // a clip of spaces alone lets nothing through: a side without length says that there is one
+        if mode >= 4 && g.tclip.len() == 0 { g.tclip.push(Edge { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }) }
+        return
+    }
+    let m = place.then(g.g.m)
+    let r = m.box(q.boxes[k])
+    let pad = g.g.pen.width * g.g.m.scale() + 2.0
+    if mode < 4 && (r.x1 + pad < clip.x0.to_f64() || r.y1 + pad < clip.y0.to_f64() || r.x0 - pad > clip.x1.to_f64() || r.y0 - pad > clip.y1.to_f64()) { return }
+    // one of a hostile font may have as many sides as a whole page
+    if !g.tick(1 + q.paths[k].verbs.len() / 16) { return }
+    // outlines always turn the same way, so that glyphs on top of each other add up instead of cancelling out
+    let flip = (m.det() < 0.0) != q.back[k]
+    if mode >= 4 {
+        let a = g.tclip.len()
+        let c = q.paths[k].fill(m, mut g.tclip)
+        if flip { turn(mut g.tclip, a) }
+        g.tbox.add(c.x0, c.y0)
+        g.tbox.add(c.x1, c.y1)
+    }
+    let save = g.g
+    let from = g.s.ops.len()
+    let both: Option<u64> = if mode & 3 == 2 { g.begin_both() } else { .None }
+    if mode & 3 == 0 || mode & 3 == 2 {
+        let z = q.boxes[k]
+        if mode == 0 && (z.x0 < -WILD || z.y0 < -WILD || z.x1 > WILD || z.y1 > WILD) && g.wilds < MAX_WILD && g.wild_sides < MAX_WILD_SIDES && g.g.fa >= 1.0 && g.g.blend == 0 && g.g.soft == 0 {
+            let e: Vec<Edge> = []
+            let c = g.fonts.straight(mut q, k, m, flip, mut e)
+            g.wild_sides += e.len()
+            g.wild.push((e, c))
+            g.wilds += 1
+            return
+        }
+        let a = g.s.edges.len()
+        let c = g.fonts.straight(mut q, k, m, flip, mut g.s.edges)
+        if mode & 3 == 2 || g.g.one_by_one() { g.fill_letter(mut d, mut q, home, a, c, false) } else {
+            b.add(c.x0, c.y0)
+            b.add(c.x1, c.y1)
+        }
+    }
+    if mode & 3 == 1 || mode & 3 == 2 {
+        // the pen lives in user space: the outline is taken there first
+        let p = Path { verbs: q.paths[k].verbs.clone() }
+        let i: u64 = 0
+        while i + 1 < q.paths[k].pts.len() {
+            p.pts.push(place.x(q.paths[k].pts[i], q.paths[k].pts[i + 1]))
+            p.pts.push(place.y(q.paths[k].pts[i], q.paths[k].pts[i + 1]))
+            i += 2
+        }
+        let a = g.s.edges.len()
+        let dashed = g.g
+        g.blur_dashes()
+        let (c, work) = g.outline(p, g.s.clips[g.g.clip.to_u64()].r)
+        g.worked(work)
+        g.fill_letter(mut d, mut q, home, a, c, true)
+        g.g = dashed
+    }
+    if both is .Some(open) { g.end_both(open, save) }
+    g.spoken(from, false)
+}
+
+fn Gen.type3(mut g: Gen, mut d: Doc, q: Font, code: u32, pos: Mat) needs { std.tasks.Tasks } {
+    let p = q.procs[code.to_u64()]
+    if p.k != STREAM || g.too_deep() || g.busy.contains(p.b) { return }
+    let save = g.g
+    let fixed = g.fixed
+    let path = std.mem.take(mut g.path)
+    g.g.m = q.m.then(pos).then(g.g.m)
+    let glyph = g.glyph
+    g.glyph = true
+    g.busy.push(p.b)
+    let res = if q.res.k == DICT { q.res } else if g.near.k == DICT { g.near } else { g.page_res }
+    let apart = g.apart
+    g.apart = true
+    let from = g.s.ops.len()
+    // a letter may have text of its own
+    let words = (g.words, g.said, g.sheer)
+    // the current font may be used inside: put it back for a moment
+    g.depth += HEAVIER
+    g.stream(mut d, p, res)
+    g.depth -= HEAVIER
+    g.glyph = glyph
+    g.pend = 0
+    g.apart = apart
+    let _p = g.busy.try_pop()
+    g.path = path
+    let one = g.fixed
+    g.fixed = fixed
+    g.g = save
+    g.words = words.0
+    g.said = words.1
+    g.sheer = words.2
+    g.spoken(from, one)
+}
+
+fn Gen.begin_text(mut g: Gen) {
+    g.tm = Mat {}
+    g.tlm = Mat {}
+    g.words = if g.g.tk && !g.knock { g.s.ops.len() } else { GONE }
+    g.said = 0
+    g.sheer = false
+}
+
+/// Elements that a letter of a Type 3 font may have and still be looked at one by one.
+const MAX_STROKES: u64 = 32
+
+/// What was painted from `from` on is a string or a letter of the text object, and `knock_text` may take it apart: one element, the fill and the line of
+/// a letter in their own group (`begin_both`), or several: if they do not mix with each other, or if they are `one` shape, as the letters of a Type 3 font
+/// that take their colour from outside, which are only a mask for MuPDF and PDFium. Anything else, as a pattern painted cell by cell, is not
+/// counted, and then `knock_text` does nothing: a group takes the place of others in whole pixels if what it has inside is translucent, also at its
+/// edges, and there was a light line where a letter ended on the one before.
+fn Gen.spoken(mut g: Gen, from: u64, one: bool) {
+    let n = g.s.ops.len()
+    // a run of specks may take from the list more than was put in it
+    if g.words == GONE || n <= from { return }
+    let gone = true
+    for i in from..n { if !g.s.ops[i].r.empty() { gone = false } }
+    if gone {
+        g.said += n - from
+        return
+    }
+    let (a, b) = if g.s.ops[from].kind == O_BEGIN && g.s.ops[n - 1].kind == O_END { (from + 1, n - 1) } else { (from, n) }
+    if b - a > MAX_STROKES { return }
+    let sheer = g.g.fa < 1.0 || g.g.sa < 1.0 || g.g.blend != 0 || g.g.soft != 0
+    let plain = true
+    for i in a..b {
+        let o = g.s.ops[i]
+        if o.kind == O_BEGIN || o.kind == O_END || (a > from && !o.replace) { return }
+        // only the soft mask is on the group, and a gradient may have a clip of its own
+        if a > from && g.s.ops[from].clip != 0 && o.clip != g.s.clips[g.s.ops[from].clip.to_u64()].parent { return }
+        if o.alpha < 1.0 || o.blend != 0 { sheer = true }
+        if o.paint != 0 { plain = false }
+    }
+    if a == from && n - from > 1 && !one && (sheer || !plain) && g.words_meet(from) { return }
+    if g.said > 0 && sheer { g.sheer = true }
+    g.said += n - from
+}
+
+/// Comparisons between the boxes of the elements of a text object. Past them two of them lie on each other for all that is known.
+const MAX_MEETS: u64 = 100000
+
+/// Whether the boxes of two elements meet, in the ops from `from` on. Lines and words seldom reach what all those before take together.
+fn Gen.words_meet(g: Gen, from: u64) -> bool {
+    let all = Rect {}
+    let seen: Vec<Rect> = []
+    let looks: u64 = 0
+    let inside = false
+    for i in from..g.s.ops.len() {
+        let o = g.s.ops[i]
+        // a letter with its line is one element: its group
+        let part = inside
+        if o.kind == O_BEGIN || o.kind == O_END { inside = o.kind == O_BEGIN }
+        // what is not seen at all lies on nothing
+        if part || o.r.empty() || (o.kind == O_FILL && o.alpha <= 0.0) { continue }
+        if !o.r.meet(all).empty() {
+            looks += seen.len()
+            if looks > MAX_MEETS { return true }
+            for r in seen { if !o.r.meet(r).empty() { return true } }
+        }
+        all = if seen.len() == 0 { o.r } else { all.join(o.r) }
+        seen.push(o.r)
+    }
+    false
+}
+
+/// The letters of a text object do not mix with each other, whatever string they are in: where a translucent one lies on others it takes their place.
+/// It is only known at its end, and then what it painted goes in a knockout group.
+fn Gen.knock_text(mut g: Gen) {
+    let from = g.words
+    g.words = GONE
+    if from == GONE || !g.sheer || from + g.said != g.s.ops.len() || !g.words_meet(from) { return }
+    let own = g.s.ops[from..].to_vec()
+    g.s.ops.truncate(from)
+    let open = g.begin(1.0, 0, false, 0, g.s.clips[0].r)
+    let both = Op {}
+    for o in own {
+        if o.kind == O_BEGIN || o.kind == O_END { both = if o.kind == O_BEGIN { o } else { Op {} } }
+        if o.kind == O_BEGIN || o.kind == O_END || o.r.empty() { continue }
+        let q = o
+        // the fill and the line of a letter, out of their group
+        if both.blend != 0 { q.blend = both.blend }
+        if both.clip != 0 { q.clip = both.clip }
+        // in other readers, what is not seen at all does not take the place of others
+        q.replace = q.alpha > 0.0
+        g.s.ops.push(q)
+    }
+    g.end(open)
+}
+
+fn Gen.end_text(mut g: Gen) {
+    g.knock_text()
+    if g.tclip.len() == 0 { return }
+    let a = g.s.edges.len()
+    let e = std.mem.take(mut g.tclip)
+    g.s.edges.append_copy(e)
+    let b = g.tbox
+    g.tbox = Bounds {}
+    g.clip_edges(a, b, false)
+}
+
+test "letters of a Type 3 font that take their colour from outside take a pattern with its colours" {
+    provide { std.tasks.PoolTasks } {
+        let glyph = "1 0 0 0 1 1 d1 0 0 1 1 re f"
+        let font = "5 0 obj<</Type/Font/Subtype/Type3/FontMatrix[1 0 0 1 0 0]/FontBBox[0 0 1 1]/FirstChar 97/LastChar 97/Widths[1]/Encoding<</Differences[97/a]>>/CharProcs<</a 6 0 R>>/Resources<<>>>>endobj\n6 0 obj<</Length ${glyph.len}>>stream\n$glyph\nendstream endobj\n"
+        // cells painted one by one, and cells from a picture
+        for (step, half) in [(50i32, 25i32), (4, 2)] {
+            let cell = "1 0 0 rg 0 0 $half $step re f 0 0 1 rg $half 0 $half $step re f"
+            let tile = "7 0 obj<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 $step $step]/XStep $step/YStep $step/Resources<<>>/Length ${cell.len}>>stream\n$cell\nendstream endobj\n"
+            let px = drawn("/Font<</F 5 0 R>>/Pattern<</P 7 0 R>>", "/Pattern cs /P scn BT /F 100 Tf 0 0 Td (a) Tj ET", "$font$tile")
+            for x in 0i32..100 { assert px[5000 + x.to_u64()] == (if x % step < half { 0xff0000ff } else { 0xffff0000 }) }
+        }
+    }
+}
+
+test "strings of letters under a pixel are one shape: where they cover all nothing is seen through them" {
+    provide { std.tasks.PoolTasks } {
+        let res = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>>>/ExtGState<</A<</ca .5>>>>"
+        for size in [0.1f64, 0.2, 0.7] {
+            for (apart, state, low, high) in [(false, "", 0u32, 3u32), (true, "", 0, 3), (false, "/A gs", 126, 130)] {
+                // rows that are nearer than the letters are tall, also as bars with the same ink that are longer, and in each one letters that touch,
+                // in one string or in many
+                let ink = "0 g $state BT /F $size Tf "
+                let n = (6.0 / (size * 0.14)).to_u64()
+                for y in 0..(6.0 / (size * 0.3)).to_u64() {
+                    let up = 40.0 + y.to_f64() * size * 0.3
+                    if apart { for x in 0..n { ink.push("1 0 0 1 ${40.0 + x.to_f64() * size * 0.14} $up Tm (I) Tj ") } } else {
+                        ink.push("1 0 0 1 40 $up Tm [")
+                        for _x in 0..n { ink.push("(I) 138 ") }
+                        ink.push("] TJ ")
+                    }
+                }
+                ink.push("ET")
+                let px = drawn(res, ink, "")
+                for y in 42u64..45 { for x in 42u64..45 { assert px[(99 - y) * 100 + x] & 255 >= low && px[(99 - y) * 100 + x] & 255 <= high } }
+            }
+        }
+        // two colours are two shapes, and a text that is written the other way round makes no hole in the one before
+        let row = "(IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII) Tj"
+        let once = drawn(res, "0 g BT /F .2 Tf 40 50 Td $row ET", "")
+        let both = drawn(res, "0 g BT /F .2 Tf 40 50 Td $row -1 0 0 1 44.4 50 Tm $row ET", "")
+        for x in 40u64..45 { assert both[4900 + x] & 255 <= (once[4900 + x] & 255) + 1 }
+    }
+}
+
+test "letters that are drawn the other way round do not make a hole where they lie on others" {
+    // two squares, a and b, with their sides in opposite order: in CFF and in TrueType
+    let cff = "78da6364606164606464648a0091824798babb7f06fc0c605dc7df7d5568932003103032383132303332b208c8fe0ce0fb19d02d0652f137809d0f448b8198200e0082b6162c>"
+    let tt = "78da63606460606067706060623048ce4d2c60e061d8cac00012643049cfa94c7379182b01e4db00f94619a98929069dc77a80ec1a2036cb000ab0de63fc06646f0162958cdc920aa63d20ad0c3f809823273f3911689e2450bf09889f9b5851c0c0cac00664df006205b035407cbd26532b9edfe62b0333f30b90e6e7d1072b9069a63d605399816e8400a01e6685ff162019883cc4c14880112cc2ccc0029561429387ea84cb3103b108906404d32c40b731004988eea4ffff8164e2ffffff1720d903f21723dc7540fd86828a8220f65f17547145b0f85f17b00c0300df3f37a0>"
+    provide { std.tasks.PoolTasks } {
+        for (kind, key, more, data) in [("Type1", "FontFile3", "/Subtype/Type1C", cff), ("TrueType", "FontFile2", "", tt)] {
+            let font = "/Font<</F<</Type/Font/Subtype/$kind/BaseFont/X/Encoding/WinAnsiEncoding/FirstChar 97/LastChar 98/Widths[700 700]/FontDescriptor<</Type/FontDescriptor/FontName/X/Flags 32/$key 5 0 R>>>>>>/ExtGState<</H<</ca .5>>>>"
+            let file = "5 0 obj<<$more/Filter[/ASCIIHexDecode/FlateDecode]/Length ${data.len}>>stream\n$data\nendstream endobj\n"
+            // each square is 42 wide, and the second begins 21 after the first, or the other one ends where it would
+            for (content, green) in [
+                ("BT /F 60 Tf -21 Tc 20 30 Td (ab) Tj ET", 0u32), ("BT /F 60 Tf -21 Tc 20 30 Td (ba) Tj ET", 0), ("/H gs BT /F 60 Tf -21 Tc 20 30 Td (ab) Tj ET", 128)
+                ("BT 7 Tr /F 60 Tf -21 Tc 20 30 Td (ab) Tj ET 0 0 100 100 re f", 0), ("BT 7 Tr /F 60 Tf 20 30 Td (a) Tj -1 0 0 1 83 30 Tm (a) Tj ET 0 0 100 100 re f", 0)
+            ] {
+                let px = drawn(font, "1 0 0 rg $content", file)
+                // the first alone, both, and the second alone
+                for x in [30u64, 51, 72] {
+                    let g = (px[5000 + x] >> 8) & 255
+                    assert g + 1 >= green && g <= green + 1
+                }
+                assert (px[5010] >> 8) & 255 == 255
+            }
+        }
+    }
+}
+
+test "a letter that reaches far from its place makes no hole in the others" {
+    // a is a bar of 4 ems and a square that turns the other way, and b is the square alone
+    let tt = "78da63606460606067706060623048ce4d2c60e061d8cac00012643049cfa94c4b28bad40be4db00f91619a9892909cb6c4f01d935406c96011460fcfaef1f90bd05885532724b2a18dc405a197e0031474e7e72228320830c50bf09889f9b5851c0c0c6c00564df006205b03540ec7361ea82787e9baf0ccc0c290c5800e304863c20c50c7423540088212a81b6fddb06946744d702166166e080ea61c230d40dce6202ab64601001928c609a05e8360620c902e627fdff0f2413ffffffbf00c91e90bf98e0ae6306862183a1a9a2a8aaa9b228e3847fdbdc444434dcdcc0ea358076815430989a1a8bba014501426d30a4>"
+    let font = "/Font<</F<</Type/Font/Subtype/TrueType/BaseFont/X/Encoding/WinAnsiEncoding/FirstChar 97/LastChar 98/Widths[700 700]/FontDescriptor<</Type/FontDescriptor/FontName/X/Flags 32/FontFile2 5 0 R>>>>>>"
+    let file = "5 0 obj<</Filter[/ASCIIHexDecode/FlateDecode]/Length ${tt.len}>>stream\n$tt\nendstream endobj\n"
+    provide { std.tasks.PoolTasks } {
+        // one over the other, in both orders, in a string and in a list
+        for text in ["(ab) Tj", "(ba) Tj", "[(a)(b)] TJ"] {
+            let px = drawn(font, "BT /F 20 Tf -14 Tc 10 30 Td $text ET", file)
+            // the square, the bar, and what is beside them
+            assert px[5517] == 0xff000000 && px[6880] == 0xff000000 && px[5540] == 0xffffffff
+        }
+        // each has its own element, until the page has had as many sides as may wait
+        for (had, n) in [(0u64, 2u64), (MAX_WILD_SIDES, 1)] {
+            let d = Doc.open(page_of("", "", "6 0 obj<<$font>>endobj\n$file"))
+            let g = Gen.new(100, 100, 0)
+            base_spaces(mut g.s.spaces)
+            g.wild_sides = had
+            let res = d.load(6)
+            g.run(mut d, std.bytes.of_str("BT /F 20 Tf -14 Tc 10 30 Td (aa) Tj ET"), res)
+            assert g.s.ops.len() == n && g.wild_sides >= had + (if had == 0 { 2u64 } else { 0 })
+        }
+    }
+}
+
+test "a clip of spaces hides all that comes after, and one of nothing does not count" {
+    provide { std.tasks.PoolTasks } {
+        // what is written as a clip, and whether the centre and a corner are painted after it
+        for t in [("7 Tr ( ) Tj", false, false), ("5 Tr [( ) -200 ( )] TJ", false, false), ("7 Tr () Tj", true, true), ("7 Tr", true, true), ("7 Tr ( ) Tj -60 -10 Td (I) Tj", true, false), ("7 Tr ( ) Tj ET BT", false, false)] {
+            let px = drawn("/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>>>", "q BT /F 100 Tf 95 25 Td ${t.0} ET 1 0 0 rg 0 0 100 100 re f Q 0 0 1 rg 0 0 9 9 re f", "")
+            assert (px[5050] == 0xff0000ff) == t.1 && (px[205] == 0xff0000ff) == t.2 && px[9505] == 0xffff0000
+        }
+    }
+}
+
+test "the line of a letter that is filled and stroked takes the place of its fill, as in a path" {
+    provide { std.tasks.PoolTasks } {
+        let mask = "5 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency/CS/DeviceGray>>/Length 21>>stream\n.5 g 0 0 100 100 re f\nendstream endobj\n"
+        let cell = "6 0 obj<</PatternType 1/PaintType 1/TilingType 1/BBox[0 0 100 20]/XStep 100/YStep 20/Resources<<>>/Length 22>>stream\n0 0 1 rg 0 0 100 9 re f\nendstream endobj\n"
+        let res = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>>>/Pattern<</P 6 0 R>>/ExtGState<</A<</ca .5/CA .5>>/M<</SMask<</S/Luminosity/G 5 0 R>>>>>>"
+        for gs in ["A", "M"] {
+            for shape in ["BT /F 200 Tf 2 Tr 20 -20 Td (I) Tj ET", "40 -20 30 140 re B"] {
+                // half red inside, half blue around it, and never one seen through the other
+                let px = drawn(res, "/$gs gs 1 0 0 rg 0 0 1 RG 12 w $shape", "$mask$cell")
+                let red: u64 = 0
+                let blue: u64 = 0
+                for x in 0u64..100 {
+                    let r = px[5000 + x] & 255
+                    let b = (px[5000 + x] >> 16) & 255
+                    if r >= 253 && b < 131 { red += 1 } else if b >= 253 && r < 131 { blue += 1 }
+                    assert r >= 253 || b >= 253 || x > 0 && px[5000 + x - 1] != px[5000 + x]
+                }
+                assert red > 5 && blue > 20
+                // a pen of stripes lets the fill be seen between them: rows of 9 with ink and 11 without
+                let py = drawn(res, "/$gs gs 1 0 0 rg /Pattern CS /P SCN 12 w $shape", "$mask$cell")
+                let k: u64 = 0
+                while px[5000 + k] == 0xffffffff { k += 1 }
+                // well inside the line and inside the shape
+                assert (py[(99 - 45) * 100 + k + 9] >> 16) & 255 >= 253 && py[(99 - 35) * 100 + k + 9] & 255 >= 253
+            }
+        }
+    }
+}
+
+test "a map of codes may be built on another, that one on another, and so on" {
+    // how many there are, whether the last one goes back to the first, and whether they are too many
+    for (n, round, cut) in [(1u64, false, false), (6, false, false), (21, false, false), (100, false, false), (101, false, true), (3, true, false)] {
+        let more = ""
+        for i in 0..n {
+            // only the last one has something, and all but the first are written downwards
+            let last = i == n - 1
+            let map = if last { "1 begincidchar <0061> 7 endcidchar" } else { "" }
+            let use = if !last { "/UseCMap ${6 + i} 0 R" } else if round { "/UseCMap 5 0 R" } else { "" }
+            more.push("${5 + i} 0 obj<</Type/CMap$use/WMode ${if i == 0 { 0u64 } else { 1u64 }}/Length ${map.len}>>stream\n$map\nendstream endobj\n")
+        }
+        let d = Doc.open(page_of("", "", more))
+        let o = d.load(5)
+        let c = d.cmap(o)
+        assert (c.next([0u8, 0x61], 0).2 == 7) == !cut && !c.vertical && d.short == cut
+    }
+}
+
+test "without text knockout a translucent letter is over the one before, and with it they are one shape" {
+    provide { std.tasks.PoolTasks } {
+        let font = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>>>"
+        // two bars, the second over the right half of the first
+        for t in [("", false), ("/TK true", false), ("/TK false", true)] {
+            for show in ["(II) Tj", "[(I) 0 (I)] TJ"] {
+                for more in ["", "/BM/Multiply"] {
+                    let px = drawn("$font/ExtGState<</G<</ca .5${t.0}$more>>>>", "/G gs 1 0 0 rg BT /F 200 Tf -44 Tc 20 -20 Td $show ET", "")
+                    let once: u64 = 0
+                    let twice: u64 = 0
+                    for x in 0u64..100 {
+                        let c = px[5000 + x]
+                        let green = (c >> 8) & 255
+                        if green >= 126 && green <= 129 { once += 1 } else if green >= 62 && green <= 66 { twice += 1 }
+                    }
+                    assert once > 10 && (twice > 5) == t.1
+                }
+            }
+        }
+        // opaque letters are the same either way
+        let a = drawn("$font/ExtGState<</G<</TK false>>>>", "/G gs BT /F 60 Tf -9 Tc 5 30 Td (abc) Tj ET", "")
+        let b = drawn(font, "BT /F 60 Tf -9 Tc 5 30 Td (abc) Tj ET", "")
+        for i in 0..a.len() { assert a[i] == b[i] }
+        // also those of a hatch that is finer than a pixel
+        let cell = "1 0 0 rg 0 0 .2 .5 re f"
+        let hatch = "5 0 obj<</PatternType 1/PaintType 1/TilingType 1/BBox[0 0 .5 .5]/XStep .5/YStep .5/Resources<<>>/Length ${cell.len}>>stream\n$cell\nendstream endobj\n"
+        let show = "/Pattern cs /P scn BT /F 100 Tf -27.8 Tc 20 10 Td (III) Tj ET"
+        let c = drawn("$font/ExtGState<</G<</TK false>>>>/Pattern<</P 5 0 R>>", "/G gs $show", hatch)
+        assert c == drawn("$font/Pattern<</P 5 0 R>>", show, hatch)
+        let green = (c[5034] >> 8) & 255
+        assert green >= 150 && green <= 156
+    }
+}
+
+test "the strings of a text object do not mix where they lie on each other, and those of two objects do" {
+    provide { std.tasks.PoolTasks } {
+        let res = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>>>/ExtGState<</A<</ca .5/CA .5>>/L<</ca .5/CA 0>>/Z<</ca 0>>/M<</BM/Multiply>>/N<</TK false>>>>"
+        // a bar round the point 67.8, on yellow, that is written again in the same place or turned round
+        let two = "1 0 0 1 40 -20 Tm (I) Tj"
+        for t in [
+            // red, and half of blue over yellow and not over red
+            ("1 0 0 rg $two /A gs 0 0 1 rg $two", 0xff808080u32), ("1 0 0 rg $two ET BT /A gs 0 0 1 rg $two", 0xff800080)
+            ("/A gs 0 0 1 rg $two $two $two", 0xff808080), ("/A gs 0 0 1 rg $two -1 0 0 1 95.6 -20 Tm (I) Tj", 0xff808080)
+            ("ET /N gs BT /A gs 0 0 1 rg $two $two", 0xffbf4040)
+            // what has no opacity leaves the others as they are
+            ("1 0 0 rg $two /Z gs 0 0 1 rg $two", 0xff0000ff), ("/Z gs 0 0 1 rg $two /A gs $two /Z gs $two", 0xff808080)
+            // a letter with a line counts as one, whatever those before are and also if its line has no opacity
+            ("/A gs 0 0 1 rg 0 0 1 RG 2 Tr $two $two", 0xff808080), ("1 0 0 rg 1 0 0 RG 2 Tr $two /A gs 0 0 1 rg 0 0 1 RG $two", 0xff808080)
+            ("2 Tr 0 0 1 rg 0 0 1 RG /A gs 900 900 Td (I) Tj $two 0 Tr $two", 0xff808080), ("2 Tr 0 0 1 rg /L gs $two $two", 0xff808080)
+            ("/M gs 2 Tr 1 0 0 rg 1 0 0 RG $two 0 1 1 rg 0 1 1 RG $two", 0xff00ff00)
+            ("/M gs 1 0 0 rg $two 0 1 1 rg $two", 0xff00ff00), ("1 0 0 rg $two 0 0 1 rg $two", 0xffff0000)
+            // something else among them: they are as in two objects
+            ("/A gs 0 0 1 rg $two 0 0 1 1 re f $two", 0xffbf4040)
+        ] {
+            let px = drawn(res, "1 1 0 rg 0 0 100 100 re f BT /F 200 Tf ${t.0} ET", "")
+            for i in 0u32..3 {
+                let a = (px[5067] >> (i * 8)) & 255
+                let b = (t.1 >> (i * 8)) & 255
+                assert a <= b + 2 && b <= a + 2
+            }
+        }
+        // letters with a line that touch: what is black when they are opaque is at least half black, with no light line where one ends on another
+        let show = "2 Tr 2 w /F 24 Tf 4 40 Td [(ra) 60 (yW) 60 (AV)] TJ ET"
+        let whole = drawn(res, "BT $show", "")
+        let half = drawn(res, "/A gs BT $show", "")
+        let black: u64 = 0
+        for i in 0..whole.len() { if whole[i] == 0xff000000 {
+            black += 1
+            assert half[i] & 255 <= 135
+        } }
+        assert black > 500
+    }
+}
+
+test "letters of a Type 3 font take the place of others in their text object too" {
+    provide { std.tasks.PoolTasks } {
+        let at = "1 0 0 1 0 0 Tm (a) Tj"
+        for t in [
+            // a square; one in two halves; one with its own colour; and one with text inside. On yellow, red and then half of blue
+            ("1 0 0 0 1 1 d1 0 0 1 1 re f", "1 0 0 rg $at /A gs 0 0 1 rg $at", 0xff808080u32), ("1 0 0 0 1 1 d1 0 0 .7 1 re f .3 0 .7 1 re f", "1 0 0 rg $at /A gs 0 0 1 rg $at", 0xff808080)
+            ("1 0 d0 0 0 1 rg 0 0 1 1 re f", "/A gs $at $at", 0xff808080), ("1 0 0 0 1 1 d1 BT ET 0 0 1 1 re f", "/A gs 0 0 1 rg $at $at", 0xff808080)
+            // in two objects they mix
+            ("1 0 0 0 1 1 d1 0 0 1 1 re f", "/A gs 0 0 1 rg $at ET BT /F 100 Tf $at", 0xffbf4040)
+        ] {
+            let font = "5 0 obj<</Type/Font/Subtype/Type3/FontMatrix[1 0 0 1 0 0]/FontBBox[0 0 1 1]/FirstChar 97/LastChar 97/Widths[1]/Encoding<</Differences[97/a]>>/CharProcs<</a 6 0 R>>/Resources<<>>>>endobj\n6 0 obj<</Length ${t.0.len}>>stream\n${t.0}\nendstream endobj\n"
+            let px = drawn("/Font<</F 5 0 R>>/ExtGState<</A<</ca .5>>>>", "1 1 0 rg 0 0 100 100 re f BT /F 100 Tf ${t.1} ET", font)
+            for i in 0u32..3 {
+                let a = (px[5050] >> (i * 8)) & 255
+                let b = (t.2 >> (i * 8)) & 255
+                assert a <= b + 2 && b <= a + 2
+            }
+        }
+    }
+}
+
+test "a group drawn from a picture has the text knockout of each copy" {
+    provide { std.tasks.PoolTasks } {
+        // two letters one over another, in a group that takes the font from outside
+        let group = dear("/H gs BT 14 5 Td (II) Tj ET ")
+        for first in [true, false] {
+            let copy = "q .1 0 0 .1 0 0 cm /X Do /X Do /X Do Q q .7 0 0 .7 3 30 cm /X Do Q"
+            let px = drawn("/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>>>/ExtGState<</A<</TK $first>>/B<</TK ${!first}>>>>/XObject<</X 5 0 R>>", "1 0 0 rg BT /F 60 Tf -16.7 Tc ET /A gs $copy /B gs 1 0 0 1 50 0 cm $copy", group)
+            for (from, whole) in [(0u64, first), (50, !first)] {
+                let darkest: u32 = 255
+                for y in 45u64..60 { for x in 0u64..50 { darkest = std.num.min<u32>(darkest, (px[y * 100 + from + x] >> 8) & 255) } }
+                assert if whole { darkest >= 126 && darkest <= 130 } else { darkest >= 62 && darkest <= 66 }
+            }
+        }
+    }
+}
+
+test "letters of a Type 3 font without resources take those of the form, and then those of the page" {
+    let square = "/Subtype/Form/BBox[0 0 1 1]/Length 26>>stream\n"
+    let more = "5 0 obj<</Subtype/Form/BBox[0 0 100 100]/Resources<</Font<</F 6 0 R>>/XObject<<HERE>>>>/Length 34>>stream\nBT /F 80 Tf 10 10 Td (a) Tj ET    \nendstream endobj\n6 0 obj<</Subtype/Type3/FontMatrix[1 0 0 1 0 0]/FontBBox[0 0 1 1]/FirstChar 97/LastChar 97/Widths[1]/Encoding<</Differences[97/a]>>/CharProcs<</a 7 0 R>>>>endobj\n7 0 obj<</Length 12>>stream\n1 0 d0 /G Do\nendstream endobj\n8 0 obj<<${square}1 0 0 rg 0 0 1 1 re f     \nendstream endobj\n9 0 obj<<${square}0 0 1 rg 0 0 1 1 re f     \nendstream endobj\n"
+    provide { std.tasks.PoolTasks } {
+        for t in [("/G 8 0 R", "", 0xff0000ffu32), ("", "/G 9 0 R", 0xffff0000), ("/G 8 0 R", "/G 9 0 R", 0xff0000ff)] {
+            assert drawn("/XObject<</X 5 0 R${t.1}>>", "/X Do", more.replace("HERE", t.0))[5050] == t.2
+        }
+    }
+}
+
+test "a letter of a Type 3 font with a width below 0 goes backwards, and one without a width stays" {
+    provide { std.tasks.PoolTasks } {
+        // a square of 20, twice, from 50: the second is at 20 or over the first
+        for t in [("/Widths[-30]", true), ("", false)] {
+            let glyph = "0 0 20 20 re f"
+            let font = "5 0 obj<</Type/Font/Subtype/Type3/FontMatrix[1 0 0 1 0 0]/FontBBox[0 0 20 20]/FirstChar 97/LastChar 97${t.0}/Encoding<</Differences[97/a]>>/CharProcs<</a 6 0 R>>/Resources<<>>>>endobj\n6 0 obj<</Length ${glyph.len}>>stream\n$glyph\nendstream endobj\n"
+            let px = drawn("/Font<</F 5 0 R>>", "BT /F 1 Tf 50 40 Td (aa) Tj ET", font)
+            assert px[5060] == 0xff000000 && (px[5030] == 0xff000000) == t.1 && px[5080] == 0xffffffff
+        }
+    }
+}
+
+test "a letter of a Type 3 font has the pen and the colours of the text, and only that of the fill after d1" {
+    provide { std.tasks.PoolTasks } {
+        // a line through the middle, 40 wide as the text says, with the ends that it says
+        for t in [("d0", 0xff0000ffu32), ("0 0 1 1 d1", 0xffff0000), ("0 0 1 1 d1 0 1 0 RG", 0xffff0000), ("d0 0 1 0 RG", 0xff00ff00)] {
+            let glyph = "1 0 ${t.0} .4 .5 m .6 .5 l S"
+            let font = "5 0 obj<</Type/Font/Subtype/Type3/FontMatrix[1 0 0 1 0 0]/FontBBox[0 0 1 1]/FirstChar 97/LastChar 97/Widths[1]/Encoding<</Differences[97/a]>>/CharProcs<</a 6 0 R>>/Resources<<>>>>endobj\n6 0 obj<</Length ${glyph.len}>>stream\n$glyph\nendstream endobj\n"
+            let px = drawn("/Font<</F 5 0 R>>", ".4 w 2 J 1 0 0 RG 0 0 1 rg BT /F 100 Tf (a) Tj ET", font)
+            assert px[5050] == t.1 && px[3250] == t.1 && px[6750] == t.1 && px[5022] == t.1 && px[5077] == t.1
+            assert px[2850] == 0xffffffff && px[5018] == 0xffffffff
+        }
+        // on a page they mean nothing
+        assert drawn("", "1 0 0 0 1 1 d1 1 0 0 rg 0 0 100 100 re f", "")[5050] == 0xff0000ff
+    }
+}
+
+test "the cells of a pattern may use the font of the letters that they fill" {
+    let cell = "BT /F 60 Tf -5 -5 Td 1 0 0 rg (MMM) Tj ET"
+    let more = "5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>endobj\n6 0 obj<</PatternType 1/PaintType 1/TilingType 1/BBox[0 0 20 20]/XStep 20/YStep 20/Resources<</Font<</F 5 0 R>>>>/Length ${cell.len}>>stream\n$cell\nendstream endobj\n"
+    provide { std.tasks.PoolTasks } {
+        for mode in 0..3 {
+            let px = drawn("/Font<</F 5 0 R>>/Pattern<</P 6 0 R>>", "/Pattern cs /P scn /Pattern CS /P SCN 5 w BT /F 90 Tf $mode Tr 10 15 Td (M) Tj ET", more)
+            let red: u64 = 0
+            for c in px { if c == 0xff0000ff { red += 1 } }
+            assert red > 100
+        }
+    }
+}
+
+test "text in the cells of a pattern does not move the text that it fills" {
+    let font = "5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>endobj\n"
+    provide { std.tasks.PoolTasks } {
+        for mode in 0..8 {
+            if mode == 3 { continue }
+            // letters in the cells that nobody sees, and the same ones without them
+            let page = "/Pattern cs /P scn /Pattern CS /P SCN 2 w BT /F 40 Tf $mode Tr 5 60 Td (Ma) Tj (b) Tj 0 -45 Td [(c) (dM)] TJ ET 0 1 0 rg 0 0 100 100 re f"
+            if mode < 4 { page = page.replace("0 1 0 rg 0 0 100 100 re f", "") }
+            let got: Vec<Vec<u32>> = []
+            for text in ["", "BT /F 9 Tf 1 1 Td 3 Tr (MMM) Tj 0 5 Td 7 Tr (a) Tj ET"] {
+                let cell = "q $text Q 1 0 0 rg 0 0 60 60 re f"
+                got.push(drawn("/Font<</F 5 0 R>>/Pattern<</P 6 0 R>>", page, "${font}6 0 obj<</PatternType 1/PaintType 1/TilingType 1/BBox[0 0 60 60]/XStep 60/YStep 60/Resources<</Font<</F 5 0 R>>>>/Length ${cell.len}>>stream\n$cell\nendstream endobj\n"))
+            }
+            assert got[0] == got[1]
+            let ink: u64 = 0
+            for c in got[0] { if c != 0xffffffff { ink += 1 } }
+            assert ink > 500 && ink < 9000
+        }
+    }
+}
+
+test "brackets, commas and long vowels stand up in vertical writing" {
+    for t in [(0x3001u32, 0xfe11u32), (0x300c, 0xfe41), (0xff09, 0xfe36), (0xff3d, 0xfe48), (0x30fc, 1), (0x3042, 0), (0x41, 0)] { assert standing(t.0) == t.1 }
+}
+
+test "a letter that is only moved is where drawing it again would put it, and many sizes take no more memory" {
+    let p = Path {}
+    p.move_to(0.0, 0.0)
+    p.curve_to(0.2, 0.9, 0.7, 1.1, 0.8, 0.1)
+    p.line_to(0.4, -0.2)
+    p.close()
+    let all = Fonts {}
+    let q = Font { paths: [p.clone(), p], boxes: [Box4 { x0: 0.0, y0: -0.2, x1: 0.8, y1: 1.1 }, Box4 { x0: 0.0, y0: -0.2, x1: 0.8, y1: 1.1 }] }
+    for i in 0..30000 {
+        // sizes that come back, sizes that never do, places that are too far, and the other way round
+        let z = if i % 3 == 0 { 12.0 } else { 5.0 + i.to_f64() * 0.01 }
+        let m = Mat { a: z, b: 0.3, c: -0.2, d: -z, e: if i % 1000 == 7 { 60000.0 } else { 100.3 + (i % 50).to_f64() }, f: 200.7 }
+        let flip = i % 2 == 1
+        let got: Vec<Edge> = []
+        let want: Vec<Edge> = []
+        // the size of a letter goes with the way it turns
+        let b = all.straight(mut q, i % 2, m, flip, mut got)
+        let c = q.paths[0].fill(m, mut want)
+        assert got.len() == want.len() && all.sides.len() < MAX_SIDES + 600
+        assert std.f32.abs(b.x0 - c.x0) < 0.01 && std.f32.abs(b.y1 - c.y1) < 0.01
+        for k in 0..got.len() {
+            let v = want[k]
+            let w = if flip { Edge { x0: v.x1, y0: v.y1, x1: v.x0, y1: v.y0 } } else { v }
+            assert std.f32.abs(got[k].x0 - w.x0) < 0.01 && std.f32.abs(got[k].y0 - w.y0) < 0.01 && std.f32.abs(got[k].x1 - w.x1) < 0.01 && std.f32.abs(got[k].y1 - w.y1) < 0.01
+        }
+    }
+    assert all.age > 2 && q.shapes.len() == 2
+}

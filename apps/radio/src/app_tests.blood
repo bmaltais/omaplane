@@ -1,0 +1,103 @@
+namespace radio
+
+priv fn hear(mut a: App, text: str) -> str {
+    let v: std.json.Value = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => { .Null } }
+    let out: str = std.json.encode(a.hear(v))
+    out
+}
+
+const LIST: str = r#"[{"stationuuid":"u1","name":" One ","url_resolved":"http://a.org/s","country":"X","codec":"MP3","bitrate":128},{"name":"Pieces","url":"http://a.org/m3u8","hls":1},{"name":"","url":"http://a.org/"},{"name":"Two","url":"http://b.org/s","codec":"AAC","bitrate":0}]"#
+
+const M3U: str = "#EXTM3U\n#EXTINF:-1,Made [Up] Jazz [Nowhere | Jazz/Swing | FLAC 24-bit / 96 kHz]\nhttp://a.org/jazz\n#EXTINF:-1,Plain Rock [Rock | FLAC 16-bit / 44.1 kHz]\nhttps://b.org/rock\n#EXTINF:-1,No Address [Rock | FLAC 16-bit / 48 kHz]\nftp://c.org/x\n#EXTINF:-1,Twice [Rock | FLAC 16-bit / 48 kHz]\nhttps://b.org/rock\nhttps://d.org/unnamed\n"
+
+const YES: str = r#"{"start":{"state":"","view":{"w":720,"h":520},"rights":{"net":true,"sound":true}}}"#
+
+priv fn listed(mut a: App) -> str {
+    let body: str = std.json.encode(M3U.clone())
+    hear(mut a, "{\"fetched\":{\"id\":1,\"status\":200,\"text\":$body}}")
+}
+
+priv fn searched(mut a: App) -> str {
+    let _ = hear(mut a, r#"{"choose":{"id":"where","item":"search"}}"#)
+    let body: str = std.json.encode(LIST.clone())
+    hear(mut a, "{\"fetched\":{\"id\":${a.asked},\"status\":200,\"text\":$body}}")
+}
+
+test "radio: nothing is asked for without the yes; with it BitDial's list is asked for once" {
+    let a = App {}
+    let first = hear(mut a, r#"{"start":{"state":"","rights":{"net":false,"sound":false}}}"#)
+    assert !first.contains("\"fetch\"") && first.contains("may not use the internet")
+    assert hear(mut a, r#"{"rights":{"net":true,"sound":true}}"#).contains("\"url\":\"https://bitdial.nl/playlists/Lossless-Radio.m3u\"")
+    assert !hear(mut a, r#"{"rights":{"net":true,"sound":true}}"#).contains("\"fetch\"")
+    let _ = listed(mut a)
+    assert !hear(mut a, r#"{"choose":{"id":"where","item":"bitdial"}}"#).contains("\"fetch\"")
+}
+
+test "radio: the playlist is read by its labels, and lines that cannot be used are left out" {
+    let list = playlist(M3U)
+    assert list.len() == 2
+    assert list[0].name == "Made [Up] Jazz" && list[0].country == "Nowhere" && list[0].genre == "Jazz/Swing" && list[0].bits == 24 && list[0].hz == 96000
+    assert list[1].country == "" && list[1].genre == "Rock" && quality_words(list[1]) == "FLAC 16-bit / 44.1 kHz"
+    assert playlist("<html>not a list</html>").is_empty()
+}
+
+test "radio: the list is narrowed by words and by quality, and a pressed station plays" {
+    let a = App {}
+    let _ = hear(mut a, YES)
+    assert listed(mut a).contains("Nowhere · Jazz · 24-bit")
+    assert !hear(mut a, r#"{"text":{"id":"find","value":"rock 44.1"}}"#).contains("Made [Up]") && a.lines().len() == 1
+    let _ = hear(mut a, r#"{"text":{"id":"find","value":""}}"#)
+    let _ = hear(mut a, r#"{"choose":{"id":"quality","item":"q-high"}}"#)
+    assert a.lines().len() == 1 && hear(mut a, r#"{"choose":{"id":"stations","item":"s0"}}"#).contains(r#""play":"http://a.org/jazz""#)
+}
+
+test "radio: the search is by name, country and kind, carried as an address carries them" {
+    assert search_url([" Jazz & Co ", "", "bé"]) == "https://all.api.radio-browser.info/json/stations/search?limit=60&hidebroken=true&order=clickcount&reverse=true&name=jazz%20%26%20co&tag=b%C3%A9"
+}
+
+test "radio: in the search, stations without a name or in pieces are left out, and a played one is counted" {
+    let a = App {}
+    let _ = hear(mut a, YES)
+    let shown = searched(mut a)
+    assert a.found.len() == 2 && a.found[0].name == "One" && shown.contains("MP3 128")
+    let played = hear(mut a, r#"{"choose":{"id":"results","item":"s0"}}"#)
+    assert played.contains(r#""sound":{"volume":80,"play":"http://a.org/s"}"#) && played.contains("/json/url/u1")
+    assert hear(mut a, r#"{"sound":{"playing":{}}}"#).contains("Playing")
+    assert hear(mut a, r#"{"sound":{"title":"A song"}}"#).contains("A song")
+    assert hear(mut a, r#"{"press":{"id":"play"}}"#).contains(r#""sound":{"stop":true}"#)
+    assert hear(mut a, r#"{"sound":{"failed":"the server answered 404"}}"#).contains("It cannot be played: the server answered 404.")
+}
+
+test "radio: favourites, the last played and the volume are kept, and stand first" {
+    let a = App {}
+    let _ = hear(mut a, YES)
+    let _ = listed(mut a)
+    let _ = hear(mut a, r#"{"choose":{"id":"stations","item":"s1"}}"#)
+    let _ = hear(mut a, r#"{"press":{"id":"star"}}"#)
+    let _ = hear(mut a, r#"{"choose":{"id":"stations","item":"s3"}}"#)
+    let _ = hear(mut a, r#"{"slide":{"id":"volume","value":30}}"#)
+    let state: str = std.json.encode(kept(a))
+    let b = App {}
+    let _ = hear(mut b, "{\"start\":{\"state\":$state,\"rights\":{\"net\":true,\"sound\":true}}}")
+    let _ = listed(mut b)
+    assert b.volume == 30 && b.favourites.len() == 1 && b.favourites[0].name == "Plain Rock" && b.favourites[0].bits == 16
+    let lines = b.lines()
+    assert lines[0].head == "Favourites" && lines[2].head == "Recently Played" && lines[4].head == "All Lossless Stations"
+}
+
+test "radio: what an older one kept is still read" {
+    let a = App {}
+    let _ = hear(mut a, r#"{"start":{"state":"{\"queries\":[\"\",\"\",\"\"],\"volume\":40,\"favourites\":[{\"uuid\":\"\",\"name\":\"Old\",\"url\":\"http://a.org/o\",\"country\":\"\",\"codec\":\"MP3\",\"rate\":64}]}"}}"#)
+    assert a.volume == 40 && a.favourites.len() == 1
+}
+
+test "radio: the window's parts change with its width, and many rows are given a few at a time" {
+    let a = App {}
+    let _ = hear(mut a, YES)
+    let _ = listed(mut a)
+    let narrow = hear(mut a, r#"{"size":{"w":480,"h":500}}"#)
+    assert narrow.contains("\"gone\"") && narrow.contains("\"id\":\"bar\"") && !narrow.contains("\"id\":\"panel\"")
+    for i in 0..200u64 { a.bitdial.push(Station { uuid: "", name: "Number $i", url: "http://n.org/$i", country: "", codec: "FLAC" }) }
+    let far = hear(mut a, r#"{"view":{"id":"stations","from":150,"rows":12}}"#)
+    assert far.contains("\"count\":202") && far.contains("\"id\":\"s140\"") && far.contains("\"id\":\"s201\"") && !far.contains("\"id\":\"s100\"")
+}

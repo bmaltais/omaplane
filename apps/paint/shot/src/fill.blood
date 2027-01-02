@@ -1,0 +1,91 @@
+namespace shot
+
+// omaplane's own, not Bloodshot's: a fill of the bucket, as one object. Its `points` are the runs it covers, two to a
+// run, opposite corners in picture pixels. So it moves, turns, scales, undoes and redoes with the rest.
+
+/// The box round the runs.
+pub fn Object.runs_bounds(o: Object) -> Rect {
+    if o.points.is_empty() { return Rect {} }
+    let all = Rect { x: o.points[0].0, y: o.points[0].1 }
+    for p in o.points { all = union(all, Rect { x: p.0, y: p.1 }) }
+    all
+}
+
+pub fn Object.runs_hit(o: Object, x: f64, y: f64) -> bool {
+    let i: u64 = 0
+    while i + 1 < o.points.len() {
+        if Rect.from_corners(o.points[i].0, o.points[i].1, o.points[i + 1].0, o.points[i + 1].1).contains(x, y) { return true }
+        i += 2
+    }
+    false
+}
+
+/// Whole pixels, copied over what is there: a fill has no soft edge.
+pub fn draw_runs(mut c: svg.Canvas, o: Object, fr: Rect) {
+    let word = o.style.color.packed()
+    let all = Rect { w: c.width.to_f64(), h: c.height.to_f64() }
+    let i: u64 = 0
+    while i + 1 < o.points.len() {
+        let (a, b) = (o.points[i], o.points[i + 1])
+        i += 2
+        let r = Rect.from_corners(a.0 - fr.x, a.1 - fr.y, b.0 - fr.x, b.1 - fr.y).intersect(all)
+        for y in std.f64.round(r.y).to_u64()..std.f64.round(r.bottom()).to_u64() {
+            for x in std.f64.round(r.x).to_u64()..std.f64.round(r.right()).to_u64() {
+                std.bytes.store_u32_le(mut c.pixels.items, (y * c.width + x) * 4, word)
+            }
+        }
+    }
+}
+
+/// The runs of the area of one colour round (`x`, `y`) of a picture, up to `slack` off it in any channel, as the
+/// points of a fill; none outside the picture. `.None`: it is more than `most` runs. It compares the pixels' words, as
+/// they lie in memory: a colour per pixel costs too much for a large picture.
+pub fn flood(c: svg.Canvas, x: i64, y: i64, slack: u32, most: u64) -> Option<Vec<(f64, f64)>> {
+    let runs: Vec<(f64, f64)> = []
+    if x < 0 || y < 0 || x >= c.width.to_i64() || y >= c.height.to_i64() { return .Some(move runs) }
+    let (w, h) = (c.width, c.height)
+    let px = c.pixels.view_of()
+    let want = std.bytes.load_u32_le(px, (y.to_u64() * w + x.to_u64()) * 4)
+    let seen = Vec.filled<bool>(w * h, false)
+    let todo: Vec<(u64, u64)> = [(x.to_u64(), y.to_u64())]
+    while (try todo.pop()).ok() is .Some(at) {
+        let (sx, sy) = at
+        let row = sy * w
+        if seen[row + sx] || !alike(px, row + sx, want, slack) { continue }
+        let a = sx
+        while a > 0 && !seen[row + a - 1] && alike(px, row + a - 1, want, slack) { a -= 1 }
+        let b = sx + 1
+        while b < w && !seen[row + b] && alike(px, row + b, want, slack) { b += 1 }
+        for i in a..b { seen[row + i] = true }
+        if runs.len() >= most * 2 { return .None }
+        runs.push((a.to_f64(), sy.to_f64()))
+        runs.push((b.to_f64(), sy.to_f64() + 1.0))
+        // one seed for each stretch above and below
+        for ny in [sy.to_i64() - 1, sy.to_i64() + 1] {
+            if ny < 0 || ny >= h.to_i64() { continue }
+            let next = ny.to_u64() * w
+            let open = false
+            for i in a..b {
+                let there = !seen[next + i] && alike(px, next + i, want, slack)
+                if there && !open { todo.push((i, ny.to_u64())) }
+                open = there
+            }
+        }
+    }
+    .Some(move runs)
+}
+
+priv fn alike(px: [u8], at: u64, want: u32, slack: u32) -> bool {
+    let v = std.bytes.load_u32_le(px, at * 4)
+    if v == want { return true }
+    for shift in [0u32, 8u32, 16u32, 24u32] {
+        let (a, b) = ((v >> shift) & 255u32, (want >> shift) & 255u32)
+        if std.num.max(a, b) - std.num.min(a, b) > slack { return false }
+    }
+    true
+}
+
+/// A font with no letters, for where one cannot be read: text is then not drawn.
+pub fn Font.none() -> Font {
+    Font { data: [], glyf: 0, loca: 0, hmtx: 0, cmap: 0, cmap_format: 4, long_loca: false, glyphs: 0, h_metrics: 0, upem: 1000.0, ascent: 800.0, descent: 200.0 }
+}

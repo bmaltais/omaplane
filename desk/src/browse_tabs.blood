@@ -1,0 +1,200 @@
+/// A files window's tabs. The window's own fields are the tab in front; the others wait in `tabs`, whose place
+/// `tab` is stale while it is in front. One tab: `tabs` is empty.
+namespace desk.app
+
+const TABS_MOST: u64 = 12
+
+/// What a tab keeps while another is in front.
+struct FilesTab { folder: str, view: u32 = 0, by: u32 = 0, turned: bool = false, group: u32 = 0, hidden: bool = false, picked: Vec<str> = [], cursor: str = "", anchor: str = "", scroll: f32 = 0.0, past: Vec<str> = [], ahead: Vec<str> = [], open: Vec<str> = [] }
+
+fn FilesWin.tab_kept(w: FilesWin) -> FilesTab {
+    let open: Vec<str> = []
+    for o in w.open { open.push(o.file.clone()) }
+    FilesTab { open: move open, folder: w.folder.clone(), view: w.view, by: w.by, turned: w.turned, group: w.group, hidden: w.hidden, picked: w.picked.clone(), cursor: w.cursor.clone(), anchor: w.anchor.clone(), scroll: w.scroll, past: w.past.clone(), ahead: w.ahead.clone() }
+}
+
+/// A new tab in front on `folder`, as the one it was opened from is seen.
+fn FilesWin.tab_add(mut w: FilesWin, folder: str) -> bool {
+    if w.tabs.len() >= TABS_MOST { return false }
+    let now = w.tab_kept()
+    if w.tabs.is_empty() {
+        w.tabs.push(now)
+        w.tab = 0
+    } else {
+        w.tabs[w.tab] = now
+    }
+    w.tabs.push(FilesTab { folder: folder.clone(), view: w.view, by: w.by, turned: w.turned, group: w.group, hidden: w.hidden })
+    w.tab = w.tabs.len() - 1
+    true
+}
+
+/// Tab `n` is to be in front: what it kept. None: it is already, or there is no such tab.
+fn FilesWin.tab_turn(mut w: FilesWin, n: u64) -> Option<FilesTab> {
+    if n >= w.tabs.len() || n == w.tab { return .None }
+    let now = w.tab_kept()
+    w.tabs[w.tab] = now
+    w.tab = n
+    .Some(w.tabs[n].clone())
+}
+
+/// The tab at `from` is put at `to`, those between moving up; the one in front stays in front. False: nothing moved.
+fn FilesWin.tab_move(mut w: FilesWin, from: u64, to: u64) -> bool {
+    if from == to || from >= w.tabs.len() || to >= w.tabs.len() { return false }
+    let at = from
+    while at != to {
+        let next = if at < to { at + 1 } else { at - 1 }
+        let held: FilesTab = w.tabs[at].clone()
+        w.tabs[at] = w.tabs[next].clone()
+        w.tabs[next] = held
+        if w.tab == at { w.tab = next } else if w.tab == next { w.tab = at }
+        at = next
+    }
+    true
+}
+
+/// Tab `n` is closed. What is to be in front instead, when it was in front. With one left there are no tabs.
+fn FilesWin.tab_drop(mut w: FilesWin, n: u64) -> Option<FilesTab> {
+    if w.tabs.len() < 2 || n >= w.tabs.len() { return .None }
+    let front = n == w.tab
+    let _ = w.tabs.remove(n) catch { std.NotFound { .. } => { return .None } }
+    if n < w.tab || w.tab >= w.tabs.len() { w.tab -= 1 }
+    let out: Option<FilesTab> = if front { .Some(w.tabs[w.tab].clone()) } else { .None }
+    if w.tabs.len() == 1 {
+        w.tabs.clear()
+        w.tab = 0
+    }
+    out
+}
+
+/// The window shows what a tab kept.
+fn Page.browse_tab_show(mut p: Page, k: u64, t: FilesTab) {
+    p.plane.browse.wins[k].view = t.view
+    p.plane.browse.wins[k].by = t.by
+    p.plane.browse.wins[k].turned = t.turned
+    p.plane.browse.wins[k].group = t.group
+    p.plane.browse.wins[k].hidden = t.hidden
+    p.plane.browse.wins[k].past = t.past.clone()
+    p.plane.browse.wins[k].ahead = t.ahead.clone()
+    p.browse_show(k, t.folder)
+    p.plane.browse.wins[k].picked = t.picked.clone()
+    p.plane.browse.wins[k].cursor = t.cursor.clone()
+    p.plane.browse.wins[k].anchor = t.anchor.clone()
+    p.plane.browse.wins[k].scroll = t.scroll
+    for file in t.open { p.plane.browse.wins[k].open.push(FilesOpen { file: file.clone() }) }
+    p.browse_ask_open(k)
+}
+
+fn Page.browse_tab_new(mut p: Page, k: u64, folder: str) {
+    p.browse_rename_keep(k)
+    let w: FilesWin = p.plane.browse.wins[k].clone()
+    if !w.tab_add(folder) {
+        p.looks_show(["there are $TABS_MOST tabs; close one first"])
+        return
+    }
+    let t: FilesTab = w.tabs[w.tab].clone()
+    p.plane.browse.wins[k] = w
+    p.browse_tab_show(k, t)
+}
+
+fn Page.browse_tab_go(mut p: Page, k: u64, n: u64) {
+    p.browse_rename_keep(k)
+    let w: FilesWin = p.plane.browse.wins[k].clone()
+    let turned = w.tab_turn(n)
+    let .Some(t) = turned else { return }
+    p.plane.browse.wins[k] = w
+    p.browse_tab_show(k, t)
+}
+
+/// The tab `by` places on from the one in front, round and round.
+fn Page.browse_tab_step(mut p: Page, k: u64, back: bool) {
+    let n = p.plane.browse.wins[k].tabs.len()
+    if n < 2 { return }
+    let at = p.plane.browse.wins[k].tab
+    p.browse_tab_go(k, (at + if back { n - 1 } else { 1u64 }) % n)
+}
+
+fn Page.browse_tab_close(mut p: Page, k: u64, n: u64) {
+    p.browse_rename_keep(k)
+    let w: FilesWin = p.plane.browse.wins[k].clone()
+    let front = w.tab_drop(n)
+    p.plane.browse.wins[k] = w
+    if front is .Some(t) { p.browse_tab_show(k, t) }
+    p.settings_redraw()
+}
+
+/// What ends a dragged tab's way: `Escape` puts it back where it stood (`d.on`), and let go outside its window it gets
+/// a window of its own there. False: the event is not one of these.
+fn Page.browse_tab_dragged(mut p: Page, d: FilesDrag, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, desk.ffi.Proc } {
+    let .Some(k) = p.browse_index(d.from) else { return false }
+    if !d.moved { return false }
+    if ev.kind == outside.KEY && ev.key == KEY_ESCAPE {
+        let w: FilesWin = p.plane.browse.wins[k].clone()
+        if w.tab_move(w.tab, d.on.to_u64()) { p.plane.browse.wins[k] = w }
+    } else if ev.kind == outside.UP && !p.name_of(p.hit(ev.x, ev.y)).starts_with("fw:${d.from}:") && !(p.under(ev.x, ev.y) is .Slab { win, .. } && win == d.from) {
+        p.browse_tab_out(k)
+        p.v.hands.hold = .Nothing
+    } else {
+        return false
+    }
+    p.plane.browse.drag = .None
+    p.settings_redraw()
+    true
+}
+
+/// The tab in front of window `k` leaves for a new window, as it is: folder, view and history.
+fn Page.browse_tab_out(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, desk.ffi.Proc } {
+    let t: FilesTab = p.plane.browse.wins[k].tab_kept()
+    let answer = p.browse_open(t.folder, true)
+    if !answer.done {
+        p.looks_show([answer.why.clone()])
+        return
+    }
+    p.browse_tab_show(p.plane.browse.wins.len() - 1, t)
+    p.browse_tab_close(k, p.plane.browse.wins[k].tab)
+}
+
+/// The strip: a part for each tab, its key that closes it, and the one for another. `titled`: it stands in the title
+/// bar, each tab with its folder's picture and key; else it is one long capsule under the toolbar.
+fn Page.browse_tab_parts(p: Page, k: u64, mut l: Laid, x: f32, y: f32, room: f32, high: f32, titled: bool) {
+    let look = p.plane.browse.look.clone()
+    let n = std.num.max(p.plane.browse.wins[k].tabs.len(), 1u64)
+    let wide = std.f32.min((room - 40.0) / n.to_f32(), if titled { 240.0 } else { room })
+    let cy = y + high * 0.5
+    let here = p.plane.browse.wins[k].tab
+    let ground = if p.night { look.tab_here_night } else { look.tab_here }
+    if !titled { let _ = l.shade("tabs-bed", x, y + 3.0, room - 34.0, high - 6.0, 0.08, (high - 6.0) * 0.5) }
+    for i in 0..n {
+        let folder: str = if i == here { p.plane.browse.wins[k].folder } else { p.plane.browse.wins[k].tabs[i].folder }
+        let at = x + i.to_f32() * wide
+        if i == here {
+            if titled {
+                // its lower corners are square: it goes on into the row below
+                l.ground("tab-here", at, y + 4.0, wide - 2.0, high - 4.0, ground, 8.0)
+                l.ground("tab-foot", at, y + high - 8.0, wide - 2.0, 8.0, ground, 0.0)
+            } else {
+                l.ground("tab-here", at + 2.0, y + 5.0, wide - 4.0, high - 10.0, ground, (high - 10.0) * 0.5)
+            }
+        } else if i > 0 && i - 1 != here {
+            l.line("tab-line:$i", at - 1.0, cy - 8.0, 1.0, 16.0)
+        }
+        let closes = titled || i == here && n > 1
+        let from = at + if titled { 32.0 } else { 26.0 }
+        let words = std.f32.max(wide - if titled { 58.0 } else { 52.0 }, 10.0)
+        if titled { l.picture("tab-sign:$i", at + 10.0, cy - 8.0, 16.0, p.browse_folder_icon(folder)) }
+        let _ = l.said("tab-words:$i", from, cy, words, p.browse_called(folder), look.text - 1.0, if i == here { engine.palette.INK } else { engine.palette.MUTE }, if i == here && !titled { 600u32 } else { 400u32 }, if titled { 0.0 } else { 1.0 })
+        if closes {
+            let close = if titled { at + wide - 28.0 } else { at + 6.0 }
+            l.sign("tab-x-sign:$i", close + 5.0, cy - 5.0, 10.0, "close", engine.palette.MUTE)
+            let _ = l.hit("tab-close:$i", close, cy - 10.0, 20.0, 20.0, 0u32)
+        }
+        let _ = l.hit("tab:$i", at, y + 2.0, wide, high - 4.0, 1u32)
+    }
+    let plus = if titled { x + n.to_f32() * wide + 6.0 } else { x + room - 28.0 }
+    l.sign("tab-new-sign", plus + 7.0, cy - 6.0, 12.0, "plus", engine.palette.INK)
+    let _ = l.hit("tab-new", plus, cy - 13.0, 26.0, 26.0, 0u32)
+}
+
+/// Where a window's title in its bar ends: nowhere for one whose tabs stand there, which say it.
+fn Page.browse_until(p: Page, id: u32) -> f32 {
+    if p.plane.browse.look.tabs_title && p.plane.is_browse(id) { 0.0 } else { p.title_until(id) }
+}

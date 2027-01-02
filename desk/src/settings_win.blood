@@ -4,8 +4,6 @@
 /// anywhere else. Its search field takes the keys the window has; no other letter does anything there.
 namespace desk.app
 
-pub const SETTINGS_APP: str = "omaplane.settings"
-const SETTINGS_TITLE: str = "Settings"
 /// How thick the plates under the column and the boxes are beyond the depth of a groove, px: in a look that fills
 /// its boxes flat (`box_shade`), and in one that makes them of its own material. A groove's floor is to lie above
 /// the window's top, which is not cut.
@@ -198,7 +196,7 @@ fn Page.settings_line(p: Page) -> str {
     if p.plane.slab_index(p.plane.settings_win.id) is .Some(i) {
         // its slab's size, and where its content's corner is from the view's, on the plane
         let c = p.plane.space.corner(p.plane.settings_win.id)
-        out = "$out size ${p.plane.slabs[i].w}x${p.plane.slabs[i].h} at ${c.0 - p.v.camera.at.pan_x.to_i64()},${c.1 - p.v.camera.at.pan_y.to_i64()}${if p.settings_filled() { " filled" } else { "" }}"
+        out = "$out size ${p.plane.slabs[i].w}x${p.plane.slabs[i].h} at ${c.0 - p.v.camera.at.pan_x.to_i64()},${c.1 - p.v.camera.at.pan_y.to_i64()}${if p.own_filled(p.plane.settings_win.id) { " filled" } else { "" }}"
     }
     let (w, h): (f32, f32) = (p.v.w.to_f32(), p.v.h.to_f32())
     let shown: Vec<str> = []
@@ -412,6 +410,9 @@ fn Page.open_settings(mut p: Page, page: str) -> desk.act.Answer needs { std.sys
     p.answer(p.plane.settings_win.id)
 }
 
+/// Sidebar icon size as steps from the look's own: -1 Small, 0 Medium, 1 Large.
+fn Page.side_step(p: Page) -> f32 { p.settings.habit.side_size - 1.0 }
+
 /// The window's parts, appended to the page's: `at` is the window's corner on the plane and `tall` how high its
 /// content is. Beds come before what lies in them, as each makes the face the next ones name
 /// (`desk.scene.ON_WINDOW`). The column and the page are each scrolled by themselves: what of them lies outside
@@ -422,6 +423,10 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
     let z = pages.sizes
     z.tall = tall
     z.wide = wide
+    // the column's rows, signs and letters grow and shrink together (Sidebar icon size)
+    let step = p.side_step()
+    z.side_row += step * z.side_grow
+    z.side_sign += step * z.side_grow
     let n = page_at(shown, p.plane.settings_win.page)
     p.plane.settings_win.page = shown[n].name.clone()
     let preview = p.settings_preview()
@@ -486,7 +491,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
     if ground > 0.0 && bare {
         let under = piece(desk.scene.SET_GROUND, "set:ground", moved(laid.window, at, 0.0), top, "")
         under.icon = if p.night { kit.behind.tinted((ground - 1.0).to_u32(), tones.mean(), z.ground_night_wall) + 1 } else { ground.to_u32() }
-        under.extra = if p.look.chrome.bare_radius > 0.0 { p.look.chrome.bare_radius } else { desk.scene.window_corner(p.look) }
+        under.extra = desk.scene.bare_corner(p.look)
         under.rank = 1
         made.push(move under)
     }
@@ -630,7 +635,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
             part.at = [at[0] + item.words.x, 0.0]
             part.bar = moved(item.sign, at, up)
             part.extra = z.side_pill
-            part.size = z.size
+            part.size = z.size + step * z.side_grow_text
             part.fixed = if !searching && i == ci { 1.0 } else { 0.0 }
             // grey while the column has no keys, as the look says
             let idle = if p.night { z.side_idle_night } else { z.side_idle }
@@ -659,7 +664,12 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
             let high = until - from
             let thumb = std.f32.max(high * high / (high + most), 24.0)
             let y = from + (high - thumb) * up / most
-            made.push(piece(desk.scene.SET_BAR, "set:bar:side", moved(engine.geom.rect(laid.side.x + laid.side.w - 8.0, y, 5.0, thumb), at, 0.0), on, ""))
+            let faded = p.bar_shown("set:side", up, false)
+            if faded > 0.0 {
+                let bar = piece(desk.scene.SET_BAR, "set:bar:side", moved(engine.geom.rect(laid.side.x + laid.side.w - 8.0, y, 5.0, thumb), at, 0.0), on, "")
+                bar.fixed = 1.0 - faded
+                made.push(move bar)
+            }
         }
     }
     p.plane.settings_win.side_edge = laid.side.x + laid.side.w
@@ -765,6 +775,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
                 let r = b.rows[i].clone()
                 if !seen_of(r.rect, view) { continue }
                 let row = box_of.rows[i].clone()
+                let plate_colour: f32 = box_colour
                 if cards {
                     let from = std.f32.max(r.rect.y, view.0)
                     let high = std.f32.min(r.rect.y + r.rect.h, view.1) - from
@@ -775,22 +786,34 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
                     let seen = moved(engine.geom.rect(r.rect.x, from, r.rect.w, high), at, up)
                     let plate = bed("set:card:${row.id}", seen, top, thick, edge, corner, z.box_shade)
                     plate.icon = if hover > 0.0 && p.plane.settings_win.lit == row.id { hover.to_u32() } else { box_colour.to_u32() }
+                    plate_colour = plate.icon.to_f32()
                     made.push(move plate)
                     let line = piece(desk.scene.SET_EDGE, "set:edge:${row.id}", seen, face, "")
                     line.extra = corner
                     line.fixed = z.line_shade
+                    let ruled = if p.night { z.box_line_night } else { z.box_line }
+                    if ruled > 0.0 && plate_colour > 0.0 { outlined(mut line, ruled, plate_colour) }
                     made.push(move line)
                 }
                 let first = made.len()
                 if row.way == .Pictures {
                     // the desk as it is: the picture of the wallpaper chosen, else of the look in use
                     if (desk.settings_page.preview_wide(z, row) > 0.0 || desk.settings_page.preview_over(z, row) > 0.0) && seen_of(r.control, view) && preview.len() > 0 {
-                        let desk_ = piece(desk.scene.SET_THUMB, "set:preview", moved(r.control, at, up), face, "")
+                        let desk_ = piece(desk.scene.SET_THUMB, "set:preview", moved(r.control.grow(-z.preview_frame), at, up), face, "")
                         desk_.other = preview.clone()
                         desk_.extra = std.f32.min(z.box_radius * 2.0, 8.0)
                         desk_.cut = cut
                         desk_.rank = 0
                         made.push(move desk_)
+                        if z.preview_frame > 0.0 {
+                            // the screen round it: drawn after it, so it lies on it
+                            let screen = piece(desk.scene.SET_THUMB, "set:preview:screen", moved(r.control, at, up), face, "")
+                            screen.other = if p.night { "omaplane-screen-night" } else { "omaplane-screen" }
+                            screen.extra = r.control.w * 0.047
+                            screen.cut = cut
+                            screen.rank = 0
+                            made.push(move screen)
+                        }
                     }
                     for c in 0..r.choices.len() {
                         let cell = r.choices[c]
@@ -913,6 +936,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
                         if z.switch_w > 0.0 {
                             sw.extra = 1.0
                             sw.at = [z.switch_off, z.switch_round]
+                            dressed(mut sw, z, p.night)
                         }
                         made.push(move sw)
                     }
@@ -921,6 +945,9 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
                         let sl = desk.scene.part(desk.scene.SLIDER, "set:${row.id}", control, face)
                         if light { sl.colour = engine.palette.INK }
                         if row.dim { sl.held = desk.scene.HELD_DISABLED }
+                        sl.bar = engine.geom.rect(0.0, 0.0, z.knob_dot, z.knob_dot)
+                        let way = if p.night { z.switch_line_night } else { z.switch_line }
+                        if way > 0.0 { sl.tint = way.to_u32() }
                         sl.fixed = if row.to > row.from { (row.value - row.from) / (row.to - row.from) * 100.0 } else { 0.0 }
                         made.push(move sl)
                     }
@@ -1003,6 +1030,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
                     key.rank = 0
                     key.fixed = 1.0
                     key.at = if row.dim && row.id.starts_with(desk.settings_page.MENU_ROW) { [1.0, 0.0] } else { [0.0, z.key_shade] }
+                    controlled(mut key, z, p.night)
                     made.push(move key)
                 } else if row.way == .Status {
                     let said = words("set:status:${row.id}", control, face, row.says, z.size, engine.palette.MUTE)
@@ -1018,6 +1046,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
                     if z.list_wide > 0.0 && row.way != .Link {
                         list.at = [1.0, 0.0]
                         list.extra = z.side_pill
+                        controlled(mut list, z, p.night)
                     }
                     made.push(move list)
                 }
@@ -1048,11 +1077,15 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
         }
         made.push(move key)
     }
-    // the content's bar, while it moves
-    if most > 0.0 && p.plane.settings_win.turned != 0 {
+    // the content's bar, while it moves, and with bars that come with a scroll a little after
+    let moving = p.plane.settings_win.turned != 0
+    let faded = if most > 0.0 { p.bar_shown("set:page", up, moving) } else { 0.0 }
+    if faded > 0.0 && (moving || p.bars_come_and_go()) {
         let high = z.tall - from - 6.0
         let thumb = std.f32.max(high * high / (high + most), 24.0)
-        made.push(piece(desk.scene.SET_BAR, "set:bar:page", moved(engine.geom.rect(z.wide - 9.0, from + (high - thumb) * up / most, 5.0, thumb), at, 0.0), top, ""))
+        let bar = piece(desk.scene.SET_BAR, "set:bar:page", moved(engine.geom.rect(z.wide - 9.0, from + (high - thumb) * up / most, 5.0, thumb), at, 0.0), top, "")
+        bar.fixed = 1.0 - faded
+        made.push(move bar)
     }
     // the suggestions under the search field, over the page
     if asked && z.suggest > 0.0 && p.plane.settings_win.typing {
@@ -1146,6 +1179,36 @@ fn words(name: str, r: engine.geom.Rect, face: u32, text: str, size: f32, colour
 
 /// `shade`: more than 0, a flat fill of the window's own face with this much ink over it (by night lighter than the
 /// window, by day darker); 0, a plate of the look's hollows.
+/// A part with a line of its own round an inside of its own, both 0xrrggbb and one (settings_draw.blood).
+fn outlined(mut part: desk.scene.Part, line: f32, inside: f32) {
+    part.tint = line.to_u32()
+    part.icon = inside.to_u32()
+}
+
+/// A key or a drop-down in the colours its window states for one, where it states them: the darker foot by day or the
+/// lighter top by night is a line of its own just inside the corners.
+fn controlled(mut part: desk.scene.Part, z: kit.pages.Sizes, night: bool) {
+    let fill = if night { z.control_night } else { z.control_fill }
+    let line = if night { z.control_line_night } else { z.control_line }
+    let edge = if night { z.control_top_night } else { z.control_foot }
+    if fill <= 0.0 || line <= 0.0 { return }
+    outlined(mut part, line, fill)
+    if edge > 0.0 {
+        let r = part.r
+        let y = if night { r.y } else { r.y + r.h - 1.0 }
+        part.bar = engine.geom.rect(r.x + part.extra, y, std.f32.max(r.w - 2.0 * part.extra, 0.0), 1.0)
+        part.colour = (edge - 1.0).to_u32()
+    }
+}
+
+/// A switch with a disc, with the window's own line while it is off and how its disc grows when it is pointed at.
+pub fn dressed(mut sw: desk.scene.Part, z: kit.pages.Sizes, night: bool) {
+    let line = if night { z.switch_line_night } else { z.switch_line }
+    let box_colour = if night { z.box_night } else { z.box_fill }
+    if line > 0.0 && box_colour > 0.0 { outlined(mut sw, line, box_colour) }
+    sw.bar = engine.geom.rect(0.0, 0.0, z.switch_grow, z.switch_press)
+}
+
 fn bed(name: str, r: engine.geom.Rect, face: u32, thick: f32, edge: f32, corner: f32, shade: f32) -> desk.scene.Part {
     let part = piece(desk.scene.SET_BED, name, r, face, "")
     part.fixed = thick
@@ -1359,7 +1422,7 @@ fn Page.setting_off_slid(mut p: Page, row: desk.settings_page.ShownRow, to: f32)
 }
 
 /// The held slider is let go of.
-fn Page.settings_let_go(mut p: Page) {
+fn Page.settings_let_go(mut p: Page) needs { std.sys.Fs } {
     let id: str = std.mem.take(mut p.plane.settings_win.slide)
     let held = std.mem.replace(mut p.plane.settings_win.held, Option<f32>.None)
     if id == "display.drag" { p.displays_drop() }
@@ -1576,6 +1639,19 @@ fn Page.settings_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool n
     }
     p.settings_redraw()
     true
+}
+
+/// `settings.do`: the keys of the page's head, and Ctrl+F.
+fn Page.settings_done(mut p: Page, what: str) -> desk.act.Answer {
+    if p.plane.settings_win.id == 0 { return desk.act.no("no settings window is open") }
+    if what == "find" {
+        p.plane.settings_win.typing = true
+        p.plane.settings_win.query.select_all()
+        p.settings_redraw()
+    } else {
+        p.settings_back(what == "forward")
+    }
+    desk.act.done()
 }
 
 /// The wheel over the window: a row a notch, the column's over the column. It glides there.
@@ -1837,7 +1913,7 @@ fn Page.settings_use(mut p: Page, name: str, way: i32) needs { host.wire.Wire, h
     } else if way != 0 && (row.way == .List || row.way == .Dots || row.way == .Themes) {
         if row.choices.is_empty() { return }
         let n = row.choices.len().to_i64()
-        let k = ((row.value.to_i64() + way.to_i64() + n) % n).to_u64()
+        let k = if row.way == .Dots { desk.settings_page.dot_along(row, row.value.to_u64(), way.to_i64()) } else { ((row.value.to_i64() + way.to_i64() + n) % n).to_u64() }
         let call = if id == desk.settings_page.LOOK { desk.act.call("look").word("which", row.choices[k]) } else { desk.act.call("setting.set").word("id", id).num("value", k.to_f32()) }
         p.do_(call)
     } else if way == 0 && row.way == .List {

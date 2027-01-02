@@ -1,0 +1,254 @@
+namespace desk.app
+
+priv fn kind_of(text: str) -> u32 { net_kind(text, NetOwn {}) }
+
+priv fn url(text: str) -> str { if net_url(text) is .Some(u) { "${u.host} ${u.port} ${u.path}" } else { "" } }
+
+priv fn leave(net: bool, local: bool) -> NetLeave { NetLeave { net, local, hosts: ["*"], local_hosts: ["*"], stands: [] } }
+
+priv fn named(l: NetLeave, host: str, port: u32) -> (bool, bool) { l.names(NetUrl { https: false, host: host.clone(), port, path: "/" }) }
+
+priv fn picked(l: NetLeave, host: str, found: [str]) -> str {
+    match net_pick(l, NetUrl { https: false, host: host.clone(), port: 80, path: "/" }, found, NetOwn {}) {
+        .Ok(a) => "to $a"
+        .Err(why) => why.clone()
+    }
+}
+
+test "net address: each is public, of the home network, of this computer, or never" {
+    for a in ["1.1.1.1", "93.184.216.34", "172.15.0.1", "172.32.0.1", "192.169.0.1", "100.63.0.1", "100.128.0.1", "198.20.0.1", "223.255.255.255", "2606:4700:4700::1111", "2a00:1450:4001::8a"] { assert kind_of(a) == ADDR_PUBLIC }
+    for a in ["10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.1.1", "100.64.0.1", "100.127.255.254", "fc00::1", "fd12:3456::7"] { assert kind_of(a) == ADDR_HOME }
+    for a in ["127.0.0.1", "127.255.255.254", "::1", "0:0:0:0:0:0:0:1"] { assert kind_of(a) == ADDR_SELF }
+    // multicast, broadcast, set aside, the clouds' keys, and IPv4 dressed as IPv6
+    for a in ["0.0.0.0", "0.1.2.3", "224.0.0.1", "239.255.255.250", "240.0.0.1", "255.255.255.255", "192.0.0.1", "192.0.2.7", "192.88.99.1", "198.18.0.1", "198.19.0.1", "198.51.100.1", "203.0.113.9", "169.254.169.254", "169.254.170.2", "100.100.100.200", "168.63.129.16", "fd00:ec2::254", "::", "::127.0.0.1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:1.1.1.1", "64:ff9b::7f00:1", "2002:7f00:1::", "2001:0:4136:e378:8000:63bf:3fff:fdd2", "2001:db8::1", "3fff::1", "fe80::1", "ff02::1", "fe80::1%eth0", "5f00::1", "nonsense", "1.1.1", "01.1.1.1"] { assert kind_of(a) == ADDR_NEVER }
+}
+
+test "net address: this computer's own public-looking addresses and its neighbours are not public" {
+    let inet6 = "2a0201234567000000000000000000ab 02 40 00 80 eth0\n00000000000000000000000000000001 01 80 10 80 lo\n"
+    let trie = "Local:\n  +-- 0.0.0.0/0 3 0 5\n     |-- 93.184.216.34\n        /32 host LOCAL\n     |-- 93.184.216.255\n        /32 link BROADCAST\n"
+    let own = net_own(trie, inet6)
+    assert net_kind("93.184.216.34", own) == ADDR_SELF && net_kind("93.184.216.35", own) == ADDR_PUBLIC
+    assert net_kind("2a02:123:4567::ab", own) == ADDR_SELF
+    assert net_kind("2a02:123:4567::99", own) == ADDR_HOME
+    assert net_kind("2a02:123:4568::99", own) == ADDR_PUBLIC
+}
+
+test "net url: read strictly, with no name or password before the host" {
+    assert url("http://example.org") == "example.org 80 /"
+    assert url("HTTPS://Example.ORG/A?b=1#c") == "example.org 443 /A?b=1"
+    assert url("http://example.org:8000/;stream.mp3") == "example.org 8000 /;stream.mp3"
+    assert url("http://example.org?x") == "example.org 80 /?x"
+    assert url("http://[2606:4700::1111]:81/x") == "2606:4700::1111 81 /x"
+    for bad in ["ftp://example.org/", "file:///etc/passwd", "gopher://a/", "//example.org/", "example.org", "http:/example.org", "http://", "http://user@example.org/", "http://example.org@127.0.0.1/", "http://a:b@example.org/", "http://exa mple.org/", "http://example.org\\@evil.org/", "http://example.org/\r\nHost: a", "http://ex%61mple.org/", "http://exämple.org/", "http://example.org./", "http://.example.org/", "http://a..b/", "http://example.org:0/", "http://example.org:65536/", "http://example.org:+80/", "http://example.org:/", "http://example.org:80:90/", "http://[::1/", "http://[::1]x/", "http://::1/", "http://[example.org]/", "http://[fe80::1%25eth0]/"] { assert url(bad) == "" }
+    // other spellings of an IPv4 address are no names either
+    for bad in ["127.1", "2130706433", "017700000001", "0x7f000001", "0x7f.0.0.1", "127.0.0.01", "127.0.0.0x1", "1.2.3.4.5", "999.1.1.1", "foo.123"] { assert url("http://$bad/") == "" }
+    let long: str = "http://a.org/"
+    for _ in 0..500u64 { long.push("0123456789") }
+    assert url(long) == ""
+}
+
+test "net rights: net never reaches a near address and local never a public one, by any name" {
+    let net = leave(true, false)
+    let local = leave(false, true)
+    let both = leave(true, true)
+    assert picked(net, "a.org", ["93.184.216.34"]) == "to 93.184.216.34"
+    assert picked(net, "a.org", ["2606:4700::1111", "93.184.216.34"]) == "to 93.184.216.34"
+    for near in ["127.0.0.1", "10.0.0.2", "192.168.0.1", "::1", "fd00::5"] {
+        assert picked(net, "a.org", [near.clone()]).contains("may not reach")
+        assert picked(local, "a.org", [near.clone()]) == "to $near"
+    }
+    assert picked(local, "a.org", ["93.184.216.34"]) == "the app may reach near addresses only"
+    for never in ["169.254.169.254", "224.0.0.1", "fd00:ec2::254", "::ffff:127.0.0.1"] { assert picked(both, "a.org", [never.clone()]) == "that address is not one an app may reach" }
+    // one near address among far ones, as a name that resolves to both
+    assert picked(net, "a.org", ["93.184.216.34", "127.0.0.1"]) == "that host has both near and far addresses"
+    assert picked(both, "a.org", ["93.184.216.34", "10.0.0.1"]) == "that host has both near and far addresses"
+    assert picked(net, "a.org", []) == "no such host"
+    assert picked(leave(false, false), "a.org", ["93.184.216.34"]) == "it is not an address the app may reach"
+}
+
+test "net rights: a host not named is refused before it is looked up, and a near one is named with its port" {
+    let l = NetLeave { net: true, local: true, hosts: ["api.example.org"], local_hosts: ["nas.local:80", "[::1]:8000"], stands: [] }
+    assert named(l, "api.example.org", 80) == (true, false)
+    assert named(l, "api.example.org", 9999) == (true, false)
+    assert named(l, "example.org", 80) == (false, false)
+    assert named(l, "evil-api.example.org", 80) == (false, false)
+    assert named(l, "nas.local", 80) == (false, true)
+    assert named(l, "nas.local", 22) == (false, false)
+    assert named(l, "::1", 8000) == (false, true)
+}
+
+test "net redirect: where it sends on is read as strictly as the first address" {
+    assert redirected("/b") == "https://a.org:443/b"
+    assert redirected("c") == "https://a.org:443/x/c"
+    assert redirected("?q=2") == "https://a.org:443/x/y?q=2"
+    assert redirected("//b.org/p") == "https://b.org:443/p"
+    assert redirected("http://127.0.0.1/") == "http://127.0.0.1:80/"
+    assert redirected("http://[::1]:9/") == "http://[::1]:9/"
+    assert redirected("file:///etc/passwd") == "" && redirected("ftp://b.org/") == "" && redirected("data:x") == ""
+    assert redirected("c?a=b:d") == "https://a.org:443/x/c?a=b:d"
+    assert redirected("http://u@b.org/") == "" && redirected("http://2130706433/") == "" && redirected("//b.org@c.org/") == ""
+    // a near address is read, and then refused like any
+    assert picked(leave(true, false), "127.0.0.1", ["127.0.0.1"]).contains("may not reach")
+}
+
+priv fn redirected(to: str) -> str {
+    let base = NetUrl { https: true, host: "a.org", port: 443, path: "/x/y?z=1" }
+    if net_redirect(base, to) is .Some(u) { net_written(u) } else { "" }
+}
+
+priv fn asked(text: str) -> Vec<NetAsk> { bundle_said("{\"asks\":[$text]}").net.view_of().to_vec() }
+
+priv fn manifest(asks: str, more: str) -> BundleInfo { bundle_manifest("/a/x.omaplane", "id = \"a\"\nabi = 1\nasks = $asks\n$more\n") }
+
+test "net asks: a plain GET with no header but Accept; anything else is not sent" {
+    let a = asked(r#"{"fetch":{"id":7,"url":"http://a.org/","accept":"application/json"}}"#)
+    assert a.len() == 1 && a[0].what == NET_FETCH && a[0].id == 7 && a[0].plain && a[0].accept == "application/json"
+    for bad in [r#"{"fetch":{"id":1,"url":"x","method":"POST"}}"#, r#"{"fetch":{"id":1,"url":"x","body":"a"}}"#, r#"{"fetch":{"id":1,"url":"x","accept":"a\r\nHost: b"}}"#] {
+        let b = asked(bad)
+        assert b.len() == 1 && !b[0].plain && b[0].accept == ""
+    }
+    let s = asked(r#"{"sound":{"volume":250,"play":"http://a.org/s"}}"#)
+    assert s.len() == 2 && s[0].what == NET_VOLUME && s[0].number == 100 && s[1].what == NET_PLAY
+    assert asked(r#"{"sound":{"stop":true}}"#)[0].what == NET_STOP
+    assert asked(r#"{"sound":"loud"},{"fetch":3}"#).is_empty()
+}
+
+test "net rights: what app.toml may ask, and the question names each right" {
+    let r = manifest("[\"net\", \"sound\"]", "net_hosts = [\"*\"]")
+    assert r.why.is_empty() && r.net && r.sound && !r.local && !r.terminal && right_asks(r)
+    let (question, means) = right_question(r, "Radio")
+    assert question == "Let “Radio” use the internet and play sound?"
+    assert means == "It asks to use the internet (any address) and play sound. A changed app is asked about again."
+    assert !means.contains("files") && right_question(manifest("[\"files\", \"net\"]", "net_hosts = [\"*\"]"), "F").1.contains("It could send on the files you open in it.")
+    let n = manifest("[\"local\"]", "local_hosts = [\"nas.local:80\", \"nas.local\", \"u@h:1\"]")
+    assert n.why.is_empty() && n.local_hosts == ["nas.local:80"]
+    assert right_question(n, "N").1.contains("use devices on your home network and services on this computer (nas.local:80)")
+    let many = manifest("[\"net\"]", "net_hosts = [\"A.org\", \"b.org\", \"c.org\", \"d.org/x\", \"127.1\"]")
+    assert many.net_hosts == ["a.org", "b.org", "c.org"] && right_question(many, "M").1.contains("a.org, b.org and 1 more")
+    assert !manifest("[\"net\"]", "").why.is_empty() && !manifest("[\"local\"]", "local_hosts = [\"nas\"]").why.is_empty()
+    for newer in ["[\"serve\"]", "[\"net\", \"video\"]", "[\"terminal\", \"net\"]", "\"net\""] { assert !manifest(newer, "net_hosts = [\"*\"]").why.is_empty() }
+    assert manifest("[]", "").why.is_empty() && !right_asks(manifest("[]", ""))
+    assert manifest("[\"terminal\"]", "").terminal && manifest("[\"files\"]", "").files
+}
+
+test "net rights: without the yes, or for what the app did not ask, no process is started" {
+    let fetch = NetAsk { what: NET_FETCH, url: "http://a.org/" }
+    let play = NetAsk { what: NET_PLAY, url: "http://a.org/s" }
+    let radio = manifest("[\"net\", \"sound\"]", "net_hosts = [\"*\"]")
+    assert net_why_not(radio, false, 0, fetch) == "you have not allowed it" && net_why_not(radio, false, 0, play) == "you have not allowed it"
+    assert net_why_not(radio, true, 0, fetch).is_empty() && net_why_not(radio, true, 0, play).is_empty()
+    assert net_why_not(radio, true, NET_AT_ONCE, fetch) == "too many at once"
+    assert net_why_not(radio, true, 0, NetAsk { what: NET_FETCH, plain: false }) == "only a plain GET can be asked for now"
+    let quiet = manifest("[\"net\"]", "net_hosts = [\"*\"]")
+    assert net_why_not(quiet, true, 0, play) == "the app does not ask to play sound"
+    let none = manifest("[]", "")
+    assert net_why_not(none, true, 0, fetch) == "the app does not ask for the internet"
+    assert net_why_not(manifest("[\"sound\"]", ""), true, 0, play) == "the app does not ask for the internet"
+}
+
+test "net sound: a stream's titles are taken out of its bytes, and volume goes as a slider's does" {
+    let i = NetIcy { every: 4 }
+    i.left = i.every
+    let sound: Vec<u8> = []
+    let stream = std.bytes.of_str("abcd")
+    stream.push(2u8)
+    stream.push_bytes(std.bytes.of_str("StreamTitle='So';").view_of())
+    for _ in 0..15u64 { stream.push(0u8) }
+    stream.push_bytes(std.bytes.of_str("efgh").view_of())
+    stream.push(0u8)
+    stream.push_bytes(std.bytes.of_str("ij").view_of())
+    // however the bytes come cut
+    let title: str = ""
+    for at in 0..stream.len() { if i.take(stream.view_of()[at..at + 1], mut sound) is .Some(t) { title = t.clone() } }
+    assert title == "So" && std.text.from_utf8_lossy(sound) == "abcdefghij"
+    assert net_loud(100) == 1.0 && net_loud(0) == 0.0 && net_loud(50) < 0.2
+}
+
+// ---- titles of an Ogg stream, and the bars ----
+
+priv fn ogg_page(mut out: Vec<u8>, kind: u8, serial: u8, body: [u8]) {
+    for b in std.bytes.of_str("OggS") { out.push(b) }
+    out.push(0u8)
+    out.push(kind)
+    for _ in 0..8u64 { out.push(0u8) }
+    out.push(serial)
+    for _ in 0..11u64 { out.push(0u8) }
+    let many = body.len() / 255 + 1
+    out.push(many.to_u8())
+    for i in 0..many { out.push(if i + 1 < many { 255u8 } else { (body.len() % 255).to_u8() }) }
+    for b in body { out.push(b) }
+}
+
+priv fn made_comments(notes: [str]) -> Vec<u8> {
+    // FLAC's block of comments: kind 4, a length, no maker's name
+    let out: Vec<u8> = [132u8, 0u8, 0u8, 0u8]
+    for n in [0u64, notes.len()] {
+        out.push(n.to_u8())
+        for _ in 0..3u64 { out.push(0u8) }
+    }
+    for note in notes {
+        out.push((note.len() % 256).to_u8())
+        out.push((note.len() / 256).to_u8())
+        for _ in 0..2u64 { out.push(0u8) }
+        for b in std.bytes.of_str(note) { out.push(b) }
+    }
+    out
+}
+
+priv fn made_stream(serial: u8, notes: [str]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let head: Vec<u8> = [127u8]
+    for b in std.bytes.of_str("FLAC") { head.push(b) }
+    ogg_page(mut out, 2u8, serial, head.view_of())
+    ogg_page(mut out, 0u8, serial, made_comments(notes).view_of())
+    out
+}
+
+test "net sound: an Ogg stream's titles are read at each stream of its chain, in pieces of any size" {
+    let long: str = "title=${std.text.join(Vec.filled(60, "long "), "")}"
+    let all = made_stream(1u8, ["ARTIST=Nobody", "TITLE=A Made-up Song"])
+    for b in made_stream(2u8, [long]) { all.push(b) }
+    let ogg = NetOgg {}
+    let said: Vec<str> = []
+    let at: u64 = 0
+    while at < all.len() {
+        let n = std.num.min(7u64, all.len() - at)
+        if ogg.take(all.view_of()[at..at + n]) is .Some(t) { said.push(t.clone()) }
+        at += n
+    }
+    assert said.len() == 2 && said[0] == "Nobody - A Made-up Song" && said[1].starts_with("long long") && said[1].len() == 120
+    assert ogg.held.len() < 27
+}
+
+test "net sound: lengths that lie, and what is no Ogg, say no title" {
+    assert ogg_comments([255u8, 255u8, 255u8, 255u8], 0).is_none()
+    assert ogg_comments([0u8, 0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8], 0).is_none()
+    let other = NetOgg {}
+    assert other.take(std.bytes.of_str("ID3 and on")).is_none() && other.held.is_empty()
+    assert other.take(made_stream(1u8, ["TITLE=x"]).view_of()).is_none()
+}
+
+test "net sound: a made tone stands up in its own band, and silence in none" {
+    let tone: Vec<f32> = []
+    for i in 0..2048u64 { tone.push(std.f32.sin(6.2831853 * 1000.0 * i.to_f32() / 48000.0)) }
+    let bars = bars_bands(tone.view_of())
+    let top: u64 = 0
+    for i in 0..32u64 { if bars[i] > bars[top] { top = i } }
+    // 1 kHz of bands 40 Hz to 16 kHz, each 1.2 times the one before
+    assert top >= 16 && top <= 18 && bars[top] > 90 && bars[2] < 20 && bars[30] < 20
+    assert bars_bands(Vec.filled(2048, 0.0f32).view_of()) == [0u8; 32]
+    let line = bars_line(bars)
+    assert bars_said(line).len() == 32 && bars_said("{\"sound\":{\"bars\":[1,2]}}").is_empty() && bars_said("{\"sound\":{\"playing\":{}}}").is_empty()
+    assert bars_fall([50u8; 32], [0u8; 32])[0] == 43u8 && bars_fall([5u8; 32], [0u8; 32])[0] == 0u8
+}
+
+test "net asks later: the app says so, a copy keeps it, and its ask for the question is heard" {
+    let later = manifest("[\"net\"]", "net_hosts = [\"a.test\"]\nask_later = true")
+    assert later.ask_later && later.net && bundle_info_copy(later).ask_later
+    assert !manifest("[\"net\"]", "net_hosts = [\"a.test\"]").ask_later
+    assert bundle_said("{\"asks\":[{\"rights\":{\"ask\":true}}]}").ask_rights && !bundle_said("{\"asks\":[{\"timer\":{\"ms\":500}}]}").ask_rights
+    // without the yes nothing is started, whoever asks (a window's turn and the wallpaper's run alike)
+    let net = NetWin {}
+    let fetch = NetAsk { what: NET_FETCH, id: 1, url: "https://a.test/" }
+    assert net_refused(mut net, later, false, fetch) == "you have not allowed it" && net_refused(mut net, later, true, fetch).is_empty()
+}

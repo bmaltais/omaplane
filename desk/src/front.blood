@@ -269,7 +269,7 @@ fn Page.front_place(p: Page) -> (f32, f32, f32) {
         let from_edge = p.v.front.shown && of == kit.look.NOTICE_IN && p.look.chrome.notice.slide
         let dx = if from_edge { p.v.w.to_f32() - p.v.front.layout.panel.x } else { m.dx }
         // a sheet comes out from under the title bar, and goes back, all of its height
-        let dy = if p.asking_page() && p.v.front.closing.sheet.is_some() { -p.v.front.layout.panel.h } else { m.dy }
+        let dy = if p.asking_page() && p.v.front.closing.sheet is .Some(s) && !s.middle { -p.v.front.layout.panel.h } else { m.dy }
         return (p.page_seen(of, p.v.front.shown, t), std.f32.round(dy * left), std.f32.round(dx * left))
     }
     let eased = if t >= 1.0 { 1.0 } else if t <= 0.0 { 0.0 } else { engine.anim.bezier(t, p.look.motion.curve) }
@@ -555,6 +555,7 @@ fn Page.front_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool need
     let page = std.num.max(p.v.front.layout.seen, 1u64)
     let steps = chosen < count && p.v.front.entries[chosen].steps
     let c = if key >= 65 && key <= 90 { key + 32 } else { key }
+    if key != outside.XK_TAB && key != outside.XK_LEFT_TAB { p.search.scopes.walked = false }
     if key == outside.XK_ESCAPE {
         if ctrl {
             // as with an app: the keys go back to the plane
@@ -582,6 +583,8 @@ fn Page.front_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool need
         if !again { p.search_scope(key - 48) }
     } else if key == outside.XK_BACKSPACE && p.v.front.query.text.is_empty() && p.search.scopes.on != 0 {
         if !again { p.search_scope(0) }
+    } else if key == outside.XK_TAB && !shift && !ctrl && p.tab_take() {
+        // into the row, which says so
     } else if key == outside.XK_TAB && !shift && p.complete_take() {
         // the Mac's key for what the field shows: without it Tab goes down the rows
     } else if key == outside.XK_RIGHT && !shift && !ctrl && !again && !steps && p.complete_take() {
@@ -589,9 +592,11 @@ fn Page.front_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool need
     } else if count == 0 && p.look.chrome.search.bare && p.v.front.query.text.is_empty() && (key == outside.XK_TAB || key == outside.XK_DOWN) {
         // the field alone: the Mac's key for what was used before
         if !again { p.v.front.asked = .Some(.Reveal) }
+        p.search.scopes.walked = true
     } else if key == outside.XK_TAB || key == outside.XK_LEFT_TAB {
         // down and up with the left hand
         let back = shift || key == outside.XK_LEFT_TAB
+        p.search.scopes.walked = true
         p.front_choose(if !back { chosen + 1 } else if chosen > 0 { chosen - 1 } else { 0 })
     } else if key == outside.XK_UP && p.search_earlier() {
         // an earlier search is back in the field
@@ -843,7 +848,13 @@ fn Page.front_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
         icons.push(p.icons.get(path, engine.ffi.ICON_PX.to_f32()))
     }
     let end = if asking || p.v.front.naming != 0 { desk.scene.FieldEnd {} } else { p.field_end() }
-    p.v.front.parts = if asking { desk.scene.ask_parts(layout.panel, card, asked, [p.v.front.closing.no.clone(), p.v.front.closing.yes.clone()], kind, p.night) } else if p.v.front.naming != 0 { desk.scene.name_parts(layout) } else { desk.scene.search_parts(layout, p.v.front.entries, icons, p.v.front.first, p.v.front.chosen, p.v.front.note, end, (p.scope_field(), p.search.words.none.clone()), p.look.chrome.search.none_text) }
+    // its bar is of slabs, which do not fade: it goes at the middle of the fade
+    let barred = layout.count > layout.seen && p.bar_shown("front", p.v.front.first.to_f32(), p.v.front.drag is .Thumb(_)) > 0.5
+    p.v.front.parts = if asking { desk.scene.ask_parts(layout.panel, card, asked, [p.v.front.closing.no.clone(), p.v.front.closing.yes.clone()], kind, p.night) } else if p.v.front.naming != 0 { desk.scene.name_parts(layout) } else { desk.scene.search_parts(layout, p.v.front.entries, icons, p.v.front.first, p.v.front.chosen, p.v.front.note, end, (p.scope_field(), p.search.words.none.clone()), p.look.chrome.search.none_text, barred) }
+    // a row does not say what Tab does while Tab walks past it
+    if p.search.scopes.walked {
+        for i in 0..p.v.front.parts.len() { if p.v.front.parts[i].kind == desk.scene.ROW && p.v.front.parts[i].extra == desk.scene.ROW_TAB { p.v.front.parts[i].hint = "" } }
+    }
     if !asking && p.v.front.naming == 0 { p.scope_parts() }
     let focus: u32 = if p.v.front.keys { 2 } else { 0 }
     if asking {
@@ -907,11 +918,12 @@ fn quad(mut out: Vec<engine.ffi.FrontVertex>, w: f32, h: f32, r: engine.geom.Rec
 }
 
 /// The quad of icon `icon` (its slot plus one) over `r`.
-fn picture_quad(mut out: Vec<engine.ffi.FrontVertex>, w: f32, h: f32, icon: u32, r: engine.geom.Rect, dark: f32 = 0.0) {
+/// `faded`: how much of it is left out, 0 to 1.
+fn picture_quad(mut out: Vec<engine.ffi.FrontVertex>, w: f32, h: f32, icon: u32, r: engine.geom.Rect, dark: f32 = 0.0, faded: f32 = 0.0) {
     let (x, y, side) = engine.ffi.icon_place(icon - 1)
     let u = x.to_f32()
     let v = y.to_f32()
-    quad(mut out, w, h, r, [u, v, u + side.to_f32(), v + side.to_f32()], [dark, 0.0, 0.0, 0.0])
+    quad(mut out, w, h, r, [u, v, u + side.to_f32(), v + side.to_f32()], [dark, faded, 0.0, 0.0])
 }
 
 /// `picture_quad` of what of `r` lies in `seen`.
@@ -954,14 +966,14 @@ fn shadow_quad(mut out: Vec<engine.ffi.FrontVertex>, w: f32, h: f32, r: engine.g
 fn Page.front_send(mut p: Page, g: u64, plane_changed: bool) needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     p.choose_send(g)
     let lies = p.v.pointing.lies
-    if !p.v.front.used && !p.hud_used() && !p.v.overview.used && !p.v.spread.page.used && !lies && !p.v.pointing.sent && p.stow.flights.is_empty() && p.moving.ghosts.is_empty() && p.moving.peeks.is_empty() {
+    if !p.v.front.used && !p.hud_used() && !p.v.overview.used && !p.v.spread.page.used && !lies && !p.v.pointing.sent && p.stow.flights.is_empty() && p.moving.ghosts.is_empty() && p.moving.peeks.is_empty() && !p.shot_drawn() && p.plane.browse.drag.is_none() && !p.v.carried.sent {
         p.v.front.moved = false
         return
     }
     let quads: Vec<engine.ffi.FrontVertex> = []
     let pages = p.hud_send(g, mut quads)
     if p.v.front.there() && p.v.front.old { p.front_build() }
-    if p.v.front.unsent && p.v.front.lent is .None {
+    if p.v.front.unsent && p.v.front.lent is .None && !p.shot_up() {
         p.text.upload(g)
         engine.ffi.Front.mesh(g, engine.ffi.OVER, p.v.front.scene.card.mesh.verts, p.v.front.scene.card.mesh.index)
         engine.ffi.Front.shade(g, engine.ffi.OVER, p.v.front.scene.card.elems, p.v.front.scene.card.surfs, p.v.front.scene.card.cells, p.v.front.scene.card.near, p.v.front.scene.card.covers)
@@ -969,7 +981,11 @@ fn Page.front_send(mut p: Page, g: u64, plane_changed: bool) needs { engine.ffi.
         engine.ffi.Front.globals(g, engine.ffi.OVER, p.v.front.globals)
         p.v.front.unsent = false
     }
-    let over = if std.mem.replace(mut p.v.front.lent, .None) is .Some(page) {
+    let over = if p.shot_up() {
+        // a screenshot's bar has the search's page
+        p.v.front.lent = .None
+        p.shot_page(g, mut quads)
+    } else if std.mem.replace(mut p.v.front.lent, .None) is .Some(page) {
         // and this one's own content goes to the card again after
         p.v.front.unsent = p.v.front.used
         page
@@ -980,7 +996,9 @@ fn Page.front_send(mut p: Page, g: u64, plane_changed: bool) needs { engine.ffi.
     p.v.pointing.sent = points > 0
     // after all other quads, whose places are counted
     let windows = p.stow_quads(mut quads)
-    let shown = over.there || points > 0 || !windows.is_empty() || pages.any { at => at.1.there }
+    p.shot_quads(mut windows, mut quads)
+    // a window being taken alone has nothing of the layer over it
+    let shown = !p.shot_bare() && (over.there || points > 0 || !windows.is_empty() || pages.any { at => at.1.there })
     let frame = engine.ffi.FrontFrame { shown, plane_changed, pages, over, points, windows }
     desk.scene.rest_on(mut frame, p.v.hud.resting)
     engine.ffi.Front.frame(g, frame, quads)
@@ -998,7 +1016,7 @@ fn Page.over_quads(mut p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engin
     let (ax, ay) = (mx + place.2, my + place.1)
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
-    let numbers: [f32; 42] = p.look.glasses[(std.num.max(p.v.front.of, 1) - 1).to_u64()]
+    let numbers: [f32; 49] = p.look.glasses[(std.num.max(p.v.front.of, 1) - 1).to_u64()]
     let strength = (if p.night { SHADOW_NIGHT } else { SHADOW_DAY }) * if p.v.front.of != 0 { kit.glass.shadow(numbers) } else { 1.0 } * p.look.shadows
     let icons: u32 = 0
     let shadows: u32 = 0
@@ -1061,7 +1079,8 @@ fn Page.over_quads(mut p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engin
     // an app's picture where a row of the menu has its sign
     if p.v.front.menu.up {
         for one in p.v.front.menu.drawn.pictures.clone() {
-            let slot = p.icons.get(one.0, 16.0)
+            let slot = p.icons.get(one.0, one.1.w)
+            if slot == 0 && !one.2.is_empty() { slot = p.icons.get(one.2, one.1.w) }
             if slot == 0 { continue }
             picture_quad(mut quads, w, h, slot, one.1.moved(place.2, place.1))
             icons += 1
@@ -1089,14 +1108,14 @@ fn Page.over_quads(mut p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engin
     p.hud_stops(mut clip, panel)
     // the pane of apps rises from behind the bar: nothing of it or of its shade is seen below the bar's top
     // and a sheet from under its window's title bar
-    let held: [u32; 4] = if p.launcher_up() { [0, 0, p.v.w, std.f32.clamp(p.v.front.start.floor, 0.0, h).to_u32()] } else if p.asking_page() && p.v.front.closing.sheet.is_some() { [0, p.v.front.layout.panel.y.to_u32(), p.v.w, p.v.h - p.v.front.layout.panel.y.to_u32()] } else { [0, 0, 0, 0] }
-    engine.ffi.FrontPage { there: true, dx: place.2, dy: place.1, seen: place.0, shadows, icons, clip, glass, under, pane: kit.glass.drawn(numbers), scale: size, about: [mx, my], keep: held }
+    let held: [u32; 4] = if p.launcher_up() { [0, 0, p.v.w, std.f32.clamp(p.v.front.start.floor, 0.0, h).to_u32()] } else if p.asking_page() && p.v.front.closing.sheet is .Some(s) && !s.middle { [0, p.v.front.layout.panel.y.to_u32(), p.v.w, p.v.h - p.v.front.layout.panel.y.to_u32()] } else { [0, 0, 0, 0] }
+    engine.ffi.FrontPage { there: true, dx: place.2, dy: place.1, seen: place.0, shadows, icons, clip, glass, under, pane: kit.glass.drawn(numbers, p.night), scale: size, about: [mx, my], keep: held }
 }
 
 /// What a pane of see-through glass over `r`, corners of `radius`, lays on what is under it: its material's own
 /// shade (`cast_ink`, `share` of it; one a plate is for components alone) or else the layer's soft shadow of strength `layer`, and the thin dark line
 /// just outside it. How many quads that took.
-fn pane_shade(mut out: Vec<engine.ffi.FrontVertex>, w: f32, h: f32, numbers: [f32; 42], r: engine.geom.Rect, radius: f32, size: f32, share: f32, night: bool, layer: f32, drop: f32) -> u32 {
+fn pane_shade(mut out: Vec<engine.ffi.FrontVertex>, w: f32, h: f32, numbers: [f32; 49], r: engine.geom.Rect, radius: f32, size: f32, share: f32, night: bool, layer: f32, drop: f32) -> u32 {
     let n: u32 = 1
     if kit.glass.cast(numbers) is .Some(c) && !c.plates {
         shadow_quad(mut out, w, h, r.grow(c.out * size).moved(0.0, (c.down + drop) * size), 0.0, .None, c.ink * share, c.soft * size)

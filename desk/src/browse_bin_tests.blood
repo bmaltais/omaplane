@@ -1,0 +1,62 @@
+namespace desk.app
+
+test "files window: bin: a trash note says where a file was, or nothing that can be gone to" {
+    assert bin_origin(trash_note("/home/robin/a b/ü%.txt", "2027-01-01T00:00:00")) == .Some("/home/robin/a b/ü%.txt")
+    assert bin_origin("[Trash Info]\nPath=relative/file\n") == .None
+    assert bin_origin("[Trash Info]\nPath=/home/robin/%2E%2E/other\n") == .None
+    assert bin_origin("[Trash Info]\nPath=/home/robin/bad%zz\n") == .None
+    assert bin_origin("[Trash Info]\nDeletionDate=x\n") == .None
+}
+
+test "files window: bin: a file goes back, its folder made again, and never over another" {
+    provide { std.sys.Host, desk.ffi.Proc } {
+        try {
+            let dir = std.r#test.TempDir.with_prefix("desk-bin")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            let trash = "$root/Trash"
+            std.sys.Fs.make_dir_all("$root/home")?
+            let from = "$root/home/sub/note.txt"
+            std.sys.Fs.make_dir_all("$root/home/sub")?
+            put_in(from, "first")?
+            assert trash_in(from, trash, 0) is .Ok(_)
+            // its folder gone meanwhile
+            std.sys.Fs.rename("$root/home/sub", "$root/home/gone")?
+            let (items, why) = put_back(["$trash/files/note.txt"], trash)
+            assert why == "" && items.len() == 1
+            assert in_file(from) == "first" && !there("$trash/files/note.txt") && !there("$trash/info/note.txt.trashinfo")
+            // a taken name: both stay as they are
+            assert trash_in(from, trash, 0) is .Ok(_)
+            put_in(from, "second")?
+            let (none, refused) = put_back(["$trash/files/note.txt"], trash)
+            assert none.len() == 0 && refused.contains("already")
+            assert in_file(from) == "second" && in_file("$trash/files/note.txt") == "first"
+            let (outside, no) = put_back([from.clone()], trash)
+            assert outside.len() == 0 && no.contains("only what lies in the bin")
+        } catch {
+            std.sys.IoError { .. } => { assert false }
+        }
+    }
+}
+
+test "files window: delete for good: only the look's chord asks, and no plain key can be one" {
+    assert delete_now_key("shift+delete", KEY_DELETE, outside.SHIFT) && delete_now_key("ctrl+alt+backspace", KEY_BACKSPACE, outside.CTRL | outside.ALT)
+    assert !delete_now_key("shift+delete", KEY_DELETE, 0u32) && !delete_now_key("shift+delete", KEY_DELETE, outside.SHIFT | outside.CTRL)
+    assert !delete_now_key("", KEY_DELETE, outside.SHIFT) && !delete_now_key("delete", KEY_DELETE, 0u32) && !delete_now_key("ctrl+alt+backspace", KEY_BACKSPACE, outside.CTRL)
+}
+
+/// `path` asked to be deleted from a made-up home's own folder.
+fn refused_here(path: str, mounts: str) -> str { delete_refused([path.clone()], "/home/robin", "/home/robin/deep/home", mounts) }
+
+test "files window: delete for good: never out of the folder, the home, or another drive" {
+    let mounts = "/dev/a / ext4 rw 0 0\n/dev/b /home/robin/a/usb\\040one vfat rw 0 0\n"
+    assert delete_refused(["/home/robin/b", "/home/robin/a/x"], "/home/robin", "/home/other", mounts).is_empty()
+    // at a drive, or holding one
+    assert !refused_here("/home/robin/a", mounts).is_empty() && !refused_here("/home/robin/a/usb one", mounts).is_empty() && refused_here("/home/robin/ab", mounts).is_empty()
+    // out of the folder, and the home's own folders
+    for bad in ["/home/other", "/home/robin", "/home/robin/../other", "/home/robin//x", "x", "/home/robin/deep"] { assert !refused_here(bad, mounts).is_empty() }
+    assert !delete_refused(["/etc"], "", "/home/x", mounts).is_empty()
+    assert !delete_refused([], "/home/robin", "/home/x", mounts).is_empty() && !delete_refused(["/etc"], "/", "/home/x", mounts).is_empty()
+    assert deleting(["/a/-rf", "/a/b"]) == .Some(["/usr/bin/find", "-P", "/a/-rf", "/a/b", "-xdev", "-delete"])
+    assert deleting([]) == .None && deleting(["a"]) == .None && deleting(["/a/"]) == .None
+}

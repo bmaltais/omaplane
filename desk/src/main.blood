@@ -27,6 +27,8 @@
 /// --agents safe|all lets programs of the same user connect to this run (agent_link_run.blood); `omaplane do 'LINE'`,
 /// `list`, `actions`, `settled` and `picture FILE` are their way from a shell (agent_link_client.blood).
 ///
+/// A desk with a window is the child of the process that was started, which starts it again after a fault
+/// (comeback.blood).
 /// `desk --windows-demo` is no desk: the window layer alone, a window on every screen, for checks (windows_demo.blood).
 /// `desk --far` is no desk either: it runs apps for a desk on another computer (far_end.blood).
 /// A desk with a window has a host for its apps: the apps' Wayland server in a process of its own
@@ -42,6 +44,8 @@ struct Opts {
     /// Seconds an app has to show a window before its slab says it shows none (0: as built).
     app_wait: u64
     times: bool
+    /// `--net-test` (bundle_net.blood).
+    net_test: Vec<str> = []
     /// The apps are served by this desk itself, not by a host.
     here: bool = false
     /// The host left by the desk this one is a restart of (0: none).
@@ -98,9 +102,14 @@ struct Opts {
     agents: u32 = 0
     /// `--at-login`: started by the unit, so not over a desk that runs (at_login.blood).
     at_login: bool = false
+    /// `--came-back N`: started again after the Nth fault of a minute (comeback.blood; 0: not).
+    came_back: u32 = 0
     /// The check of several targets on the card (targets_check.blood).
     targets: str = ""
 }
+
+/// Whether it opens a window, and is no picture.
+fn Opts.window(o: Opts) -> bool { o.shot.is_empty() && o.targets.is_empty() && o.where_is.is_empty() && !o.front_demo && !o.front_icons && !o.windows_demo }
 
 /// An accent by its name in the list, or as `#rrggbb`: its number and, past the list, its colour.
 fn accent_of(text: str) -> Option<(u32, u32)> {
@@ -184,6 +193,9 @@ fn options(args: [str]) -> Opts {
         } else if a == "--times" {
             o.times = true
             continue(i + 1)
+        } else if a == "--net-test" {
+            // a check's own server for an app's host; only in a hidden session (tools/headless.sh)
+            if next.is_empty() { o.bad = "--net-test takes host=address:port" } else { o.net_test.push(next.clone()) }
         } else if a == "--app" {
             if next.is_empty() { o.bad = "--app takes a command" } else { o.todo.push("app.start $next") }
         } else if a == "--do" {
@@ -197,6 +209,8 @@ fn options(args: [str]) -> Opts {
         } else if a == "--restarted" {
             let pid = std.num.parse_u32(next) catch { std.Malformed { .. } | std.Overflow { .. } => { 0u32 } }
             o.restarted = pid.to_i32()
+        } else if a == "--came-back" {
+            o.came_back = std.num.parse_u32(next) catch { std.Malformed { .. } | std.Overflow { .. } => { 0u32 } }
         } else if a == "--app-wait" {
             let seconds = std.num.parse_u64_radix(next, 10) catch { std.Malformed { .. } | std.Overflow => { 0 } }
             if seconds == 0 { o.bad = "--app-wait takes whole seconds" } else { o.app_wait = seconds }
@@ -261,8 +275,14 @@ struct Page {
     /// This turn of the loop only heard that an app drew or that a screen took its picture: what is worked out
     /// anew each turn but seldom changes by that waits a little (`Page.hud_gather`).
     quiet: bool = false
+    /// The scroll bars that come with a scroll (scroll_bars.blood).
+    scrolled_bars: ScrollBars = ScrollBars {}
     /// The film of the screen (record.blood).
     rec: Recorder = Recorder {}
+    /// The screenshot under way, and the small picture of the last one (shot_run.blood).
+    shot: Shooting = no_shot()
+    /// The loupe of a colour picked, and the last colours (colour_pick_run.blood).
+    loupe: Loupe = no_loupe()
     /// The settings as the person has them: the look in use, what differs from it, and the way back.
     settings: desk.editor.Editor
     /// What the page is drawn with, taken from them by `follow`: the look's numbers, the stem of its base and its name,
@@ -295,6 +315,7 @@ struct Page {
     omenu: Omenu = Omenu {}
     /// The signs other programs put up (signs.blood).
     others: Others = Others {}
+    counts: Counts = Counts {}
     /// The run that looks for files (files_run.blood).
     files_job: Option<Job> = .None
     recent: RecentList = RecentList {}
@@ -345,6 +366,8 @@ struct Page {
     /// A held drag that has gone over its screen's edge, and the pressed window whose typing is another view's
     /// (crossing.blood).
     crossed: Option<Crossed> = .None
+    /// The mouse buttons held, by what the pointer has said (`buttons_heard`).
+    buttons_down: Vec<u32> = []
     /// What a flat desktop puts back (flat.blood).
     flat: Flat = Flat {}
     /// The turn between a plane and a flat desktop under way, and whether the desk has been one of the two on the
@@ -355,6 +378,7 @@ struct Page {
     lean: Leaned = Leaned {}
     /// Minimised windows that go to a bar (stow.blood).
     stow: Stow = Stow {}
+    own_picture: OwnPictures = OwnPictures {}
     moving: Moving = Moving {}
     /// The tiling of a flat desktop (tiling.blood).
     tiling: Tiling = Tiling {}
@@ -399,6 +423,10 @@ struct Page {
     moved_at: u64 = 0
     /// The film's time while one is made; 0: the machine's (film.blood).
     clock: u64 = 0
+    /// What falls in front of the wallpaper (sky.blood).
+    sky: Sky = Sky {}
+    /// The weather said at the start, which falls when no wallpaper's app says its own.
+    sky_own: Sky = Sky {}
 }
 
 /// The layers a picture was built anew: what has to be sent.
@@ -410,6 +438,7 @@ struct Built { solid: bool, shade: bool, ink: bool, globals: bool, changed: bool
 fn Page.light(mut p: Page, night: bool) {
     p.night = night
     p.accented = kit.colour.accent(p.look.paint, p.accent, p.own, night)
+    p.look.chrome.names.mark = kit.colour.mark(p.look.paint, (p.settings.number("accent.highlight") ?? 0.0).to_u32(), p.accent, p.own, night)
 }
 
 /// Takes from the settings what the page is drawn with, after a change of them.
@@ -474,6 +503,7 @@ fn Page.paint(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, 
     p.v.scene.ink(mut p.text, p.look, p.v.parts, p.plane.model, p.v.seat, p.v.edit, p.night, head)
     p.slab_ink()
     p.desktop_paint()
+    p.appwall_clock_paint()
 }
 
 /// Does a typed action (--do), and says why not when it cannot.
@@ -493,6 +523,12 @@ fn Page.run_line(mut p: Page, line: str, tell: bool) needs { host.wire.Wire, hos
 
 /// Builds what is out of date.
 fn Page.build(mut p: Page) -> Built needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    // a window that came or went out of this view's sight asks for no layout by itself, yet `fit_bars` takes its
+    // outline up: the parts must be those of the same windows
+    if !p.v.parts_old && (p.v.view_old || p.v.ink_old) && !p.v.board && !p.v.of_plane.aside && p.plane.slab_ids() != p.v.scene.ids {
+        p.v.parts_old = true
+        p.v.solid_old = true
+    }
     if p.v.parts_old { p.layout() }
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
@@ -551,6 +587,8 @@ fn Page.build(mut p: Page) -> Built needs { engine.ffi.Hb, engine.ffi.Ft, engine
 fn Page.send(mut p: Page, g: u64) needs { std.sys.Stdio, engine.ffi.Things, engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Shows, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     p.quick_upload(g)
     p.viewer_upload(g)
+    p.bundle_canvas_upload(g)
+    p.shot_upload(g)
     // icons that have arrived go to the card; what waited for one is painted again, without its letter
     if p.icons.upload(g) {
         p.v.ink_old = true
@@ -613,6 +651,7 @@ fn Page.draw(mut p: Page, g: u64) -> bool needs { std.sys.Stdio, engine.ffi.Thin
 /// What `Gpu.draw` answers: 1 drawn, 2 a paced target cannot take a picture just now, 0 failed.
 fn Page.draw_now(mut p: Page, g: u64) -> u32 needs { std.sys.Stdio, engine.ffi.Things, engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Shows, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     p.send(g)
+    p.sky_send(g)
     let c = p.look.paint.theme(p.night).canvas
     engine.ffi.Gpu.draw(g, c[0], c[1], c[2])
 }
@@ -713,9 +752,27 @@ pub fn main() -> u8 needs { std.sys.Host } {
     if args.len() >= 2 && args[0] == "--bundles" {
         provide { std.sys.Host } { return bundle_child(args[1..args.len()]) }
     }
+    if args.len() == 2 && args[0] == "--app-net" {
+        provide { desk.ffi.Proc, std.os.Libc } {
+            provide { launch.Posix } { return net_child(args[1]) }
+        }
+    }
+    if args.len() == 2 && args[0] == "--app-folder" {
+        provide { desk.ffi.Proc, std.os.Libc, DeskWatch } {
+            provide { launch.Posix } { return folder_child(args[1]) }
+        }
+    }
     if args.len() == 2 && args[0] == "--feed" {
         provide { desk.ffi.Proc, std.os.Libc } {
             provide { launch.Posix } { return feed_child(args[1]) }
+        }
+    }
+    // a desk with a window is run as a child, and started again after a fault (comeback.blood)
+    provide { desk.ffi.Proc } {
+        provide { std.os.Libc } {
+            provide { launch.Posix } {
+                if watch_over(options(args), args) is .Some(code) { return code }
+            }
         }
     }
     // `std.Unsafe` is for the files that read and write the C libraries' memory (the window, the text)
@@ -775,7 +832,7 @@ fn run() needs { DeskWatch, QuickFile, Leave, engine.ffi.Wallpaper, engine.ffi.S
         return
     }
     // a window starts as the person left it; a picture is as shipped and as asked
-    let window = o.shot.is_empty() && o.targets.is_empty() && o.where_is.is_empty() && !o.front_demo && !o.front_icons
+    let window = o.window()
     // asked of a new install only, and not where the command line says what is to be done (choose.blood); looked
     // for before anything is written
     let new_here = window && o.movie.is_empty() && o.ops.is_empty() && o.set == 0 && o.todo.is_empty() && o.keys.is_empty() && first_look_due()
@@ -792,6 +849,7 @@ fn run() needs { DeskWatch, QuickFile, Leave, engine.ffi.Wallpaper, engine.ffi.S
     let look = chosen.drawn()?
     // those the shipped looks are written in
     engine.text.bring_fonts("${o.values}/fonts")
+    engine.text.bring_fonts("${o.values}/icons/fluent")
     let view = fresh_view(o.board)
     let p = Page {
         settings: chosen, look, based: "", named: "", edited: false, accent: 0, own: o.own, night: false
@@ -799,6 +857,9 @@ fn run() needs { DeskWatch, QuickFile, Leave, engine.ffi.Wallpaper, engine.ffi.S
         mixer: if o.demo_sound { console.mix.demo() } else { console.mix.alone() }, actions: desk.act.actions(), v: view
         text: engine.text.Type.new(), surface: engine.ffi.AppSurface { glow: 1.0, shown: 1.0 }, quit: false
         restarting: restart_from(std.os.args()), ask_look: new_here
+        // (a development setting until an app says the weather: sky.blood)
+        sky: Sky { since: std.perf.now_ns(), ..sky_said(std.sys.Env.var("OMAPLANE_SKY") ?? "") }
+        sky_own: Sky { since: std.perf.now_ns(), ..sky_said(std.sys.Env.var("OMAPLANE_SKY") ?? "") }
     }
     p.plane.kinds = kinds_here()
     // Omarchy's rows are a window's: a picture and a film have none
@@ -807,22 +868,29 @@ fn run() needs { DeskWatch, QuickFile, Leave, engine.ffi.Wallpaper, engine.ffi.S
         p.system_look()
         p.plane.settings_win.person = person_name()
     }
-    if window && o.movie.is_empty() && !p.at_login_start(o.at_login) {
+    if window && o.movie.is_empty() && !p.at_login_start(o.at_login || (o.restarted == 0 && we_stand_back())) {
         std.sys.Stdio.eprintln("desk: omaplane runs already")
         return
     }
-    // from here on the complaints are kept too
-    if window && o.movie.is_empty() { keep_complaints(o.restarted > 1) }
+    // from here on the complaints are kept too, by the one that stands by us where there is one; a keeper that is gone
+    // must not end us either way (SIGPIPE ignored)
+    if window && o.movie.is_empty() {
+        if stood_by() { let _ = desk.ffi.Proc.signal(13, 1u64) } else { keep_complaints(o.restarted > 1) }
+    }
     if window && o.movie.is_empty() {
         p.keys_start()
         p.links_start()
-        p.agent_link.asked = o.agents
+        // the person's setting opens a safe one only
+        p.agent_link.asked = if o.agents == 0 && p.settings.habit.agents_start { LINK_SAFE } else { o.agents }
     }
     if window && o.movie.is_empty() && !o.here {
         // the apps of a desk that is gone, else a host of our own: started at once, it comes up while the window
         // does (live.blood asks for its hello)
         if o.restarted > 1 { p.plane.find_left(o.restarted) }
-        if p.plane.apps.is_none() && !p.plane.find_host(0) { p.plane.start_host() }
+        // after a second fault a window of the apps may be what ends us: their host is left waiting
+        // and so may what a terminal shows: those are left running too
+        if o.came_back > 1 { p.plane.bundles.looked = true }
+        if p.plane.apps.is_none() && (o.came_back > 1 || !p.plane.find_host(0)) { p.plane.start_host() }
         p.restarting.older = p.plane.older_pid != 0
     }
     p.actions = desk.act.actions_of(p.plane.kinds)

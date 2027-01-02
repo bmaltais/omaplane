@@ -1,0 +1,461 @@
+/// Rename with several files chosen: every old and new name listed before anything is done, over the Files window.
+/// A sheet after the Mac's Finder (Replace Text, Add Text, Format), or, where the look's file says `ask_window`, a
+/// window after Microsoft PowerToys' PowerRename. One set of rules under both (rename_many.blood).
+namespace desk.app
+
+/// The fields typed in.
+const RN_FIND: u64 = 0
+const RN_WITH: u64 = 1
+const RN_ADDED: u64 = 2
+const RN_BASE: u64 = 3
+const RN_START: u64 = 4
+
+/// The chosen names being renamed in window `win`. `rows`: the list as the rules now have it, made from the listing
+/// numbered `listed`; `stale`: to be made again. `at`: the field that has the keys.
+struct ManyRename {
+    win: u32
+    folder: str
+    files: Vec<str>
+    mode: u32 = 0
+    exact: bool = false
+    words: bool = false
+    all: bool = false
+    part: u32 = 0
+    casing: u32 = 0
+    number: bool = false
+    before: bool = false
+    format: u32 = 0
+    fields: Vec<desk.scene.Editor>
+    at: u64 = 0
+    rows: Vec<Renamed> = []
+    listed: u64 = 0
+    stale: bool = true
+    scroll: f32 = 0.0
+    most: f32 = 0.0
+}
+
+fn asked_field(text: str) -> desk.scene.Editor { desk.scene.Editor { text: text.clone(), caret: text.len(), anchor: text.len(), most: NAME_MOST } }
+
+fn ManyRename.rule(m: ManyRename) -> NameRule {
+    NameRule { mode: m.mode, find: m.fields[RN_FIND].text.clone(), with: m.fields[RN_WITH].text.clone(), exact: m.exact, words: m.words, all: m.all, part: m.part, casing: m.casing, number: m.number, before: m.before, added: m.fields[RN_ADDED].text.clone(), format: m.format, base: m.fields[RN_BASE].text.clone(), start: std.num.parse_u64(m.fields[RN_START].text) catch { std.Malformed { .. } | std.Overflow => 1u64 } }
+}
+
+/// The fields in sight, in the order `Tab` goes through them.
+fn ManyRename.typed(m: ManyRename, window: bool) -> Vec<u64> {
+    if window || m.mode == MANY_REPLACE { return [RN_FIND, RN_WITH] }
+    if m.mode == MANY_ADD { return [RN_ADDED] }
+    if m.format == FORMAT_DATE { return [RN_BASE] }
+    [RN_BASE, RN_START]
+}
+
+/// A file's date as a name says it: `2026-01-31 at 13.45.02`.
+fn date_named(secs: i64, zone: i64) -> str {
+    let local = secs + zone
+    let day = std.i64.div_floor(local, 86400)
+    let date = std.time.civil_from_days(day)
+    let of = (local - day * 86400).to_u32()
+    "${date.year}-${desk.clock.two(date.month.to_u32())}-${desk.clock.two(date.day.to_u32())} at ${desk.clock.two(of / 3600)}.${desk.clock.two(of / 60 % 60)}.${desk.clock.two(of % 60)}"
+}
+
+fn Page.rename_asking(p: Page, id: u32) -> bool { p.plane.browse.many is .Some(m) && m.win == id }
+
+/// The list opens over window `k` for `files`, in the order they are listed.
+fn Page.rename_open(mut p: Page, k: u64, move files: Vec<str>) {
+    let window = p.plane.browse.look.ask_window
+    let fields: Vec<desk.scene.Editor> = []
+    for text in ["", "", "", "", "1"] { fields.push(asked_field(text)) }
+    // the Finder replaces every match, PowerRename the first until it is asked for all
+    p.plane.browse.many = .Some(ManyRename { win: p.plane.browse.wins[k].id, folder: p.plane.browse.wins[k].folder.clone(), files: move files, all: !window, fields: move fields })
+    p.plane.browse.wins[k].typed = ""
+    p.settings_redraw()
+}
+
+/// The list is made again where the rules or the folder have changed. Gone to another folder: it is closed.
+fn Page.rename_mind(mut p: Page, k: u64) {
+    let .Some(m) = p.plane.browse.many else { return }
+    if m.win != p.plane.browse.wins[k].id { return }
+    if m.folder != p.plane.browse.wins[k].folder {
+        p.plane.browse.many = .None
+        return
+    }
+    if !m.stale && m.listed == p.plane.browse.wins[k].listed { return }
+    let known: Map<str, u64> = Map.new()
+    let there_names: Map<str, bool> = Map.new()
+    for i in 0..p.plane.browse.wins[k].all.len() {
+        known.insert(p.plane.browse.wins[k].all[i].file.clone(), i)
+        there_names.insert(p.plane.browse.wins[k].all[i].file.clone(), true)
+    }
+    let items: Vec<NameItem> = []
+    let zone = p.plane.browse.zone.clone()
+    for file in m.files {
+        if known.lookup(file) is .Some(i) {
+            let dir = p.plane.browse.wins[k].all[i].dir
+            items.push(NameItem { file: file.clone(), dir, date: date_named(p.plane.browse.wins[k].all[i].modified, zone.at(p.plane.browse.wins[k].all[i].modified)) })
+        } else {
+            items.push(NameItem { file: file.clone() })
+        }
+    }
+    let rows = names_planned(m.rule(), items.view_of(), there_names)
+    let made: ManyRename = m.clone()
+    made.rows = move rows
+    made.listed = p.plane.browse.wins[k].listed
+    made.stale = false
+    p.plane.browse.many = .Some(move made)
+}
+
+/// Renames them all, when every line can and one changes.
+fn Page.rename_apply(mut p: Page, k: u64) {
+    let .Some(m) = p.plane.browse.many else { return }
+    if m.stale { return }
+    let (change, bad) = names_counted(m.rows.view_of())
+    if change == 0 || bad > 0 { return }
+    let paths: Vec<str> = []
+    let names: Vec<str> = []
+    for row in m.rows {
+        paths.push(p.browse_path(k, row.old))
+        names.push(row.new.clone())
+    }
+    p.plane.browse.acts.push(BrowseAct { what: ACT_RENAME_MANY, win: m.win, folder: m.folder.clone(), paths, names })
+    p.plane.browse.many = .None
+    p.settings_redraw()
+}
+
+// The parts.
+
+/// A box typed in: the field `i`, with the keys or not, and what it says when it is empty.
+fn Laid.asked_box(mut l: Laid, name: str, x: f32, y: f32, w: f32, edit: desk.scene.Editor, here: bool, hint: str) {
+    l.fill("$name-bed", x, y, w, 26.0, Fill { token: .Some(engine.palette.WELL), rgb: 0 }, 5.0)
+    if here {
+        l.field("$name-text", x + 6.0, y + 13.0, w - 12.0, edit, 13.0)
+    } else {
+        let empty = edit.text.is_empty()
+        let _ = l.said("$name-text", x + 10.0, y + 13.0, w - 18.0, if empty { hint } else { edit.text }, 13.0, if empty { engine.palette.MUTE } else { engine.palette.INK }, 400u32, 0.0)
+    }
+    let _ = l.hit(name, x, y, w, 26.0, 0u32)
+}
+
+/// A card is about to lie at `x`, `y`: nothing under it is pressed, and the pictures under it are taken away, which
+/// are drawn over all else.
+fn Laid.under_sheet(mut l: Laid, x: f32, y: f32, w: f32, h: f32) {
+    let left = l.x + x
+    let top = l.y + y
+    l.parts.retain { part => part.item != desk.scene.SET_HIT && !(part.item == desk.scene.SET_PIC && part.r.x < left + w && part.r.x + part.r.w > left && part.r.y < top + h && part.r.y + part.r.h > top) }
+}
+
+/// A switch with its words.
+fn Laid.tick(mut l: Laid, name: str, x: f32, cy: f32, w: f32, words: str, on: bool, corner: f32) {
+    // (unticked in a tone of the ink: the fields' ground is hardly seen by night)
+    if on { l.fill("$name-box", x, cy - 8.0, 16.0, 16.0, Fill { token: .Some(engine.palette.FILL), rgb: 0 }, corner) } else { let _ = l.shade("$name-box", x, cy - 8.0, 16.0, 16.0, 0.2, corner) }
+    if on { let _ = l.said("$name-mark", x, cy, 16.0, "✓", 11.0, engine.palette.ON_FILL, 700u32, 1.0) }
+    let _ = l.said("$name-words", x + 24.0, cy, w - 24.0, words, 13.0, engine.palette.INK, 400u32, 0.0)
+    let _ = l.hit(name, x, cy - 12.0, w, 24.0, 0u32)
+}
+
+/// Choices side by side, one of them chosen: `NAME:0`, `NAME:1`, …
+fn Laid.segments(mut l: Laid, name: str, x: f32, y: f32, w: f32, words: [str], chosen: u32, corner: f32) {
+    let each = w / words.len().to_f32()
+    l.fill("$name-bed", x, y, w, 26.0, Fill { token: .Some(engine.palette.WELL), rgb: 0 }, corner)
+    for i in 0..words.len() {
+        let at = x + i.to_f32() * each
+        let here = i.to_u32() == chosen
+        if here { l.fill("$name-on", at + 2.0, y + 2.0, each - 4.0, 22.0, Fill { token: .Some(engine.palette.FILL), rgb: 0 }, std.f32.max(corner - 2.0, 2.0)) }
+        let _ = l.said("$name-w$i", at, y + 13.0, each, words[i].clone(), 12.0, if here { engine.palette.ON_FILL } else { engine.palette.INK }, if here { 600u32 } else { 400u32 }, 1.0)
+        let _ = l.hit("$name:$i", at, y, each, 26.0, 0u32)
+    }
+}
+
+/// A key of the foot: any other, the one `Enter` presses, or that one while it cannot be.
+const ANSWER_OTHER: u32 = 0
+const ANSWER_MAIN: u32 = 1
+const ANSWER_NOT_YET: u32 = 2
+
+fn answer_main(can: bool) -> u32 { if can { ANSWER_MAIN } else { ANSWER_NOT_YET } }
+
+fn Laid.answer_key(mut l: Laid, name: str, x: f32, y: f32, w: f32, words: str, state: u32, corner: f32) {
+    let main = state == ANSWER_MAIN
+    l.fill("$name-bed", x, y, w, 28.0, Fill { token: .Some(if main { engine.palette.FILL } else { engine.palette.WELL }), rgb: 0 }, corner)
+    let _ = l.said("$name-words", x, y + 14.0, w, words, 13.0, if state == ANSWER_NOT_YET { engine.palette.MUTE } else if main { engine.palette.ON_FILL } else { engine.palette.INK }, if state == ANSWER_OTHER { 400u32 } else { 600u32 }, 1.0)
+    let _ = l.hit(name, x, y, w, 28.0, 0u32)
+}
+
+/// What the foot says of the list, and whether it can be done.
+fn names_foot(rows: [Renamed]) -> (str, bool) {
+    let (change, bad) = names_counted(rows)
+    if bad > 0 { return ("$bad cannot be renamed, so nothing is", false) }
+    if change == 0 { return ("No name changes yet", false) }
+    ("$change of ${rows.len()} will be renamed", true)
+}
+
+/// The list between `y` and `bottom`: the old name, the new one marked where it changes, and why one cannot be.
+fn Page.rename_list(p: Page, mut l: Laid, m: ManyRename, x: f32, y: f32, w: f32, bottom: f32, bad: u32) -> f32 {
+    let tall = std.f32.max(bottom - y, 0.0)
+    let all: f32 = 0.0
+    for row in m.rows { all += if row.why.is_empty() { 22.0 } else { 38.0 } }
+    let most = std.f32.max(all - tall, 0.0)
+    let scroll = std.f32.min(m.scroll, most)
+    let from = l.parts.len()
+    let old = w * 0.46
+    let at = y - scroll
+    for i in 0..m.rows.len() {
+        let high: f32 = if m.rows[i].why.is_empty() { 22.0 } else { 38.0 }
+        if at + high > y && at < bottom {
+            let row = m.rows[i].clone()
+            let changed = row.new != row.old
+            if i % 2 == 1 { let _ = l.shade("rn-stripe$i", x, at, w, high, 0.035, 4.0) }
+            if !row.why.is_empty() { l.ground("rn-bad$i", x, at + 3.0, 3.0, high - 6.0, bad, 1.5) }
+            let _ = l.said("rn-old$i", x + 10.0, at + 11.0, old - 14.0, shown_name(row.old), 12.5, if changed { engine.palette.INK } else { engine.palette.MUTE }, 400u32, 0.0)
+            let _ = l.said("rn-arrow$i", x + old, at + 11.0, 18.0, "→", 12.0, engine.palette.MUTE, 400u32, 1.0)
+            let _ = l.said("rn-new$i", x + old + 22.0, at + 11.0, w - old - 28.0, if row.new.is_empty() { "(no name)" } else { shown_name(row.new) }, 12.5, if changed { engine.palette.ACCENT_TEXT } else { engine.palette.MUTE }, if changed { 700u32 } else { 400u32 }, 0.0)
+            if !row.why.is_empty() { let _ = l.said("rn-why$i", x + old + 22.0, at + 28.0, w - old - 28.0, row.why, 11.0, engine.palette.INK, 400u32, 0.0) }
+        }
+        at += high
+    }
+    l.clipped(from, y, bottom)
+    if most > 0.0 {
+        let long = std.f32.max(tall * tall / all, 24.0)
+        let _ = l.put(desk.scene.SET_BAR, "rn-scroll", x + w - 5.0, y + (tall - long) * scroll / most, 4.0, long, "")
+    }
+    most
+}
+
+/// The sheet or the window over window `id`, `wide` by `tall`.
+fn Page.rename_parts(mut p: Page, id: u32, mut l: Laid, wide: f32, tall: f32) {
+    let .Some(m) = p.plane.browse.many else { return }
+    if m.win != id { return }
+    let window = p.plane.browse.look.ask_window
+    let corner = p.browse_corner()
+    let bad: u32 = browse_colour(if p.night { "#ff6961" } else { "#d70015" })
+    let (said, can) = names_foot(m.rows.view_of())
+    let n = m.files.len()
+    let r = p.plane.browse.look.radius
+    let here = m.at
+    let most: f32 = 0.0
+    if window {
+        // a window of its own over the whole of the files'
+        l.parts.clear()
+        l.fill("rn-face", 0.0, 0.0, wide, tall, Fill { token: .Some(engine.palette.RAISED), rgb: 0 }, corner)
+        l.fill("rn-face-top", 0.0, 0.0, wide, corner, Fill { token: .Some(engine.palette.RAISED), rgb: 0 }, 0.0)
+        let _ = l.hit("rn-under", 0.0, 0.0, wide, tall, 1u32)
+        let bar = p.look.chrome.bar
+        let _ = l.said("rn-title", 38.0, -bar * 0.5, 240.0, "Rename $n items", 12.0, engine.palette.INK, 600u32, 0.0)
+        let side = std.f32.min(272.0, wide * 0.46)
+        let step = std.f32.min((tall - 24.0) / 11.6, 30.0)
+        let x: f32 = 16.0
+        let y: f32 = 12.0
+        let _ = l.said("rn-l1", x, y + 6.0, side, "Search for", 12.0, engine.palette.MUTE, 400u32, 0.0)
+        y += step * 0.65
+        l.asked_box("rn-field:0", x, y, side, m.fields[RN_FIND], here == RN_FIND, "")
+        y += step * 1.15
+        l.tick("rn-all", x, y + 6.0, side, "Match all occurrences", m.all, r)
+        y += step * 0.85
+        l.tick("rn-case", x, y + 6.0, side, "Case sensitive", m.exact, r)
+        y += step * 0.85
+        l.tick("rn-words", x, y + 6.0, side, "Whole words only", m.words, r)
+        y += step
+        let _ = l.said("rn-l2", x, y + 6.0, side, "Replace with", 12.0, engine.palette.MUTE, 400u32, 0.0)
+        y += step * 0.65
+        l.asked_box("rn-field:1", x, y, side, m.fields[RN_WITH], here == RN_WITH, "")
+        y += step * 1.15
+        l.segments("rn-part", x, y, side, ["Name only", "Extension", "Both"], m.part, r)
+        y += step * 1.05
+        l.segments("rn-casing", x, y, side, ["As is", "UPPER", "lower", "Title", "Each"], m.casing, r)
+        y += step * 1.1
+        l.tick("rn-number", x, y + 8.0, side, "Number items", m.number, r)
+        if m.number { let _ = l.said("rn-hint", x + 24.0, y + 8.0 + step * 0.75, side - 24.0, "or $${start=1,padding=3} in Replace with", 11.0, engine.palette.MUTE, 400u32, 0.0) }
+        let lx = x + side + 20.0
+        let lw = std.f32.max(wide - lx - 14.0, 80.0)
+        let old = lw * 0.46
+        let _ = l.said("rn-h1", lx + 10.0, 22.0, old, "Original", 12.0, engine.palette.MUTE, 600u32, 0.0)
+        let (change, _) = names_counted(m.rows.view_of())
+        let _ = l.said("rn-h2", lx + old + 22.0, 22.0, lw - old - 22.0, "Renamed ($change)", 12.0, engine.palette.MUTE, 600u32, 0.0)
+        l.line("rn-head", lx, 34.0, lw, 1.0)
+        most = p.rename_list(mut l, m, lx, 38.0, lw, tall - 52.0, bad)
+        l.line("rn-foot", lx, tall - 50.0, lw, 1.0)
+        let _ = l.said("rn-said", lx, tall - 25.0, lw - 200.0, said, 12.0, engine.palette.INK, 400u32, 0.0)
+        l.answer_key("rn-ok", wide - 192.0, tall - 39.0, 86.0, "Apply", answer_main(can), r)
+        l.answer_key("rn-cancel", wide - 100.0, tall - 39.0, 86.0, "Cancel", ANSWER_OTHER, r)
+    } else {
+        // a sheet from under the toolbar, the list behind it dimmed
+        let w = std.f32.min(wide - 24.0, 580.0)
+        let x = (wide - w) * 0.5
+        let top = std.f32.min(p.plane.browse.look.bar_row - 8.0, std.f32.max(tall - 440.0, 6.0))
+        let high = std.f32.min(tall - top - 10.0, 490.0)
+        l.under_sheet(x, top, w, high)
+        let _ = l.shade("rn-dim", 0.0, 0.0, wide, tall, 0.22, corner)
+        let _ = l.hit("rn-under", 0.0, 0.0, wide, tall, 1u32)
+        l.fill("rn-card", x, top, w, high, Fill { token: .Some(engine.palette.RAISED), rgb: 0 }, 14.0)
+        let edge = l.put(desk.scene.SET_EDGE, "rn-edge", x, top, w, high, "")
+        l.parts[edge].extra = 14.0
+        let inner = w - 40.0
+        let label: f32 = 104.0
+        let fx = x + 20.0 + label + 10.0
+        let fw = inner - label - 10.0
+        let y = top + 16.0
+        let _ = l.said("rn-title", x + 20.0, y + 6.0, inner, "Rename $n items", 14.0, engine.palette.INK, 700u32, 0.0)
+        y += 24.0
+        l.segments("rn-mode", x + 20.0, y, inner, ["Replace Text", "Add Text", "Format"], m.mode, 8.0)
+        y += 34.0
+        let row: f32 = 31.0
+        if m.mode == MANY_REPLACE {
+            let _ = l.said("rn-l1", x + 20.0, y + 13.0, label, "Find:", 13.0, engine.palette.INK, 400u32, 2.0)
+            l.asked_box("rn-field:0", fx, y, fw, m.fields[RN_FIND], here == RN_FIND, "")
+            y += row
+            let _ = l.said("rn-l2", x + 20.0, y + 13.0, label, "Replace with:", 13.0, engine.palette.INK, 400u32, 2.0)
+            l.asked_box("rn-field:1", fx, y, fw, m.fields[RN_WITH], here == RN_WITH, "")
+            y += row
+        } else if m.mode == MANY_ADD {
+            let _ = l.said("rn-l1", x + 20.0, y + 13.0, label, "Add:", 13.0, engine.palette.INK, 400u32, 2.0)
+            l.asked_box("rn-field:2", fx, y, fw, m.fields[RN_ADDED], here == RN_ADDED, "")
+            y += row
+            let _ = l.said("rn-l2", x + 20.0, y + 13.0, label, "Where:", 13.0, engine.palette.INK, 400u32, 2.0)
+            l.segments("rn-before", fx, y, fw, ["after name", "before name"], if m.before { 1u32 } else { 0u32 }, 8.0)
+            y += row
+        } else {
+            let _ = l.said("rn-l1", x + 20.0, y + 13.0, label, "Name format:", 13.0, engine.palette.INK, 400u32, 2.0)
+            l.segments("rn-format", fx, y, fw, ["Name and Number", "Name and Counter", "Name and Date"], m.format, 8.0)
+            y += row
+            let _ = l.said("rn-l2", x + 20.0, y + 13.0, label, "Custom name:", 13.0, engine.palette.INK, 400u32, 2.0)
+            l.asked_box("rn-field:3", fx, y, fw, m.fields[RN_BASE], here == RN_BASE, "each file's own")
+            y += row
+            let _ = l.said("rn-l3", x + 20.0, y + 13.0, label, "Where:", 13.0, engine.palette.INK, 400u32, 2.0)
+            l.segments("rn-before", fx, y, fw * 0.62, ["after name", "before name"], if m.before { 1u32 } else { 0u32 }, 8.0)
+            if m.format != FORMAT_DATE {
+                let _ = l.said("rn-l4", fx + fw * 0.62 + 6.0, y + 13.0, fw * 0.38 - 76.0, "from:", 13.0, engine.palette.INK, 400u32, 2.0)
+                l.asked_box("rn-field:4", fx + fw - 64.0, y, 64.0, m.fields[RN_START], here == RN_START, "1")
+            }
+            y += row
+        }
+        // the first that changes, as an example
+        let example: str = ""
+        for r in m.rows {
+            if r.new != r.old && r.why.is_empty() {
+                example = "Example: ${shown_name(r.new)}"
+                break
+            }
+        }
+        let _ = l.said("rn-example", x + 20.0, y + 10.0, inner, example, 12.0, engine.palette.MUTE, 400u32, 1.0)
+        y += 22.0
+        l.line("rn-head", x + 20.0, y, inner, 1.0)
+        most = p.rename_list(mut l, m, x + 20.0, y + 4.0, inner, top + high - 52.0, bad)
+        l.line("rn-foot", x + 20.0, top + high - 50.0, inner, 1.0)
+        let _ = l.said("rn-said", x + 20.0, top + high - 25.0, inner - 200.0, said, 12.0, engine.palette.INK, 400u32, 0.0)
+        l.answer_key("rn-cancel", x + w - 204.0, top + high - 39.0, 88.0, "Cancel", ANSWER_OTHER, 14.0)
+        l.answer_key("rn-ok", x + w - 108.0, top + high - 39.0, 88.0, "Rename", answer_main(can), 14.0)
+    }
+    let made: ManyRename = m.clone()
+    made.most = most
+    made.scroll = std.f32.min(m.scroll, most)
+    p.plane.browse.many = .Some(move made)
+}
+
+// Presses and keys.
+
+/// A press in window `id` while the list is over it. False: there is none.
+fn Page.rename_press(mut p: Page, k: u64, id: u32, x: f32, y: f32, right: bool) -> bool {
+    if !p.rename_asking(id) { return false }
+    let .Some(was) = p.plane.browse.many else { return false }
+    p.settings_redraw()
+    if right { return true }
+    let words = std.text.split(p.name_of(p.hit(x, y)), ":")
+    let what: str = if words.len() > 2 && words[0] == "fw" { words[2].clone() } else { "" }
+    let which: u32 = if words.len() > 3 { (std.num.parse_u64(words[3]) catch { std.Malformed { .. } | std.Overflow => 0u64 }).to_u32() } else { 0u32 }
+    if what == "rn-cancel" {
+        p.plane.browse.many = .None
+        return true
+    }
+    if what == "rn-ok" {
+        p.rename_apply(k)
+        return true
+    }
+    let m: ManyRename = was.clone()
+    if what == "rn-field" {
+        m.at = which.to_u64()
+        let text: str = m.fields[m.at].text.clone()
+        m.fields[m.at] = asked_field(text)
+        p.plane.browse.many = .Some(move m)
+        return true
+    }
+    if what == "rn-mode" {
+        m.mode = which
+        m.at = if which == MANY_REPLACE { RN_FIND } else if which == MANY_ADD { RN_ADDED } else { RN_BASE }
+    }
+    else if what == "rn-all" { m.all = !m.all }
+    else if what == "rn-case" { m.exact = !m.exact }
+    else if what == "rn-words" { m.words = !m.words }
+    else if what == "rn-part" { m.part = which }
+    else if what == "rn-casing" { m.casing = which }
+    else if what == "rn-number" { m.number = !m.number }
+    else if what == "rn-before" { m.before = which == 1 }
+    else if what == "rn-format" {
+        m.format = which
+        if which == FORMAT_DATE { m.at = RN_BASE }
+    }
+    else { return true }
+    m.stale = true
+    m.scroll = 0.0
+    p.plane.browse.many = .Some(move m)
+    true
+}
+
+/// A key while the list is over window `id`. False: there is none.
+fn Page.rename_key(mut p: Page, k: u64, id: u32, key: u32, mods: u32, ch: u32) -> bool {
+    if !p.rename_asking(id) { return false }
+    let .Some(was) = p.plane.browse.many else { return false }
+    p.settings_redraw()
+    let m: ManyRename = was.clone()
+    let shift = mods & outside.SHIFT != 0
+    if key == KEY_ESCAPE || mods & outside.CTRL != 0 && (key == code_of("w") || key == code_of("W")) {
+        p.plane.browse.many = .None
+        return true
+    }
+    if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER {
+        if mods & outside.REPEAT == 0 {
+            // what was typed last counts
+            p.rename_mind(k)
+            p.rename_apply(k)
+        }
+        return true
+    }
+    if key == KEY_TAB || key == KEY_BACK_TAB {
+        let order = m.typed(p.plane.browse.look.ask_window)
+        let i: u64 = 0
+        for j in 0..order.len() { if order[j] == m.at { i = j } }
+        m.at = order[if shift || key == KEY_BACK_TAB { (i + order.len() - 1) % order.len() } else { (i + 1) % order.len() }]
+        let text: str = m.fields[m.at].text.clone()
+        m.fields[m.at] = asked_field(text)
+    } else if key == KEY_UP || key == KEY_DOWN || key == KEY_PAGE_UP || key == KEY_PAGE_DOWN {
+        let by: f32 = if key == KEY_UP { -22.0 } else if key == KEY_DOWN { 22.0 } else if key == KEY_PAGE_UP { -220.0 } else { 220.0 }
+        m.scroll = std.f32.clamp(m.scroll + by, 0.0, m.most)
+    } else {
+        let edit: desk.scene.Editor = m.fields[m.at].clone()
+        let text: str = edit.text.clone()
+        if edit.key(key, mods, ch) {
+            if edit.text != text {
+                m.stale = true
+                m.scroll = 0.0
+            }
+            m.fields[m.at] = move edit
+        }
+    }
+    p.plane.browse.many = .Some(move m)
+    true
+}
+
+/// The wheel over window `id` while the list is over it. False: there is none.
+fn Page.rename_wheel(mut p: Page, id: u32, down: f32) -> bool {
+    if !p.rename_asking(id) { return false }
+    let .Some(was) = p.plane.browse.many else { return false }
+    let m: ManyRename = was.clone()
+    m.scroll = std.f32.clamp(m.scroll + down * 66.0, 0.0, m.most)
+    p.plane.browse.many = .Some(move m)
+    p.settings_redraw()
+    true
+}
+
+/// For the checks (--stats): what is asked over the window.
+fn Page.rename_line(p: Page, id: u32) -> str {
+    let .Some(m) = p.plane.browse.many else { return "" }
+    if m.win != id { return "" }
+    let (change, bad) = names_counted(m.rows.view_of())
+    " rename <${m.files.len()} change $change bad $bad>"
+}

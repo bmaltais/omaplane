@@ -381,15 +381,17 @@ sky_open() {
   until_ "open over the bar" 1 has 'open true far 1.0 '
 }
 for night in 0 1; do
-  start "sky-$night" "$dir/bin" --do 'look Skylight' --change "app.night=$night"
+  OMAPLANE_MACHINE=$m start "sky-$night" "$dir/bin" --do 'look Skylight' --change "app.night=$night"
   sky_open
   until_ "all has read" 1 has '{dnd '
-  until_ "360 wide, 12 from the right and over the bar" 1 has 'panel 1548,684,360,336 '
+  until_ "360 wide, 12 from the right and over the bar" 1 has 'panel 1548,612,360,408 '
   # three across, 96 by 48, the next row 96 down; the slider's row and the foot's key
-  until_ "the first tile" 1 has '[tile.wifi 1572,708,96,48]'
-  until_ "the fourth under it" 1 has '[tile.nightlight 1572,804,96,48]'
+  until_ "the first tile" 1 has '[tile.wifi 1572,636,96,48]'
+  until_ "the fourth under it" 1 has '[tile.nightlight 1572,732,96,48]'
+  until_ "the light's row" 1 has '[tile.brightness 1572,828,312,72]'
   until_ "the volume's row" 1 has '[tile.volume 1572,900,312,72]'
   until_ "the key in the foot" 1 has '[press.settings 1876,996]'
+  until_ "the charge at its left, from the made-up battery" 1 has '[press.battery '
   # the bar says the sound, so it has no tab of its own at the top edge
   [[ "$(grep '^audio:' "$log" | tail -1)" != *'shown true'* ]] || fail "the sound has a tab beside the bar"
   quiet
@@ -398,11 +400,11 @@ done
 # two rows of tiles at once: the others are on a second page, by its dot
 press dot.1
 until_ "the second page" 1 has ' turned 1'
-until_ "its first tile where the first page's was" 1 has '[tile.mic 1572,708,96,48]'
+until_ "its first tile where the first page's was" 1 has '[tile.mic 1572,636,96,48]'
 quiet
 shot sky-page2
 press dot.0
-until_ "and the first again" 1 has '[tile.wifi 1572,708,96,48]'
+until_ "and the first again" 1 has '[tile.wifi 1572,636,96,48]'
 was=$(value_of night)
 press press.nightlight
 until_ "a tile switches" "$([ "$was" = true ] && echo false || echo true)" value_of night
@@ -445,7 +447,7 @@ until_ "it is there to be taken back" 1 has '{wifi left-out '
 press press.wifi
 until_ "taken back" 1 has '{wifi on'
 key -k Escape
-until_ "Esc leaves the pencil's way, the pane open" 1 has '[tile.wifi 1572,708,96,48]'
+until_ "Esc leaves the pencil's way, the pane open" 1 has '[tile.wifi 1572,636,96,48]'
 press press.settings
 closed "the key in the foot closes it and opens the settings"
 grep -q '^system:' "$log" || fail "no settings"

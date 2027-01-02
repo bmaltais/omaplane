@@ -103,6 +103,64 @@ fn Type.raster(mut t: Type, face: u32, id: u32, size: f32, bin: u32) -> Slot nee
     Slot { x: cx + PAD - 1, y: cy + PAD - 1, w: width + 2, h: rows + 2, left: left - 1, top: top + 1 }
 }
 
+/// A line of text alone, as coverage cut to its ink (`w` by `h`, row after row): for a picture made here and not
+/// set on a page (the count on an app's icon).
+pub struct Stencil { w: u32 = 0, h: u32 = 0, alpha: Vec<u8> = [] }
+
+/// A glyph's coverage and where it stands from the start of its line, px.
+struct Cut { x: i32, y: i32, w: u32, h: u32, alpha: Vec<u8> }
+
+/// `text` at `size` px to the em in the interface's face of `weight`.
+pub fn Type.stencil(mut t: Type, text: str, size: f32, weight: u32) -> Stencil needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let style = t.style(weight, true)
+    let run = t.run(style, text)
+    let cuts: Vec<Cut> = []
+    for i in run.first..run.first + run.len {
+        let g = t.glyphs[i.to_u64()]
+        let ft = t.faces[g.face.to_u64()].ft
+        if t.faces[g.face.to_u64()].size != size {
+            let px = (size * 64.0).to_i64()
+            engine.ffi.Ft.set_size(ft, px, px, 72, 72)
+            t.faces[g.face.to_u64()].size = size
+        }
+        engine.ffi.Ft.set_transform(ft, 0, engine.ffi.FtVector { x: 0, y: 0 })
+        if engine.ffi.Ft.load(ft, g.id, LIGHT) != 0 { continue }
+        let slot: u64 = engine.ffi.load(ft + FACE_GLYPH)
+        let rows: u32 = engine.ffi.load(slot + SLOT_ROWS)
+        let width: u32 = engine.ffi.load(slot + SLOT_WIDTH)
+        if rows == 0 || width == 0 || rows > ATLAS || width > ATLAS { continue }
+        let pitch: i32 = engine.ffi.load(slot + SLOT_PITCH)
+        let buffer: u64 = engine.ffi.load(slot + SLOT_BUFFER)
+        let alpha: Vec<u8> = Vec.with_capacity((width * rows).to_u64())
+        for y in 0..rows {
+            for x in 0..width { alpha.push(engine.ffi.load(buffer + (y * pitch.to_u32() + x).to_u64())) }
+        }
+        let left: i32 = engine.ffi.load(slot + SLOT_LEFT)
+        let top: i32 = engine.ffi.load(slot + SLOT_TOP)
+        cuts.push(Cut { x: std.f32.round(g.x * size).to_i32() + left, y: std.f32.round(g.y * size).to_i32() - top, w: width, h: rows, alpha: move alpha })
+    }
+    if cuts.is_empty() { return Stencil {} }
+    let (x0, y0, x1, y1) = (cuts[0].x, cuts[0].y, cuts[0].x, cuts[0].y)
+    for c in cuts {
+        x0 = std.num.min(x0, c.x)
+        y0 = std.num.min(y0, c.y)
+        x1 = std.num.max(x1, c.x + c.w.to_i32())
+        y1 = std.num.max(y1, c.y + c.h.to_i32())
+    }
+    let w = (x1 - x0).to_u32()
+    let h = (y1 - y0).to_u32()
+    let alpha: Vec<u8> = Vec.filled((w * h).to_u64(), 0u8)
+    for c in cuts {
+        for y in 0..c.h {
+            for x in 0..c.w {
+                let at = (((c.y - y0).to_u32() + y) * w + (c.x - x0).to_u32() + x).to_u64()
+                alpha[at] = std.num.max(alpha[at], c.alpha[(y * c.w + x).to_u64()])
+            }
+        }
+    }
+    Stencil { w, h, alpha: move alpha }
+}
+
 /// Whether the atlas was emptied since this was last asked.
 pub fn Type.refilled(mut t: Type) -> bool {
     let was = t.atlas.reset

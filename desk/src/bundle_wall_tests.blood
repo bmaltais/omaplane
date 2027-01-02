@@ -1,0 +1,101 @@
+namespace desk.app
+
+test "only the person's own press, in an app that offers one, sets the wallpaper" {
+    assert appwall_may_set(true, true)
+    assert !appwall_may_set(false, true) && !appwall_may_set(true, false)
+    let said = bundle_said(r#"{"asks":[{"wallpaper":{"on":true}}]}"#)
+    assert said.wallpaper == .Some(true) && bundle_said(r#"{"parts":[]}"#).wallpaper.is_none()
+    assert bundle_manifest("/a.omaplane", "id = \"a\"\nabi = 1\nwallpaper = true\n").wallpaper
+    assert !bundle_manifest("/a.omaplane", "id = \"a\"\nabi = 1\n").wallpaper
+}
+
+test "no picture is asked for while no screen shows it; reduced motion asks only for the first and after a change" {
+    assert !appwall_wanted(false, false, false, true, 1000, 0)
+    assert appwall_wanted(true, false, true, false, 1000, 900) && !appwall_wanted(true, false, true, false, 1000, 1100)
+    assert appwall_wanted(true, true, false, false, 0, 10) && appwall_wanted(true, true, true, true, 0, 10)
+    assert !appwall_wanted(true, true, true, false, 1000, 0)
+    // never sooner than the step, as late as the app says, a day at the most
+    assert appwall_next(5, 0, APPWALL_STEP_NS) == 5 + APPWALL_STEP_NS && appwall_next(0, 30000, APPWALL_STEP_NS) == 30000000000
+    assert appwall_next(0, 999999999999, APPWALL_STEP_NS) == 86400000000000
+}
+
+test "the choice comes back after a restart, with the setting it lay over" {
+    assert appwall_read("/home/x/Applications/Ebb.omaplane\n1 \n") == ("/home/x/Applications/Ebb.omaplane", "1 ", "")
+    assert appwall_read("/x/Ebb.omaplane\n1 \nGlass\n") == ("/x/Ebb.omaplane", "1 ", "Glass")
+    assert appwall_read("") == ("", "", "") && appwall_read("Ebb\n1\n") == ("", "", "")
+}
+
+test "an app that fails is not asked again; a wrong picture is none" {
+    assert appwall_given_up(1000000000) && !appwall_given_up(APPWALL_AGAIN_NS)
+    let good = bundle_said(r#"{"paint":{"id":"wallpaper","w":240,"h":135,"rect":[0,0,240,135]}}"#).paint
+    let small = bundle_said(r#"{"paint":{"id":"wallpaper","w":240,"h":135,"rect":[0,0,240,1]}}"#).paint
+    let other = bundle_said(r#"{"paint":{"id":"head","w":240,"h":135,"rect":[0,0,240,135]}}"#).paint
+    let .Some(a) = good else { assert false; return }
+    let .Some(b) = small else { assert false; return }
+    let .Some(c) = other else { assert false; return }
+    assert appwall_whole(a) && !appwall_whole(b) && !appwall_whole(c)
+    assert !bundle_said("nonsense").why.is_empty()
+}
+
+test "a picture near the last one waits longer for the next; one far from it comes at the quickest" {
+    let a: Vec<u8> = [10u8, 20, 30, 255]
+    let b: Vec<u8> = [12u8, 11, 30, 255]
+    assert appwall_apart(a.view_of(), b.view_of()) == 9 && appwall_apart(a.view_of(), a.view_of()) == 0
+    let none: Vec<u8> = []
+    assert appwall_apart(none.view_of(), a.view_of()) == 255
+    // 4 levels in a step's time are the pace aimed at; half of that waits twice as long, no longer than 200 ms
+    assert appwall_step(4, APPWALL_STEP_NS, 4, APPWALL_STEP_NS) == APPWALL_STEP_NS
+    assert appwall_step(2, APPWALL_STEP_NS, 4, APPWALL_STEP_NS) == 2 * APPWALL_STEP_NS
+    assert appwall_step(0, APPWALL_STEP_NS, 4, APPWALL_STEP_NS) == APPWALL_SLOWEST_NS
+    assert appwall_step(200, APPWALL_STEP_NS, 4, APPWALL_STEP_NS) == APPWALL_STEP_NS
+    assert appwall_step(20, APPWALL_STEP_NS, 6, APPWALL_SAVING_NS) == APPWALL_SAVING_NS
+    // a long wait before says no more than the slowest one
+    assert appwall_step(8, 30000000000, 4, APPWALL_STEP_NS) == APPWALL_SLOWEST_NS / 2
+}
+
+test "the words over the wallpaper are read again only when it has changed much" {
+    let bytes = APPWALL_W.to_u64() * APPWALL_H.to_u64() * 4
+    let a: Vec<u8> = Vec.filled(bytes, 60u8)
+    let little: Vec<u8> = Vec.filled(bytes, 68u8)
+    let much: Vec<u8> = Vec.filled(bytes, 90u8)
+    assert !appwall_moved(a.view_of(), a.view_of()) && !appwall_moved(a.view_of(), little.view_of())
+    assert appwall_moved(a.view_of(), much.view_of())
+    // one block of the sixteen by nine
+    let spot = a.clone()
+    for y in 0..15u64 { for x in 0..15u64 { for c in 0..3u64 { spot[(y * APPWALL_W.to_u64() + x) * 4 + c] = 200u8 } } }
+    assert appwall_moved(a.view_of(), spot.view_of())
+    let none: Vec<u8> = []
+    assert appwall_moved(none.view_of(), a.view_of())
+}
+
+test "the checks' hour is read strictly" {
+    assert appwall_hour("21:05") == .Some(1265i64) && appwall_hour("0:00") == .Some(0i64)
+    for wrong in ["", "24:00", "12:60", "12", "12:00:00", "noon"] { assert appwall_hour(wrong).is_none() }
+}
+
+test "a wallpaper is paused when its app says so, or asks for no picture soon" {
+    let sec: u64 = 1000000000
+    assert appwall_pause(true, 5 * sec, 5 * sec) && !appwall_pause(false, 5 * sec, 6 * sec)
+    // rest and drift holds still for 30 s: not a pause
+    assert !appwall_pause(false, 5 * sec, 36 * sec) && appwall_pause(false, 5 * sec, 3605 * sec)
+}
+
+test "the wallpaper's clock says the hour of twelve or of twenty-four" {
+    // 1 January 2027, 00:00 UTC
+    let day: i64 = 1798761600000
+    assert appwall_clock_said(day + 21 * 3600000 + 5 * 60000, 0, false) == "21:05"
+    assert appwall_clock_said(day + 21 * 3600000 + 5 * 60000, 0, true) == "9:05 PM"
+    // a clock behind UTC is still on the day before
+    assert appwall_clock_said(day + 3600000, -300, false) == "20:00"
+    assert bundle_said(r#"{"clock":true,"paused":true}"#).clock && bundle_said(r#"{"paused":true}"#).paused
+    for wrong in ["{}", r#"{"clock":1,"paused":"yes"}"#, r#"{"clock":"true","paused":0}"#] {
+        assert !bundle_said(wrong).clock && !bundle_said(wrong).paused
+    }
+}
+
+test "an app stays the wallpaper over another look's setting, and goes when the person chose another in its own" {
+    assert !appwall_chosen_since(WallOf { over: "0 ", look: "Glass" }, WallOf { over: "1 /h/a.jpg", look: "Skylight" }) && !appwall_chosen_since(WallOf { over: "0 ", look: "Glass" }, WallOf { over: "0 ", look: "Glass" })
+    assert appwall_chosen_since(WallOf { over: "0 ", look: "Glass" }, WallOf { over: "1 /h/a.jpg", look: "Glass" })
+    // kept before looks were noted: as it was
+    assert appwall_chosen_since(WallOf { over: "0 ", look: "" }, WallOf { over: "1 /h/a.jpg", look: "Glass" }) && !appwall_chosen_since(WallOf { over: "0 ", look: "" }, WallOf { over: "0 ", look: "Glass" })
+}

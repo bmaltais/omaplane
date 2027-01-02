@@ -1,0 +1,396 @@
+/// Writer: a word processor as one app. The page is typed in (desk/README.md, "A page that is typed in"): the desk
+/// has the caret, the app the text. The document engine is taken from Blood-Office (../office, MIT).
+namespace writer
+
+/// All zero is the start: `at` is where the app lies (`std.hot`), once `made`.
+@repr(C) @derive(Copy)
+pub struct State { at: u64 = 0, made: u32 = 0 }
+
+const TOO_SMALL: u32 = 0xffffffff
+
+const ABOUT: str = "Writer is omaplane's word processor. Its document engine is taken from Blood-Office by Saboor Sarem (MIT licence): github.com/saboorsarem/Blood-Office"
+const FOREIGN: str = "This file was made elsewhere, so Writer never saves over it: Save asks for a new name. What Writer cannot keep stays in the original."
+
+// ---- asks ----
+
+/// `do`: `new`, `open`, `save`, `save_as`, `edited` or `drop`.
+@derive(std.Json)
+pub struct Filing {
+    @std.Json(rename: "do") what: str
+    @std.Json(omit_empty) handle: Option<u64> = .None
+    @std.Json(omit_empty) types: Vec<str> = []
+    @std.Json(omit_empty) name: str = ""
+    @std.Json(omit_empty) on: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct Focused { id: str }
+
+@derive(std.Json)
+pub struct Ask {
+    @std.Json(omit_empty) file: Option<Filing> = .None
+    @std.Json(omit_empty) focus: Option<Focused> = .None
+}
+
+@derive(std.Json)
+pub struct Answer {
+    parts: Vec<Part> = []
+    @std.Json(omit_empty) gone: Vec<str> = []
+    @std.Json(omit_empty) order: Vec<str> = []
+    @std.Json(omit_empty) menus: Vec<Menu> = []
+    @std.Json(omit_empty) title: Option<str> = .None
+    @std.Json(omit_empty) asks: Vec<Ask> = []
+}
+
+// ---- the app ----
+
+/// The keys held with a key.
+@derive(Copy)
+struct Mods { ctrl: bool, shift: bool }
+
+
+pub struct App {
+    pub book: Book
+    /// The file: its name ("": none yet) and the desk's handle for one Writer may save over (0: none).
+    name: str = ""
+    handle: u64 = 0
+    /// The change that is in the file, and the one being written.
+    saved: u64 = 0
+    writing: u64 = 0
+    /// The name a save asked for, until the desk says what was written.
+    wrote_name: str = ""
+    /// A file's bytes, until its name comes.
+    incoming: Vec<u8> = []
+    pub note: str = ""
+    pub finding: bool = false
+    pub find: str = ""
+    pub with: str = ""
+    /// The page's blocks are to be said whole; the caret is to be put.
+    whole: bool = true
+    put_caret: bool = true
+    told: Option<bool> = .None
+    title: str = ""
+    asks: Vec<Ask> = []
+}
+
+fn blank() -> Book { Book.new(office.WriterDoc { title: "", author: "", paragraphs: [office.para_default("Normal")] }) }
+
+pub fn App.new() -> App { App { book: blank() } }
+
+pub fn App.unsaved(app: App) -> bool { app.book.rev != app.saved }
+
+pub fn App.shown_name(app: App) -> str { if app.name.is_empty() { "Untitled" } else { app.name.clone() } }
+
+/// The name a save is offered: the file's own for one of Writer's, else a new one beside it.
+fn App.offered(app: App) -> str {
+    if app.name.is_empty() { return "Document.docx" }
+    if app.handle != 0 { return app.name.clone() }
+    "${stem(app.name)} (Writer).${if ending(app.name) == "md" { "md" } else { "docx" }}"
+}
+
+fn App.ask_file(mut app: App, what: str, handle: u64, move types: Vec<str>, name: str) {
+    app.asks.push(Ask { file: .Some(Filing { what: what.clone(), handle: if handle == 0 { .None } else { .Some(handle) }, types, name: name.clone() }) })
+}
+
+fn App.save(mut app: App, new_name: bool) {
+    let what: str = if new_name || app.handle == 0 { "save_as" } else { "save" }
+    app.ask_file(what, app.handle, ["docx", "md"], app.offered())
+}
+
+fn App.export(mut app: App) {
+    let name: str = if app.name.is_empty() { "Document.pdf" } else { "${stem(app.name)}.pdf" }
+    app.ask_file("save_as", 0, ["pdf"], name)
+}
+
+fn App.fresh(mut app: App, move book: Book, name: str, handle: u64) {
+    app.book = book
+    app.name = name.clone()
+    app.handle = handle
+    app.saved = app.book.rev
+    app.whole = true
+    app.put_caret = true
+    app.told = .None
+}
+
+fn App.opened(mut app: App, name: str, handle: u64) {
+    let bytes = std.mem.take(mut app.incoming)
+    match read_file(name, bytes.view_of()) {
+        .Ok(read) => {
+            app.note = if read.mine { "" } else { FOREIGN }
+            // a file that is not Writer's is let go of, so that no save reaches it
+            if !read.mine { app.ask_file("drop", handle, [], "") }
+            app.fresh(Book.new(read.doc.clone()), name, if read.mine { handle } else { 0u64 })
+        }
+        .Err(why) => {
+            app.ask_file("drop", handle, [], "")
+            app.note = "$name is not opened: $why."
+        }
+    }
+}
+
+fn App.saved_as(mut app: App, name: str, handle: u64) {
+    // a PDF is a copy of the document, not its file
+    if ending(name) == "pdf" {
+        app.ask_file("drop", handle, [], "")
+        let odd = office.pdf_doc_unsupported(app.book.doc)
+        app.note = if odd == 0 { "$name is written." } else { "$name is written. PDF here has Latin letters only: $odd letters show as a question mark." }
+        app.told = .None
+        return
+    }
+    app.handle = handle
+    app.name = name.clone()
+    app.saved = app.writing
+    app.note = "Saved."
+    app.told = .None
+}
+
+fn App.look_for(mut app: App, back: bool) {
+    if app.book.find(app.find, back) { app.put_caret = true; app.note = "" }
+    else if !app.find.is_empty() { app.note = "Not found: ${app.find}" }
+}
+
+/// What a key of the window, a menu's row or a part asks for.
+fn App.press(mut app: App, id: str) {
+    app.note = ""
+    app.book.refused = ""
+    if id == "b" || id == "i" || id == "u" { app.book.toggle(id) }
+    else if id == "undo" { app.book.unmake(); app.put_caret = true }
+    else if id == "redo" { app.book.remake(); app.put_caret = true }
+    else if id == "bul" { app.book.list("bullet") }
+    else if id == "num" { app.book.list("number") }
+    else if id.starts_with("al-") { app.book.align(id[3..id.len()].clone()) }
+    else if id == "new" { app.ask_file("new", 0, [], "") }
+    else if id == "open" { app.ask_file("open", 0, ["docx", "md", "markdown", "txt"], "") }
+    else if id == "save" { app.save(false) }
+    else if id == "save-as" { app.save(true) }
+    else if id == "pdf" { app.export() }
+    else if id == "about" { app.note = ABOUT }
+    else if id == "note-x" {}
+    else if id == "find" {
+        app.finding = true
+        app.asks.push(Ask { focus: .Some(Focused { id: "find" }) })
+    }
+    else if id == "next" { app.look_for(false) }
+    else if id == "prev" { app.look_for(true) }
+    else if id == "replace" {
+        if app.book.chosen_is(app.find) {
+            app.book.swap(app.with)
+            app.put_caret = true
+        }
+        app.look_for(false)
+    } else if id == "all" {
+        let n = app.book.replace_all(app.find, app.with)
+        app.note = "Replaced $n."
+        app.put_caret = n > 0
+    } else {
+        for i in 0..STYLES.len() { if id == "st$i" { app.book.style(STYLES[i]) } }
+        for s in SIZES { if id == "size$s" { app.book.format(office.FmtOp.Size(s)) } }
+        for i in 0..COLOURS.len() { if id == "c$i" { app.book.format(office.FmtOp.Color(COLOURS[i])) } }
+    }
+    if !app.book.refused.is_empty() { app.note = app.book.refused.clone() }
+}
+
+fn App.key(mut app: App, name: str, mods: Mods) {
+    let (ctrl, shift) = (mods.ctrl, mods.shift)
+    let n: str = std.text.ascii_lower_str(name)
+    if ctrl {
+        if n == "b" || n == "i" || n == "u" { app.press(n) }
+        else if n == "z" { app.press(if shift { "redo" } else { "undo" }) }
+        else if n == "y" { app.press("redo") }
+        else if n == "s" { app.press(if shift { "save-as" } else { "save" }) }
+        else if n == "o" { app.press("open") }
+        else if n == "n" { app.press("new") }
+        else if n == "f" || n == "h" { app.press("find") }
+    } else if name == "Return" && app.finding { app.look_for(shift) }
+    else if name == "Escape" {
+        app.finding = false
+        app.note = ""
+    }
+}
+
+// ---- what comes in ----
+
+fn member(v: std.json.Value, name: str) -> std.json.Value {
+    try { v.get(name)? } catch { std.NotFound { .. } => std.json.Value.Null }
+}
+
+fn text_of(v: std.json.Value, key: str) -> str { member(v, key).as_str() ?? "" }
+
+fn number(v: std.json.Value) -> u64 { std.num.max(member_i64(v), 0i64).to_u64() }
+
+fn member_i64(v: std.json.Value) -> i64 { v.as_i64() ?? 0i64 }
+
+fn place(v: std.json.Value) -> Pos {
+    let .List { items } = v else { return Pos {} }
+    if items.len() != 2 { return Pos {} }
+    Pos { p: number(items[0]), at: number(items[1]) }
+}
+
+pub fn App.hear(mut app: App, v: std.json.Value) {
+    let change = member(v, "change")
+    let caret = member(v, "caret")
+    let press = member(v, "press")
+    let row = member(v, "menu_row")
+    let typed = member(v, "text")
+    let pressed = member(v, "key")
+    let file = member(v, "file")
+    if change is .Object { .. } {
+        app.note = ""
+        if member(change, "long").as_bool() ?? false { app.note = "That is too long to paste." }
+        else {
+            app.book.change(place(member(change, "from")), place(member(change, "to")), text_of(change, "text"))
+            app.note = app.book.refused.clone()
+        }
+        app.put_caret = true
+    } else if caret is .Object { .. } {
+        app.book.choose(place(member(caret, "anchor")), place(member(caret, "caret")))
+    } else if press is .Object { .. } {
+        app.press(text_of(press, "id"))
+    } else if row is .Object { .. } {
+        app.press(text_of(row, "id"))
+    } else if typed is .Object { .. } {
+        if text_of(typed, "id") == "find" { app.find = text_of(typed, "value") }
+        else if text_of(typed, "id") == "with" { app.with = text_of(typed, "value") }
+    } else if pressed is .Object { .. } {
+        let (ctrl, shift) = (false, false)
+        if member(pressed, "mods") is .List { items } {
+            for i in 0..items.len() {
+                let word: str = items[i].as_str() ?? ""
+                if word == "ctrl" { ctrl = true }
+                if word == "shift" { shift = true }
+            }
+        }
+        app.key(text_of(pressed, "name"), Mods { ctrl, shift })
+    } else if file is .Object { .. } {
+        app.filed(file)
+    }
+}
+
+fn App.filed(mut app: App, v: std.json.Value) {
+    let opened = member(v, "opened")
+    let saved = member(v, "saved")
+    let write = member(v, "write")
+    if opened is .Object { .. } {
+        app.opened(text_of(opened, "name"), number(member(opened, "handle")))
+    } else if saved is .Object { .. } {
+        app.saved_as(text_of(saved, "name"), number(member(saved, "handle")))
+    } else if write is .Object { .. } {
+        app.wrote_name = text_of(write, "name")
+    } else if member(v, "new") is .Object { .. } {
+        app.note = ""
+        app.fresh(blank(), "", 0)
+    } else if member(v, "failed") is .Object { .. } {
+        app.note = text_of(member(v, "failed"), "why")
+        app.told = .None
+    }
+}
+
+// ---- what goes out ----
+
+pub fn App.answer(mut app: App) -> Answer {
+    let page = Part { id: "page", kind: "page", role: "paper", edit: .Some(true) }
+    if app.whole {
+        page.blocks = blocks(app.book, 0, app.book.paras())
+        app.book.told()
+    } else if app.book.changed {
+        let (from, gone, added) = app.book.splice()
+        page.splice = .Some(Splice { from, gone, blocks: blocks(app.book, from, added) })
+        app.book.told()
+    }
+    if app.put_caret {
+        page.caret = [app.book.caret.p, app.book.caret.at]
+        page.anchor = [app.book.anchor.p, app.book.anchor.at]
+    }
+    let first = app.whole
+    app.whole = false
+    app.put_caret = false
+    let gone: Vec<str> = []
+    let parts = app.parts(move page, mut gone)
+    let order: Vec<str> = []
+    for p in parts { order.push(p.id.clone()) }
+    let a = Answer { parts, gone, order, asks: std.mem.take(mut app.asks) }
+    if first { a.menus = menus() }
+    let title: str = "${app.shown_name()}${if app.unsaved() { " — Edited" } else { "" }}"
+    if title != app.title {
+        app.title = title.clone()
+        a.title = .Some(title)
+    }
+    // the desk asks before this is lost, and offers a save this name
+    let unsaved = app.unsaved()
+    let said = if app.told is .Some(was) { was != unsaved } else { true }
+    if said {
+        app.told = .Some(unsaved)
+        a.asks.push(Ask { file: .Some(Filing { what: "edited", on: .Some(unsaved), name: app.offered(), types: ["docx", "md"] }) })
+    }
+    a
+}
+
+// ---- the ABI ----
+
+fn put(answer: Answer, mut out: [u8]) -> u32 {
+    let text: str = std.json.encode(answer)
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() > out.len() { return TOO_SMALL }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+fn read(ev: [u8]) -> std.json.Value {
+    let text: str = std.text.from_utf8_slice(ev) catch { std.Malformed { .. } => { return std.json.Value.Null } }
+    std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => std.json.Value.Null }
+}
+
+@export("oa_state_size")
+pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
+
+@export("oa_start")
+pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let _ = ev
+    let app = App.new()
+    let a = app.answer()
+    s.at = std.hot.box_new(move app)
+    s.made = 1
+    put(a, mut out)
+}
+
+@export("oa_event")
+pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    if s.made == 0 { return start(mut s, ev, mut out) }
+    let app: App = std.hot.box_take(s.at)
+    app.hear(read(ev))
+    let a = app.answer()
+    std.hot.box_put(s.at, move app)
+    put(a, mut out)
+}
+
+/// The bytes of a file the person gave, kept until its name comes with `opened`.
+@export("oa_data_in")
+pub fn data_in(mut s: State, bytes: [u8]) -> u32 {
+    if s.made == 0 { return 0 }
+    let app: App = std.hot.box_take(s.at)
+    app.incoming = []
+    // one byte over the most is enough to say that it is too large
+    for i in 0..std.num.min(bytes.len(), FILE_MOST + 1) { app.incoming.push(bytes[i]) }
+    std.hot.box_put(s.at, move app)
+    0
+}
+
+/// The bytes a save writes. Never none: the desk would write an empty file over the document.
+@export("oa_data_out")
+pub fn data_out(mut s: State, mut room: [u8]) -> u32 {
+    if s.made == 0 { return TOO_SMALL }
+    let app: App = std.hot.box_take(s.at)
+    let name: str = app.wrote_name.clone()
+    let n = match file_bytes(name, app.book.doc) {
+        .Some(file) => {
+            if file.len() > room.len() || file.len() == 0 { TOO_SMALL } else {
+                for i in 0..file.len() { room[i] = file[i] }
+                app.writing = app.book.rev
+                file.len().to_u32()
+            }
+        }
+        .None => TOO_SMALL
+    }
+    std.hot.box_put(s.at, move app)
+    n
+}

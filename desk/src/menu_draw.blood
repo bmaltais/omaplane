@@ -71,7 +71,7 @@ pub struct Shade { r: engine.geom.Rect, radius: f32, slice: Option<Sector> }
 
 /// `fit`, `sub_fit`: how many rows of the level the keys are in, and of its submenu, are seen at once where not
 /// all are (0: all).
-pub struct MenuDrawn { spots: Vec<MenuSpot> = [], shades: Vec<Shade> = [], fit: u64 = 0, sub_fit: u64 = 0, pictures: Vec<(str, engine.geom.Rect)> = [] }
+pub struct MenuDrawn { spots: Vec<MenuSpot> = [], shades: Vec<Shade> = [], fit: u64 = 0, sub_fit: u64 = 0, pictures: Vec<(str, engine.geom.Rect, str)> = [] }
 
 /// A level above the one the keys are in (menu.blood).
 pub struct LevelShown { rows: Vec<MenuRow>, at: u64, top: u64 }
@@ -208,6 +208,8 @@ fn kept_room(mut ty: engine.text.Type, rows: [MenuRow], overlap: f32) -> [f32; 4
 /// stays readable) and the window.
 pub fn suits_sun(mut ty: engine.text.Type, rows: [MenuRow], form: f32, overlap: f32, w: f32, h: f32) -> bool needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let disk = sun_of(rows, SUN_R0)
+    // a grid and files are a list's
+    if rows.any({ r => r.tile.is_some() || r.file != "" }) { return false }
     if form < 0.5 || !disk.fits() || (form >= 1.5 && !disk.readable()) { return false }
     let r = kept_room(mut ty, rows, overlap)
     r[2] - r[0] <= w - 2.0 * MENU_EDGE && r[3] - r[1] <= h - 2.0 * MENU_EDGE
@@ -239,9 +241,9 @@ fn Scene.diamond(mut sc: Scene, on: engine.lists.On, x: f32, y: f32, colour: u32
 }
 
 /// The arrow of a row that opens a submenu, its point at `x`.
-fn Scene.arrow(mut sc: Scene, on: engine.lists.On, x: f32, y: f32, colour: u32) {
-    sc.card.line(on, x - 4.0, y - 4.0, x, y, 1.5, colour)
-    sc.card.line(on, x, y, x - 4.0, y + 4.0, 1.5, colour)
+fn Scene.arrow(mut sc: Scene, on: engine.lists.On, x: f32, y: f32, wide: f32, colour: u32) {
+    sc.card.line(on, x - 4.0, y - 4.0, x, y, wide, colour)
+    sc.card.line(on, x, y, x - 4.0, y + 4.0, wide, colour)
 }
 
 /// A shortcut on its key, its right end at `right`.
@@ -256,7 +258,7 @@ fn Scene.key_on(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, ke
 
 /// How far down the list's rows row `i` lies, the keys a list begins with not among them.
 fn row_at(rows: [MenuRow], i: u64, high: f32, gap: f32) -> f32 {
-    let keys = strip_of(rows)
+    let keys = heads_of(rows)
     let lines = 0u64
     let beside = 0u64
     for k in keys + 1..i + 1 {
@@ -274,7 +276,14 @@ const DOT_STEP: f32 = 23.0
 const DOT_WIDE: f32 = 14.0
 
 /// The room the keys a list begins with take.
-fn strip_room(rows: [MenuRow], chrome: kit.look.Chrome) -> f32 { if strip_of(rows) > 0 { chrome.strip_high } else { 0.0 } }
+fn strip_room(rows: [MenuRow], chrome: kit.look.Chrome) -> f32 {
+    let (cells, grid) = tiles_of(rows)
+    if grid is .Some(t) { return ((cells + t.cols - 1) / t.cols).to_f32() * t.high + TILE_PAD }
+    if strip_of(rows) > 0 { chrome.strip_high } else { 0.0 }
+}
+
+/// Round a grid, and under it.
+const TILE_PAD: f32 = 6.0
 
 /// How wide key `i` of the row of keys is: wider where its word asks.
 fn key_wide(mut ty: engine.text.Type, r: MenuRow, chrome: kit.look.Chrome) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
@@ -313,6 +322,7 @@ fn list_size(mut ty: engine.text.Type, title: str, rows: [MenuRow], chrome: kit.
             keys += key_wide(mut ty, rows[i], chrome)
             continue
         }
+        if rows[i].tile.is_some() { continue }
         let key = width(mut ty, shown_cap(rows[i].cap, chrome.keys_spaced), cap_size(chrome), 600)
         // a look that says the room after a name has it measured as it is drawn
         let weight: u32 = if chrome.row_end > 0.0 { chrome.row_weight.to_u32() } else { 700u32 }
@@ -324,6 +334,8 @@ fn list_size(mut ty: engine.text.Type, title: str, rows: [MenuRow], chrome: kit.
     }
     let floor: f32 = if least > 0.0 { least } else if chrome.strip_least > 0.0 && strip_of(rows) > 0 { chrome.strip_least } else if chrome.row_least > 0.0 { chrome.row_least } else { LIST_LEAST }
     let w = std.f32.ceil(std.f32.min(std.f32.max(std.f32.max(names + room + words_at(rows, chrome), if chrome.row_title { width(mut ty, title, chrome.row_text, 700) + 40.0 } else { 0.0 }), floor), LIST_WIDE))
+    let (cells, grid) = tiles_of(rows)
+    if grid is .Some(t) { w = std.f32.max(w, std.num.min(cells, t.cols).to_f32() * t.wide + 2.0 * TILE_PAD) }
     (std.f32.max(w, keys + 2.0), head_room(chrome) + strip_room(rows, chrome) + row_at(rows, rows.len() - 1, high, chrome.row_gap) + high + if chrome.row_title { 8.0 } else { chrome.row_inset })
 }
 
@@ -363,14 +375,35 @@ priv fn Scene.chosen_plate(mut sc: Scene, on: engine.lists.On, chrome: kit.look.
 
 /// A row's sign, its middle at `x y`, in a box of `size`: lines through points of a box of 32, as a sign of the
 /// look's files is written.
-fn Scene.row_sign(mut sc: Scene, on: engine.lists.On, r: MenuRow, x: f32, y: f32, size: f32, colour: u32) {
+fn Scene.row_sign(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, r: MenuRow, x: f32, y: f32, size: f32, colour: u32, second: Option<u32>) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let k = size / 32.0
     let left = x - 16.0 * k
     let top = y - 16.0 * k
     for stroke in r.sign {
-        for n in 1..stroke.len() { sc.card.line(on, left + stroke[n - 1].0 * k, top + stroke[n - 1].1 * k, left + stroke[n].0 * k, top + stroke[n].1 * k, 3.0 * k, colour) }
+        if stroke.len() == 1 {
+            let mark = desk.scene.mark_of(stroke[0])
+            sc.glyph_mark(mut ty, on, left, top, size, mark, false, colour)
+            // the same glyph again in the second ink, through each of its boxes
+            if second is .Some(other) {
+                for b in r.ink {
+                    sc.card.crop = .Some([left + b[0].0 * k, top + b[0].1 * k, left + b[1].0 * k, top + b[1].1 * k])
+                    sc.glyph_mark(mut ty, on, left, top, size, mark, false, other)
+                }
+                sc.card.crop = .None
+            }
+        }
+        for n in 1..stroke.len() {
+            let from = stroke[n - 1]
+            let to = stroke[n]
+            let boxed = r.ink.any({ b => within(from, b) && within(to, b) })
+            let ink = if second is .Some(other) && boxed { other } else { colour }
+            sc.card.line(on, left + from.0 * k, top + from.1 * k, left + to.0 * k, top + to.1 * k, 3.0 * k, ink)
+        }
     }
 }
+
+/// Whether a sign's point lies in one of its boxes.
+fn within(at: (f32, f32), b: [(f32, f32)]) -> bool { at.0 >= b[0].0 && at.0 <= b[1].0 && at.1 >= b[0].1 && at.1 <= b[1].1 }
 
 /// One key of the row a list begins with: its sign over its word, on a plate when it is chosen.
 fn Scene.strip_key(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, chrome: kit.look.Chrome, key: engine.geom.Rect, r: MenuRow, here: bool, v: MenuShown, what: u32, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
@@ -380,9 +413,21 @@ fn Scene.strip_key(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On,
     let colour = if !r.on { if faint { engine.palette.INK } else { engine.palette.DISABLED } } else if filled { on_accent().1 } else { engine.palette.INK }
     let veil = sc.card.veil
     if faint && !r.on { sc.card.veil = 1.0 - (1.0 - veil) * chrome.faint }
-    sc.row_sign(on, r, key.cx(), key.y + chrome.strip_sign, chrome.row_sign, colour)
+    let second: Option<u32> = if r.on && !filled { .Some(engine.palette.ACCENT_TEXT) } else { .None }
+    sc.row_sign(mut ty, on, r, key.cx(), key.y + chrome.strip_sign, chrome.row_sign, colour, second)
     let _ = sc.card.label(mut ty, on, r.name, chrome.strip_text, chrome.row_weight.to_u32(), false, key.cx(), key.y + chrome.strip_word, colour)
     sc.card.veil = veil
+}
+
+/// One cell of a grid: its picture over its name, on a plate when it is chosen.
+fn Scene.tile_cell(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, chrome: kit.look.Chrome, cell: engine.geom.Rect, t: Tile, r: MenuRow, here: bool, v: MenuShown, what: u32, i: u64, mut out: MenuDrawn) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let chosen = here || (v.pointed is .Some(p) && p.0 == what && p.1 == i)
+    let filled = sc.chosen_plate(on, chrome, cell.grow(-2.0), chosen, r.on, v.night)
+    let picture = engine.geom.rect(std.f32.round(cell.cx() - 0.5 * t.icon), std.f32.round(cell.y + 8.0), t.icon, t.icon)
+    out.pictures.push((r.icon.clone(), picture, r.fall.clone()))
+    let name: str = cut_to(mut ty, r.name, 11.0, 500, cell.w - 10.0)
+    let _ = sc.card.label(mut ty, on, name, 11.0, 500, false, cell.cx(), picture.y + t.icon + 14.0, if filled { on_accent().1 } else { engine.palette.INK })
+    out.spots.push(MenuSpot { what, row: i, x: cell.cx(), y: cell.cy(), hw: 0.5 * cell.w, hh: 0.5 * cell.h })
 }
 
 /// One list: its title and rows, the groups apart.
@@ -428,6 +473,7 @@ fn Scene.column(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, r:
         }
     }
     let chrome = look.chrome
+    let tick: u32 = if chrome.tick_ink { engine.palette.INK } else { engine.palette.ACCENT_TEXT }
     let from_left = words_at(rows, chrome)
     if chrome.row_title {
         let head: str = cut_to(mut ty, title, MENU_TEXT, 700, r.w - 28.0)
@@ -444,6 +490,12 @@ fn Scene.column(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, r:
             out.spots.push(MenuSpot { what, row: i, x: key.cx(), y: key.cy(), hw: kw * 0.5, hh: key.h * 0.5 })
             keys_at += kw
             if i + 1 == strip_of(rows) { sc.hairline(on, engine.geom.rect(r.x + chrome.line_inset, r.y + chrome.strip_high, r.w - 2.0 * chrome.line_inset, 1.0)) }
+            continue
+        }
+        if rows[i].tile is .Some(t) {
+            let across = std.num.min(tiles_of(rows).0, t.cols).to_f32() * t.wide
+            let cell = engine.geom.rect(std.f32.round(r.x + 0.5 * (r.w - across) + (i % t.cols).to_f32() * t.wide), r.y + head_room(chrome) + (i / t.cols).to_f32() * t.high, t.wide, t.high)
+            sc.tile_cell(mut ty, on, chrome, cell, t, rows[i], lit is .Some(k) && k == i, v, what, i, mut out)
             continue
         }
         let line = engine.geom.rect(r.x + chrome.row_inset, r.y + head_room(chrome) + strip_room(rows, chrome) + row_at(rows, i, chrome.row_height, chrome.row_gap), r.w - 2.0 * chrome.row_inset, chrome.row_height)
@@ -473,11 +525,12 @@ fn Scene.column(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, r:
         let veil = sc.card.veil
         let dimmed = 1.0 - (1.0 - veil) * chrome.faint
         let colour = if !rows[i].on { if faint { engine.palette.INK } else { engine.palette.DISABLED } } else if filled { on_accent().1 } else if here && lone { engine.palette.ACCENT_TEXT } else if rows[i].quiet { engine.palette.MUTE } else { engine.palette.INK }
-        if chrome.row_sign_words > 0.0 && !rows[i].sign.is_empty() { sc.row_sign(on, rows[i], line.x + chrome.row_sign_x + marked(rows[i]), cy, chrome.row_sign, colour) }
+        let second: Option<u32> = if rows[i].on && !filled { .Some(engine.palette.ACCENT_TEXT) } else { .None }
+        if chrome.row_sign_words > 0.0 && !rows[i].sign.is_empty() { sc.row_sign(mut ty, on, rows[i], line.x + chrome.row_sign_x + marked(rows[i]), cy, chrome.row_sign, colour, second) }
         // an app's picture where the sign is
-        if !rows[i].icon.is_empty() { out.pictures.push((rows[i].icon.clone(), engine.geom.rect(std.f32.round(line.x + chrome.row_sign_x - 8.0), std.f32.round(cy - 8.0), 16.0, 16.0))) }
-        if rows[i].mark { sc.tick(on, line.x + 14.0, cy, if filled { on_accent().1 } else { engine.palette.ACCENT_TEXT }) }
-        if rows[i].diamond { sc.diamond(on, line.x + 14.0, cy, if filled { on_accent().1 } else { engine.palette.ACCENT_TEXT }) }
+        if !rows[i].icon.is_empty() { out.pictures.push((rows[i].icon.clone(), engine.geom.rect(std.f32.round(line.x + chrome.row_sign_x - 8.0), std.f32.round(cy - 8.0), 16.0, 16.0), rows[i].fall.clone())) }
+        if rows[i].mark { sc.tick(on, line.x + 14.0, cy, if filled { on_accent().1 } else { tick }) }
+        if rows[i].diamond { sc.diamond(on, line.x + 14.0, cy, if filled { on_accent().1 } else { tick }) }
         let weight: u32 = if here && lone { 700 } else { chrome.row_weight.to_u32() }
         let soft: u32 = if filled { on_accent().1 } else { engine.palette.MUTE }
         let right = line.x + line.w
@@ -494,7 +547,9 @@ fn Scene.column(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, r:
             let _ = sc.card.text(mut ty, on, rows[i].note, MENU_TEXT, 500, from, cy + 4.5, soft)
         }
         if chevron {
-            sc.arrow(on, line.x + line.w - 10.0, cy, colour)
+            if rows[i].on && !filled { sc.card.veil = 1.0 - (1.0 - veil) * chrome.row_arrow_share }
+            sc.arrow(on, line.x + line.w - 10.0, cy, chrome.row_arrow, colour)
+            sc.card.veil = veil
         } else if !rows[i].cap.is_empty() {
             let cap: str = shown_cap(rows[i].cap, chrome.keys_spaced)
             let ink = if filled { on_accent().1 } else if rows[i].on { engine.palette.INK } else { engine.palette.DISABLED }
@@ -692,7 +747,7 @@ fn Scene.places(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, ro
             sc.card.ring(on, engine.geom.rect(r.x + 17.0, cy - 5.0, 13.0, 10.0), 2.5, 1.3, ink)
             sc.card.rect(on, engine.geom.rect(r.x + 23.0, cy - 4.0, 1.3, 8.0), 0.0, ink)
             let _ = sc.card.text(mut ty, on, rows[i].name, 13.0, look.chrome.row_weight.to_u32(), r.x + 37.0, cy + 4.5, ink)
-            if !rows[i].sub.is_empty() { sc.arrow(on, line.x + line.w - 10.0, cy, ink) }
+            if !rows[i].sub.is_empty() { sc.arrow(on, line.x + line.w - 10.0, cy, 1.5, ink) }
             out.spots.push(MenuSpot { what: AT_ROW, row: i, x: line.cx(), y: line.cy(), hw: line.w * 0.5, hh: 12.0 })
             continue
         }
@@ -758,7 +813,7 @@ fn level_size(mut ty: engine.text.Type, title: str, rows: [MenuRow], chrome: kit
 /// How far under a list's top row `i` of it lies, the first seen being `top`.
 fn down_to(rows: [MenuRow], i: u64, top: u64, fit: u64, chrome: kit.look.Chrome) -> f32 {
     // the keys a list begins with are not among its rows (`row_at`)
-    let first = std.num.max(strip_of(rows), if fit == 0 { 0u64 } else { std.num.min(top, rows.len() - fit) })
+    let first = std.num.max(heads_of(rows), if fit == 0 { 0u64 } else { std.num.min(top, rows.len() - fit) })
     let at = if i > first { i } else { first }
     strip_room(rows, chrome) + row_at(rows, at, chrome.row_height, chrome.row_gap) - row_at(rows, first, chrome.row_height, chrome.row_gap)
 }
@@ -873,6 +928,7 @@ fn Scene.sun_disk(mut sc: Scene, look: kit.look.Look, d: Dial, rows: [MenuRow], 
 /// Every row a ray round the centre, its word along it from the inside out, the chosen one level at the right;
 /// the whole turns as one piece.
 fn Scene.dial(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, d: Dial, rows: [MenuRow], v: MenuShown, mut out: MenuDrawn) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let tick: u32 = if look.chrome.tick_ink { engine.palette.INK } else { engine.palette.ACCENT_TEXT }
     let fan = sun_of(rows, d.r0)
     let step = fan.step()
     let r = d.r0 - d.slide
@@ -935,8 +991,8 @@ fn Scene.dial(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, d: D
             let chosen = lit || open
             sc.card.ring(on, pill, h * 0.5, if chosen { 2.0 } else { 1.0 }, if chosen { engine.palette.ACCENT_TEXT } else { engine.palette.OUTLINE })
         }
-        if rows[i].mark { sc.tick(on, pill.x + RAY_PAD + 5.0, d.cy, if filled { on_accent().1 } else { engine.palette.ACCENT_TEXT }) }
-        if rows[i].diamond { sc.diamond(on, pill.x + RAY_PAD + 5.0, d.cy, if filled { on_accent().1 } else { engine.palette.ACCENT_TEXT }) }
+        if rows[i].mark { sc.tick(on, pill.x + RAY_PAD + 5.0, d.cy, if filled { on_accent().1 } else { tick }) }
+        if rows[i].diamond { sc.diamond(on, pill.x + RAY_PAD + 5.0, d.cy, if filled { on_accent().1 } else { tick }) }
         let colour = if !rows[i].on { engine.palette.DISABLED }
             else if filled { on_accent().1 }
             else if (lit || level > 0.5) && !d.quiet { engine.palette.ACCENT_TEXT }
@@ -944,7 +1000,7 @@ fn Scene.dial(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, d: D
             else { engine.palette.INK }
         let _ = sc.card.text(mut ty, on, name, size, weight, pill.x + RAY_PAD + lead(rows[i]), d.cy + ty.cap * size * 0.5, colour)
         if !rows[i].sub.is_empty() {
-            sc.arrow(on, pill.x + w - RAY_PAD, d.cy, colour)
+            sc.arrow(on, pill.x + w - RAY_PAD, d.cy, 1.5, colour)
         } else if capped && level > 0.5 {
             sc.key_on(mut ty, on, rows[i].cap, pill.x + w - 6.0, d.cy, if filled { on_accent().1 } else { engine.palette.INK }, if filled { on_accent().1 } else { engine.palette.OUTLINE })
         }

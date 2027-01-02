@@ -1,0 +1,102 @@
+namespace desk.app
+
+fn small_sides(r: Resizing, w: u32, h: u32) -> (u32, u32, u32, u32) {
+    let .Some(s) = scaled(r, w, h) else { return (0, 0, 0, 0) }
+    (s.wide, s.high, s.cut_wide, s.cut_high)
+}
+
+test "pictures made smaller: fit, fill and stretch, turned with the picture, and only smaller" {
+    assert small_sides(Resizing {}, 4000, 3000) == (640, 480, 640, 480)
+    assert small_sides(Resizing {}, 3000, 4000) == (480, 640, 480, 640)
+    assert small_sides(Resizing { size: SIZE_MEDIUM }, 2732, 1536) == (1366, 768, 1366, 768)
+    assert small_sides(Resizing { fit: FIT_FILL }, 4000, 3000) == (854, 641, 854, 480)
+    assert small_sides(Resizing { fit: FIT_STRETCH }, 4000, 3000) == (854, 480, 854, 480)
+    // a smaller one is made larger unless asked not to
+    assert small_sides(Resizing {}, 100, 80) == (600, 480, 600, 480)
+    assert scaled(Resizing { shrink_only: true }, 100, 80).is_none()
+    assert scaled(Resizing { shrink_only: true }, 854, 480).is_none()
+    // one side of one's own: the other follows
+    assert small_sides(Resizing { size: SIZE_OWN, wide: 200, high: 0 }, 4000, 3000) == (200, 150, 200, 150)
+    assert small_sides(Resizing { size: SIZE_OWN, wide: 0, high: 300 }, 4000, 3000) == (400, 300, 400, 300)
+    assert scaled(Resizing { size: SIZE_OWN, wide: 0, high: 0 }, 10, 10).is_none()
+}
+
+test "pictures made smaller: the names of the copies" {
+    assert small_name("a b.PNG", SIZE_SMALL, 0) == "a b (Small).PNG"
+    assert small_name("a.jpg", SIZE_OWN, 2) == "a (Custom) (2).jpg"
+    assert is_picture_name("x.JPEG") && !is_picture_name("x.gif") && !all_pictures(["a.png", "b.txt"])
+}
+
+fn small_png(w: u32, h: u32) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 200u8)
+    image.png.encode(image.Image { w, h, pixels }) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => [] }
+}
+
+/// A JPEG whose file says it was held on its side (EXIF orientation 6).
+fn small_turned(w: u32, h: u32) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 90u8)
+    let plain: Vec<u8> = image.jpeg_encode_420(image.Image { w, h, pixels }, 90u32) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => [] }
+    let out: Vec<u8> = [0xffu8, 0xd8u8, 0xffu8, 0xe1u8, 0u8, 34u8, 0x45u8, 0x78u8, 0x69u8, 0x66u8, 0u8, 0u8, 0x4du8, 0x4du8, 0u8, 42u8, 0u8, 0u8, 0u8, 8u8, 0u8, 1u8, 1u8, 0x12u8, 0u8, 3u8, 0u8, 0u8, 0u8, 1u8, 0u8, 6u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    for i in 2..plain.len() { out.push(plain[i]) }
+    out
+}
+
+fn small_size(path: str) -> (u32, u32) needs { QuickFile, std.sys.Fs } {
+    let .Some(bytes) = quick_bytes(path, QUICK_FILE) else { return (0, 0) }
+    let img = image.decode(bytes.view_of(), image.Caps { max_pixels: QUICK_PIXELS }) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return (0, 0) } }
+    (img.w, img.h)
+}
+
+test "pictures made smaller: a copy never over a file, a turned one upright, a broken one said" {
+    provide { std.sys.Host, desk.ffi.Proc, QuickFile } {
+        try {
+            let dir = std.r#test.TempDir.with_prefix("small")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            std.sys.Fs.write("$root/a.png", small_png(1708, 960))?
+            std.sys.Fs.write("$root/a (Small).png", std.bytes.of_str("mine"))?
+            let act = BrowseAct { what: ACT_RESIZE, win: 1, folder: root.clone(), paths: ["$root/a.png"] }
+            let did = picture_work(act)
+            assert did.why.is_empty() && did.names == ["a (Small) (1).png"] && did.items.len() == 1
+            assert small_size("$root/a (Small) (1).png") == (854, 480) && small_size("$root/a.png") == (1708, 960)
+            assert many_holds(root, "a (Small).png") == "mine" && many_left(root) == 3
+            std.sys.Fs.write("$root/t.jpg", small_turned(400, 200))?
+            let turned = picture_work(BrowseAct { what: ACT_RESIZE, win: 1, folder: root.clone(), paths: ["$root/t.jpg"], how: Resizing { size: SIZE_OWN, wide: 100, high: 0 } })
+            assert turned.why.is_empty() && small_size("$root/t (Custom).jpg") == (100, 200)
+            let short: Vec<u8> = small_png(20, 20)
+            let _ = short.truncate(30)
+            std.sys.Fs.write("$root/broken.png", short)?
+            let broken = picture_work(BrowseAct { what: ACT_RESIZE, win: 1, folder: root.clone(), paths: ["$root/broken.png"] })
+            assert broken.why.contains("broken") && broken.items.is_empty()
+            std.sys.Fs.write("$root/words.png", std.bytes.of_str("only words"))?
+            let words = picture_work(BrowseAct { what: ACT_RESIZE, win: 1, folder: root.clone(), paths: ["$root/words.png"] })
+            assert words.why.contains("not a PNG or JPEG") && many_left(root) == 7
+            // only smaller: left as it is, and nothing said of it
+            let kept = picture_work(BrowseAct { what: ACT_RESIZE, win: 1, folder: root.clone(), paths: ["$root/a.png"], how: Resizing { size: SIZE_LARGE, shrink_only: true } })
+            assert kept.why.is_empty() && kept.items.is_empty() && many_left(root) == 7
+        } catch { std.sys.IoError { .. } => { assert false } }
+    }
+}
+
+test "pictures made smaller: replaced, the old one goes to the trash, and undo brings it back" {
+    provide { std.sys.Host, desk.ffi.Proc, QuickFile } {
+        try {
+            let dir = std.r#test.TempDir.with_prefix("small-replace")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            std.sys.Fs.make_dir_all("$root/d")?
+            std.sys.Fs.write("$root/d/a.png", small_png(1708, 960))?
+            let trash = "$root/Trash"
+            let did = picture_work(BrowseAct { what: ACT_RESIZE, win: 1, folder: "$root/d", paths: ["$root/d/a.png"], how: Resizing { replace: true }, trash: trash.clone() })
+            assert did.why.is_empty() && did.items.len() == 2 && did.names == ["a.png"]
+            assert small_size("$root/d/a.png") == (854, 480) && many_left("$root/d") == 1 && many_left("$trash/files") == 1
+            let back = steps_over(did.items.clone(), false, false, trash, 0)
+            assert back.why.is_empty() && back.lost.is_empty() && small_size("$root/d/a.png") == (1708, 960) && many_left("$root/d") == 1
+            let again = steps_over(back.kept.clone(), false, true, trash, 0)
+            assert again.why.is_empty() && again.lost.is_empty() && small_size("$root/d/a.png") == (854, 480)
+            // with no trash, nothing is replaced
+            let none = picture_work(BrowseAct { what: ACT_RESIZE, win: 1, folder: "$root/d", paths: ["$root/d/a.png"], how: Resizing { size: SIZE_OWN, wide: 10, high: 0, replace: true } })
+            assert none.why.contains("no trash") && small_size("$root/d/a.png") == (854, 480) && many_left("$root/d") == 1
+        } catch { std.sys.IoError { .. } => { assert false } }
+    }
+}

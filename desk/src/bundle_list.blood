@@ -5,6 +5,8 @@ namespace desk.app
 
 const BUNDLES_MOST: u64 = 64
 const ICON_MOST: u64 = 65536
+/// As a PATH: the apps that came with omaplane (`bundle_shipped`).
+const SHIPPED: str = "shipped"
 
 /// A value an app takes from a look (`[values.NAME]`).
 @derive(std.Json)
@@ -31,6 +33,37 @@ struct BundleInfo {
     least_wide: u32
     least_tall: u32
     fixed: bool
+    /// Its window never fills the screen nor a part of it (`maximize = false`).
+    small: bool = false
+    /// It shows its menus' rows itself, so a look gives it no sign for them.
+    menus_shown: bool
+    /// It offers a wallpaper (`wallpaper = true`).
+    wallpaper: bool
+    /// It shows a page (`page = true`): its answers may be long, and Files opens Markdown with it.
+    page: bool
+    /// It asks for a page that is typed in (`edit_page`).
+    writes: bool
+    /// It asks for files (`asks = ["files"]`), and the endings it opens (`opens`).
+    files: bool
+    opens: Vec<str>
+    /// Its interface is its own (`ui = "own"`, ownui_win.blood).
+    own_ui: bool = false
+    /// It asks for a terminal.
+    terminal: bool
+    /// It asks for the internet, for near addresses and to play sound (bundle_net.blood), and the names the first
+    /// two are for.
+    net: bool = false
+    local: bool = false
+    sound: bool = false
+    /// It asks for a folder the person picks, and to change it (bundle_folder.blood).
+    folder: bool = false
+    folder_write: bool = false
+    net_hosts: Vec<str> = []
+    local_hosts: Vec<str> = []
+    /// The question of its rights is not put by itself: the app asks for it when what needs them is turned on.
+    ask_later: bool = false
+    /// The SHA-256 of its file, which the person's yes is kept with (an app that asks for a yes: bundle_right.blood).
+    hash: str
     values: Vec<BundleValue>
     looks: Vec<BundleLook>
     boxes: Vec<BundleBox>
@@ -42,7 +75,7 @@ struct BundleListed { apps: Vec<BundleInfo> }
 fn bundle_blank(path: str, why: str) -> BundleInfo {
     let file: str = last_name(path)
     let name: str = if file.ends_with(".omaplane") { file[0..file.len() - 9].clone() } else { file }
-    BundleInfo { path: path.clone(), id: "", name: bundle_words(name, 64), maker: "", icon: "", why: why.clone(), wide: 360, tall: 480, least_wide: 240, least_tall: 240, fixed: false, values: [], looks: [], boxes: [] }
+    BundleInfo { path: path.clone(), id: "", name: bundle_words(name, 64), maker: "", icon: "", why: why.clone(), wide: 360, tall: 480, least_wide: 240, least_tall: 240, fixed: false, menus_shown: false, wallpaper: false, page: false, writes: false, files: false, opens: [], terminal: false, hash: "", values: [], looks: [], boxes: [] }
 }
 
 fn manifest_value(lines: [(str, str, str)], section: str, key: str) -> str {
@@ -59,6 +92,51 @@ fn manifest_box(lines: [(str, str, str)], section: str, key: str) -> u32 {
     std.f32.clamp(browse_number(manifest_value(lines, section, key), 0.0), 0.0, 1600.0).to_u32()
 }
 
+/// What `asks`, `net_hosts` and `local_hosts` say: a name of a host each, or `*`; of a near one with its port.
+fn bundle_asks(mut out: BundleInfo, lines: [(str, str, str)]) {
+    let text: str = manifest_value(lines, "", "asks")
+    let asks: Vec<str> = []
+    if !text.is_empty() {
+        let .Some(list) = theme_list(text) else {
+            out.why = "its asks are no list"
+            return
+        }
+        for one in list { asks.push(one.clone()) }
+    }
+    // a terminal is asked for alone: nothing of it may meet the net
+    let known = true
+    for one in asks { if one != "files" && one != "terminal" && one != "net" && one != "local" && one != "sound" && one != "edit_page" && one != "folder" && one != "folder_write" && one != "own_ui" { known = false } }
+    if !known || asks.contains("terminal") && asks.len() > 1 {
+        out.why = "it needs a newer omaplane: type restart in the search, or update"
+        return
+    }
+    out.terminal = asks.contains("terminal")
+    out.files = asks.contains("files")
+    // a page that is typed in is asked for, so that a desk without it says so in place of showing it dead
+    out.writes = asks.contains("edit_page")
+    out.net = asks.contains("net")
+    out.local = asks.contains("local")
+    out.sound = asks.contains("sound")
+    out.folder_write = asks.contains("folder_write")
+    out.folder = asks.contains("folder") || out.folder_write
+    out.ask_later = manifest_value(lines, "", "ask_later") == "true"
+    if out.net {
+        for h in theme_list(manifest_value(lines, "", "net_hosts")) ?? [] {
+            let name: str = std.text.ascii_lower_str(h)
+            if (name == "*" || net_name(name)) && out.net_hosts.len() < 32 { out.net_hosts.push(name) }
+        }
+        if out.net_hosts.is_empty() { out.why = "it asks for the internet and names no hosts (net_hosts)" }
+    }
+    if out.local {
+        for h in theme_list(manifest_value(lines, "", "local_hosts")) ?? [] {
+            let name: str = std.text.ascii_lower_str(h)
+            let fits = name == "*" || net_url("http://$name/") is .Some(u) && net_local_name(u.host, u.port) == name
+            if fits && out.local_hosts.len() < 32 { out.local_hosts.push(name) }
+        }
+        if out.local_hosts.is_empty() { out.why = "it asks for your home network and names no hosts (local_hosts, as name:port)" }
+    }
+}
+
 /// What `app.toml` says; `why` is set when it cannot be run.
 fn bundle_manifest(path: str, text: str) -> BundleInfo {
     let lines = look_lines(text)
@@ -68,16 +146,22 @@ fn bundle_manifest(path: str, text: str) -> BundleInfo {
     let id: str = manifest_value(lines.view_of(), "", "id")
     if bundle_id(id) && !id.starts_with(".") { out.id = id }
     out.maker = bundle_words(manifest_value(lines.view_of(), "", "maker"), 64)
-    let asks: str = manifest_value(lines.view_of(), "", "asks")
     let abi: str = manifest_value(lines.view_of(), "", "abi")
     if out.id.is_empty() { out.why = "it names no id" }
     else if abi != "1" { out.why = "it is made for another omaplane (abi)" }
-    else if !asks.is_empty() && asks != "[]" { out.why = "it asks for something this omaplane cannot give" }
+    else { bundle_asks(mut out, lines.view_of()) }
+    for t in theme_list(manifest_value(lines.view_of(), "", "opens")) ?? [] { if out.files && file_ending(t) && out.opens.len() < 32 { out.opens.push(std.text.ascii_lower_str(t)) } }
     out.wide = manifest_size(lines.view_of(), "width", out.wide, 200, 1600)
     out.tall = manifest_size(lines.view_of(), "height", out.tall, 150, 1200)
     out.least_wide = manifest_size(lines.view_of(), "min_width", std.num.min(out.wide, 240), 160, 1600)
     out.least_tall = manifest_size(lines.view_of(), "min_height", std.num.min(out.tall, 240), 120, 1200)
+    // (`own_ui` is among its asks as well, so that a desk without it says so)
+    out.own_ui = manifest_value(lines.view_of(), "", "ui") == "own"
     out.fixed = manifest_value(lines.view_of(), "window", "resizable") == "false"
+    out.small = manifest_value(lines.view_of(), "window", "maximize") == "false"
+    out.menus_shown = manifest_value(lines.view_of(), "", "menus_shown") == "true"
+    out.wallpaper = manifest_value(lines.view_of(), "", "wallpaper") == "true"
+    out.page = manifest_value(lines.view_of(), "", "page") == "true"
     for l in lines {
         if !l.0.starts_with("window.") || out.boxes.len() >= 16 { continue }
         let section: str = l.0.clone()
@@ -110,6 +194,7 @@ fn bundle_file(path: str, icons: str) -> BundleInfo needs { std.sys.Fs, std.sys.
         let .Some(manifest) = launch.zipped(entries.view_of(), "app.toml") else { return bundle_blank(path, "no app.toml in it") }
         let text: str = std.text.from_utf8_slice(manifest.view_of()) catch { std.Malformed { .. } => { return bundle_blank(path, "app.toml is no text") } }
         let out = bundle_manifest(path, text)
+        if right_asks(out) || out.folder { out.hash = bundle_hash(bytes.view_of()) }
         if launch.zipped(entries.view_of(), "app.wasm").is_none() { out.why = "no app.wasm in it" }
         for e in entries {
             let named: str = e.name.clone()
@@ -132,12 +217,34 @@ fn bundle_file(path: str, icons: str) -> BundleInfo needs { std.sys.Fs, std.sys.
     }
 }
 
+/// A file's SHA-256 as words.
+fn bundle_hash(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    let out: str = ""
+    for i in 0..digest.len() { out.push("${digest[i]}.") }
+    out
+}
+
+/// The same of the file at `path`, "" when it cannot be read.
+fn bundle_hash_of(path: str) -> str needs { std.sys.Fs } {
+    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => { return "" } }
+    bundle_hash(bytes.view_of())
+}
+
+/// An app joins those read. One that came with omaplane (`ours`) gives way to the person's own copy, by its id.
+fn bundle_add(mut apps: Vec<BundleInfo>, move one: BundleInfo, ours: bool) {
+    if ours && apps.any({ a => a.id == one.id && !a.id.is_empty() }) { return }
+    apps.push(move one)
+}
+
 /// `desk --bundles ICONS PATH...`.
 fn bundle_child(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let icons: str = if args.len() > 0 { args[0].clone() } else { "" }
     let all = BundleListed { apps: [] }
     for i in 1..args.len() {
-        let path: str = args[i].clone()
+        let ours = args[i] == SHIPPED
+        let path: str = if ours { bundle_shipped() } else { args[i].clone() }
+        if ours && !there(path) { continue }
         if path.ends_with(".omaplane") {
             all.apps.push(bundle_file(path, icons))
             continue
@@ -148,7 +255,7 @@ fn bundle_child(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             for e in std.sys.Fs.list(path)? { if e.name.ends_with(".omaplane") && !e.name.starts_with(".") { names.push(e.name.clone()) } }
         } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: no apps listed from $path") } }
         names.sort()
-        for n in names { if all.apps.len() < BUNDLES_MOST { all.apps.push(bundle_file("$path/$n", icons)) } }
+        for n in names { if all.apps.len() < BUNDLES_MOST { bundle_add(mut all.apps, bundle_file("$path/$n", icons), ours) } }
     }
     let text: str = std.json.encode(all)
     try {

@@ -1,0 +1,518 @@
+/// The files an app of one file is given (README "Apps in one file", `asks = ["files"]`). The app asks; the person
+/// chooses in the desk's own chooser (browse_choose.blood), or opens a file with the app, and that is the leave for
+/// that one file. The app sees a handle and a name, never a path. The reading and writing are the desk's
+/// (bundle_files_io.blood): a box of text takes and gives its text itself, other apps get and give bytes through the
+/// runner. A hand only queues; the loop's turn does (`bundle_files_turn`).
+namespace desk.app
+
+const JOB_NEW: u32 = 1
+const JOB_OPEN: u32 = 2
+const JOB_SAVE: u32 = 3
+const JOB_SAVE_AS: u32 = 4
+const JOB_CLOSE: u32 = 5
+/// A file opened with the app, or dropped on it: its path is known.
+const JOB_GIVEN: u32 = 6
+/// The file of a handle read again (an app with no box of text).
+const JOB_RELOAD: u32 = 7
+/// A folder to be chosen, or chosen (bundle_folder.blood).
+const JOB_FOLDER: u32 = 8
+/// The most files a window holds at once.
+const FILE_HOLDS: u64 = 16
+
+/// One thing to be done for a window. `path`: chosen or given ("": not yet). `force`: write over whatever is there.
+/// `sure`: unsaved changes have been asked about. `then`: what follows a save (0: nothing). `spot`: where a chosen
+/// `path` led when it was chosen.
+struct FileJob { win: u32, what: u32, handle: u64 = 0, types: Vec<str> = [], name: str = "", path: str = "", spot: Option<FileSpot> = .None, force: bool = false, sure: bool = false, then: u32 = 0, after: str = "" }
+
+/// A file a window holds: the app knows `handle` and the name.
+/// `fresh`: chosen to save to and not written yet; it goes again unless the write is done.
+struct FileHold { handle: u64, win: u32, spot: FileSpot, seen: Option<FileMark> = .None, bom: bool = false, boxed: bool = false, fresh: bool = false }
+
+/// Bytes asked of an app, to be written: `expect`, how many are on their way.
+struct FileTake { win: u32, job: FileJob, expect: Option<u64> = .None }
+
+struct BundleFiles {
+    holds: Vec<FileHold> = []
+    /// The last handle made.
+    made: u64 = 0
+    queue: Vec<FileJob> = []
+    fpicks: Vec<FilePick> = []
+    questions: Vec<FileQuestion> = []
+    takes: Vec<FileTake> = []
+    /// Files to be given to an app (its path, the file's) once its window is there.
+    pending: Vec<(str, str)> = []
+}
+
+/// A `file` ask of an app's answer.
+struct BFile { what: str, handle: u64 = 0, types: Vec<str> = [], name: str = "", on: bool = false }
+
+/// An ending of a file's name as an app lists it: small letters and digits.
+fn file_ending(text: str) -> bool { !text.is_empty() && text.len() <= 12 && bundle_id(text) && !text.contains(".") }
+
+fn bundle_file_asked(v: std.json.Value) -> BFile {
+    let types: Vec<str> = []
+    for t in json_list(v, "types") {
+        let word: str = t.as_str() ?? ""
+        if file_ending(word) && types.len() < 32 { types.push(std.text.ascii_lower_str(word)) }
+    }
+    BFile { what: json_text(v, "do"), handle: std.num.max(json_member(v, "handle").as_i64() ?? 0i64, 0i64).to_u64(), types, name: bundle_words(json_text(v, "name"), 120), on: json_flag(v, "on", false) }
+}
+
+/// Whether `file` has one of the endings (none listed: any has).
+fn file_of_types(file: str, types: [str]) -> bool {
+    if types.is_empty() { return true }
+    let low = std.text.ascii_lower_str(file)
+    for t in types { if low.ends_with(".$t") { return true } }
+    false
+}
+
+/// The place of the file window `win` holds as `handle`; with no handle, of the last one it read or wrote.
+fn Page.file_hold(p: Page, win: u32, handle: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..p.plane.bundles.files.holds.len() {
+        if p.plane.bundles.files.holds[i].win != win { continue }
+        if handle != 0 { if p.plane.bundles.files.holds[i].handle == handle { return .Some(i) } }
+        else if !p.plane.bundles.files.holds[i].fresh { found = .Some(i) }
+    }
+    found
+}
+
+/// Whether window `win` has what would be lost by going on. Text with no file is kept when its window closes, and is
+/// asked about only where it would be replaced.
+fn Page.file_dirty(p: Page, win: u32, closing: bool) -> bool {
+    let .Some(k) = p.bundle_index(win) else { return false }
+    if !p.plane.bundles.wins[k].info.files { return false }
+    if p.plane.bundles.wins[k].edit.is_empty() { return p.plane.bundles.wins[k].unsaved }
+    if !p.plane.bundles.wins[k].edit[0].doc.is_changed() { return false }
+    p.file_hold(win, 0).is_some() || !closing && p.plane.bundles.wins[k].edit[0].doc.buf.len() > 0
+}
+
+/// `app.close` of window `id`: true when it is to stay, for the question about what is not saved.
+fn Page.bundle_files_close(mut p: Page, id: u32) -> bool {
+    if !p.file_dirty(id, true) { return false }
+    p.file_queue(FileJob { win: id, what: JOB_CLOSE })
+    true
+}
+
+fn Page.file_queue(mut p: Page, move job: FileJob) { if p.plane.bundles.files.queue.len() < 16 { p.plane.bundles.files.queue.push(move job) } }
+
+/// The file asks of an answer. A chooser or a write comes only of a press or a key.
+fn Page.bundle_files_heard(mut p: Page, k: u64, asked: [BFile], by_hand: bool) {
+    let win = p.plane.bundles.wins[k].id
+    if !p.plane.bundles.wins[k].info.files { return }
+    for a in asked {
+        if a.what == "edited" {
+            p.plane.bundles.wins[k].unsaved = a.on
+            // what a save that the desk itself asks for is offered
+            p.plane.bundles.wins[k].saves_name = a.name.clone()
+            p.plane.bundles.wins[k].saves_types = a.types.clone()
+            continue
+        }
+        // an app that could not read a file lets it go, so that no save reaches it
+        if a.what == "drop" {
+            p.plane.bundles.files.holds.retain { h => h.win != win || h.handle != a.handle || h.boxed }
+            continue
+        }
+        let what: u32 = if a.what == "new" { JOB_NEW } else if a.what == "open" { JOB_OPEN } else if a.what == "save" { JOB_SAVE } else if a.what == "save_as" { JOB_SAVE_AS } else if a.what == "reload" { JOB_RELOAD } else { 0u32 }
+        if what == 0 || !by_hand || p.file_busy(win) { continue }
+        p.file_queue(FileJob { win, what, handle: a.handle, types: a.types.clone(), name: a.name.clone() })
+    }
+}
+
+/// A new handle; a window holds `FILE_HOLDS` at the most, and its oldest goes. The place of it.
+fn Page.file_hold_push(mut p: Page, move hold: FileHold) -> u64 {
+    let held: u64 = 0
+    let oldest: Option<u64> = .None
+    for i in 0..p.plane.bundles.files.holds.len() {
+        if p.plane.bundles.files.holds[i].win != hold.win { continue }
+        if oldest.is_none() { oldest = .Some(i) }
+        held += 1
+    }
+    if held >= FILE_HOLDS && oldest is .Some(i) { let _ = p.plane.bundles.files.holds.remove(i) catch { std.NotFound { .. } => { return 0 } } }
+    p.plane.bundles.files.made += 1
+    hold.handle = p.plane.bundles.files.made
+    p.plane.bundles.files.holds.push(move hold)
+    p.plane.bundles.files.holds.len() - 1
+}
+
+/// The file of `handle` was to be made and is not: it is not held.
+fn Page.file_unmade(mut p: Page, handle: u64) { p.plane.bundles.files.holds.retain { h => h.handle != handle || !h.fresh } }
+
+/// Window `win`'s app has stopped: bytes asked of it are not coming, and nothing of a new one's is taken for them.
+fn Page.file_drop_takes(mut p: Page, win: u32) {
+    if !p.plane.bundles.files.takes.any({ t => t.win == win }) { return }
+    p.plane.bundles.files.takes.retain { t => t.win != win }
+    p.plane.bundles.files.holds.retain { h => h.win != win || !h.fresh }
+    p.looks_show(["not saved: the app has stopped"])
+}
+
+/// Window `win`'s app starts anew. It knows no handle of before, so what it held outside a box of text is let go:
+/// a save of its empty document must not reach the old file.
+fn Page.bundle_files_anew(mut p: Page, win: u32) {
+    p.file_drop_takes(win)
+    p.plane.bundles.files.holds.retain { h => h.win != win || h.boxed }
+}
+
+/// A chooser of window `win`'s is up: what it holds is not to change under it.
+fn Page.file_choosing(p: Page, win: u32) -> bool { p.plane.bundles.files.fpicks.any({ c => c.job.win == win && !c.done }) }
+
+/// A chooser or a question of the window's is up, a job of its waits, or its bytes are on their way.
+fn Page.file_busy(p: Page, win: u32) -> bool {
+    p.file_choosing(win)
+        || p.plane.bundles.files.queue.any({ j => j.win == win })
+        || p.plane.bundles.files.questions.any({ q => q.job.win == win })
+        || p.plane.bundles.files.takes.any({ t => t.win == win })
+}
+
+fn Page.file_event(mut p: Page, win: u32, body: str) {
+    let .Some(k) = p.bundle_index(win) else { return }
+    p.bundle_send(k, "{\"file\":$body}", false)
+}
+
+/// What the app is told of a file it holds.
+fn Page.file_told(mut p: Page, what: str, i: u64, bytes: u64) {
+    let win = p.plane.bundles.files.holds[i].win
+    let handle = p.plane.bundles.files.holds[i].handle
+    let name: str = quoted_json(shown_name(last_name(p.plane.bundles.files.holds[i].spot.path)))
+    let id: str = match p.bundle_index(win) {
+        .Some(k) => if p.plane.bundles.files.holds[i].boxed && !p.plane.bundles.wins[k].edit.is_empty() { p.plane.bundles.wins[k].edit[0].id.clone() } else { "" }
+        .None => ""
+    }
+    p.file_event(win, "{\"$what\":{\"id\":\"$id\",\"handle\":$handle,\"name\":$name,\"bytes\":$bytes}}")
+}
+
+/// An app starts again: it hears of the file its box holds.
+fn Page.bundle_files_started(mut p: Page, k: u64) {
+    let win = p.plane.bundles.wins[k].id
+    if p.file_hold(win, 0) is .Some(i) && p.plane.bundles.files.holds[i].boxed { p.file_told("opened", i, 0) }
+}
+
+/// The text with no file that is kept for the next start is not wanted: saved to a file, or not to be saved.
+fn Page.file_forget_kept(mut p: Page, k: u64) needs { std.sys.Env, desk.ffi.Proc } {
+    if p.plane.bundles.wins[k].edit.is_empty() { return }
+    p.plane.bundles.wins[k].edit[0].kept_rev = p.plane.bundles.wins[k].edit[0].doc.rev()
+    if edit_kept_file(p.plane.bundles.wins[k].kept) is .Some(file) { let _ = desk.ffi.Proc.unlink(c_path(file)) }
+}
+
+/// Window `k` is gone: its handles die with it. A saved file's text is not kept as a text with no file.
+fn Page.bundle_files_gone(mut p: Page, k: u64) needs { std.sys.Env, desk.ffi.Proc } {
+    let win = p.plane.bundles.wins[k].id
+    if p.file_hold(win, 0) is .Some(_) && !p.plane.bundles.wins[k].edit.is_empty() && !p.plane.bundles.wins[k].edit[0].doc.is_changed() { p.file_forget_kept(k) }
+    p.plane.bundles.files.holds.retain { h => h.win != win }
+    p.plane.bundles.files.questions.retain { q => q.job.win != win }
+    p.plane.bundles.files.takes.retain { t => t.win != win }
+    for i in 0..p.plane.bundles.files.fpicks.len() { if p.plane.bundles.files.fpicks[i].job.win == win { p.plane.bundles.files.fpicks[i].done = true } }
+}
+
+/// Opens `file` with the app at `app` ("Open with", a drop): the person's own act, so the leave.
+fn Page.bundle_files_give(mut p: Page, app: str, file: str) {
+    if p.plane.bundles.files.pending.len() >= 4 { return }
+    p.plane.bundles.files.pending.push((app.clone(), file.clone()))
+    p.plane.bundles.calls.push(desk.act.call("omaplane.app").word("file", app))
+}
+
+/// Once a turn of the loop.
+fn Page.bundle_files_turn(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.sys.Env, std.os.Libc, launch.Posix, desk.ffi.Proc, DeskWatch } {
+    let pending = std.mem.take(mut p.plane.bundles.files.pending)
+    for g in pending {
+        let found: Option<u64> = .None
+        for k in 0..p.plane.bundles.wins.len() { if p.plane.bundles.wins[k].info.path == g.0 { found = .Some(k) } }
+        // its box comes with its first answer
+        if found is .Some(k) && p.plane.bundles.wins[k].why.is_empty() && p.plane.bundles.wins[k].answered && p.plane.bundles.wins[k].id != 0 {
+            if !p.plane.bundles.wins[k].info.files { continue }
+            // a window with a chooser or a question up gets it once that is over
+            if p.file_busy(p.plane.bundles.wins[k].id) {
+                p.plane.bundles.files.pending.push((g.0.clone(), g.1.clone()))
+            } else {
+                p.file_queue(FileJob { win: p.plane.bundles.wins[k].id, what: JOB_GIVEN, path: g.1.clone() })
+            }
+        } else if found is .Some(k) && p.plane.bundles.wins[k].why.is_empty() || found.is_none() && (!p.plane.bundles.calls.is_empty() || !p.plane.bundles.scans.is_empty()) {
+            p.plane.bundles.files.pending.push((g.0.clone(), g.1.clone()))
+        }
+    }
+    let jobs = std.mem.take(mut p.plane.bundles.files.queue)
+    for job in jobs { p.file_job(job.clone()) }
+    p.fpick_settle()
+    p.file_signs()
+}
+
+/// Each app's window is told the sign of the file it read or wrote last.
+fn Page.file_signs(mut p: Page) {
+    for k in 0..p.plane.bundles.wins.len() {
+        let id = p.plane.bundles.wins[k].id
+        let .Some(s) = p.plane.slab_index(id) else { continue }
+        let sign: str = if p.file_hold(id, 0) is .Some(i) { kind_icon(last_name(p.plane.bundles.files.holds[i].spot.path)) } else { "" }
+        if p.plane.slabs[s].held != sign { p.plane.slabs[s].held = sign }
+    }
+}
+
+fn Page.file_job(mut p: Page, move job: FileJob) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.sys.Env, std.os.Libc, launch.Posix, desk.ffi.Proc, DeskWatch } {
+    let .Some(k) = p.bundle_index(job.win) else { return }
+    let what = job.what
+    if !job.sure && (what == JOB_NEW || what == JOB_OPEN || what == JOB_GIVEN || what == JOB_CLOSE) && p.file_dirty(job.win, what == JOB_CLOSE) {
+        p.file_ask(ASK_UNSAVED, move job)
+        return
+    }
+    if what == JOB_NEW {
+        p.plane.bundles.files.holds.retain { h => h.win != job.win }
+        p.plane.bundles.wins[k].unsaved = false
+        let id: str = ""
+        if !p.plane.bundles.wins[k].edit.is_empty() {
+            let serial = p.plane.bundles.wins[k].edit[0].serial
+            p.plane.bundles.wins[k].edit[0].set("", serial)
+            id = p.plane.bundles.wins[k].edit[0].id.clone()
+        }
+        p.file_event(job.win, "{\"new\":{\"id\":\"$id\"}}")
+    } else if what == JOB_CLOSE {
+        // asked about, or nothing to ask: what is not saved is let go
+        p.file_forget_kept(k)
+        p.plane.bundles.files.holds.retain { h => h.win != job.win }
+        p.plane.bundles.wins[k].unsaved = false
+        p.plane.bundles.calls.push(desk.act.call("app.close").word("app", space.slab_name(job.win)))
+    } else if what == JOB_GIVEN || what == JOB_OPEN && !job.path.is_empty() {
+        p.file_load(k, job.path)
+    } else if what == JOB_OPEN {
+        p.fpick_open(move job)
+    } else if what == JOB_FOLDER {
+        if job.path.is_empty() { p.fpick_open(move job) } else { p.folder_choose(k, job.path) }
+    } else if what == JOB_RELOAD {
+        p.file_reload(k, job.handle)
+    } else if !job.path.is_empty() {
+        p.file_new_hold(k, move job)
+    } else if what == JOB_SAVE && p.file_hold(job.win, job.handle) is .Some(i) {
+        p.file_save(i, move job)
+    } else {
+        p.fpick_open(move job)
+    }
+    p.settings_redraw()
+}
+
+/// The file of `handle` read again, for an app with no box of text. The leave was for the place the name led to
+/// then: a name that leads elsewhere now is not read.
+fn Page.file_reload(mut p: Page, k: u64, handle: u64) needs { std.sys.Fs } {
+    let win = p.plane.bundles.wins[k].id
+    let .Some(i) = p.file_hold(win, handle) else { return }
+    if handle == 0 || p.plane.bundles.files.holds[i].boxed || p.plane.bundles.files.holds[i].fresh { return }
+    let path: str = p.plane.bundles.files.holds[i].spot.path.clone()
+    if file_spot(path).real != p.plane.bundles.files.holds[i].spot.real {
+        p.file_failed(win, "${shown_name(last_name(path))} is not read again: its name leads elsewhere now")
+        return
+    }
+    p.file_load(k, path, handle)
+}
+
+/// The file at `path` is read into window `k`; `again`: the handle it is already held by (0: a new one).
+fn Page.file_load(mut p: Page, k: u64, path: str, again: u64 = 0) needs { std.sys.Fs } {
+    let win = p.plane.bundles.wins[k].id
+    let boxed = !p.plane.bundles.wins[k].edit.is_empty()
+    let spot = file_spot(path)
+    let why: str = ""
+    let bom = false
+    let mark: Option<FileMark> = .None
+    let bytes: Vec<u8> = []
+    match file_read(spot.real, if boxed { FILE_TEXT_MOST } else { FILE_BYTES_MOST }) {
+        .Ok(read) => {
+            mark = .Some(file_mark(read.view_of()))
+            bytes = read.clone()
+        }
+        .Err(said) => { why = said.clone() }
+    }
+    if why.is_empty() && boxed {
+        match file_text(bytes.view_of()) {
+            .Ok(text) => {
+                bom = text.1
+                // the same serial: the text the app sets does not come back over the file's
+                let serial = p.plane.bundles.wins[k].edit[0].serial
+                p.plane.bundles.wins[k].edit[0].set(text.0, serial)
+                p.plane.bundles.files.holds.retain { h => h.win != win }
+                p.plane.bundles.wins[k].focus = ""
+            }
+            .Err(said) => { why = said.clone() }
+        }
+    }
+    if !why.is_empty() {
+        p.file_failed(win, "${shown_name(last_name(path))} is not opened: $why")
+        return
+    }
+    let at: u64 = match p.file_hold(win, again) {
+        .Some(i) if again != 0 => {
+            p.plane.bundles.files.holds[i].seen = mark
+            i
+        }
+        _ => p.file_hold_push(FileHold { handle: 0, win, spot, seen: mark, bom, boxed })
+    }
+    let n = bytes.len()
+    if !boxed {
+        // the bytes go first, so that the app has them when it hears of the file
+        if p.plane.bundles.wins[k].run.to < 0 { return }
+        p.plane.bundles.wins[k].run.out.push_bytes(std.bytes.of_str("#data $n\n").view_of())
+        p.plane.bundles.wins[k].run.out.push_bytes(bytes.view_of())
+        p.plane.bundles.wins[k].unsaved = false
+    }
+    p.file_told("opened", at, n)
+}
+
+fn Page.file_failed(mut p: Page, win: u32, why: str) {
+    p.looks_show([why.clone()])
+    p.file_event(win, "{\"failed\":{\"why\":${quoted_json(why)}}}")
+}
+
+/// A place was chosen to save to: a handle for it, and the write.
+fn Page.file_new_hold(mut p: Page, k: u64, move job: FileJob) needs { std.sys.Fs, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+    let win = job.win
+    let boxed = !p.plane.bundles.wins[k].edit.is_empty()
+    // where the chosen name led then, so that a link made since is not written through
+    let spot: FileSpot = match job.spot { .Some(s) => s.clone(), .None => file_spot(job.path) }
+    let bom = false
+    if boxed {
+        if p.file_hold(win, 0) is .Some(i) { bom = p.plane.bundles.files.holds[i].bom }
+    }
+    // the one written over was agreed to in the chooser, which saw it as it is now
+    let at = p.file_hold_push(FileHold { handle: 0, win, spot, bom, boxed, fresh: true })
+    p.file_save(at, move job)
+}
+
+/// Writes the file of hold `i`: the box's text at once, an app's bytes once it has given them.
+fn Page.file_save(mut p: Page, i: u64, move job: FileJob) needs { std.sys.Fs, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+    let win = p.plane.bundles.files.holds[i].win
+    let .Some(k) = p.bundle_index(win) else { return }
+    job.handle = p.plane.bundles.files.holds[i].handle
+    if p.plane.bundles.files.holds[i].boxed {
+        if p.plane.bundles.wins[k].edit.is_empty() { return }
+        let bytes = file_bytes(p.plane.bundles.wins[k].edit[0].doc.text(), p.plane.bundles.files.holds[i].bom)
+        if bytes.len() > FILE_TEXT_MOST {
+            p.file_unmade(job.handle)
+            p.file_failed(win, "not saved: it is larger than 2 MB")
+            return
+        }
+        p.file_wrote(i, move job, bytes.view_of())
+        return
+    }
+    if p.plane.bundles.wins[k].run.to < 0 {
+        p.file_unmade(job.handle)
+        p.file_failed(win, "not saved: the app has stopped")
+        return
+    }
+    p.file_event(win, "{\"write\":{\"handle\":${job.handle},\"name\":${quoted_json(shown_name(last_name(p.plane.bundles.files.holds[i].spot.path)))}}}")
+    p.plane.bundles.wins[k].run.out.push_bytes(std.bytes.of_str("#take\n").view_of())
+    p.plane.bundles.wins[k].waits.push(false)
+    p.plane.bundles.files.takes.push(FileTake { win, job })
+}
+
+fn Page.file_wrote(mut p: Page, i: u64, move job: FileJob, bytes: [u8]) needs { std.sys.Fs, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+    let win = p.plane.bundles.files.holds[i].win
+    let spot = FileSpot { path: p.plane.bundles.files.holds[i].spot.path.clone(), real: p.plane.bundles.files.holds[i].spot.real.clone(), linked: p.plane.bundles.files.holds[i].spot.linked }
+    match file_write(spot, bytes, p.plane.bundles.files.holds[i].seen, job.force) {
+        .Done { mark } => {
+            p.plane.bundles.files.holds[i].seen = .Some(mark)
+            p.plane.bundles.files.holds[i].fresh = false
+            // one file for a box of text: the others it held are let go
+            let handle = p.plane.bundles.files.holds[i].handle
+            let boxed = p.plane.bundles.files.holds[i].boxed
+            if boxed { p.plane.bundles.files.holds.retain { h => h.win != win || h.handle == handle } }
+            if p.bundle_index(win) is .Some(k) { p.plane.bundles.wins[k].unsaved = false }
+            if boxed && p.bundle_index(win) is .Some(k) && !p.plane.bundles.wins[k].edit.is_empty() {
+                p.plane.bundles.wins[k].edit[0].doc.mark_saved()
+                p.plane.bundles.wins[k].edit[0].told_rev = 18446744073709551615
+                // and the kept copy goes, now that the file has the text
+                p.plane.bundles.wins[k].edit[0].kept_rev = 18446744073709551615
+            }
+            if p.file_hold(win, handle) is .Some(at) { p.file_told("saved", at, bytes.len()) }
+            if job.then != 0 { p.file_queue(FileJob { win, what: job.then, types: job.types.clone(), path: job.after.clone() }) }
+        }
+        .Changed => {
+            p.file_ask(ASK_CHANGED, move job)
+        }
+        .Failed { why } => {
+            let name: str = shown_name(last_name(spot.path))
+            p.file_unmade(job.handle)
+            p.file_failed(win, "$name is not saved: $why")
+        }
+    }
+}
+
+/// The most the runner's pipe may hold for window `k` now.
+fn Page.bundle_files_most(p: Page, k: u64) -> u64 {
+    let win = p.plane.bundles.wins[k].id
+    let reply = reply_most(p.plane.bundles.wins[k].info.page || p.plane.bundles.wins[k].info.own_ui)
+    if p.plane.bundles.files.takes.any({ t => t.win == win }) { FILE_BYTES_MOST + reply } else { reply }
+}
+
+/// The next line window `k`'s app said; the bytes asked of it are taken on the way.
+fn Page.bundle_files_line(mut p: Page, k: u64) -> Option<str> needs { std.sys.Fs, std.os.Libc, desk.ffi.Proc, DeskWatch } {
+    let win = p.plane.bundles.wins[k].id
+    while true {
+        // the app answers in the order it was asked
+        let at: Option<u64> = .None
+        for i in 0..p.plane.bundles.files.takes.len() { if at.is_none() && p.plane.bundles.files.takes[i].win == win { at = .Some(i) } }
+        if at is .Some(i) && p.plane.bundles.files.takes[i].expect is .Some(n) {
+            if p.plane.bundles.wins[k].run.heard.len() < n { return .None }
+            let bytes: Vec<u8> = p.plane.bundles.wins[k].run.heard.view_of()[0..n].to_vec()
+            let rest: Vec<u8> = p.plane.bundles.wins[k].run.heard.view_of()[n..p.plane.bundles.wins[k].run.heard.len()].to_vec()
+            p.plane.bundles.wins[k].run.heard = move rest
+            if !p.plane.bundles.wins[k].waits.is_empty() { p.plane.bundles.wins[k].waits = p.plane.bundles.wins[k].waits.view_of()[1..p.plane.bundles.wins[k].waits.len()].to_vec() }
+            p.plane.bundles.wins[k].run.since = std.perf.now_ns()
+            let job = p.plane.bundles.files.takes[i].job.clone()
+            let _ = p.plane.bundles.files.takes.remove(i) catch { std.NotFound { .. } => { return .None } }
+            if p.file_hold(win, job.handle) is .Some(h) { p.file_wrote(h, job, bytes.view_of()) }
+            p.settings_redraw()
+            continue
+        }
+        let .Some(line) = p.plane.bundles.wins[k].run.line() else { return .None }
+        if at is .Some(i) && line.starts_with("#data ") {
+            let n = std.num.parse_u64(line[6..line.len()].clone()) catch { std.Malformed { .. } | std.Overflow => { return .Some(line) } }
+            if n > FILE_BYTES_MOST { return .Some(line) }
+            p.plane.bundles.files.takes[i].expect = .Some(n)
+            continue
+        }
+        return .Some(line)
+    }
+    .None
+}
+
+/// The apps that open a file of this name, as (the app's file, its name): what "Open With" adds. The person's
+/// default apps are not touched.
+fn Page.file_openers(p: Page, file: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for a in p.plane.bundles.apps {
+        if a.files && a.why.is_empty() && !a.opens.is_empty() && file_of_types(file, a.opens.view_of()) { out.push((a.path.clone(), a.name.clone())) }
+    }
+    out
+}
+
+/// The app a double click in Files gives a Markdown file to: the first of the person's that shows a page and opens
+/// its ending. None: the person's default program, as for any other file.
+fn Page.file_page_opener(p: Page, file: str) -> Option<str> {
+    if !file_of_types(file, ["md", "markdown"]) { return .None }
+    for a in p.plane.bundles.apps {
+        if a.page && a.files && a.why.is_empty() && !a.opens.is_empty() && file_of_types(file, a.opens.view_of()) { return .Some(a.path.clone()) }
+    }
+    .None
+}
+
+/// The person hands `file` to the app (Open With, a drop). Why it could not, else "".
+fn Page.bundle_files_hand(mut p: Page, app: str, file: str) -> str {
+    if !p.file_openers(file).any({ o => o.0 == app }) { return "that app does not open this kind of file" }
+    p.bundle_files_give(app, file)
+    ""
+}
+
+/// The window of an app that takes what is dragged, at `x y`: one file of a kind it opens.
+fn Page.bundle_drop_takes(p: Page, paths: [str], x: f32, y: f32) -> Option<u32> {
+    if paths.len() != 1 { return .None }
+    let words = std.text.split(p.name_of(p.hit(x, y)), ":")
+    let win: u32 = 0
+    if words.len() > 2 && words[0] == "ab" { win = (words[1].parse_i64() ?? 0).to_u32() }
+    if win == 0 && p.under(x, y) is .Slab { win: w, .. } { win = w }
+    if win == 0 || !p.plane.is_bundle(win) { return .None }
+    let .Some(k) = p.bundle_index(win) else { return .None }
+    if !p.file_openers(paths[0]).any({ o => o.0 == p.plane.bundles.wins[k].info.path }) { return .None }
+    .Some(win)
+}
+
+/// The file is let go on the window `win`.
+fn Page.bundle_drop(mut p: Page, win: u32, path: str) {
+    let .Some(k) = p.bundle_index(win) else { return }
+    let app: str = p.plane.bundles.wins[k].info.path.clone()
+    let _ = p.bundle_files_hand(app, path)
+}

@@ -15,12 +15,20 @@ lib=$OMAPLANE_STAGE/usr/lib/omaplane
 notices=$OMAPLANE_STAGE/usr/share/licenses/omaplane
 mkdir -p "$lib/looks" "$notices/blood" "$PKGDEST" "$BUILDDIR" "$tmp/recipe"
 install -m755 build/desk "$lib/omaplane"
-install -m644 build/omarchy-menu.js "$lib/"
+install -m644 build/omarchy-menu.js build/a11y.py "$lib/"
 # the runner of .omaplane apps and the licence of the engine in it; a release without it is no release
 install -m755 build/omaplane-runner "$lib/"
+# the program of an app's terminal
+install -m755 build/omaplane-terminal "$lib/"
+# the everyday apps, a file each with its own notices in it; the person's copy in ~/Applications goes before one of
+# these (src/bundle_list.blood)
+for app in calculator characters ebb markdown paint radio terminal text-editor; do tools/pack-app.sh "../apps/$app" "$lib/apps-included"; done
 install -Dm644 ../runner/LICENSE-wasmtime -t "$notices/wasmtime"
 install -Dm755 -t "$lib/omarchy-ask" build/omarchy-ask/omarchy-menu-select build/omarchy-ask/omarchy-menu-input
 install -m644 build/omarchy-ask/.omaplane-ask "$lib/omarchy-ask/"
+# the reader of PDFs, its engine taken from sanguina, and the notices of the fonts and names in it
+install -m755 build/omaplane-pdf "$lib/"
+install -Dm644 ../pdf/LICENSE ../pdf/THIRD-PARTY-NOTICES.md -t "$notices/sanguina"
 # beside the program: what Update in the settings runs, and the version it compares with (src/release_run.blood)
 install -m644 ../install.sh "$lib/"
 echo "$OMAPLANE_VERSION" >"$lib/version"
@@ -37,7 +45,12 @@ install -Dm644 tools/package/omaplane.svg -t "$OMAPLANE_STAGE/usr/share/icons/hi
 install -m644 ../LICENSE "$notices/"
 # Selawik (SIL OFL, unchanged, from github.com/microsoft/Selawik 1.01), which a look is written in
 install -Dm644 ../looks/fonts/selawik/LICENSE.txt "$notices/selawik/LICENSE.txt"
+install -Dm644 ../looks/icons/fluent/LICENSE "$notices/fluent-system-icons/LICENSE"
 install -m644 "$root"/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/blood/"
+# the terminal's screen and shell are Blood's own packages, under Blood's licence above
+printf '%s\n' "omaplane's terminal uses Blood's packages vt and pty, MIT licence (../blood/LICENSE):" 'https://github.com/anomalyco/blood' >"$notices/blood/vt-pty.txt"
+# the text of the editor, taken from Scarlet
+install -Dm644 ../text/LICENSE "$notices/scarlet/LICENSE"
 # the text shaders' notice, which their licence asks to go along
 sed -n '1,/^$/p' ../engine/shaders/slug.wgsl | sed 's|^// \{0,1\}||' >"$notices/slug.txt"
 grep -q 'Copyright (c) 2017 Eric Lengyel' "$notices/slug.txt" || { echo "package: the notice of slug.wgsl is not found" >&2; exit 1; }

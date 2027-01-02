@@ -9,27 +9,33 @@ const BROWSE_MOST: u64 = 20000
 const BROWSE_READERS: u64 = 3
 
 /// One file or folder as a window lists it: its name on the disk and as shown, whether it is a folder (a link is what
-/// it leads to), its size, bytes, and when it was written, s.
-struct FileEntry { file: str, name: str, dir: bool = false, size: u64 = 0, modified: i64 = 0 }
+/// it leads to), its size, bytes, and when it was written and when it came there (its change of status, which a move
+/// into a folder sets), s.
+struct FileEntry { file: str, name: str, dir: bool = false, size: u64 = 0, modified: i64 = 0, added: i64 = 0, tags: Vec<str> = [] }
 
-/// A place of the side column: which it is (`home`, `desktop`, …, `drive`, `trash`), where, and what it is called.
+/// A place of the side column: which it is (`home`, `desktop`, …, `drive`, `trash`, `bookmark`), where, and what it is called.
 struct SidePlace { what: str, path: str, name: str }
 
-/// What a reader is asked: a folder, and the watch to hear of its changes by. With `places`, the column's too.
-struct BrowseJob { serial: u64, folder: str, watch: i32, places: bool = false }
+/// What a reader is asked: a folder, and the watch to hear of its changes by. With `places`, the column's too. With a
+/// `query`, what under the folder has it in its name, the hidden ones with `hidden`.
+struct BrowseJob { serial: u64, folder: str, watch: i32, places: bool = false, query: str = "", hidden: bool = false, tags: bool = false }
 
 /// What a reading found. `failed`: why it could not be read ("": it was).
 struct BrowseRead { serial: u64, folder: str, entries: Vec<FileEntry>, failed: str = "", more: u64 = 0, wd: i32 = -1, places: Vec<SidePlace> }
 
 /// The person's home, their settings' folder and their trash.
-struct BrowseHomes { home: str, config: str, trash: str, mounts: str = "/proc/self/mounts" }
+struct BrowseHomes { home: str, config: str, trash: str, mounts: str = "/proc/self/mounts", recents: str = "" }
 
 /// The side column's places that are there: the home, the folders of `user-dirs.dirs` (`dirs`), the drives mounted
-/// under /run/media and /mnt (by name only: none is looked into), and the Trash.
+/// under /run/media and /mnt (by name only: none is looked into), the Trash, and the bookmarked folders.
 fn side_places(homes: BrowseHomes, dirs: str, mounts: str) -> Vec<SidePlace> needs { std.sys.Fs } {
     let home: str = homes.home.clone()
     let trash: str = homes.trash.clone()
     let out: Vec<SidePlace> = []
+    if !homes.recents.is_empty() {
+        out.push(SidePlace { what: "recents", path: RECENTS, name: "Recents" })
+        out.push(SidePlace { what: "start", path: START, name: "Home" })
+    }
     if home.starts_with("/") { out.push(SidePlace { what: "home", path: home.clone(), name: "Home" }) }
     let named: [(str, str, str)] = [
         ("desktop", "XDG_DESKTOP_DIR", "Desktop")
@@ -40,11 +46,13 @@ fn side_places(homes: BrowseHomes, dirs: str, mounts: str) -> Vec<SidePlace> nee
         ("videos", "XDG_VIDEOS_DIR", "Videos")
     ]
     for n in named {
-        let path = user_dir(dirs, home, (n.1.clone(), n.2.clone()))
+        let path = if n.0 == "desktop" { desktop_folder(dirs, home) } else { user_dir(dirs, home, (n.1.clone(), n.2.clone())) }
         if !path.is_empty() && path != home && is_folder(path) { out.push(SidePlace { what: n.0.clone(), path: path.clone(), name: shown_name(last_name(path)) }) }
     }
+    if home.starts_with("/") && is_folder("$home/Applications") { out.push(SidePlace { what: "apps", path: "$home/Applications", name: "Applications" }) }
     for path in drives_in(mounts) { out.push(SidePlace { what: "drive", path: path.clone(), name: shown_name(last_name(path)) }) }
     if !trash.is_empty() { out.push(SidePlace { what: "trash", path: "$trash/files", name: "Trash" }) }
+    if !homes.config.is_empty() { bookmark_places(said_in(bookmarks_file(homes.config)) ?? "", mut out) }
     out
 }
 
@@ -79,26 +87,77 @@ fn folder_read(folder: str, most: u64) -> (Vec<FileEntry>, u64, str) needs { std
             more += 1
             continue
         }
-        let file: str = e.name.clone()
-        let item = FileEntry { file: file.clone(), name: shown_name(file), dir: e.kind == .Dir }
-        try {
-            let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$folder/$file"))?
-            item.dir = st.kind == .Dir
-            item.size = if st.kind == .File { st.len } else { 0u64 }
-            item.modified = std.i64.div_floor(st.modified.ns, 1000000000)
-        } catch { std.sys.IoError { .. } => {
-            // a link that leads nowhere: listed as it is, with no size or date
-            item.size = 0
-        } }
-        out.push(move item)
+        out.push(entry_at("$folder/${e.name}", e.name, shown_name(e.name), e.kind == .Dir))
     }
     // (a name that is no text could not be shown, nor handed to a program: counted with what is not listed)
     (out, more + found.invalid.len(), "")
 }
 
+/// The entry `file`, which lies at `path`: a link is what it leads to.
+fn entry_at(path: str, file: str, name: str, dir: bool) -> FileEntry needs { std.sys.Fs } {
+    let item = FileEntry { file: file.clone(), name: name.clone(), dir }
+    try {
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        item.dir = st.kind == .Dir
+        item.size = if st.kind == .File { st.len } else { 0u64 }
+        item.modified = std.i64.div_floor(st.modified.ns, 1000000000)
+        item.added = std.i64.div_floor(st.changed.ns, 1000000000)
+    } catch { std.sys.IoError { .. } => {
+        // a link that leads nowhere: listed as it is, with no size or date
+        item.size = 0
+    } }
+    item
+}
+
+/// A search's bounds: what it gives, what it looks at, how deep and how long.
+const SEARCH_MOST: u64 = 500
+const SEARCH_SEEN: u64 = 40000
+const SEARCH_DEEP: u64 = 12
+const SEARCH_NS: u64 = 1500000000
+
+/// What under `folder` has `query` in its name, letters' case aside, the nearest first: each `file` is its path from
+/// the folder. Links are not gone into, hidden ones only with `hidden`. The last: a bound cut it short.
+fn folder_searched(folder: str, query: str, hidden: bool) -> (Vec<FileEntry>, bool) needs { std.sys.Fs } {
+    let want = std.text.ascii_lower_str(query)
+    let base: str = if folder == "/" { "" } else { folder.clone() }
+    let out: Vec<FileEntry> = []
+    // each folder to look in: where it lies, its path from `folder`, and how deep
+    let dirs: Vec<(str, str, u64)> = [(folder.clone(), "", 0u64)]
+    let at: u64 = 0
+    let seen: u64 = 0
+    let cut = false
+    let until = std.perf.now_ns() + SEARCH_NS
+    while at < dirs.len() {
+        let here: str = std.mem.take(mut dirs[at].0)
+        let rel: str = std.mem.take(mut dirs[at].1)
+        let deep = dirs[at].2
+        at += 1
+        let found = std.sys.Fs.list_lossless(here) catch { std.sys.IoError { .. } => { continue } }
+        for e in found.entries {
+            if !hidden && e.name.starts_with(".") { continue }
+            seen += 1
+            if out.len() >= SEARCH_MOST || seen > SEARCH_SEEN || std.perf.now_ns() > until { return (out, true) }
+            let name: str = e.name.clone()
+            let file: str = if rel.is_empty() { name.clone() } else { "$rel/$name" }
+            if std.text.ascii_lower_str(name).contains(want) { out.push(entry_at("$base/$file", file, shown_name(name), e.kind == .Dir)) }
+            if e.kind != .Dir { continue }
+            if deep < SEARCH_DEEP { dirs.push(("$base/$file", file.clone(), deep + 1)) } else { cut = true }
+        }
+    }
+    (out, cut)
+}
+
+/// The tags of each entry listed in `folder`; a recent file's name is its whole path.
+fn entries_tagged(folder: str, mut entries: Vec<FileEntry>) needs { DeskWatch, std.Unsafe } {
+    for e in mut entries {
+        let path: str = if e.file.starts_with("/") { e.file.clone() } else { "$folder/${e.file}" }
+        if tags_bytes(path) is .Some(value) { e.tags = tags_named(value.view_of()) }
+    }
+}
+
 /// A reader's thread, until the jobs' channel is closed. `homes.mounts` says what is mounted. `slow`: a folder whose path holds it answers only after a
 /// minute, for the checks ("": none).
-fn read_folders(jobs: std.sync.Channel<BrowseJob>, done: std.sync.Channel<BrowseRead>, homes: BrowseHomes, slow: str) needs { std.sys.Fs, DeskWatch, std.sys.Clock } {
+fn read_folders(jobs: std.sync.Channel<BrowseJob>, done: std.sync.Channel<BrowseRead>, homes: BrowseHomes, slow: str) needs { std.sys.Fs, DeskWatch, std.sys.Clock, std.Unsafe } {
     while true {
         let job: BrowseJob = jobs.recv() catch { std.sync.ChannelClosed => { break } }
         if !slow.is_empty() && job.folder.contains(slow) { std.sys.Clock.sleep(std.time.millis(60000)) }
@@ -108,6 +167,18 @@ fn read_folders(jobs: std.sync.Channel<BrowseJob>, done: std.sync.Channel<Browse
             let mounts: str = said_in(homes.mounts) ?? ""
             out.places = side_places(homes, dirs, mounts)
         }
+        if virtual_folder(job.folder) {
+            out.entries = recents_read(said_in(homes.recents) ?? "")
+            // a search there is among the recent files' names
+            if !job.query.is_empty() {
+                let want = job.query.lower()
+                out.entries.retain { e => e.name.lower().contains(want) }
+                out.failed = if out.entries.is_empty() { "Nothing found" } else { "" }
+            }
+            if job.tags { entries_tagged(job.folder, mut out.entries) }
+            let _ = done.try_send(move out)
+            continue
+        }
         // the home's trash is made when first used: until then it is an empty folder
         if job.folder == "${homes.trash}/files" && !there(job.folder) {
             let _ = done.try_send(move out)
@@ -115,8 +186,19 @@ fn read_folders(jobs: std.sync.Channel<BrowseJob>, done: std.sync.Channel<Browse
         }
         // watched before it is read, so that a change made meanwhile is not lost
         out.wd = watched_path(job.watch, job.folder, DESK_CHANGES)
+        if !job.query.is_empty() {
+            let (entries, cut) = folder_searched(job.folder, job.query, job.hidden)
+            out.failed = if entries.is_empty() { "Nothing found" } else { "" }
+            out.entries = move entries
+            out.more = if cut { 1u64 } else { 0u64 }
+            if job.tags { entries_tagged(job.folder, mut out.entries) }
+            let _ = done.try_send(move out)
+            continue
+        }
         let (entries, more, failed) = folder_read(job.folder, BROWSE_MOST)
         out.entries = move entries
+        // the tags other file managers keep, read only for a look that shows them
+        if job.tags { entries_tagged(job.folder, mut out.entries) }
         out.more = more
         out.failed = failed
         let _ = done.try_send(move out)
@@ -188,16 +270,22 @@ const ACT_RENAME: u32 = 0
 const ACT_FOLDER: u32 = 1
 const ACT_TRASH: u32 = 2
 const ACT_MOVE: u32 = 3
+const ACT_RENAME_MANY: u32 = 4
+const ACT_RESIZE: u32 = 5
+/// A picture edited in the viewer, saved as `how.replace` says.
+const ACT_EDIT: u32 = 6
+/// Files of the bin back where they were (browse_bin.blood).
+const ACT_PUT_BACK: u32 = 7
 
-/// What the hand is asked. `folder`: where (for a move, where to). `name`: a new name.
-struct BrowseAct { what: u32, win: u32, folder: str, paths: Vec<str>, name: str = "", trash: str = "", zone: i64 = 0 }
+/// What the hand is asked. `folder`: where (for a move, where to). `name`: a new name; `names`: one for each of `paths`.
+struct BrowseAct { what: u32, win: u32, folder: str, paths: Vec<str>, name: str = "", trash: str = "", zone: i64 = 0, names: Vec<str> = [], how: Resizing = Resizing {}, recipe: Recipe = Recipe {} }
 
 /// What it did: the step's items, with each file's number on the disk, the names made in `folder`, and why something
-/// was not done.
-struct BrowseDid { what: u32, win: u32, folder: str, items: Vec<DeskDone>, names: Vec<str>, why: str = "" }
+/// was not done. `from`: the picture it was made from (pictures only).
+struct BrowseDid { what: u32, win: u32, folder: str, items: Vec<DeskDone>, names: Vec<str>, why: str = "", from: str = "" }
 
 /// One piece of file work, by the desktop's own moves: nothing is written over and nothing deleted.
-fn file_work(a: BrowseAct) -> BrowseDid needs { desk.ffi.Proc, std.sys.Fs } {
+fn file_work(a: BrowseAct) -> BrowseDid needs { desk.ffi.Proc, std.sys.Fs, std.sys.Clock } {
     let out = BrowseDid { what: a.what, win: a.win, folder: a.folder.clone(), items: [], names: [] }
     if a.what == ACT_RENAME && !a.paths.is_empty() {
         let from: str = a.paths[0].clone()
@@ -218,10 +306,24 @@ fn file_work(a: BrowseAct) -> BrowseDid needs { desk.ffi.Proc, std.sys.Fs } {
             }
             .Err(why) => { out.why = why.clone() }
         }
+    } else if a.what == ACT_TEXT {
+        match new_text_in(a.folder) {
+            .Ok(name) => {
+                out.items.push(DeskDone { to: "${a.folder}/$name" })
+                out.names.push(name.clone())
+            }
+            .Err(why) => { out.why = why.clone() }
+        }
     } else if a.what == ACT_TRASH {
         let (items, why) = trashed(a.paths.view_of(), a.trash, a.zone)
         out.items = move items
         out.why = why
+    } else if a.what == ACT_PUT_BACK {
+        let (items, why) = put_back(a.paths.view_of(), a.trash)
+        out.items = move items
+        out.why = why
+    } else if a.what == ACT_RENAME_MANY {
+        names_work(a, mut out)
     } else if a.what == ACT_MOVE {
         let (items, why) = moved_into(a.paths.view_of(), a.folder)
         for d in items { out.names.push(last_name(d.to)) }
@@ -234,9 +336,9 @@ fn file_work(a: BrowseAct) -> BrowseDid needs { desk.ffi.Proc, std.sys.Fs } {
 }
 
 /// The hand's thread, until the jobs' channel is closed: one piece after another, in the order asked.
-fn do_files(jobs: std.sync.Channel<BrowseAct>, done: std.sync.Channel<BrowseDid>) needs { desk.ffi.Proc, std.sys.Fs } {
+fn do_files(jobs: std.sync.Channel<BrowseAct>, done: std.sync.Channel<BrowseDid>) needs { QuickFile, desk.ffi.Proc, std.sys.Fs, std.sys.Clock } {
     while true {
         let act: BrowseAct = jobs.recv() catch { std.sync.ChannelClosed => { break } }
-        let _ = done.try_send(file_work(act))
+        let _ = done.try_send(if act.what == ACT_RESIZE || act.what == ACT_EDIT { picture_work(act) } else { file_work(act) })
     }
 }

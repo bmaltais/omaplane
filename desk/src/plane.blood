@@ -16,7 +16,7 @@ const WAKE_NS: u64 = 500000000
 /// A surface of a window as it was last sent: its place from the window's corner, its size, its picture's size,
 /// and `src`, the part of the picture stretched over it (`x y w h` in the picture's pixels).
 @derive(Copy, std.Eq)
-struct Layer { surface: u64, x: i64, y: i64, w: i64, h: i64, popup: bool, pw: u32, ph: u32, src: [f32; 4], flipped: bool = false }
+struct Layer { surface: u64, x: i64, y: i64, w: i64, h: i64, popup: bool, pw: u32, ph: u32, src: [f32; 4], flipped: bool = false, sharp: bool = false, under: bool = false }
 
 /// The texel under the point `cx cy` (from the window's corner). `inset`: a cropped part is being filtered, so
 /// its edge is taken half a texel in and nothing from outside it shows.
@@ -56,6 +56,10 @@ struct Slab {
     /// What its bar calls it, and its icon file ("" for none; names.blood).
     name: str
     icon: str
+    /// The sign of the file it holds, "" where it holds none: drawn before its title, where the look has that.
+    held: str = ""
+    /// The card holds a picture of it, one of the desk's own (own_picture.blood).
+    pictured: bool = false
     /// It is a terminal: it lays its text out anew at every scale (sharp.blood).
     grid: bool = false
     /// A window of the desk's own that is no app of the dock (Get Info).
@@ -131,6 +135,8 @@ struct Plane {
     viewer: Viewing = Viewing {}
     /// Apps of one file (bundle_win.blood).
     bundles: Bundles = Bundles {}
+    /// The apps lying elsewhere that Files or the desktop show (file_icons.blood).
+    file_apps: FileApps = FileApps {}
     own: Vec<engine.brought.Own> = []
     /// The feeds of those apps that have had a thing, at their places in `kinds`, and the processes we ended (feeds,
     /// commands of the desk's own, the apps' host) and have not yet collected (`feed_mind`).
@@ -141,6 +147,11 @@ struct Plane {
     /// Pictures on the card that are of a window of the desk's own (quick.blood).
     quick_keys: Vec<u64> = []
     view_keys: Vec<u64> = []
+    /// The pictures of a screenshot (shot_run.blood).
+    shot_keys: Vec<u64> = []
+    /// The pictures of the desk's own minimised windows (own_picture.blood).
+    own_keys: Vec<u64> = []
+    canvas_keys: Vec<u64> = []
     /// The installed apps (none or one), and what was started.
     launchers: Vec<launch.Launcher> = []
     /// Starts the host did not make, still to be said on standard error.
@@ -221,6 +232,8 @@ struct OfPlane {
     spread: bool = false
     /// The one that fills this view is on its way back from off the screen: until it is there it is on the plane.
     returning: bool = false
+    /// The window that fills the view is still on its way out of a bar (stow.blood): it is not seen in its place yet.
+    from_bar: bool = false
     flight: Option<Flight> = .None
     held: Vec<Layer> = []
     /// Something is stepped into (inside.blood): the desk's windows and trays have given way.
@@ -554,6 +567,9 @@ fn Plane.sync(mut pl: Plane, of: OfPlane, g: u64, near: [f32; 2], aspect: f32, i
     for key in pl.away.held { keys.push(key) }
     for key in pl.quick_keys { keys.push(key) }
     for key in pl.view_keys { keys.push(key) }
+    for key in pl.shot_keys { keys.push(key) }
+    for key in pl.own_keys { keys.push(key) }
+    for key in pl.canvas_keys { keys.push(key) }
     pl.hold_gone(g, shown, mut keys)
     engine.ffi.Shows.keep_only(g, keys)
     // what was replaced is read by no frame after this: the apps may have it back
@@ -739,9 +755,10 @@ fn Plane.quads(pl: Plane, of: OfPlane, far: Vec<u32>, m: [f32; 16], front: [f32;
         for own in slab.layers {
             let l = own.at_scale(k)
             if l.w <= 0 || l.h <= 0 { continue }
-            // what reaches past the window is cut off, unless it is a menu's
+            // what reaches past the window is cut off, unless it is a menu's; a picture under the ink may run up under the
+            // window's keys, where a title bar would be
             let x0 = if l.popup { l.x } else { std.num.max(l.x, 0i64) }
-            let y0 = if l.popup { l.y } else { std.num.max(l.y, 0i64) }
+            let y0 = if l.popup || l.under { l.y } else { std.num.max(l.y, 0i64) }
             let x1 = if l.popup { l.x + l.w } else { std.num.min(l.x + l.w, slab.w) }
             let y1 = if l.popup { l.y + l.h } else { std.num.min(l.y + l.h, slab.h) }
             if x1 <= x0 || y1 <= y0 { continue }
@@ -761,7 +778,7 @@ fn Plane.quads(pl: Plane, of: OfPlane, far: Vec<u32>, m: [f32; 16], front: [f32;
             let lies = on_pixels(sx, sy, depths, at, of.slack())
             let exact = lies.is_some()
             // a leaning one asks as itself, and looks for shadows everywhere: it is low in one place and high in another
-            let how: [f32; 2] = [if exact { 1.0 } else { 0.0 }, if i < on.len() { on[i] } else { 0.0 }]
+            let how: [f32; 2] = [if exact || l.sharp { 1.0 } else { 0.0 }, if i < on.len() { on[i] } else { 0.0 }]
             let lit = if (o.tip != 0.0 || gx != 1.0 || gy != 1.0) && !casts.is_empty() { [x0, y0, x1, y1] } else { reached(casts, z, [x0, y0, x1, y1], at_corner.0, at_corner.1) }
             let xs: [i64; 4] = [x0, lit[0], lit[2], x1]
             let ys: [i64; 4] = [y0, lit[1], lit[3], y1]
@@ -773,14 +790,14 @@ fn Plane.quads(pl: Plane, of: OfPlane, far: Vec<u32>, m: [f32; 16], front: [f32;
                     let first = verts.len().to_u32()
                     for i in [0u64, 1, 2, 0, 2, 3] {
                         let p = seen_at(seen, grown(mx, fit, ox + px[i].to_f32() * gx), grown(my, fit, oy + py[i].to_f32() * gy), w, h)
-                        let texel = l.texel(px[i], py[i], !exact)
+                        let texel = l.texel(px[i], py[i], !exact && !l.sharp)
                         // one mapping for all nine parts, so that they meet
                         let clip = if lies is .Some(lie) { at_pixel(p.0, lie, texel, w, h) } else { p.0 }
                         // a menu may reach past the window and keeps its corners
                         let cut: [f32; 4] = if l.popup { [0.0; 4] } else { cut_at(px[i].to_f32(), py[i].to_f32(), slab.w.to_f32(), slab.h.to_f32(), if square.contains(slab.id) { 0.0 } else { corner }) }
                         verts.push(engine.ffi.ShowVertex { clip, at: texel, how, cut })
                     }
-                    shows.push(engine.ffi.Show { key: l.surface, first, over: l.popup, lit: col == 1 && row == 1, front: false, shown, rim: if of.is_whole(slab.id) { 0.0 } else { rim } })
+                    shows.push(engine.ffi.Show { key: l.surface, first, over: l.popup, lit: col == 1 && row == 1, front: false, shown, rim: if of.is_whole(slab.id) { 0.0 } else { rim }, under: l.under })
                 }
             }
         }

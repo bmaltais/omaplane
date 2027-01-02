@@ -1,0 +1,143 @@
+/// Letters are measured with the widths of the desk's own font, which it gives at the start, so that what the app
+/// lays out is what the desk draws.
+namespace ownui
+
+/// The weights and families measured: 400, 500, 600, 700, fixed width.
+pub const FACES: u64 = 5
+/// The letters measured: from the space to U+00FF.
+pub const FIRST: u32 = 32
+pub const COUNT: u64 = 224
+const BODY: f32 = 13.0
+
+/// The desk's font: advances in thousandths of the size, and its capitals' height.
+pub struct Metrics { pub adv: [u16; 1120], pub cap: f32 = 0.72 }
+
+pub fn Metrics.plain() -> Metrics { Metrics { adv: [560u16; 1120] } }
+
+/// The table a `ui` face is measured by.
+fn face_row(face: u8) -> u64 {
+    match face {
+        1u8 => 1u64
+        2u8 => 2u64
+        3u8 => 3u64
+        4u8 | 6u8 => 4u64
+        _ => 0u64
+    }
+}
+
+/// A letter's advance, in thousandths of the size. Beyond the table: a guess that is wide enough.
+pub fn advance(m: Metrics, face: u8, c: u32) -> u32 {
+    let row = face_row(face)
+    if c >= FIRST && c < FIRST + COUNT.to_u32() { return m.adv[row * COUNT + (c - FIRST).to_u64()].to_u32() }
+    if c < FIRST || (c >= 0x300 && c <= 0x36F) || c == 0x200D || (c >= 0xFE00 && c <= 0xFE0F) { return 0u32 }
+    if row == 4 { return if wide(c) { 2u32 } else { 1u32 } * m.adv[4 * COUNT].to_u32() }
+    if wide(c) { 1200u32 } else { 650u32 }
+}
+
+fn wide(c: u32) -> bool { (c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFF60) || c >= 0x1F000 }
+
+/// The letter that starts at `at`, and where the next one does; broken bytes count as one letter each.
+pub fn scalar(bytes: [u8], at: u64, to: u64) -> (u32, u64) {
+    let b = bytes[at].to_u32()
+    let (n, first): (u64, u32) = if b < 0x80 { (1u64, b) } else if b >> 5 == 6 { (2u64, b & 31) } else if b >> 4 == 14 { (3u64, b & 15) } else if b >> 3 == 30 { (4u64, b & 7) } else { (1u64, 0xFFFDu32) }
+    let c = first
+    let i = at + 1
+    while i < at + n && i < to && bytes[i] >> 6 == 2u8 {
+        c = (c << 6) | (bytes[i].to_u32() & 63)
+        i += 1
+    }
+    (c, i)
+}
+
+/// The width of `bytes[at..to]` on one line, in points.
+pub fn width(m: Metrics, face: u8, size: f32, spacing: f32, bytes: [u8], at: u64, to: u64) -> f32 {
+    let sum: u32 = 0
+    let letters: u32 = 0
+    let i = at
+    while i < to {
+        let (c, next) = scalar(bytes, i, to)
+        sum += advance(m, face, c)
+        letters += 1
+        i = next
+    }
+    sum.to_f32() * size / 1000.0 + letters.to_f32() * spacing
+}
+
+/// One line of a wrapped text: its bytes.
+@derive(Copy)
+pub struct Line { pub from: u64, pub to: u64 }
+
+/// Greedy word wrap of `bytes[at..end]` in `room` points; a word longer than a line breaks inside itself. The
+/// space a line breaks at is on neither line.
+pub fn wrap(m: Metrics, face: u8, size: f32, spacing: f32, bytes: [u8], at: u64, end: u64, room: f32, mut out: Vec<Line>) {
+    out.clear()
+    let from = at
+    let i = at
+    // where the line may break: before this space
+    let space = at
+    let spaced = false
+    let wide: f32 = 0.0
+    while i < end {
+        let (c, next) = scalar(bytes, i, end)
+        if c == 10u32 {
+            out.push(Line { from, to: i })
+            from = next
+            i = next
+            spaced = false
+            wide = 0.0
+            continue
+        }
+        let step = advance(m, face, c).to_f32() * size / 1000.0 + spacing
+        if c == 32u32 {
+            space = i
+            spaced = true
+        } else if wide + step > room + 0.01 && i > from {
+            if spaced {
+                out.push(Line { from, to: space })
+                from = space + 1
+            } else {
+                out.push(Line { from, to: i })
+                from = i
+            }
+            spaced = false
+            i = from
+            wide = 0.0
+            continue
+        }
+        wide += step
+        i = next
+    }
+    out.push(Line { from, to: end })
+}
+
+/// `ui`'s measure of text by the desk's widths. A line is 16 points high at 13, as `ui`'s own headless measure has
+/// it.
+pub struct DeskText { pub m: Metrics }
+
+fn size_of(font: ui.Font) -> f32 { BODY * font.effective_scale() }
+
+fn span(n: u64, at: u32, len: u32) -> (u64, u64) {
+    let from = std.num.min(at.to_u64(), n)
+    (from, from + std.num.min(len.to_u64(), n - from))
+}
+
+fn lined(font: ui.Font, w: f32, lines: u64) -> ui.engine.GlyphMetrics {
+    let sc = font.effective_scale()
+    font.set_lines(ui.engine.GlyphMetrics { w, h: 16.0 * sc * lines.to_f32(), base: 12.0 * sc, cap: 9.0 * sc }, lines)
+}
+
+impl ui.engine.TextSystem for ownui.DeskText {
+    fn line(t: ownui.DeskText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let (from, to) = span(bytes.len(), at, len)
+        lined(font, width(t.m, font.face, size_of(font), font.letter_spacing, bytes.view_of(), from, to), 1u64)
+    }
+    fn wrap(t: ownui.DeskText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, room: f32) -> ui.engine.GlyphMetrics {
+        let (from, to) = span(bytes.len(), at, len)
+        let lines: Vec<Line> = []
+        wrap(t.m, font.face, size_of(font), font.letter_spacing, bytes.view_of(), from, to, room, mut lines)
+        let widest: f32 = 0.0
+        for l in lines { widest = std.f32.max(widest, width(t.m, font.face, size_of(font), font.letter_spacing, bytes.view_of(), l.from, l.to)) }
+        lined(font, widest, std.num.max(lines.len(), 1u64))
+    }
+    fn empty(t: ownui.DeskText, font: ui.Font) -> ui.engine.GlyphMetrics { lined(font, 0.0, 1u64) }
+}

@@ -1,0 +1,602 @@
+/// `desk --app-net JOB`: this program again, a process of its own for one thing an app asked (bundle_net.blood), so
+/// that nothing of the net is on the desk's loop. It looks the host up, checks every address (bundle_net_addr.blood)
+/// and has `curl`, boxed with the net and no home, connect to the one that was checked. For sound the bytes go on to
+/// `ffmpeg`, boxed with no net and no home, and its samples to the person's sound server under the app's name. It
+/// says what happened as the lines the app is to hear.
+namespace desk.app
+
+const NET_CURL: str = "/usr/bin/curl"
+const NET_FFMPEG: str = "/usr/bin/ffmpeg"
+const NET_GETENT: str = "/usr/bin/getent"
+const NET_TIMEOUT: str = "/usr/bin/timeout"
+/// The longest body of a fetch, of a head, and how long a fetch may take.
+const NET_BODY: u64 = 1048576
+const NET_HEAD: u64 = 32768
+const NET_NS: u64 = 15000000000
+const NET_HOPS: u64 = 5
+/// The longest line an app is told (the runner takes this much, runner/src/main.blood).
+const NET_LINE: u64 = 2300000
+const NET_RATE: u32 = 48000
+
+@derive(std.Json)
+struct NetJob {
+    mode: str
+    id: u64
+    url: str
+    accept: str
+    name: str
+    volume: u64
+    net: bool
+    local: bool
+    hosts: Vec<str>
+    local_hosts: Vec<str>
+    stands: Vec<str>
+    /// Of `file`: the folder, the name in it, and the second to start at.
+    folder: str = ""
+    file: str = ""
+    seek: u64 = 0
+}
+
+fn net_pipe(mut ends: Vec<i32>) -> bool needs { desk.ffi.Proc } {
+    // O_CLOEXEC
+    desk.ffi.Proc.pipe2(mut ends, 524288) == 0
+}
+
+/// F_SETFL, O_NONBLOCK.
+fn net_no_wait(fd: i32) needs { desk.ffi.Proc } { let _ = desk.ffi.Proc.fcntl(fd, 4, 2048u64) }
+
+/// Starts `argv` with `out` as its output and `input` as its input; 0 when it cannot.
+fn net_spawn(move argv: Vec<str>, out: i32, input: i32) -> i32 needs { launch.Posix } {
+    let program: str = argv[0].clone()
+    try {
+        launch.spawn(launch.Run { program, argv: move argv, env: [], dir: "", output: "", out, input })?
+    } catch {
+        launch.NotStarted { .. } => 0i32
+    }
+}
+
+/// A box with the system's files to read and nothing of the person's; `net`: with the network.
+fn net_box(net: bool) -> Vec<str> {
+    let argv: Vec<str> = ["/usr/bin/prlimit", "--data=536870912", "--core=0", "--", BUNDLE_BOX.clone(), "--unshare-all"]
+    if net { argv.push("--share-net") }
+    for a in ["--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--proc", "/proc", "--dev", "/dev"] { argv.push(a.clone()) }
+    // the certificates
+    if net { for a in ["--ro-bind-try", "/etc/ssl", "/etc/ssl", "--ro-bind-try", "/etc/ca-certificates", "/etc/ca-certificates"] { argv.push(a.clone()) } }
+    argv.push("--")
+    argv
+}
+
+/// All that `fd` gives until it ends, `most` bytes of it.
+fn net_all(fd: i32, most: u64) -> Vec<u8> needs { desk.ffi.Proc } {
+    let out: Vec<u8> = []
+    let chunk: Vec<u8> = Vec.filled(65536, 0u8)
+    while out.len() <= most {
+        let got = desk.ffi.Proc.read(fd, mut chunk, 65536u64)
+        if got <= 0 { break }
+        out.push_bytes(chunk[0..got.to_u64()])
+    }
+    out
+}
+
+/// The addresses a name has, by the system's resolver. An address is its own.
+fn net_resolve(host: str) -> Vec<str> needs { desk.ffi.Proc, launch.Posix } {
+    if net_ip4(host) is .Some(_) || net_ip6(host) is .Some(_) { return [host.clone()] }
+    let ends: Vec<i32> = [-1i32, -1]
+    if !net_pipe(mut ends) { return [] }
+    let pid = net_spawn([NET_TIMEOUT.clone(), "8", NET_GETENT.clone(), "ahosts", host.clone()], ends[1], -1)
+    let _ = launch.Posix.close(ends[1])
+    let heard = if pid == 0 { [] } else { net_all(ends[0], 65536) }
+    let _ = launch.Posix.close(ends[0])
+    let status: i32 = 0
+    if pid != 0 { let _ = launch.Posix.wait(pid, mut status, 0i32) }
+    let out: Vec<str> = []
+    for line in std.text.split(std.text.from_utf8_lossy(heard), "\n") {
+        let first: str = line[0..(line.find(" ") ?? line.len())].clone()
+        if !first.is_empty() && !out.contains(first) && out.len() < 16 { out.push(first) }
+    }
+    out
+}
+
+/// An answer under way: `curl`, its output, the head read and what of the body came with it.
+struct NetOpen { pid: i32 = 0, fd: i32 = -1, status: u32 = 0, head: str = "", rest: Vec<u8> = [], why: str = "" }
+
+fn net_shut(mut o: NetOpen) needs { desk.ffi.Proc, launch.Posix } {
+    if o.fd >= 0 { let _ = launch.Posix.close(o.fd) }
+    o.fd = -1
+    if o.pid != 0 {
+        let _ = desk.ffi.Proc.kill(-o.pid, 9)
+        let status: i32 = 0
+        let _ = launch.Posix.wait(o.pid, mut status, 0i32)
+    }
+    o.pid = 0
+}
+
+fn net_curl_why(code: i32) -> str {
+    if code == 6 || code == 7 { "could not connect" }
+    else if code == 28 { "it took too long" }
+    else if code == 35 || code == 51 || code == 58 || code == 60 { "its certificate is not to be trusted" }
+    else { "the connection broke" }
+}
+
+/// `curl`'s end: "" when it went well. Waits for it.
+fn net_ended(mut o: NetOpen) -> str needs { launch.Posix } {
+    if o.pid == 0 { return "the connection broke" }
+    let status: i32 = 0
+    let got = launch.Posix.wait(o.pid, mut status, 0i32)
+    let pid = o.pid
+    o.pid = 0
+    if got != pid || status % 128 != 0 { return "the connection broke" }
+    let code = (status / 256) % 256
+    if code == 0 { "" } else { net_curl_why(code) }
+}
+
+/// A header's value in a head.
+fn net_header(head: str, name: str) -> str {
+    for line in std.text.split(head, "\n") {
+        let colon = line.find(":") ?? 0
+        if colon == 0 || std.text.ascii_lower_str(line[0..colon].clone()) != name { continue }
+        return std.text.trim(line[colon + 1..line.len()]).clone()
+    }
+    ""
+}
+
+/// Where the head in `heard` ends, past its empty line.
+fn net_head_end(heard: [u8]) -> Option<u64> {
+    for i in 0..heard.len() {
+        if heard[i] != 10u8 { continue }
+        if i + 1 < heard.len() && heard[i + 1] == 10u8 { return .Some(i + 2) }
+        if i + 2 < heard.len() && heard[i + 1] == 13u8 && heard[i + 2] == 10u8 { return .Some(i + 3) }
+    }
+    .None
+}
+
+fn net_status(head: str) -> u32 {
+    let words = std.text.split(head, " ")
+    if words.len() < 2 { return 0 }
+    let n: str = std.text.trim(words[1]).clone()
+    (net_digits(n, 999) ?? 0).to_u32()
+}
+
+/// Connects to `job`'s address, following where it is sent on, each place checked as the first was, and reads the
+/// head. `stream`: no bound on the time but on a silence.
+fn net_open(job: NetJob, leave: NetLeave, stream: bool) -> NetOpen needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    let .Some(url) = net_url(job.url) else { return NetOpen { why: "that is no address an app may ask for" } }
+    let at = NetUrl { https: url.https, host: url.host.clone(), port: url.port, path: url.path.clone() }
+    let own = net_own(proc_text("/proc/net/fib_trie"), proc_text("/proc/net/if_inet6"))
+    let until = std.perf.now_ns() + NET_NS
+    for _ in 0..NET_HOPS + 1 {
+        let address: str = ""
+        let port = at.port
+        let https = at.https
+        if leave.stand_in(at.host) is .Some(there) {
+            // a check's own server, over plain http; the app's names still count
+            let (public, near) = leave.names(at)
+            if !public && !near { return NetOpen { why: "it is not an address the app may reach" } }
+            address = there.0.clone()
+            port = there.1
+            https = false
+        } else {
+            let (public, near) = leave.names(at)
+            if !public && !near { return NetOpen { why: "it is not an address the app may reach" } }
+            let found = net_resolve(at.host)
+            match net_pick(leave, at, found.view_of(), own) {
+                .Ok(a) => { address = a.clone() }
+                .Err(why) => return NetOpen { why: why.clone() }
+            }
+        }
+        let left = (until - std.num.min(std.perf.now_ns(), until)) / 1000000000
+        if !stream && left == 0 { return NetOpen { why: "it took too long" } }
+        let argv = net_box(true)
+        // `-q` first: no settings file of curl's
+        for a in [NET_CURL, "-q", "-s", "-i", "--http1.1", "--noproxy", "*", "--proto", "=http,https", "--globoff", "--max-redirs", "0", "--connect-timeout", "10", "-A", "omaplane-app/1"] { argv.push(a.clone()) }
+        if stream { for a in ["--speed-limit", "1", "--speed-time", "20", "-H", "Icy-MetaData: 1"] { argv.push(a.clone()) } }
+        else {
+            argv.push("--max-time")
+            argv.push("$left")
+        }
+        if !job.accept.is_empty() {
+            argv.push("-H")
+            argv.push("Accept: ${job.accept}")
+        }
+        let sent = NetUrl { https, host: at.host.clone(), port, path: at.path.clone() }
+        // the name goes to the address that was checked and nowhere else; the box has no resolver of its own
+        if net_ip4(at.host) is .None && net_ip6(at.host) is .None {
+            argv.push("--resolve")
+            argv.push("${at.host}:$port:${if address.contains(":") { "[$address]" } else { address.clone() }}")
+        } else if leave.stand_in(at.host) is .Some(_) { sent.host = address.clone() }
+        argv.push(net_written(sent))
+        let ends: Vec<i32> = [-1i32, -1]
+        if !net_pipe(mut ends) { return NetOpen { why: "no pipe" } }
+        let open = NetOpen { pid: net_spawn(move argv, ends[1], -1), fd: ends[0] }
+        let _ = launch.Posix.close(ends[1])
+        if open.pid == 0 {
+            open.why = "curl cannot be started"
+            net_shut(mut open)
+            return open
+        }
+        let heard: Vec<u8> = []
+        let chunk: Vec<u8> = Vec.filled(16384, 0u8)
+        while true {
+            if net_head_end(heard.view_of()) is .Some(end) {
+                open.head = std.text.from_utf8_lossy(heard.view_of()[0..end])
+                open.status = net_status(open.head)
+                heard = heard.view_of()[end..heard.len()].to_vec()
+                // what comes before the answer
+                if open.status >= 100 && open.status < 200 { continue }
+                open.rest = move heard
+                break
+            }
+            if heard.len() > NET_HEAD { break }
+            let got = desk.ffi.Proc.read(open.fd, mut chunk, 16384u64)
+            if got <= 0 { break }
+            heard.push_bytes(chunk[0..got.to_u64()])
+        }
+        if open.status == 0 {
+            let why = net_ended(mut open)
+            open.why = if why.is_empty() { "what answered is no web server" } else { why }
+            net_shut(mut open)
+            return open
+        }
+        let s = open.status
+        if s != 301 && s != 302 && s != 303 && s != 307 && s != 308 { return open }
+        let to: str = net_header(open.head, "location")
+        net_shut(mut open)
+        let .Some(next) = net_redirect(at, to) else { return NetOpen { why: "it sends on to an address an app may not ask for" } }
+        at = NetUrl { https: next.https, host: next.host.clone(), port: next.port, path: next.path.clone() }
+    }
+    NetOpen { why: "it sends on too many times" }
+}
+
+/// A line to the desk.
+fn net_say(line: str) needs { desk.ffi.Proc } {
+    let bytes = std.bytes.of_str("$line\n")
+    let put: u64 = 0
+    while put < bytes.len() {
+        let wrote = desk.ffi.Proc.write(1, bytes.view_of()[put..bytes.len()], bytes.len() - put)
+        if wrote <= 0 { return }
+        put += wrote.to_u64()
+    }
+}
+
+fn net_fetch_failed(id: u64, why: str) -> str { "{\"fetched\":{\"id\":$id,\"failed\":${quoted_json(why)}}}" }
+
+fn net_get(job: NetJob, leave: NetLeave) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    let open = net_open(job, leave, false)
+    if !open.why.is_empty() {
+        net_say(net_fetch_failed(job.id, open.why))
+        return
+    }
+    let body = std.mem.take(mut open.rest)
+    let more = net_all(open.fd, NET_BODY)
+    body.push_bytes(more.view_of())
+    if body.len() > NET_BODY {
+        net_shut(mut open)
+        net_say(net_fetch_failed(job.id, "the answer is longer than 1 MB"))
+        return
+    }
+    let why = net_ended(mut open)
+    net_shut(mut open)
+    if !why.is_empty() {
+        net_say(net_fetch_failed(job.id, why))
+        return
+    }
+    let line: str = "{\"fetched\":{\"id\":${job.id},\"status\":${open.status},\"text\":${quoted_json(std.text.from_utf8_lossy(body))}}}"
+    net_say(if line.len() > NET_LINE { net_fetch_failed(job.id, "the answer is too long") } else { line })
+}
+
+fn net_sound_said(key: str, value: str) needs { desk.ffi.Proc } { net_say("{\"sound\":{${quoted_json(key)}:$value}}") }
+
+fn net_sound_failed(why: str) needs { desk.ffi.Proc } { net_sound_said("failed", quoted_json(why)) }
+
+/// A stream's title in a block of its metadata: `StreamTitle='…';`.
+fn net_icy_title(block: [u8]) -> Option<str> {
+    let text: str = std.text.from_utf8_lossy(block)
+    let head = "StreamTitle='"
+    let from = text.find(head) ?? text.len()
+    if from == text.len() { return .None }
+    let rest: str = text[from + head.len()..text.len()].clone()
+    let end = rest.find("';") ?? rest.len()
+    .Some(bundle_words(rest[0..end].clone(), 200))
+}
+
+/// A stream with metadata in it every `every` bytes (0: none): the sound's bytes on one side, the titles on the
+/// other. `left`: sound bytes to the next block; `meta`: bytes of the block still to come.
+struct NetIcy { every: u64 = 0, left: u64 = 0, meta: u64 = 0, block: Vec<u8> = [] }
+
+/// Takes in bytes of the stream; the sound goes to `sound`, and a title that ends in these is returned.
+fn NetIcy.take(mut i: NetIcy, bytes: [u8], mut sound: Vec<u8>) -> Option<str> {
+    if i.every == 0 {
+        sound.push_bytes(bytes)
+        return .None
+    }
+    let title: Option<str> = .None
+    let at: u64 = 0
+    while at < bytes.len() {
+        if i.meta > 0 {
+            let n = std.num.min(i.meta, bytes.len() - at)
+            i.block.push_bytes(bytes[at..at + n])
+            i.meta -= n
+            at += n
+            if i.meta == 0 {
+                if net_icy_title(i.block.view_of()) is .Some(t) { title = .Some(t.clone()) }
+                i.block = []
+                i.left = i.every
+            }
+        } else if i.left > 0 {
+            let n = std.num.min(i.left, bytes.len() - at)
+            sound.push_bytes(bytes[at..at + n])
+            i.left -= n
+            at += n
+        } else {
+            // the block's length, in sixteens
+            i.meta = bytes[at].to_u64() * 16
+            at += 1
+            if i.meta == 0 { i.left = i.every }
+        }
+    }
+    title
+}
+
+/// How loud the samples are for the app's 0 to 100, as the sound server's own sliders go.
+fn net_loud(volume: u64) -> f32 {
+    let v = std.num.min(volume, 100u64).to_f32() * 0.01
+    v * v * v
+}
+
+fn net_pollfd(fd: i32, events: u64) -> u64 { fd.to_u32().to_u64() | (events << 32) }
+
+/// Where the sound comes from: a stream on its way (`open`), which is fed to the decoder through `into`, or a file
+/// the decoder reads itself (`into` -1). Its samples come from `from`.
+struct NetSource { open: NetOpen = NetOpen {}, decoder: i32 = 0, into: i32 = -1, from: i32 = -1 }
+
+/// The decoder: `ffmpeg` with no net and no file but what it is handed as its input, and only these kinds of sound.
+fn net_decoder(protocol: str, before: [str], input: str, out: i32, data: i32) -> i32 needs { launch.Posix } {
+    let argv = net_box(false)
+    for a in [NET_FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "quiet", "-threads", "1", "-protocol_whitelist", protocol.clone(), "-format_whitelist", "mp3,aac,ogg,flac,wav,mov", "-codec_whitelist", "mp3,mp3float,aac,aac_fixed,alac,vorbis,opus,flac,pcm_s16le,pcm_u8,pcm_s24le,pcm_f32le", "-probesize", "65536", "-analyzeduration", "1000000"] { argv.push(a.clone()) }
+    for a in before { argv.push(a.clone()) }
+    let source: str = input.clone()
+    for a in ["-i", source, "-map", "0:a:0", "-vn", "-sn", "-dn", "-f", "f32le", "-ar", "$NET_RATE", "-ac", "2", "pipe:1"] { argv.push(a.clone()) }
+    net_spawn(move argv, out, data)
+}
+
+fn net_from_stream(job: NetJob, leave: NetLeave) -> Option<NetSource> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    let open = net_open(job, leave, true)
+    if !open.why.is_empty() {
+        net_sound_failed(open.why)
+        return .None
+    }
+    if open.status != 200 {
+        net_sound_failed("the server answered ${open.status}")
+        net_shut(mut open)
+        return .None
+    }
+    let down: Vec<i32> = [-1i32, -1]
+    let up: Vec<i32> = [-1i32, -1]
+    if !net_pipe(mut down) || !net_pipe(mut up) {
+        net_sound_failed("no pipe")
+        net_shut(mut open)
+        return .None
+    }
+    let decoder = net_decoder("pipe", [], "pipe:0", up[1], down[0])
+    let _ = launch.Posix.close(up[1])
+    let _ = launch.Posix.close(down[0])
+    if decoder == 0 {
+        net_sound_failed("ffmpeg cannot be started")
+        net_shut(mut open)
+        return .None
+    }
+    .Some(NetSource { open: move open, decoder, into: down[1], from: up[0] })
+}
+
+/// A file of the app's folder: opened here, by its name in it, and handed to the decoder open.
+fn net_from_file(job: NetJob) -> Option<NetSource> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    let top = folder_root(job.folder)
+    let fd = if top < 0 || file_real(job.folder) != job.folder { -1i32 } else { folder_open(top, job.file) }
+    let again = if fd < 0 { -1i32 } else { folder_open(top, job.file) }
+    if again < 0 {
+        net_sound_failed("the file cannot be read")
+        return .None
+    }
+    let long = folder_length(again)
+    let _ = desk.ffi.Proc.close(again)
+    let _ = desk.ffi.Proc.close(top)
+    if long > 0 { net_sound_said("length", "$long") }
+    let up: Vec<i32> = [-1i32, -1]
+    if !net_pipe(mut up) {
+        net_sound_failed("no pipe")
+        return .None
+    }
+    let decoder = net_decoder("fd,pipe", ["-ss", "${job.seek}"], "fd:", up[1], fd)
+    let _ = launch.Posix.close(up[1])
+    let _ = desk.ffi.Proc.close(fd)
+    if decoder == 0 {
+        net_sound_failed("ffmpeg cannot be started")
+        return .None
+    }
+    .Some(NetSource { decoder, from: up[0] })
+}
+
+fn net_play(job: NetJob, leave: NetLeave, at: console.sound.Server) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.sys.Unix, std.sys.Net, std.os.Libc } {
+    if !there(NET_FFMPEG) {
+        net_sound_failed("ffmpeg is not installed, and it is what plays sound here")
+        return
+    }
+    let out = console.sound.play(at, job.name, 0u64, NET_RATE)
+    if out.fd() < 0 {
+        net_sound_failed("there is no sound server to play to")
+        return
+    }
+    let found = if job.mode == "file" { net_from_file(job) } else { net_from_stream(job, leave) }
+    let .Some(source) = found else { return }
+    let open = std.mem.replace(mut source.open, NetOpen {})
+    let (decoder, into, from) = (source.decoder, source.into, source.from)
+    for fd in [0i32, open.fd, into, from] { if fd >= 0 { net_no_wait(fd) } }
+    let icy = NetIcy { every: (net_digits(net_header(open.head, "icy-metaint"), 65535) ?? 0) }
+    let ogg = NetOgg {}
+    // one channel of what was handed to the sound server, for the bars
+    let kept: Vec<f32> = []
+    let bars = false
+    let shown: [u8; 32] = [0u8; 32]
+    let next: u64 = 0
+    icy.left = icy.every
+    let volume = job.volume
+    let paused = false
+    let pending: Vec<u8> = []
+    let put: u64 = 0
+    let more = open.fd >= 0
+    let closed = into < 0
+    let said_title: str = ""
+    let pcm: Vec<u8> = []
+    let frames: u64 = 0
+    let told: u64 = 0
+    let orders: Vec<u8> = []
+    let chunk: Vec<u8> = Vec.filled(65536, 0u8)
+    if icy.take(open.rest.view_of(), mut pending) is .Some(t) { said_title = t.clone() }
+    if ogg.take(pending.view_of()) is .Some(t) { said_title = t.clone() }
+    if !said_title.is_empty() { net_sound_said("title", quoted_json(said_title)) }
+    while true {
+        // what the desk says; its end of the pipe closed means the desk is gone
+        while true {
+            let got = desk.ffi.Proc.read(0, mut chunk, 4096u64)
+            if got == 0 { return }
+            if got < 0 { break }
+            orders.push_bytes(chunk[0..got.to_u64()])
+        }
+        while true {
+            let .Some(end) = net_newline(orders.view_of()) else { break }
+            let line: str = std.text.from_utf8_lossy(orders.view_of()[0..end])
+            orders = orders.view_of()[end + 1..orders.len()].to_vec()
+            if line == "pause" { paused = true }
+            else if line == "resume" { paused = false }
+            else if line == "bars 1" { bars = true }
+            else if line == "bars 0" {
+                bars = false
+                shown = [0u8; 32]
+            }
+            else if line.starts_with("volume ") {
+                let n: str = line[7..line.len()].clone()
+                volume = net_digits(n, 100) ?? volume
+            }
+        }
+        // the net's bytes, no faster than the decoder takes them
+        if more && pending.len() - put < 65536 {
+            let got = desk.ffi.Proc.read(open.fd, mut chunk, 65536u64)
+            if got == 0 { more = false }
+            else if got > 0 {
+                let before = pending.len()
+                let title = icy.take(chunk[0..got.to_u64()], mut pending)
+                if ogg.take(pending.view_of()[before..pending.len()]) is .Some(t) { title = .Some(t.clone()) }
+                if title is .Some(t) && t != said_title {
+                    said_title = t.clone()
+                    net_sound_said("title", quoted_json(said_title))
+                }
+            }
+        }
+        while !closed && put < pending.len() {
+            let n = std.num.min(pending.len() - put, 16384u64)
+            let wrote = desk.ffi.Proc.write(into, pending.view_of()[put..put + n], n)
+            if wrote <= 0 { break }
+            put += wrote.to_u64()
+        }
+        // what is handed on is let go of, also while more waits (a server faster than the sound)
+        if put >= 65536 || put > 0 && put >= pending.len() {
+            pending = pending.view_of()[put..pending.len()].to_vec()
+            put = 0
+        }
+        if !more && !closed && pending.is_empty() {
+            let _ = launch.Posix.close(into)
+            closed = true
+        }
+        // the sound server asks for what it has room for
+        let asked = out.read()
+        if out.fd() < 0 {
+            net_sound_failed("the sound server is gone")
+            break
+        }
+        let over = false
+        if !paused && asked > 0 {
+            let want = std.num.min(asked * 8, 32768u64)
+            while pcm.len() < want {
+                let got = desk.ffi.Proc.read(from, mut chunk, want - pcm.len())
+                if got == 0 { over = true }
+                if got <= 0 { break }
+                pcm.push_bytes(chunk[0..got.to_u64()])
+            }
+            let whole = pcm.len() / 8 * 8
+            if whole > 0 {
+                let loud = net_loud(volume)
+                let samples: Vec<f32> = Vec.with_capacity(whole / 4)
+                for i in 0..whole / 4 {
+                    let v = std.f32.from_bits(std.bytes.load_u32_le(pcm.view_of(), i * 4))
+                    samples.push(if v >= -4.0 && v <= 4.0 { v * loud } else { 0.0 })
+                }
+                out.write(samples.view_of())
+                for i in 0..whole / 8 {
+                    let (a, b) = (std.f32.from_bits(std.bytes.load_u32_le(pcm.view_of(), i * 8)), std.f32.from_bits(std.bytes.load_u32_le(pcm.view_of(), i * 8 + 4)))
+                    let v = (a + b) * 0.5
+                    kept.push(if v >= -4.0 && v <= 4.0 && volume > 0 { v } else { 0.0 })
+                }
+                if kept.len() > BARS_KEPT * 2 { kept = kept.view_of()[kept.len() - BARS_KEPT..kept.len()].to_vec() }
+                pcm = pcm.view_of()[whole..pcm.len()].to_vec()
+                if frames == 0 { net_sound_said("playing", "{}") }
+                frames += whole / 8
+                let second = job.seek + frames / NET_RATE.to_u64()
+                if second > told {
+                    told = second
+                    net_sound_said("time", "$told")
+                }
+            }
+        }
+        if over {
+            if frames == 0 { net_sound_failed("this kind of sound cannot be played here") }
+            else {
+                // what the server still holds
+                let _ = desk.ffi.Proc.usleep(400000u32)
+                net_sound_said("ended", "{}")
+            }
+            break
+        }
+        if bars && std.perf.now_ns() >= next {
+            next = std.perf.now_ns() + BARS_EVERY_NS
+            let heard: [u8; 32] = [0u8; 32]
+            // what the server still holds is not heard yet
+            if !paused && frames > 0 && kept.len() >= BARS_AHEAD + BARS_SPAN { heard = bars_bands(kept.view_of()[0..kept.len() - BARS_AHEAD]) }
+            let now = bars_fall(shown, heard)
+            // nothing is said while nothing changes, as at rest
+            if now != shown {
+                shown = now
+                net_say(bars_line(shown))
+            }
+        }
+        // sleep until something moves
+        let fds: Vec<u64> = [net_pollfd(0, 1), net_pollfd(out.fd(), 1)]
+        if more && pending.len() - put < 65536 { fds.push(net_pollfd(open.fd, 1)) }
+        // (not while paused: a decoder that is gone would have the loop spin)
+        if !paused && !closed && put < pending.len() { fds.push(net_pollfd(into, 4)) }
+        if !paused && out.read() > 0 { fds.push(net_pollfd(from, 1)) }
+        let many = fds.len()
+        let _ = desk.ffi.Proc.poll(mut fds, many, if bars { 20 } else { 100 })
+    }
+    out.close()
+    let _ = desk.ffi.Proc.kill(-decoder, 9)
+    net_shut(mut open)
+}
+
+fn net_newline(bytes: [u8]) -> Option<u64> {
+    for i in 0..bytes.len() { if bytes[i] == 10u8 { return .Some(i) } }
+    .None
+}
+
+/// `desk --app-net JOB`.
+fn net_child(text: str) -> u8 needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.os.Libc } {
+    // it ends with the desk (PR_SET_PDEATHSIG, SIGKILL), and a closed pipe is an answer, not its end (SIGPIPE)
+    let _ = desk.ffi.Proc.prctl(1, 9u64)
+    if desk.ffi.Proc.getppid() == 1 { return 1u8 }
+    let _ = desk.ffi.Proc.signal(13, 1u64)
+    let job: NetJob = std.json.decode<NetJob>(text) catch { std.json.Bad { .. } => { return 2u8 } }
+    let leave = NetLeave { net: job.net, local: job.local, hosts: job.hosts.clone(), local_hosts: job.local_hosts.clone(), stands: job.stands.clone() }
+    if job.mode == "get" { net_get(job, leave) }
+    else if job.mode == "play" || job.mode == "file" { net_play(job, leave, console.sound.server()) }
+    else { return 2u8 }
+    0u8
+}

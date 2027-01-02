@@ -16,12 +16,56 @@
 *The real desk, recorded live; the opening and the end are drawn by omaplane too. Written in [Blood](https://github.com/anomalyco/blood).*
 
 omaplane is a 3D desktop environment for people who use [Omarchy](https://omarchy.org): a graphical application that
-holds your everyday Linux apps, a dock, a search and small tools on one endless desk you fly over. Written wholly in
-Blood, drawn with Vulkan.
+holds your everyday Linux apps, a dock, a search and small tools on one endless desk you fly over. AI agents can use it
+too, [in words and with you in charge](#a-desktop-for-people-and-ai-agents). Written wholly in Blood, drawn with Vulkan.
 
 Under it is a real-time UI engine that draws interface elements as lit 3D objects made of a material, on an infinite plane seen through a movable camera. It runs as one window on Hyprland, holds native apps made for the engine, and hosts ordinary Linux apps on slabs.
 
 **Status: a working prototype, in daily trial.** It draws the plane, hosts Wayland apps (terminals, browsers, video) and things such as the glowing cube, finds and starts apps, and undoes what was done. The plan is the issue labelled `wayfinder:map`; its sub-issues are the open decisions. Terms are in [GLOSSARY.md](GLOSSARY.md).
+
+## A desktop for people and AI agents
+
+Many AI agents work a desktop by taking a picture of it, guessing where to click, and taking another picture. omaplane
+tells them in words instead. An agent asks what is on the screen and gets a few short lines; it presses a thing by its
+name; it waits for what it expects rather than for a few seconds.
+
+```sh
+omaplane steps 'press notes.txt' 'key F2' 'type ideas' 'key Enter' 'wait ideas'
+```
+
+That renames a file on the desktop, and says so if anything on the way was not as expected. Measured while building
+omaplane with it, against the first version of the same connection:
+
+| A task for an agent | First version | Now |
+|---|---|---|
+| open Files, rename a file, undo it | 10 calls, 12,838 bytes, a picture | **1 call, 127 bytes** |
+| find a setting and change it | 7 calls, 41,398 bytes | **1 call, 173 bytes** |
+| change the look, check the bar, change back | 8 calls, 3,567 bytes, 2 pictures | **1 call, 502 bytes** |
+
+Fewer words to read means a faster agent, a smaller bill, and work that a small model on your own computer may manage.
+
+**You stay in charge:**
+
+- It is **off** until you turn it on: **Let agents connect** in the search. It is off again after every restart,
+  unless you turn on *Let agents connect when omaplane starts* in the settings.
+- A **violet dot** shows while it is on. Press it and every agent is out.
+- What you turn on there is the **safe** set: an agent can arrange windows, change the look and open installed apps. It
+  reads the names and titles of your windows, and cannot type, click, take pictures, touch files or close anything.
+- Typing and clicking need omaplane to be started with `--agents all`. Even then, while a password or a pairing code is
+  asked for, an agent can only press Escape.
+
+**It is open to any of them.** The connection is a command and lines of JSON on your own computer: no account, no cloud
+and no particular AI. omaplane is itself built and tested by an agent this way. [How to use it](desk/README.md#agents).
+
+**Inside other programs** (with `--agents all`): asked about one window, omaplane tells what is in it through the Linux
+accessibility bus, and presses and types there. Tried on a small test window each of GTK 4, GTK 3 and Qt 6, and on a
+test page in Chrome, which tells its parts only when started with `--force-renderer-accessibility`. A terminal whose
+shell omaplane keeps tells its screen in words (tried with Foot and Ghostty).
+
+**What it cannot do yet:** see inside a program that tells accessibility nothing, except by a picture; fill a field of
+Chrome by its name (the agent presses it and types); say which field has the keys when it types into another program,
+so a password field there is protected only when it is named. Everyday apps have not been tried one by one. The
+connection came with v0.6.0.
 
 ## Install
 
@@ -84,7 +128,7 @@ the other.
 
 ```sh
 cd "$(mktemp -d)"
-v=0.5.0
+v=0.6.0
 curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v-1-x86_64.pkg.tar.zst
 curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v-1-x86_64.pkg.tar.zst.sha256
 ```
@@ -191,6 +235,22 @@ another computer, and a thing's own player, end with omaplane either way.
 **Reopen apps** (a setting, on): after a restart of the computer, a power cut or **Close them**, the next start opens
 the apps that were open, each window where and as it was.
 
+**Text Editor** finds with `Ctrl+F` and replaces with `Ctrl+H` (`Ctrl+Alt+F` too, as Glass shows it): every place marked
+and counted, match case, whole words, and Replace All as one step of Undo.
+
+### Files and the apps
+
+**Files** is a file manager of omaplane's own: like Finder in Glass, like File Explorer in Skylight. It has tabs, a
+preview pane, grouping, colour tags, folders you pin, search, zip files and drives, and takes back what it did with
+`Ctrl+Z`. Your default file manager stays what it was.
+
+These apps come along, each in one file (`Name.omaplane`): **Calculator, Text Editor, Terminal, Paint, Markdown,
+Radio, Characters** and **Ebb**, a living wallpaper. Type a name in the search. An app somebody gives you goes into
+`~/Applications`; your own copy of one that came along goes before it there.
+
+Such an app runs closed off from your files and the internet. If it needs more, omaplane asks you the first time, says
+what for, and lets you take the yes back in the app's menu. [Make your own](desk/README.md).
+
 It is early: things change and break.
 
 ## Looks
@@ -222,8 +282,8 @@ What you change in one look stays in that look, and **Restore** in Settings brin
 in use, the keys `1` to `6` turn a part of the look on and off: see-through, shadows, raised, round corners, flat
 desktop, movement.
 
-Even a flat look is the 3D desk seen from straight above: **Look at the desk from the side** in the search leans it over,
-and you can go on working in it.
+Even a flat look is the 3D desk seen from straight above: type `flat` in the search and set **Flat desktop** to *Off*,
+and you can lean it over and go on working in it.
 
 **Glass:** the settings, and the same desktop leaned over.
 
@@ -238,6 +298,14 @@ and you can go on working in it.
 In both you can have several desktops, work with the files on the desktop, and reach everything in Omarchy's own menu
 (`Super+Space` on its desktop) from the search and the settings. They are not exact copies, and both are still being
 worked on.
+
+**Weather on the wallpaper (a first trial, not in Settings).** Rain on the glass, snow, and the slow lift of the
+light in a thunderstorm can be drawn over any wallpaper, under the windows. Drops that touch run together, heavy
+ones slide down, pushed by the wind too, and leave a wet trail that breaks into beads. It is off, and nothing is
+fetched: start the program with `OMAPLANE_SKY=rain`, `snow`, `wetsnow`, `pellets`, `petals`, or `KIND:AMOUNT:WIND:thunder`
+with the numbers from 0 to 1 (`rain:1:0.3:thunder`). Only what moves asks for pictures (20 a second while a drop
+slides, 24 while snow falls, 4 while all drops stand), none under a maximised window, and none with reduced motion, where
+the picture stands.
 
 ## Omarchy's keys
 
@@ -318,7 +386,12 @@ it.** If your computer needs that, wait, or read the code first.
   Installed as a [system package](#install-by-hand), only root can.
 - Every key you type in an app inside omaplane passes through it, passwords too, as with any desktop. It does not record
   them.
-- It is not a sandbox. An app you open in it can do what the same app can do in Omarchy.
+- It lets an AI agent see or steer the desktop [only if you turn that on](#a-desktop-for-people-and-ai-agents). What an
+  agent reads goes wherever that agent sends it, so choose one you trust.
+- It is not a sandbox for ordinary programs. One you open in it can do what the same program can do in Omarchy.
+- An app of one file (`.omaplane`) is different: it runs in a box of its own, without your files, the internet or
+  sound, and gets through omaplane only what you said yes to. A terminal is the exception by its nature: what you type
+  there runs as you. That box has had no outside audit either.
 - Apps in it cannot read each other's keys or take pictures of each other's windows through omaplane. They **can** read
   the clipboard at any time, because clipboard tools like `wl-paste` need that.
 
@@ -328,6 +401,9 @@ it.** If your computer needs that, wait, or read the code first.
 |---|---|---|
 | the weather | while the weather app runs | your place, rounded to about 1 km, goes to `open-meteo.com`; land pictures come from `maps.eox.at` and `terrascope.be`. If Omarchy does not know your place, `geo.omarchy.org` guesses it from your internet address |
 | music | when you play a station | that station, through `musicd` |
+| Radio | after your yes to the app, while you use it | the lists of `bitdial.nl` and `radio-browser.info`, and the station you play |
+| Ebb's weather | only if you choose *Real* in it and say yes | the name of the place you look for, then its position rounded to about 1 km, to `open-meteo.com`, every 30 minutes at most |
+| other apps of one file | after your yes, which names what is asked for | as the question says |
 | apps of another computer | when you set one up | that computer, through your own `ssh` |
 | updates, AI models and their usage | when you open those pages | Omarchy's own commands, which go online themselves |
 | a newer release of omaplane | when you press **Check now**, or once a day if you turn that on (off as shipped) | one request to `github.com` for the newest release's number, with nothing about you in it; **Update** downloads the release from there |
@@ -335,7 +411,7 @@ it.** If your computer needs that, wait, or read the code first.
 The apps you open go online as they always do.
 
 **What it keeps,** on your computer only: your settings, where your windows were, which apps were open (with their
-command lines) and which you start often. They are in the folders [named above](#install-by-hand).
+command lines), which you start often, the last 100 files you opened from Files, and what you said yes to. They are in the folders [named above](#install-by-hand).
 
 **How a release is made.** GitHub builds the package from the tagged source, with
 [this recipe](.github/workflows/release.yml), not on somebody's own computer; each run's log is public under
@@ -380,6 +456,15 @@ git clone --depth 1 https://github.com/bmaltais/omaplane.git ~/omaplane && ~/oma
 
 The first time this also fetches the Blood compiler, checked, into `~/.local/share/omaplane-blood`. After that,
 `~/omaplane/desk/start.sh` alone builds what changed and opens the desk.
+
+That is the newest release. **To try what comes next** before it is released, take the `dev` branch in a folder of its
+own. Things in it change and break more often:
+
+```sh
+git clone --depth 1 -b dev https://github.com/bmaltais/omaplane.git ~/omaplane-dev && ~/omaplane-dev/desk/start.sh
+```
+
+`git -C ~/omaplane-dev pull` fetches what is new in it.
 
 **3. Omarchy's keys**, if you want them in omaplane: the switch **Super keys in omaplane** in its settings, or
 
@@ -448,8 +533,13 @@ command line says it for one run only.
 - Closing one window closes that screen's view; the screen gets one again when it is plugged back in or the setting
   is turned to One and then All.
 
-With **Start at login** on ([how](#open-it-by-itself-when-you-log-in)), omaplane also comes back with its apps after a crash;
-**Quit** leaves you in Omarchy underneath until the next login ([more](desk/README.md#start-at-login)).
+**To spare the processor and graphics card**, Settings › Displays has **Most pictures a second**: As the screen, 60,
+30 or 24, for all screens and for each one alone. A screen joined by USB can have 24 while the main one keeps 60.
+What does not move is not drawn again, whatever is chosen.
+
+If omaplane crashes, it starts again by itself with its apps ([more](desk/README.md#after-a-fault)). With **Start at
+login** on ([how](#open-it-by-itself-when-you-log-in)), **Quit** leaves you in Omarchy underneath until the next
+login ([more](desk/README.md#start-at-login)).
 
 ## Recording the screen
 
@@ -475,7 +565,7 @@ the Movie drawing, or with three screens, your own view may drop a few pictures 
 | `outside` | what speaks to the compositor the program runs in ([outside/README.md](outside/README.md)) |
 | `host` | the Wayland server for the apps on it, a library of the program |
 | `launch` | finds and starts installed apps, and keeps terminals' shells |
-| `apps` | the apps that come with it: the mixing console, the weather, music, the glowing cube |
+| `apps` | the apps that come with it: the mixing console, the weather, music, the glowing cube, and the apps of one file |
 | `thing` | what such an app and the program say to each other |
 | `programs` | small programs that try one part by itself |
 | `reel` | an example: a film of one scene, with the engine alone |
@@ -485,13 +575,50 @@ Earlier trials (light, text, navigation, menus, materials, hosting) stay on thei
 
 ## Making a release
 
-Push a tag `vX.Y.Z` on `main`: `.github/workflows/release.yml` builds in an Arch container, runs the unit tests and makes the release with the package. `desk/tools/package.sh VERSION` makes the same package here.
+`main` is the newest release, `dev` what the next one will be. Merge `dev` into `main`, then push a tag `vX.Y.Z` on `main`: `.github/workflows/release.yml` builds in an Arch container, runs the unit tests and makes the release with the package. `desk/tools/package.sh VERSION` makes the same package here.
 
 ## Credits
+
+The wallpaper app Ebb (`apps/ebb`): the idea is from Drift for the Mac ([driftwallpaper.com](https://driftwallpaper.com/));
+no code or artwork of it. Its formula is from the `omarchy-drift` plugin.
+
+The text engine of the text editor (`text/`: its buffer, undo and redo, caret and word moves, finding, typing and
+row widths) is taken from [Scarlet](https://github.com/parthchilwerwar/Scarlet) by parthchilwerwar, under the MIT
+licence (the notice in [text/LICENSE](text/LICENSE), where each file comes from in [text/README.md](text/README.md)).
+`desk/tools/upstream.sh` says what is new in code taken from others, and merges it in.
+
+PDF documents are read by the engine of [sanguina](https://github.com/rafadc/sanguina) by Rafa de Castro, under the
+MIT licence (the notice in [pdf/LICENSE](pdf/LICENSE), what it holds of others' in
+[pdf/THIRD-PARTY-NOTICES.md](pdf/THIRD-PARTY-NOTICES.md), what was taken and changed in [pdf/README.md](pdf/README.md)).
+The finding of words is its reader's.
+
+The terminal's screen (`vt`) and shell (`pty`) are [Blood](https://github.com/anomalyco/blood)'s own packages, by
+anomalyco, under the MIT licence. The compiler carries them (`source: .Blood` in [term/package.blood](term/package.blood));
+no copy lies here.
+
+Many of the calculator's tests of behaviour follow the cases of the tests of
+[Microsoft's calculator](https://github.com/microsoft/calculator), and its converters' choice of units and rounding
+follow that project's tables (MIT; the notice stands in `apps/calculator/src/LICENSE-microsoft-calculator.txt`). None
+of its code is in omaplane.
+
+The picture with objects over it that Paint ([apps/paint](apps/paint/README.md)) draws with (`apps/paint/shot/`: pen,
+shapes, arrows and text as objects) is taken from [Bloodshot](https://github.com/eduardozf/bloodshot) by eduardozf,
+under the MIT licence (the notice in [apps/paint/shot/LICENSE](apps/paint/shot/LICENSE), also in the packed app; what
+was taken in [apps/paint/shot/README.md](apps/paint/shot/README.md)). Paint's letters are
+[Selawik](https://github.com/microsoft/Selawik) (SIL OFL, [apps/paint/licenses](apps/paint/licenses)).
+
+Radio ([apps/radio](apps/radio/README.md)) has its stations from [Radio Browser](https://www.radio-browser.info), a
+free public list kept by volunteers.
+
+The document engine of Writer ([apps/writer](apps/writer/README.md): reading and writing `.docx`, and PDF out) is
+taken from [Blood-Office](https://github.com/saboorsarem/Blood-Office) by Saboor Sarem, under the MIT licence (the
+notice in [apps/writer/office/LICENSE](apps/writer/office/LICENSE)).
 
 Text is drawn with a port of Eric Lengyel's [Slug](https://github.com/EricLengyel/Slug) shaders (MIT). The weather's land is from EOxCloudless 2016 and ESA WorldCover 2021; terms and credits are in [apps/weather/README.md](apps/weather/README.md).
 
 The icons of the Glass and Skylight looks (`looks/icons/glass`, `looks/icons/skylight`) are omaplane's own models and drawings, under the licence below; the scripts beside them make them again.
+
+The Skylight look's icons of actions, settings, toolbars, menus and quick settings are Microsoft's [Fluent System Icons](https://github.com/microsoft/fluentui-system-icons) (MIT; the notice and what is taken in [looks/icons/fluent](looks/icons/fluent/README.md)), and the sizes, colours and motion of its controls are WinUI's, from [microsoft-ui-xaml](https://github.com/microsoft/microsoft-ui-xaml) (MIT). omaplane is not a Microsoft product and shows no Microsoft logo.
 
 ## Licence
 

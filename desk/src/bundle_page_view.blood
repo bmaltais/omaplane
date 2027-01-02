@@ -1,0 +1,735 @@
+/// An app's page on the screen (kind `page`): what is held of it, laying out what is seen (the loop's turn, which has
+/// the fonts), drawing it, and what the pointer, the wheel and the keys do to it. Only what is seen is laid out, so a
+/// long page opens as fast as a short one. Its letters are told to no agent (agent_link_see.blood).
+namespace desk.app
+
+const PAGE_BAR: f32 = 6.0
+
+/// A page as a window holds it.
+struct PageBox {
+    id: str
+    doc: Vec<PBlock> = []
+    /// As last drawn: the part's size and the look's sizes.
+    w: f32 = 0.0
+    h: f32 = 0.0
+    set: PageSizes = PageSizes {}
+    /// The first block seen, and how much of it lies above the part.
+    top: u64 = 0
+    off: f32 = 0.0
+    /// What was asked since the rows were last laid: to go on by so many pixels, to a block, to a share of it all, to
+    /// the end.
+    by: f32 = 0.0
+    to: Option<u64> = .None
+    frac: Option<f32> = .None
+    end: bool = false
+    /// What is seen is to be laid out again.
+    stale: bool = true
+    /// The blocks laid out so far, for a column `column` wide and `of` sizes.
+    laid: Map<u64, PLaid> = Map.new()
+    column: f32 = 0.0
+    of: PageSizes = PageSizes {}
+    /// A letter's width in ems, by its way (page_way) and code.
+    letters: Map<u64, f32> = Map.new()
+    /// The blocks seen and where each starts from the part's top; where the column starts from its left.
+    shown: Vec<(u64, f32)> = []
+    left: f32 = 0.0
+    /// The bar's thumb: its top and height; 0 high: no bar.
+    bar: [f32; 2] = [0.0; 2]
+    anchor: PPos = PPos {}
+    caret: PPos = PPos {}
+    pressed_at: u64 = 0
+    pressed_on: PPos = PPos {}
+    presses: u32 = 0
+    dragging: bool = false
+    barred: bool = false
+    /// The link the button went down on, until it is let go.
+    link: str = ""
+    /// Typed in (bundle_page_write.blood): how many answers are to come before the one to its change (0: none out),
+    /// the move that waits for the rows and whether it keeps what is chosen, the column an up or down holds (below 0:
+    /// none), whether the caret is to be brought into view, the keys held for their turn, and what the app was told.
+    edit: bool = false
+    wait: u64 = 0
+    motion: u32 = 0
+    keeps: bool = false
+    goal: f32 = -1.0
+    follow: bool = false
+    held: Vec<PKey> = []
+    told_anchor: PPos = PPos {}
+    told_caret: PPos = PPos {}
+    /// When the change that is not yet seen was asked for (0: none), for `--times`.
+    asked_at: u64 = 0
+}
+
+/// The way letters of `flags` in block `b` are written: bold 1, italic 2, fixed width 4, a heading's 8.
+fn page_way(b: PBlock, flags: u32) -> u32 {
+    (if (flags & R_BOLD) != 0 { 1u32 } else { 0u32 }) + (if (flags & R_ITALIC) != 0 { 2u32 } else { 0u32 })
+        + (if (flags & R_CODE) != 0 || b.kind == P_CODE { 4u32 } else { 0u32 }) + (if b.head > 0 { 8u32 } else { 0u32 })
+}
+
+fn page_weight(way: u32) -> u32 { if (way & 8) != 0 { 700u32 } else if (way & 1) != 0 { 600u32 } else { 400u32 } }
+
+fn page_style(mut ty: engine.text.Type, way: u32) -> u64 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    ty.page_style(page_weight(way), (way >> 1) & 3)
+}
+
+fn PageBox.lay(mut g: PageBox, mut ty: engine.text.Type, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if g.laid.contains(i) { return }
+    let words = page_words_of(g.doc[i], 0, g.doc[i].text.len())
+    let wide: Vec<PWide> = []
+    for w in words {
+        let style = page_style(mut ty, page_way(g.doc[i], w.flags))
+        let size = page_size(g.set, g.doc[i], w.flags, if w.run < g.doc[i].runs.len() { g.doc[i].runs[w.run].z } else { 0u32 })
+        let letters: str = g.doc[i].text[w.from..w.end].clone()
+        let space = if w.to > w.end && !w.hard { ty.run(style, " ").width * size * (w.to - w.end).to_f32() } else { 0.0 }
+        wide.push(PWide { word: if letters.is_empty() { 0.0 } else { ty.run(style, letters).width * size }, space })
+    }
+    let laid = page_laid(g.set, g.doc[i], words.view_of(), wide.view_of(), g.column, i == 0)
+    let _ = g.laid.insert(i, laid)
+}
+
+/// A block's height, with what is under the last one.
+fn PageBox.high(mut g: PageBox, mut ty: engine.text.Type, i: u64) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    g.lay(mut ty, i)
+    let h: f32 = match g.laid.get_view(i) { .Some(b) => b.h, .None => 1.0f32 }
+    h + (if i == 0 { g.first_room() } else { 0.0 }) + if i + 1 == g.doc.len() { g.first_room() } else { 0.0 }
+}
+
+/// The widths of the letters `from..to` of block `b`, made to add up to `w`.
+fn PageBox.wides(g: PageBox, i: u64, p: PPiece) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let way = page_way(g.doc[i], p.flags)
+    let sum: f32 = 0.0
+    let text: str = g.doc[i].text[p.from..p.to].clone()
+    for c in text.chars() {
+        let code: u32 = c
+        let wide: f32 = match g.letters.get_view((way.to_u64() << 32) | code.to_u64()) { .Some(v) => v, .None => 0.5f32 }
+        out.push(wide)
+        sum += wide
+    }
+    if sum > 0.0 { for n in 0..out.len() { out[n] = out[n] * p.w / sum } }
+    out
+}
+
+/// Lays out what is seen, after whatever was asked.
+fn PageBox.settle(mut g: PageBox, mut ty: engine.text.Type) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    g.stale = false
+    g.shown = []
+    g.bar = [0.0; 2]
+    let n = g.doc.len()
+    if n == 0 || g.w < 1.0 || g.h < 1.0 { return }
+    let column = std.f32.max(std.f32.min(g.w - 2.0 * g.first_room(), g.set.width), 60.0)
+    if column != g.column || g.set != g.of {
+        // the same block stays first, as far into it as it was
+        let was: f32 = match g.laid.get_view(g.top) { .Some(b) => b.h, .None => 0.0f32 }
+        let share = if was > 0.0 { g.off / was } else { 0.0 }
+        g.laid = Map.new()
+        g.letters = Map.new()
+        g.column = column
+        g.of = g.set
+        g.top = std.num.min(g.top, n - 1)
+        g.off = std.f32.round(share * g.high(mut ty, g.top))
+    }
+    g.left = std.f32.floor(std.f32.max((g.w - column) * 0.5, 0.0))
+    g.moved(mut ty)
+    if g.follow { g.followed(mut ty) }
+    if g.to is .Some(i) {
+        g.top = std.num.min(i, n - 1)
+        g.off = 0.0
+    }
+    if g.frac is .Some(f) {
+        let at = std.f32.clamp(f, 0.0, 1.0) * n.to_f32()
+        g.top = std.num.min(at.to_u64(), n - 1)
+        g.off = std.f32.round(std.f32.clamp(at - g.top.to_f32(), 0.0, 1.0) * g.high(mut ty, g.top))
+    }
+    if g.end {
+        g.top = n - 1
+        g.off = g.high(mut ty, g.top)
+    }
+    g.off += std.f32.round(g.by)
+    g.by = 0.0
+    g.to = .None
+    g.frac = .None
+    g.end = false
+    g.top = std.num.min(g.top, n - 1)
+    while g.off < 0.0 && g.top > 0 {
+        g.top -= 1
+        g.off += g.high(mut ty, g.top)
+    }
+    while g.top + 1 < n && g.off >= g.high(mut ty, g.top) {
+        g.off -= g.high(mut ty, g.top)
+        g.top += 1
+    }
+    g.off = std.f32.max(g.off, 0.0)
+    // no room is left under the end that what is above could fill
+    let below: f32 = -g.off
+    let i = g.top
+    while i < n && below < g.h {
+        below += g.high(mut ty, i)
+        i += 1
+    }
+    let at_end = i == n && below <= g.h + 0.5
+    if below < g.h {
+        g.off -= g.h - below
+        while g.off < 0.0 && g.top > 0 {
+            g.top -= 1
+            g.off += g.high(mut ty, g.top)
+        }
+        g.off = std.f32.max(g.off, 0.0)
+    }
+    let y = -g.off
+    let k = g.top
+    while k < n && y < g.h {
+        let high = g.high(mut ty, k)
+        g.shown.push((k, y + if k == 0 { g.first_room() } else { 0.0 }))
+        y += high
+        k += 1
+    }
+    if g.top > 0 || g.off > 0.0 || !at_end {
+        let room = g.h - 4.0
+        let seen = std.f32.min(g.shown.len().to_f32() / n.to_f32(), 1.0)
+        let tall = std.f32.clamp(room * seen, 24.0, room)
+        let pos = (g.top.to_f32() + g.off / g.high(mut ty, g.top)) / std.f32.max(n.to_f32() * (1.0 - seen), 1.0)
+        g.bar = [2.0 + (room - tall) * if at_end { 1.0 } else { std.f32.clamp(pos, 0.0, 0.98) }, tall]
+    }
+    // the letters' widths of what is seen, for choosing among them
+    let seen: Vec<u64> = []
+    for s in g.shown { seen.push(s.0) }
+    for k in seen { g.learn(mut ty, k) }
+}
+
+fn PageBox.learn(mut g: PageBox, mut ty: engine.text.Type, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let want: Vec<(u32, str)> = []
+    let start: u64 = 0
+    for r in g.doc[i].runs {
+        want.push((page_way(g.doc[i], r.flags), g.doc[i].text[start..r.to].clone()))
+        start = r.to
+    }
+    for w in want {
+        let text: str = w.1.clone()
+        for c in text.chars() {
+            let code: u32 = c
+            let key = (w.0.to_u64() << 32) | code.to_u64()
+            if g.letters.contains(key) { continue }
+            let one: str = ""
+            std.text.push_char(mut one, c)
+            let style = page_style(mut ty, w.0)
+            let _ = g.letters.insert(key, ty.run(style, one).width)
+        }
+    }
+}
+
+/// The bar's thumb and the links seen (each by its first row's middle), where they lie from the page's middle, for the
+/// checks (--stats).
+fn page_said(g: PageBox, mut out: str) {
+    if g.bar[1] > 0.0 { out.push(" bar <${(g.w * 0.5 - 2.0 - PAGE_BAR * 0.5).to_i64()} ${(g.bar[0] + g.bar[1] * 0.5 - g.h * 0.5).to_i64()}>") }
+    let last: str = ""
+    for seen in g.shown {
+        if seen.0 >= g.doc.len() { continue }
+        let .Some(laid) = g.laid.get_view(seen.0) else { continue }
+        for line in laid.lines {
+            let y = seen.1 + line.y + line.h * 0.5
+            if y < 0.0 || y > g.h { continue }
+            for piece in line.pieces {
+                if piece.run >= g.doc[seen.0].runs.len() { continue }
+                let link: str = g.doc[seen.0].runs[piece.run].link.clone()
+                if link.is_empty() || link == last { continue }
+                out.push(" link <$link ${(g.left + piece.x + std.f32.min(piece.w * 0.5, 30.0) - g.w * 0.5).to_i64()} ${(y - g.h * 0.5).to_i64()}>")
+                last = link.clone()
+            }
+        }
+    }
+}
+
+// ---- drawn ----
+
+/// The look's sizes for a page.
+fn page_sizes(theme: BundleTheme) -> PageSizes {
+    let d = PageSizes {}
+    // the paper's room only where the page lies on a sheet
+    let pad: f32 = if theme.get("day.page", "paper").is_some() { theme.number("page", "pad", d.pad) } else { 0.0 }
+    let heads: [f32; 6] = d.heads
+    for i in 0..6u64 { heads[i] = theme.number("page", "h${i + 1}", d.heads[i]) }
+    PageSizes {
+        size: theme.number("page", "size", d.size), code: theme.number("page", "code_size", d.code), heads
+        line: theme.number("page", "line", d.line), gap: theme.number("page", "gap", d.gap), margin: theme.number("page", "margin", d.margin)
+        indent: theme.number("page", "indent", d.indent), width: theme.number("page", "width", d.width), pad
+    }
+}
+
+/// A colour of the page's: the look's file's by day or night, else the look's own `token`.
+fn page_colour(theme: BundleTheme, night: bool, key: str, token: u32) -> (u32, u32) {
+    match theme.get(if night { "night.page" } else { "day.page" }, key) {
+        .Some(n) => named_words(n, night)
+        .None => (token, 0u32)
+    }
+}
+
+fn page_ground(theme: BundleTheme, night: bool, key: str, token: u32) -> Fill {
+    match theme.get(if night { "night.page" } else { "day.page" }, key) {
+        .Some(n) => fill_of(n)
+        .None => Fill { token: .Some(token), rgb: 0 }
+    }
+}
+
+/// The page in its room: the rows laid out before. A room or sizes other than those they were laid for are noted,
+/// and the loop's turn lays them again.
+fn bundle_page_draw(mut boxed: Vec<PageBox>, mut l: Laid, theme: BundleTheme, shown_as: EditShown, part: BPart, x: f32, y: f32, w: f32, h: f32) {
+    let (night, typing): (bool, bool) = (shown_as.night, shown_as.typing)
+    l.fill("g~${part.id}", x, y, w, h, page_ground(theme, night, "fill", engine.palette.RAISED), 0.0)
+    let _ = l.hit("p~${part.id}", x, y, w, h, 0u32)
+    if boxed.is_empty() { return }
+    let sizes = page_sizes(theme)
+    if boxed[0].w != w || boxed[0].h != h || boxed[0].set != sizes {
+        boxed[0].w = w
+        boxed[0].h = h
+        boxed[0].set = sizes
+        boxed[0].stale = true
+    }
+    let g = boxed[0]
+    let from = l.parts.len()
+    let (a, z) = page_ordered(g.anchor, g.caret)
+    let ink = page_colour(theme, night, "words", engine.palette.INK)
+    let head = page_colour(theme, night, "heading", engine.palette.INK)
+    let pale = page_colour(theme, night, "muted", engine.palette.MUTE)
+    let link = page_colour(theme, night, "link", engine.palette.ACCENT_TEXT)
+    let code = page_colour(theme, night, "code_words", engine.palette.INK)
+    let code_ground = page_ground(theme, night, "code_fill", engine.palette.WELL)
+    let line_ground = page_ground(theme, night, "line", engine.palette.LINE)
+    let chosen = page_ground(theme, night, "select", engine.palette.FILL)
+    let set = g.set
+    let n: u64 = 0
+    // the sheet the text lies on, from over the first block to under the last, as far as they are seen
+    if set.pad > 0.0 && !g.shown.is_empty() {
+        let paper = page_ground(theme, night, "paper", engine.palette.RAISED)
+        let end = g.shown[g.shown.len() - 1]
+        let from = if g.shown[0].0 == 0 { y + g.shown[0].1 - set.pad } else { y }
+        let to: f32 = match g.laid.get_view(end.0) { .Some(b) => if end.0 + 1 == g.doc.len() { std.f32.min(y + end.1 + b.h + set.pad, y + h) } else { y + h }, .None => y + h }
+        let across = std.f32.max(std.f32.min(g.w - 2.0 * g.left, g.column), 60.0) + 2.0 * set.pad
+        l.fill("paper~", x + g.left - set.pad, from, std.f32.min(across, w), std.f32.max(to - from, 0.0), paper, 3.0)
+    }
+    for seen in g.shown {
+        let (i, top) = (seen.0, y + seen.1)
+        if i >= g.doc.len() { continue }
+        let .Some(laid) = g.laid.get_view(i) else { continue }
+        let b = g.doc[i]
+        let col = x + g.left
+        let text_left = col + laid.left
+        let across = std.f32.max(std.f32.min(laid.wide, x + w - text_left), 0.0)
+        // bars of quotes, a code block's ground, a table's lines, a rule
+        for q in 0..b.quote.to_u64() { l.fill("q~$n.$q", col + q.to_f32() * set.indent + 3.0, top + laid.above, 3.0, laid.h - laid.above, line_ground, 1.5) }
+        if b.kind == P_CODE { l.fill("cg~$n", text_left - PAGE_CELL_PAD, top + laid.above, across + 2.0 * PAGE_CELL_PAD, laid.h - laid.above, code_ground, 6.0) }
+        if b.kind == P_RULE { l.fill("hr~$n", text_left, top + laid.above + 4.0, across, 1.0, line_ground, 0.0) }
+        if b.kind == P_TABLE {
+            for r in 0..laid.rules.len() { l.fill("tl~$n.$r", text_left, top + laid.rules[r], across, if r == 1 { 2.0 } else { 1.0 }, line_ground, 0.0) }
+        }
+        let main = page_tallest(set, b)
+        if (b.mark == "☐" || b.mark == "☑") && !laid.lines.is_empty() {
+            // a task's box is drawn: the interface's font may have no sign for it
+            let (bx, by) = (text_left - set.indent, top + laid.lines[0].y + std.f32.round((laid.lines[0].h - 14.0) * 0.5))
+            let edge = l.put(desk.scene.SET_EDGE, "tb~$n", bx, by, 14.0, 14.0, "")
+            l.parts[edge].extra = 3.0
+            l.parts[edge].fixed = 0.5
+            if b.mark == "☑" { let _ = l.put(desk.scene.SET_TICK, "tk~$n", bx, by, 16.0, 14.0, "") }
+        } else if !b.mark.is_empty() && !laid.lines.is_empty() {
+            let first = laid.lines[0]
+            let at = l.put(desk.scene.SET_PROSE, "mk~$n", text_left - set.indent, top + first.y, set.indent, first.h, b.mark.clone())
+            l.parts[at].size = main
+            l.parts[at].colour = pale.0
+            l.parts[at].icon = pale.1
+            l.parts[at].weight = 400u32
+            l.parts[at].at = [std.f32.round(first.h * 0.5 + main * 0.36), 0.0]
+        }
+        for line in laid.lines {
+            let ly = top + line.y
+            if ly + line.h < y || ly > y + h { continue }
+            for piece in line.pieces {
+                n += 1
+                let px = x + g.left + piece.x
+                let chars = g.wides(i, piece)
+                let words: str = b.text[piece.from..piece.to].clone()
+                let shown: str = words.trim_end().clone()
+                // nothing is drawn past the part's right side: a row that could not be wrapped is cut there
+                if px + page_x_of(words, chars.view_of(), shown.len()) > x + w { shown = shown[0..page_char_at(shown, chars.view_of(), std.f32.max(x + w - px - 4.0, 0.0))].clone() }
+                let trimmed = page_x_of(words, chars.view_of(), shown.len())
+                let coded = (piece.flags & R_CODE) != 0
+                // a code word's ground lies under what is chosen
+                if coded && !shown.is_empty() && b.kind != P_CODE { l.fill("ic~$n", px - 2.0, ly + std.f32.round((line.h - piece.size * 1.35) * 0.5), trimmed + 4.0, std.f32.round(piece.size * 1.35), code_ground, 4.0) }
+                // what is chosen of the piece
+                let from_at = PPos { block: i, at: piece.from }
+                let to_at = PPos { block: i, at: piece.to }
+                if page_before(a, to_at) && page_before(from_at, z) {
+                    let s0 = if a.block == i && a.at > piece.from { page_x_of(words, chars.view_of(), a.at - piece.from) } else { 0.0 }
+                    let s1 = if z.block == i && z.at < piece.to { page_x_of(words, chars.view_of(), z.at - piece.from) } else { piece.w }
+                    let s1 = std.f32.min(s1, x + w - px)
+                    if s1 > s0 {
+                        if shown_as.mark is .Some(c) {
+                            l.ground("s~$n", std.f32.floor(px + s0), ly, std.f32.round(s1 - s0), line.h, c, 0.0)
+                        } else {
+                            let at = l.put(desk.scene.SET_FILL, "s~$n", std.f32.floor(px + s0), ly, std.f32.round(s1 - s0), line.h, "")
+                            l.parts[at].colour = chosen.token ?? engine.palette.FILL
+                            l.parts[at].fixed = 0.32
+                        }
+                    }
+                }
+                if shown.is_empty() { continue }
+                let r = if piece.run < b.runs.len() { b.runs[piece.run].link.clone() } else { "" }
+                let own: u32 = if piece.run < b.runs.len() { b.runs[piece.run].colour } else { 0u32 }
+                let colour = if !r.is_empty() { link } else if own != 0 { (ink.0, own) } else if coded || b.kind == P_CODE { code } else if b.head > 0 { head } else if b.quote > 0 { pale } else { ink }
+                let way = page_way(b, piece.flags)
+                let at = l.put(desk.scene.SET_PROSE, "t~$n", px, ly, piece.w + 2.0, line.h, shown)
+                l.parts[at].size = piece.size
+                l.parts[at].colour = colour.0
+                l.parts[at].icon = colour.1
+                l.parts[at].weight = page_weight(way)
+                l.parts[at].fixed = ((way >> 1) & 3).to_f32()
+                let base = std.f32.round(line.h * 0.5 + main * 0.36)
+                l.parts[at].at = [base, 0.0]
+                let ink_fill = Fill { token: .Some(colour.0), rgb: colour.1 }
+                if !r.is_empty() || (piece.flags & R_UNDER) != 0 { l.fill("u~$n", px, ly + base + 2.0, trimmed, 1.0, ink_fill, 0.0) }
+                if (piece.flags & R_STRUCK) != 0 { l.fill("st~$n", px, ly + base - std.f32.round(piece.size * 0.3), trimmed, 1.0, ink_fill, 0.0) }
+            }
+        }
+        // the caret, where the text is typed
+        if typing && g.edit && g.caret.block == i && !laid.lines.is_empty() {
+            let rows = g.rows(i)
+            let row = rows[page_row_of(rows.view_of(), g.caret.at)].clone()
+            let cx = std.f32.floor(x + g.x_of(i, row, g.caret.at))
+            let bar = page_ground(theme, night, "caret", engine.palette.FILL)
+            if cx >= x && cx <= x + w - 2.0 { l.fill("c~", cx, top + row.y + 2.0, 2.0, std.f32.max(row.h - 4.0, 4.0), bar, 0.0) }
+        }
+    }
+    l.clipped(from, y, y + h)
+    if g.bar[1] > 0.0 {
+        let at = l.put(desk.scene.SET_FILL, "bar~", x + w - PAGE_BAR - 2.0, y + g.bar[0], PAGE_BAR, g.bar[1], "")
+        l.parts[at].colour = engine.palette.INK
+        l.parts[at].fixed = 0.25
+        l.parts[at].extra = PAGE_BAR * 0.5
+    }
+}
+
+// ---- the pointer ----
+
+/// The place in the text nearest (x, y) of the part, and the link right under it ("": none).
+fn PageBox.at_point(g: PageBox, x: f32, y: f32) -> Option<(PPos, str)> {
+    let best: Option<(f32, f32, PPos, str)> = .None
+    for seen in g.shown {
+        let (i, top) = (seen.0, seen.1)
+        if i >= g.doc.len() { continue }
+        let .Some(laid) = g.laid.get_view(i) else { continue }
+        for line in laid.lines {
+            let ly = top + line.y
+            // how far the row is, and then how far across (a table has rows side by side)
+            let dy = if y < ly { ly - y } else if y >= ly + line.h { y - ly - line.h + 1.0 } else { 0.0 }
+            let first: f32 = if line.pieces.is_empty() { g.left + laid.left } else { g.left + line.pieces[0].x }
+            let past: f32 = if line.pieces.is_empty() { first } else { g.left + line.pieces[line.pieces.len() - 1].x + line.pieces[line.pieces.len() - 1].w }
+            let dx = if x < first { first - x } else if x > past { x - past } else { 0.0 }
+            if best is .Some(b) && (dy > b.0 || dy == b.0 && dx >= b.1) { continue }
+            let at: u64 = line.from
+            let link: str = ""
+            if y >= ly + line.h { at = line.to }
+            else if y >= ly {
+                for piece in line.pieces {
+                    let px = g.left + piece.x
+                    if x < px { break }
+                    let chars = g.wides(i, piece)
+                    let words: str = g.doc[i].text[piece.from..piece.to].clone()
+                    at = piece.from + page_char_at(words, chars.view_of(), x - px)
+                    if x < px + piece.w && piece.run < g.doc[i].runs.len() { link = g.doc[i].runs[piece.run].link.clone() }
+                }
+                // past the end is before the line's end sign
+                while at > line.from && at <= g.doc[i].text.len() && g.doc[i].text.byte(at - 1) == '\n' { at -= 1 }
+            }
+            best = .Some((dy, dx, PPos { block: i, at }, link))
+        }
+    }
+    match best {
+        .Some(b) => .Some((b.2, b.3.clone()))
+        .None => .None
+    }
+}
+
+/// A press at a place: the second of a run takes the word, the third the block (a line of code or of a table).
+fn PageBox.press(mut g: PageBox, at: PPos, keep: bool, now: u64) {
+    let again = now - g.pressed_at < EDIT_AGAIN_NS && at == g.pressed_on
+    g.presses = if again { g.presses % 3 + 1 } else { 1 }
+    g.pressed_at = now
+    g.pressed_on = at
+    if g.presses == 2 {
+        let (a, z) = page_word(g.doc[at.block].text, at.at)
+        g.anchor = PPos { block: at.block, at: a }
+        g.caret = PPos { block: at.block, at: z }
+    } else if g.presses == 3 {
+        let whole = g.doc[at.block].kind == P_TEXT
+        let (a, z) = if whole { (0u64, g.doc[at.block].text.len()) } else { page_line_about(g.doc[at.block].text, at.at) }
+        g.anchor = PPos { block: at.block, at: a }
+        g.caret = PPos { block: at.block, at: z }
+    } else {
+        g.caret = at
+        if !keep { g.anchor = at }
+    }
+    g.dragging = g.presses == 1
+}
+
+fn PageBox.select_all(mut g: PageBox) {
+    if g.doc.is_empty() { return }
+    g.anchor = PPos {}
+    g.caret = PPos { block: g.doc.len() - 1, at: g.doc[g.doc.len() - 1].text.len() }
+}
+
+// ---- the window's ----
+
+/// The page of window `k` when it has the keys: whenever no field or box of text does.
+fn Page.bundle_has_page(p: Page, k: u64) -> bool {
+    !p.plane.bundles.wins[k].page.is_empty() && p.plane.bundles.wins[k].parts.any({ part => part.kind == B_PAGE })
+}
+
+/// What an answer says of the page: its blocks anew or some of them, where the caret is, and a block to be shown.
+/// "": all is well.
+fn Page.bundle_page_heard(mut p: Page, k: u64, said: BundlePage, shows: [(str, str)]) -> str {
+    let named: str = ""
+    let edit = false
+    for part in p.plane.bundles.wins[k].parts { if part.kind == B_PAGE { named = part.id.clone(); edit = part.edit } }
+    if named.is_empty() {
+        p.plane.bundles.wins[k].page = []
+        return ""
+    }
+    if edit && !p.plane.bundles.wins[k].info.writes { return "its page is typed in, which app.toml does not ask for (edit_page)" }
+    if p.plane.bundles.wins[k].page.is_empty() { p.plane.bundles.wins[k].page.push(PageBox { id: named.clone() }) }
+    p.plane.bundles.wins[k].page[0].id = named.clone()
+    p.plane.bundles.wins[k].page[0].edit = edit
+    if said.blocks is .Some(doc) {
+        p.plane.bundles.wins[k].page[0].doc = doc.clone()
+        p.plane.bundles.wins[k].page[0].laid = Map.new()
+        p.plane.bundles.wins[k].page[0].letters = Map.new()
+        p.plane.bundles.wins[k].page[0].anchor = PPos {}
+        p.plane.bundles.wins[k].page[0].caret = PPos {}
+        p.plane.bundles.wins[k].page[0].link = ""
+        p.plane.bundles.wins[k].page[0].stale = true
+    }
+    if said.splice is .Some(s) {
+        if !edit { return "only a page that is typed in changes by a splice" }
+        match page_spliced(p.plane.bundles.wins[k].page[0].doc.view_of(), PSplice { from: s.from, gone: s.gone, blocks: s.blocks.clone() }) {
+            .Ok(doc) => p.plane.bundles.wins[k].page[0].splice(doc.clone(), s.from, s.gone, s.blocks.len())
+            .Err(why) => return why.clone()
+        }
+    }
+    if edit {
+        let g = p.plane.bundles.wins[k].page[0]
+        let caret = page_place(g.doc.view_of(), said.caret)
+        let anchor = page_place(g.doc.view_of(), said.anchor)
+        if caret is .Some(c) {
+            p.plane.bundles.wins[k].page[0].caret = c
+            p.plane.bundles.wins[k].page[0].anchor = anchor ?? c
+            p.plane.bundles.wins[k].page[0].told_caret = c
+            p.plane.bundles.wins[k].page[0].told_anchor = anchor ?? c
+            p.plane.bundles.wins[k].page[0].follow = true
+            p.plane.bundles.wins[k].page[0].goal = -1.0
+            p.plane.bundles.wins[k].page[0].stale = true
+        } else if said.splice.is_some() || said.blocks.is_some() {
+            let c = page_clamp(g.doc.view_of(), g.caret)
+            let a = page_clamp(g.doc.view_of(), g.anchor)
+            p.plane.bundles.wins[k].page[0].caret = c
+            p.plane.bundles.wins[k].page[0].anchor = a
+        }
+    }
+    for s in shows {
+        if s.0 != named { continue }
+        let found: Option<u64> = .None
+        for i in 0..p.plane.bundles.wins[k].page[0].doc.len() {
+            if p.plane.bundles.wins[k].page[0].doc[i].id == s.1 {
+                found = .Some(i)
+                break
+            }
+        }
+        if found is .Some(_) {
+            p.plane.bundles.wins[k].page[0].to = found
+            p.plane.bundles.wins[k].page[0].stale = true
+        }
+    }
+    ""
+}
+
+/// `doc` is the page after `gone` blocks at `from` gave way to `added`: what was laid of the others is kept.
+fn PageBox.splice(mut g: PageBox, move doc: Vec<PBlock>, from: u64, gone: u64, added: u64) {
+    let old = g.doc.len()
+    let was = std.mem.replace(mut g.laid, Map.new())
+    for i in 0..old {
+        if i >= from && i < from + gone { continue }
+        if was.remove(i) is .Some(laid) {
+            let at = if i < from { i } else { i - gone + added }
+            let _ = g.laid.insert(at, move laid)
+        }
+    }
+    // the first block's room above is its own: what moved to or from there is laid again
+    if from == 0 { let _ = g.laid.remove(added) }
+    g.doc = doc
+    if g.top >= g.doc.len() { g.top = std.num.max(g.doc.len(), 1u64) - 1 }
+    g.stale = true
+}
+
+/// Once a turn of the loop: what is seen is laid out when something changed.
+fn Page.bundle_page_turn(mut p: Page, k: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.plane.bundles.wins[k].page.is_empty() || !p.plane.bundles.wins[k].page[0].stale || p.plane.bundles.wins[k].page[0].w < 1.0 { return }
+    p.plane.bundles.wins[k].page[0].settle(mut p.text)
+    p.settings_redraw()
+    p.bundle_page_replay(k)
+}
+
+/// What was measured and laid is forgotten.
+fn Page.bundle_page_anew(mut p: Page, k: u64) {
+    if p.plane.bundles.wins[k].page.is_empty() { return }
+    p.plane.bundles.wins[k].page[0].laid = Map.new()
+    p.plane.bundles.wins[k].page[0].letters = Map.new()
+    p.plane.bundles.wins[k].page[0].stale = true
+}
+
+fn Page.bundle_page_moved(mut p: Page, k: u64) {
+    p.plane.bundles.wins[k].page[0].stale = true
+    p.settings_redraw()
+}
+
+/// (x, y) of the screen from the corner of window `k`'s page.
+fn Page.bundle_page_spot(p: Page, k: u64, x: f32, y: f32) -> Option<(f32, f32)> {
+    let w = p.plane.bundles.wins[k]
+    if w.page.is_empty() { return .None }
+    let id = p.id_of("ab:${w.id}:p~${w.page[0].id}")
+    if id == 0 { return .None }
+    let .Some(at) = p.across(id, x, y) else { return .None }
+    let r = p.v.parts[id.to_u64() - 1].r
+    .Some((at.0 - r.x, at.1 - r.y))
+}
+
+fn Page.bundle_page_press(mut p: Page, k: u64, x: f32, y: f32) {
+    let .Some(spot) = p.bundle_page_spot(k, x, y) else { return }
+    if p.plane.bundles.wins[k].page[0].bar[1] > 0.0 && spot.0 >= p.plane.bundles.wins[k].page[0].w - PAGE_BAR - 8.0 {
+        p.plane.bundles.wins[k].page[0].barred = true
+        p.bundle_page_bar(k, spot.1)
+        return
+    }
+    let .Some(at) = p.plane.bundles.wins[k].page[0].at_point(spot.0, spot.1) else { return }
+    // a place is one of the text as the app has it: none while a change of it is out
+    if p.plane.bundles.wins[k].page[0].wait > 0 { return }
+    let keep = p.v.hands.shift
+    p.plane.bundles.wins[k].page[0].goal = -1.0
+    p.plane.bundles.wins[k].page[0].press(at.0, keep, std.perf.now_ns())
+    p.plane.bundles.wins[k].page[0].link = at.1
+    p.settings_redraw()
+}
+
+/// The bar's thumb is put with its middle at `y`.
+fn Page.bundle_page_bar(mut p: Page, k: u64, y: f32) {
+    let room = std.f32.max(p.plane.bundles.wins[k].page[0].h - 4.0 - p.plane.bundles.wins[k].page[0].bar[1], 1.0)
+    let share = std.f32.clamp((y - 2.0 - p.plane.bundles.wins[k].page[0].bar[1] * 0.5) / room, 0.0, 1.0)
+    let n = p.plane.bundles.wins[k].page[0].doc.len().to_f32()
+    let seen = std.f32.min(p.plane.bundles.wins[k].page[0].shown.len().to_f32() / std.f32.max(n, 1.0), 1.0)
+    if share >= 1.0 { p.plane.bundles.wins[k].page[0].end = true }
+    else { p.plane.bundles.wins[k].page[0].frac = .Some(share * (1.0 - seen)) }
+    p.bundle_page_moved(k)
+}
+
+/// The pointer moves with the button held. False: no page is dragged over.
+fn Page.bundle_page_drag(mut p: Page, x: f32, y: f32) -> bool {
+    if !(p.v.hands.hold is .Spent) { return false }
+    for k in 0..p.plane.bundles.wins.len() {
+        if p.plane.bundles.wins[k].page.is_empty() { continue }
+        if !p.plane.bundles.wins[k].page[0].dragging && !p.plane.bundles.wins[k].page[0].barred { continue }
+        if p.bundle_page_spot(k, x, y) is .Some(spot) {
+            if p.plane.bundles.wins[k].page[0].barred {
+                p.bundle_page_bar(k, spot.1)
+                return true
+            }
+            if p.plane.bundles.wins[k].page[0].at_point(spot.0, spot.1) is .Some(at) {
+                if at.0 != p.plane.bundles.wins[k].page[0].caret {
+                    p.plane.bundles.wins[k].page[0].caret = at.0
+                    // it is a choosing, not a press on a link
+                    p.plane.bundles.wins[k].page[0].link = ""
+                    p.settings_redraw()
+                }
+            }
+            // dragged over an edge, the text goes on
+            let over = if spot.1 < 0.0 { spot.1 } else if spot.1 > p.plane.bundles.wins[k].page[0].h { spot.1 - p.plane.bundles.wins[k].page[0].h } else { 0.0 }
+            if over != 0.0 {
+                p.plane.bundles.wins[k].page[0].by += std.f32.clamp(over, -40.0, 40.0)
+                p.bundle_page_moved(k)
+            }
+        }
+        return true
+    }
+    false
+}
+
+/// The button is let go: a link pressed and not dragged over is told to the app.
+fn Page.bundle_page_let_go(mut p: Page) {
+    for k in 0..p.plane.bundles.wins.len() {
+        if p.plane.bundles.wins[k].page.is_empty() { continue }
+        p.plane.bundles.wins[k].page[0].dragging = false
+        p.plane.bundles.wins[k].page[0].barred = false
+        let link: str = std.mem.take(mut p.plane.bundles.wins[k].page[0].link)
+        if link.is_empty() || p.plane.bundles.wins[k].page[0].anchor != p.plane.bundles.wins[k].page[0].caret { continue }
+        let id: str = p.plane.bundles.wins[k].page[0].id.clone()
+        p.bundle_send(k, "{\"link\":{\"id\":\"$id\",\"link\":\"$link\"}}", true)
+    }
+}
+
+fn Page.bundle_page_wheel(mut p: Page, k: u64, down: f32) {
+    p.plane.bundles.wins[k].page[0].by += down * 60.0
+    p.bundle_page_moved(k)
+}
+
+fn Page.bundle_page_copy(mut p: Page, k: u64) {
+    let g = p.plane.bundles.wins[k].page[0]
+    let text = if g.edit { page_taken(g.doc.view_of(), g.anchor, g.caret) } else { page_copied(g.doc.view_of(), g.anchor, g.caret) }
+    if !text.is_empty() { p.desktop.files.said = text }
+}
+
+/// A key while the page has the keys. False: it is not the page's, and the app hears it.
+fn Page.bundle_page_key(mut p: Page, k: u64, key: u32, mods: u32) -> bool {
+    if mods & outside.ALT != 0 { return false }
+    let ctrl = mods & outside.CTRL != 0
+    let letter: u32 = if key >= 65 && key <= 90 { key + 32 } else { key }
+    let screen = std.f32.max(p.plane.bundles.wins[k].page[0].h - 40.0, 40.0)
+    if ctrl && (letter == code_of("c") || key == outside.XK_INSERT) { p.bundle_page_copy(k) }
+    else if ctrl && letter == code_of("a") { p.plane.bundles.wins[k].page[0].select_all() }
+    else if key == outside.XK_HOME { p.plane.bundles.wins[k].page[0].to = .Some(0u64) }
+    else if key == outside.XK_END { p.plane.bundles.wins[k].page[0].end = true }
+    else if ctrl { return false }
+    else if key == outside.XK_UP { p.plane.bundles.wins[k].page[0].by -= 40.0 }
+    else if key == outside.XK_DOWN { p.plane.bundles.wins[k].page[0].by += 40.0 }
+    else if key == KEY_PAGE_UP { p.plane.bundles.wins[k].page[0].by -= screen }
+    else if key == KEY_PAGE_DOWN || key == 32 { p.plane.bundles.wins[k].page[0].by += screen }
+    else { return false }
+    p.bundle_page_moved(k)
+    true
+}
+
+/// A row of the desk's Edit menu for a page.
+fn Page.bundle_page_do(mut p: Page, k: u64, what: str) {
+    p.plane.bundles.wins[k].menu = ""
+    if p.plane.bundles.wins[k].page[0].edit && (what == "paste" || what == "cut" || what == "undo" || what == "redo") {
+        // the page takes the keys back from a field
+        p.plane.bundles.wins[k].focus = ""
+        if p.bundle_page_busy(k) { return }
+        if what == "paste" { p.plane.bundles.paste_asked = true }
+        else if what == "cut" { let _ = p.bundle_page_write_key(k, code_of("x"), outside.CTRL, 0) }
+        else { p.bundle_key_told(k, code_of("z"), if what == "redo" { outside.CTRL | outside.SHIFT } else { outside.CTRL }, 0) }
+    } else if what == "copy" { p.bundle_page_copy(k) } else if what == "select-all" { p.plane.bundles.wins[k].page[0].select_all() }
+    p.settings_redraw()
+}
+
+/// The desk's rows for a window with a page.
+fn Page.bundle_page_rows(p: Page, id: u32, k: u64) -> Vec<desk.scene.MenuRow> {
+    let name: str = p.plane.space.card(id).name.clone()
+    let g = p.plane.bundles.wins[k].page[0]
+    if g.edit {
+        return [
+            menu_row(0, "Cut", edit_call(name, "cut"), "Ctrl+X", g.anchor != g.caret)
+            menu_row(0, "Copy", edit_call(name, "copy"), "Ctrl+C", g.anchor != g.caret)
+            menu_row(0, "Paste", edit_call(name, "paste"), "Ctrl+V", true)
+            menu_row(1, "Select All", edit_call(name, "select-all"), "Ctrl+A", !g.doc.is_empty())
+        ]
+    }
+    [
+        menu_row(0, "Copy", edit_call(name, "copy"), "Ctrl+C", g.anchor != g.caret)
+        menu_row(0, "Select All", edit_call(name, "select-all"), "Ctrl+A", !g.doc.is_empty())
+    ]
+}

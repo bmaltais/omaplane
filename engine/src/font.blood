@@ -27,7 +27,7 @@ pub struct Face {
 }
 
 /// A weight, and whether figures have one width, with the strings shaped so.
-pub struct Style { weight: u32, figures: bool, face: u32, runs: Map<str, Run>, mono: bool = false }
+pub struct Style { weight: u32, figures: bool, face: u32, runs: Map<str, Run>, mono: bool = false, italic: bool = false, family: str = "" }
 
 pub struct Type {
     library: u64
@@ -51,6 +51,10 @@ pub struct Type {
     unsaid: Vec<str>
     atlas: Atlas
     curves: Curves
+    /// The next face is asked for in italic.
+    slant: bool = false
+    /// Whether the face asked for is to draw in outline: no colour font.
+    outlines: bool = false
 }
 
 /// Past this many glyphs the shaped strings are forgotten.
@@ -214,12 +218,15 @@ fn Type.open_in(mut t: Type, family: str, weight: u32, character: u32) -> u32 ne
     let want = engine.ffi.Fc.pattern()
     add_family(want, family)
     engine.ffi.Fc.add_int(want, c"weight", engine.ffi.Fc.weight(weight.to_i32()))
+    // FC_SLANT_ITALIC
+    if t.slant { engine.ffi.Fc.add_int(want, c"slant", 100) }
     if character != 0 {
         let set = engine.ffi.Fc.charset()
         engine.ffi.Fc.charset_add(set, character)
         engine.ffi.Fc.add_charset(want, c"charset", set)
         engine.ffi.Fc.charset_destroy(set)
     }
+    if t.outlines { engine.ffi.Fc.add_bool(want, c"color", 0) }
     engine.ffi.Fc.substitute(0, want, 0)
     engine.ffi.Fc.defaults(want)
     let result: i32 = 0
@@ -272,7 +279,7 @@ fn Type.open_in(mut t: Type, family: str, weight: u32, character: u32) -> u32 ne
 pub fn Type.style(mut t: Type, weight: u32, figures: bool) -> u64 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     t.take()
     for i in 0..t.styles.len() {
-        if t.styles[i].weight == weight && t.styles[i].figures == figures && !t.styles[i].mono { return i }
+        if t.styles[i].weight == weight && t.styles[i].figures == figures && !t.styles[i].mono && !t.styles[i].italic && t.styles[i].family.is_empty() { return i }
     }
     let face = t.open(weight, 0)
     t.styles.push(Style { weight, figures, face, runs: Map.new() })
@@ -283,10 +290,41 @@ pub fn Type.style(mut t: Type, weight: u32, figures: bool) -> u64 needs { engine
 pub fn Type.fixed_style(mut t: Type, weight: u32) -> u64 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     t.take()
     for i in 0..t.styles.len() {
-        if t.styles[i].weight == weight && t.styles[i].mono { return i }
+        if t.styles[i].weight == weight && t.styles[i].mono && !t.styles[i].italic { return i }
     }
     let face = t.open_in("monospace", weight, 0)
     t.styles.push(Style { weight, figures: false, face, runs: Map.new(), mono: true })
+    t.styles.len() - 1
+}
+
+/// The number of the style of `weight` in the ways `ways`: 1 italic, 2 in the fixed-width family. An interface
+/// family with no italic file lends the computer's.
+pub fn Type.page_style(mut t: Type, weight: u32, ways: u32) -> u64 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let mono = (ways & 2) != 0
+    if (ways & 1) == 0 { return if mono { t.fixed_style(weight) } else { t.style(weight, false) } }
+    t.take()
+    for i in 0..t.styles.len() {
+        if t.styles[i].weight == weight && t.styles[i].mono == mono && t.styles[i].italic { return i }
+    }
+    let family: str = if mono { "monospace" } else { t.family.clone() }
+    let upright = t.open_in(family, weight, 0)
+    t.slant = true
+    let face = t.open_in(family, weight, 0)
+    // a family with no italic of its own: the computer's has one
+    if !mono && t.faces[face.to_u64()].path == t.faces[upright.to_u64()].path && t.faces[face.to_u64()].index == t.faces[upright.to_u64()].index { face = t.open_in(COMPUTERS, weight, 0) }
+    t.slant = false
+    t.styles.push(Style { weight, figures: false, face, runs: Map.new(), mono, italic: true })
+    t.styles.len() - 1
+}
+
+/// The number of the style of `weight` in the family `family`, as fontconfig finds it (or what it gives for it).
+pub fn Type.family_style(mut t: Type, family: str, weight: u32) -> u64 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    t.take()
+    for i in 0..t.styles.len() {
+        if t.styles[i].weight == weight && t.styles[i].family == family { return i }
+    }
+    let face = t.open_in(family, weight, 0)
+    t.styles.push(Style { weight, figures: false, face, runs: Map.new(), family: family.clone() })
     t.styles.len() - 1
 }
 
@@ -302,7 +340,12 @@ fn Type.face_for(mut t: Type, c: u32, main: u32, before: u32, weight: u32) -> u3
     if t.has(main, c) { return main }
     let key = (weight.to_u64() << 32) | c.to_u64()
     if t.fallbacks.get_view(key) is .Some(f) { return f }
-    let f = t.open(weight, c)
+    // a colour font has pictures, not outlines, and they are not loaded: a font that draws the character in outline
+    // comes first, where there is one, and of the computer's own sans before a stranger to it (an icon font)
+    t.outlines = true
+    let f = t.open_in("sans-serif", weight, c)
+    t.outlines = false
+    if !t.has(f, c) { f = t.open(weight, c) }
     t.fallbacks.insert(key, f)
     f
 }

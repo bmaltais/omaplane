@@ -1,0 +1,543 @@
+/// An app's box of text (kind `edit`, README "Apps in one file"): what the desk holds of it and what a key, a press
+/// or an order does to it. The text, its caret, its undo and its finding are Scarlet's (../../text); here is what is
+/// seen of it, in rows of the fixed-width family. Nothing here draws or reaches the computer (bundle_edit_view.blood).
+namespace desk.app
+
+/// The most a box holds, in bytes.
+const EDIT_MOST: u64 = 2097152
+/// `edited` is told this often at the most.
+const EDIT_TELL_NS: u64 = 250000000
+/// What is written is kept this long after the last change, and at the latest this long after the first.
+const EDIT_KEEP_NS: u64 = 500000000
+const EDIT_KEEP_MOST_NS: u64 = 2000000000
+/// Presses this close in time and place are one run: a word at the second, a line at the third.
+const EDIT_AGAIN_NS: u64 = 400000000
+/// Places counted for `matches`; with more, that it is more is said. A search and Replace All see every place.
+const EDIT_COUNT_MOST: u64 = 10000
+/// Places marked in one row as it is seen.
+const EDIT_MARK_MOST: u64 = 500
+
+const EDIT_RETURN: u32 = 65293
+const EDIT_PAD_ENTER: u32 = 65421
+
+/// What a key was to the box: not its own, done, or done with this to be put on the clipboard.
+enum EditKey { No, Done, Copy { text: str } }
+
+struct EditBox {
+    id: str
+    doc: scarlet.text.Doc
+    serial: u64
+    /// As last drawn: whether lines are wrapped, the letters' height, how many columns and rows are seen, and a
+    /// column's width in ems of the fixed-width family (0: not measured yet).
+    wrap: bool = true
+    size: f32 = 14.0
+    /// The room left around the text, as last drawn.
+    pad: f32 = 8.0
+    cols: u64 = 80
+    rows: u64 = 20
+    cell: f32 = 0.0
+    /// The font's family ("": the computer's fixed-width one).
+    family: str = ""
+    /// The first row seen, as a line and the row within it, and the columns gone by at the left.
+    top: u64 = 0
+    sub: u64 = 0
+    left: u64 = 0
+    /// The caret is to be seen at the next draw.
+    follow: bool = true
+    /// The last thing added did not fit.
+    full: bool = false
+    /// What a search found, until it is told.
+    found: Option<bool> = .None
+    /// The search whose places are all marked, and the places as counted (to one past EDIT_COUNT_MOST), with the
+    /// change of the text they were counted in.
+    marked: Option<scarlet.text.Query> = .None
+    hits: Vec<scarlet.text.Hit> = []
+    hits_rev: u64 = 18446744073709551615
+    /// The last `edited`: the change and the choice it told of, and when.
+    told_rev: u64 = 18446744073709551615
+    told_sel: scarlet.text.Sel = scarlet.text.Sel {}
+    told_at: u64 = 0
+    /// The change that is kept on the disk, the one last seen, and since when what is there is not kept (0: all is).
+    kept_rev: u64 = 0
+    seen_rev: u64 = 0
+    unkept_since: u64 = 0
+    changed_at: u64 = 0
+    /// The last press: when, where, and which of a run it was.
+    pressed_at: u64 = 0
+    pressed_on: u64 = 0
+    presses: u32 = 0
+    dragging: bool = false
+}
+
+/// A box with the text the app set, or what was kept of it: of the same `serial` the kept text wins. With no `set`
+/// the kept one is taken.
+fn EditBox.new(id: str, set: Option<(str, u64)>, move kept: Option<(u64, str)>) -> EditBox {
+    let (text, serial) = match set { .Some(s) => (s.0.clone(), s.1), .None => ("", 0u64) }
+    let doc = scarlet.text.Doc.new(text)
+    if kept is .Some(k) && (set.is_none() || k.0 == serial) {
+        serial = k.0
+        if k.1 != text {
+            doc = scarlet.text.Doc.new(k.1)
+            doc.mark_unsaved()
+        }
+    }
+    // Tab puts a tab in, and Backspace takes one letter
+    doc.indent = scarlet.text.Indent { tabs: true, width: 4 }
+    EditBox { id: id.clone(), doc, serial }
+}
+
+/// The text the app sets anew.
+fn EditBox.set(mut e: EditBox, text: str, serial: u64) {
+    e.doc = scarlet.text.Doc.new(text)
+    e.doc.indent = scarlet.text.Indent { tabs: true, width: 4 }
+    e.serial = serial
+    e.top = 0
+    e.sub = 0
+    e.left = 0
+    e.full = false
+    e.follow = true
+    // the new document knows no letter's width yet
+    e.cell = 0.0
+    e.hits_rev = 18446744073709551615
+    // a new text is told of and kept, whatever its count of changes
+    e.told_rev = 18446744073709551615
+    e.kept_rev = 18446744073709551615
+    e.seen_rev = 18446744073709551615
+}
+
+// ---- the rows ----
+
+/// The rows of line `line`, as byte places in it.
+fn EditBox.rows_of(e: EditBox, line: u64) -> Vec<(u64, u64)> {
+    let text: str = e.doc.buf.line(line)
+    if e.wrap { scarlet.text.rows_of_widths(text, e.cols, e.doc.widths) } else { [(0u64, text.len())] }
+}
+
+/// The row of `rows` that byte `at` of the line stands in: at a break, the later one.
+fn edit_row_at(rows: [(u64, u64)], at: u64) -> u64 {
+    let found: u64 = 0
+    for i in 0..rows.len() { if rows[i].0 <= at { found = i } }
+    found
+}
+
+/// Where the caret stands: its line, the row in it, and the column in that row.
+fn EditBox.caret_row(e: EditBox) -> (u64, u64, f32) {
+    let line = e.doc.buf.line_of(e.doc.sel.caret)
+    let at = e.doc.sel.caret - e.doc.buf.line_start(line)
+    let rows = e.rows_of(line)
+    let r = edit_row_at(rows.view_of(), at)
+    let text: str = e.doc.buf.line(line)
+    let part: str = text[rows[r].0..rows[r].1].clone()
+    (line, r, e.doc.widths.column_in(part, std.num.min(at, rows[r].1) - rows[r].0))
+}
+
+/// The row `by` rows on from row `sub` of line `line`, as far as there are rows.
+fn EditBox.walk(e: EditBox, line: u64, sub: u64, by: i64) -> (u64, u64) {
+    let at = line
+    let row = sub.to_i64() + by
+    let last = e.doc.buf.lines() - 1
+    while row < 0 {
+        if at == 0 { return (0u64, 0u64) }
+        at -= 1
+        row += e.rows_of(at).len().to_i64()
+    }
+    while true {
+        let n = e.rows_of(at).len().to_i64()
+        if row < n { break }
+        if at >= last { return (last, (n - 1).to_u64()) }
+        row -= n
+        at += 1
+    }
+    (at, row.to_u64())
+}
+
+/// The first row seen stays a row of the text, and no room is left under the last one that rows above could fill.
+fn EditBox.settle_view(mut e: EditBox) {
+    let last = e.doc.buf.lines() - 1
+    if e.top > last { e.top = last }
+    e.sub = std.num.min(e.sub, e.rows_of(e.top).len() - 1)
+    let below: u64 = 0
+    let line = e.top
+    while below < e.rows + e.sub && line <= last {
+        below += e.rows_of(line).len()
+        line += 1
+    }
+    if below < e.rows + e.sub {
+        let short = e.rows + e.sub - below
+        let to = e.walk(e.top, e.sub, -(short.to_i64()))
+        e.top = to.0
+        e.sub = to.1
+    }
+}
+
+fn EditBox.scroll(mut e: EditBox, by: i64) {
+    let to = e.walk(e.top, e.sub, by)
+    e.top = to.0
+    e.sub = to.1
+    e.settle_view()
+}
+
+/// Moves what is seen so that the caret is in it.
+fn EditBox.follow_caret(mut e: EditBox) {
+    let (line, row, col) = e.caret_row()
+    if line < e.top || line == e.top && row < e.sub {
+        e.top = line
+        e.sub = row
+    } else if line - e.top >= e.rows {
+        let to = e.walk(line, row, -((e.rows - 1).to_i64()))
+        e.top = to.0
+        e.sub = to.1
+    } else {
+        let rows = row + 1
+        for l in e.top..line { rows += e.rows_of(l).len() }
+        if rows > e.sub + e.rows {
+            let to = e.walk(line, row, -((e.rows - 1).to_i64()))
+            e.top = to.0
+            e.sub = to.1
+        }
+    }
+    if e.wrap {
+        e.left = 0
+    } else {
+        let c = std.f32.floor(col).to_u64()
+        if c < e.left + 2 { e.left = c - std.num.min(c, 4u64) }
+        if c + 2 > e.left + e.cols { e.left = c + 4 - std.num.min(c + 4, e.cols) }
+    }
+    e.settle_view()
+}
+
+/// The place in the text at row `r` of line `line`, nearest column `col`.
+fn EditBox.in_row(e: EditBox, line: u64, r: u64, col: f32) -> u64 {
+    let rows = e.rows_of(line)
+    let row = std.num.min(r, rows.len() - 1)
+    let text: str = e.doc.buf.line(line)
+    let part: str = text[rows[row].0..rows[row].1].clone()
+    let at = rows[row].0 + e.doc.widths.byte_at(part, col)
+    // the end of a row that goes on stands at the start of the next: one letter back stays in this one
+    if at == rows[row].1 && row + 1 < rows.len() && at > rows[row].0 { at = rows[row].0 + std.text.prev_grapheme(part, part.len()) }
+    e.doc.buf.line_start(line) + at
+}
+
+/// The place in the text under row `row` of what is seen (may be above or below it), at column `col` of what is seen.
+fn EditBox.at_seen(e: EditBox, row: i64, col: f32) -> u64 {
+    let (line, r) = e.walk(e.top, e.sub, row)
+    e.in_row(line, r, std.f32.max(col, 0.0) + e.left.to_f32())
+}
+
+/// Up or down by rows as they are seen, keeping the column.
+fn EditBox.climb(mut e: EditBox, by: i64, keep: bool) {
+    let (line, row, col) = e.caret_row()
+    let goal = e.doc.goal ?? col
+    let to = e.walk(line, row, by)
+    if to.0 == line && to.1 == row {
+        // there is no row that way: to its very start or end
+        e.doc.place(if by < 0 { 0u64 } else { e.doc.buf.len() }, keep)
+    } else {
+        e.doc.place(e.in_row(to.0, to.1, goal), keep)
+    }
+    e.doc.goal = .Some(goal)
+}
+
+/// To the start or the end of the row the caret is seen in.
+priv fn EditBox.row_end(mut e: EditBox, end: bool, keep: bool) {
+    let (line, row, _) = e.caret_row()
+    let rows = e.rows_of(line)
+    let to = if !end { e.doc.buf.line_start(line) + rows[row].0 }
+        else if row + 1 >= rows.len() { e.doc.buf.line_end(line) }
+        else { e.in_row(line, row, 1000000000.0) }
+    e.doc.place(to, keep)
+}
+
+// ---- what changes it ----
+
+/// How many bytes are chosen.
+fn EditBox.chosen(e: EditBox) -> u64 { e.doc.sel.to() - e.doc.sel.from() }
+
+/// Puts `what` in the place of what is chosen, all of it or none.
+fn EditBox.put(mut e: EditBox, what: str, why: scarlet.text.Why) {
+    if e.doc.buf.len() - e.chosen() + what.len() > EDIT_MOST {
+        e.full = true
+        return
+    }
+    e.doc.insert(what, why)
+}
+
+fn EditBox.paste(mut e: EditBox, what: str) {
+    e.full = false
+    e.put(e.doc.ends_of(what), .Other)
+    e.follow = true
+}
+
+/// What a copy takes; a cut takes it out too. "" when nothing is chosen.
+fn EditBox.take(mut e: EditBox, cut: bool) -> str {
+    let out: str = e.doc.buf.slice(e.doc.sel.from(), e.doc.sel.to())
+    if cut && !out.is_empty() {
+        e.full = false
+        e.doc.insert("", .Other)
+        e.follow = true
+    }
+    out
+}
+
+/// A row of the Edit menu, but for what needs the clipboard.
+fn EditBox.order(mut e: EditBox, what: str) {
+    e.full = false
+    if what == "undo" { let _ = e.doc.undo_once() }
+    else if what == "redo" { let _ = e.doc.redo_once() }
+    else if what == "select-all" { e.doc.select_all() }
+    e.follow = true
+}
+
+/// A key while the box has the keys. The clipboard's keys are answered with what to put there; a paste is the
+/// page's to ask for (clip.blood).
+fn EditBox.key(mut e: EditBox, key: u32, mods: u32, ch: u32) -> EditKey {
+    let shift = mods & outside.SHIFT != 0
+    let ctrl = mods & outside.CTRL != 0
+    if mods & outside.ALT != 0 { return .No }
+    let letter: u32 = if key >= 65 && key <= 90 { key + 32 } else { key }
+    let page = std.num.max(e.rows, 2u64).to_i64() - 1
+    if ctrl && (letter == code_of("c") || letter == code_of("x") || key == outside.XK_INSERT) {
+        let text = e.take(letter == code_of("x"))
+        return if text.is_empty() { .Done } else { .Copy { text } }
+    }
+    if ctrl && letter == code_of("a") { e.order("select-all") }
+    else if ctrl && letter == code_of("z") { e.order(if shift { "redo" } else { "undo" }) }
+    else if ctrl && letter == code_of("y") { e.order("redo") }
+    else if key == outside.XK_LEFT { e.doc.go(if ctrl { .WordLeft } else { .Left }, shift) }
+    else if key == outside.XK_RIGHT { e.doc.go(if ctrl { .WordRight } else { .Right }, shift) }
+    else if key == outside.XK_UP { e.climb(-1, shift) }
+    else if key == outside.XK_DOWN { e.climb(1, shift) }
+    else if key == KEY_PAGE_UP { e.climb(-page, shift) }
+    else if key == KEY_PAGE_DOWN { e.climb(page, shift) }
+    else if key == outside.XK_HOME { if ctrl { e.doc.go(.Top, shift) } else { e.row_end(false, shift) } }
+    else if key == outside.XK_END { if ctrl { e.doc.go(.Bottom, shift) } else { e.row_end(true, shift) } }
+    else if key == outside.XK_BACKSPACE { e.doc.backspace(if ctrl { .Word } else { .Char }) }
+    else if key == outside.XK_DELETE { e.doc.delete(if ctrl { .Word } else { .Char }) }
+    else if ctrl { return .No }
+    else if key == EDIT_RETURN || key == EDIT_PAD_ENTER { e.put(e.doc.ending(), .Other) }
+    else if key == KEY_TAB { e.put("\t", .Typing) }
+    else {
+        let what = desk.scene.character(ch)
+        if what.is_empty() { return .No }
+        e.put(what, .Typing)
+    }
+    // what could not be added is said until the next key
+    if key != EDIT_RETURN && key != EDIT_PAD_ENTER && key != KEY_TAB && desk.scene.character(ch).is_empty() { e.full = false }
+    e.follow = true
+    .Done
+}
+
+/// Looks for `what` on from the caret (`back`: before it) and chooses it, going round at the ends. With `with` what
+/// is chosen is replaced when it is one of the places, or all places at once, as one step of undo.
+fn EditBox.find(mut e: EditBox, asked: BFind) {
+    let (what, back, with, all): (str, bool, Option<str>, bool) = (asked.text.clone(), asked.back, asked.with.clone(), asked.all)
+    e.full = false
+    let q = scarlet.text.Query { text: what.clone(), case: asked.case, word: asked.word }
+    let marked: Option<scarlet.text.Query> = if asked.mark && !what.is_empty() { .Some(scarlet.text.Query { text: what.clone(), case: asked.case, word: asked.word }) } else { .None }
+    if marked != e.marked {
+        e.marked = move marked
+        e.hits_rev = 18446744073709551615
+        // told anew, with its count or without one
+        e.told_rev = 18446744073709551615
+    }
+    if what.is_empty() { return }
+    // (a text of EDIT_MOST bytes has no more places than that)
+    let hits = e.doc.buf.find_all(q, EDIT_MOST)
+    let at = e.doc.sel.from()
+    let end = e.doc.sel.to()
+    if with is .Some(w) {
+        if all {
+            e.found = .Some(!hits.is_empty())
+            e.replace_all(hits.view_of(), w)
+            return
+        }
+        if hits.any({ h => h.from == at && h.to == end }) {
+            e.put(w, .Other)
+            hits = e.doc.buf.find_all(q, EDIT_MOST)
+        }
+    }
+    let from = if asked.stay || back { e.doc.sel.from() } else { e.doc.sel.to() }
+    e.found = .Some(!hits.is_empty())
+    if scarlet.text.hit_from(hits, from, back) is .Some(i) {
+        e.doc.select(scarlet.text.Sel { anchor: hits[i].from, caret: hits[i].to })
+        e.follow = true
+    }
+}
+
+/// Every one of `hits` becomes `with`: one edit from the first to the last, so one step of undo, and as quick for
+/// many places as for one.
+priv fn EditBox.replace_all(mut e: EditBox, hits: [scarlet.text.Hit], with: str) {
+    if hits.is_empty() { return }
+    let (first, last) = (hits[0].from, hits[hits.len() - 1].to)
+    let gone: u64 = 0
+    for h in hits { gone += h.to - h.from }
+    // (in this order nothing goes under nought, and places times words cannot pass 2^63)
+    if e.doc.buf.len() - gone + hits.len() * with.len() > EDIT_MOST {
+        e.full = true
+        return
+    }
+    let old: str = e.doc.buf.slice(first, last)
+    let made: str = ""
+    let done: u64 = 0
+    for h in hits {
+        made.push(old[done..h.from - first].clone())
+        made.push(with)
+        done = h.to - first
+    }
+    let edits: Vec<scarlet.text.Edit> = [scarlet.text.Edit { from: first, to: last, text: move made }]
+    // refused only for places that are not the text's own, which these are
+    e.doc.apply(e.doc.rev(), edits, scarlet.text.Sel.at(first), .Other) ?? {}
+    e.follow = true
+}
+
+/// Of the marked search: which place is chosen (from 1; 0: none of those counted), how many there are, and whether
+/// there are more than that.
+fn EditBox.count(mut e: EditBox) -> Option<(u64, u64, bool)> {
+    let .Some(q) = e.marked else { return .None }
+    if e.hits_rev != e.doc.rev() {
+        e.hits = e.doc.buf.find_all(q, EDIT_COUNT_MOST + 1)
+        e.hits_rev = e.doc.rev()
+    }
+    let many = std.num.min(e.hits.len(), EDIT_COUNT_MOST)
+    let (from, to) = (e.doc.sel.from(), e.doc.sel.to())
+    // the places are in order
+    let (lo, hi) = (0u64, many)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if e.hits[mid].from < from { lo = mid + 1 } else { hi = mid }
+    }
+    let on: u64 = if lo < many && e.hits[lo].from == from && e.hits[lo].to == to { lo + 1 } else { 0 }
+    .Some((on, many, e.hits.len() > many))
+}
+
+/// The marked places about the part `lo..hi` of the row that stands at `start..end` of the text, in a line that
+/// stands at `line..stop`. Only that much is searched, however long the text or the line.
+fn EditBox.marks(e: EditBox, lo: u64, hi: u64, line: u64, stop: u64) -> Vec<scarlet.text.Hit> {
+    let out: Vec<scarlet.text.Hit> = []
+    let .Some(q) = e.marked else { return out }
+    // a place may begin before the row or end after it, and a whole word is told by its neighbours
+    let pad = q.text.len() * 2 + 8
+    let from = e.doc.buf.snap(if lo > line + pad { lo - pad } else { line })
+    let to = e.doc.buf.snap(std.num.min(hi + pad, stop))
+    let piece = scarlet.text.Buffer.new(e.doc.buf.slice(from, to))
+    for h in piece.find_all(q, EDIT_MARK_MOST) { out.push(scarlet.text.Hit { from: from + h.from, to: from + h.to }) }
+    out
+}
+
+/// A press at place `at`: the caret goes there (`keep`: what is chosen reaches to it); the second of a run takes the
+/// word, the third the line.
+fn EditBox.press(mut e: EditBox, at: u64, keep: bool, now: u64) {
+    let again = now - e.pressed_at < EDIT_AGAIN_NS && at == e.pressed_on
+    e.presses = if again { e.presses % 3 + 1 } else { 1 }
+    e.pressed_at = now
+    e.pressed_on = at
+    if e.presses == 2 {
+        e.doc.select(e.doc.buf.word_at(at))
+    } else if e.presses == 3 {
+        let line = e.doc.buf.line_of(at)
+        let end = if line + 1 < e.doc.buf.lines() { e.doc.buf.line_start(line + 1) } else { e.doc.buf.len() }
+        e.doc.select(scarlet.text.Sel { anchor: e.doc.buf.line_start(line), caret: end })
+    } else {
+        e.doc.place(at, keep)
+    }
+    e.dragging = e.presses == 1
+    e.follow = true
+}
+
+// ---- what is told ----
+
+/// The characters and the words of a text.
+fn edit_counts(text: str) -> (u64, u64) {
+    let (chars, words) = (0u64, 0u64)
+    let within = false
+    for c in text.chars() {
+        chars += 1
+        let space = std.text.is_whitespace(c)
+        if !space && !within { words += 1 }
+        within = !space
+    }
+    (chars, words)
+}
+
+/// Whether there is something the app has not been told.
+fn EditBox.untold(e: EditBox) -> bool { e.doc.rev() != e.told_rev || e.doc.sel != e.told_sel || e.found.is_some() }
+
+/// The chosen words, for a field of a search: "" when none are, or more than one line or a field's worth.
+fn EditBox.chosen_words(e: EditBox) -> str {
+    if e.chosen() == 0 || e.chosen() > 1600 { return "" }
+    let text: str = e.doc.buf.slice(e.doc.sel.from(), e.doc.sel.to())
+    if bundle_words(text, 400) == text { text } else { "" }
+}
+
+/// The `edited` line, and what it told of is remembered. The counts are over the whole text, at most four times a
+/// second and never for each letter.
+fn EditBox.edited(mut e: EditBox, now: u64) -> str {
+    let (chars, words) = edit_counts(e.doc.text())
+    let (chosen, _) = edit_counts(e.doc.buf.slice(e.doc.sel.from(), e.doc.sel.to()))
+    let line = e.doc.buf.line_of(e.doc.sel.caret) + 1
+    let column = e.doc.buf.nth_in_line(e.doc.sel.caret) + 1
+    let found: str = match e.found { .Some(f) => ",\"found\":$f", .None => "" }
+    let counted: str = match e.count() { .Some(c) => ",\"match\":${c.0},\"matches\":${c.1},\"more\":${c.2}", .None => "" }
+    e.found = .None
+    e.told_rev = e.doc.rev()
+    e.told_sel = e.doc.sel
+    e.told_at = now
+    "{\"edited\":{\"id\":\"${e.id}\",\"bytes\":${e.doc.buf.len()},\"line\":$line,\"column\":$column,\"selected\":$chosen,\"chars\":$chars,\"words\":$words,\"differs\":${e.doc.is_changed()}$found$counted}}"
+}
+
+/// Whether the text is to be written to the disk now.
+fn EditBox.keep_due(mut e: EditBox, now: u64) -> bool {
+    let rev = e.doc.rev()
+    if rev != e.seen_rev {
+        e.seen_rev = rev
+        e.changed_at = now
+    }
+    if rev == e.kept_rev {
+        e.unkept_since = 0
+        return false
+    }
+    if e.unkept_since == 0 { e.unkept_since = now }
+    now - e.changed_at >= EDIT_KEEP_NS || now - e.unkept_since >= EDIT_KEEP_MOST_NS
+}
+
+/// The file of a kept text: the serial it was set with on a line of its own, then the text as it is.
+fn edit_kept_text(e: EditBox) -> str { "${e.serial}\n${e.doc.text()}" }
+
+fn edit_kept_read(file: str) -> Option<(u64, str)> {
+    let cut = file.find("\n") ?? return .None
+    let serial = std.num.parse_u64(file[0..cut].clone()) catch { std.Malformed { .. } | std.Overflow => { return .None } }
+    .Some((serial, file[cut + 1..file.len()].clone()))
+}
+
+// ---- what is seen of a row ----
+
+/// The pieces of a row to draw and the column each starts at, counted from `left`: letters of one column's width run
+/// together, every other stands by itself, so that each is where its column says. In a font of differing widths
+/// (`spread`) the plain letters of a word run together, and each word starts at its column.
+fn edit_pieces(widths: scarlet.text.Widths, row: str, left: u64, cols: u64, spread: bool = false) -> Vec<(f32, str)> {
+    let out: Vec<(f32, str)> = []
+    let (i, col) = (0u64, 0.0f32)
+    let first = left.to_f32()
+    let past = first + cols.to_f32()
+    let run: str = ""
+    let run_at: f32 = 0.0
+    while i < row.len() && col < past {
+        let n = scarlet.text.after(row, i)
+        let g: str = row[i..n].clone()
+        let wide = widths.of(g, col)
+        let c = std.text.decode_char(row, i)
+        let code: u32 = c.c
+        let plain = (if spread { code != 32 } else { wide == 1.0 }) && c.len == g.len() && code >= 32 && code < 0x2e80 && code != 127
+        if col >= first && plain && col + wide <= past + 1.0 {
+            if run.is_empty() { run_at = col - first }
+            run.push(g)
+        } else {
+            if !run.is_empty() { out.push((run_at, std.mem.take(mut run))) }
+            if col >= first && code >= 32 && code != 127 && col + wide <= past && !(spread && code == 32) { out.push((col - first, move g)) }
+        }
+        col += wide
+        i = n
+    }
+    if !run.is_empty() { out.push((run_at, move run)) }
+    out
+}

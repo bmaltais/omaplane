@@ -46,6 +46,8 @@ const ASKED: u32 = 8
 /// (both "": not known). `mode`, `owner`, `group`: who may do what with it, shown and never changed.
 struct InfoWin {
     elsewhere: bool = false
+    /// The window that had the keys before this one took them, to get them again when it is closed (0: none).
+    back: u32 = 0
     id: u32
     file: str
     path: str
@@ -97,6 +99,7 @@ fn kind_named(file: str) -> str {
     let low: str = std.text.ascii_lower_str(file)
     if low.ends_with(".txt") { return "Plain Text Document" }
     if low.ends_with(".md") { return "Markdown Document" }
+    if app_file(low) { return "Application" }
     kind_said(kind_icon(file))
 }
 
@@ -117,17 +120,22 @@ fn time_said(of: u32, twelve: bool) -> str {
     "${if hour % 12 == 0 { 12u32 } else { hour % 12 }}:$minute ${if hour < 12 { "AM" } else { "PM" }}"
 }
 
-/// Seconds after 1970 as a day and a time, `zone` seconds off UTC ("not known" for none). `now`: the day of which
-/// is said as "Today" (0: none).
-fn when_said(secs: i64, zone: i64, now: i64, twelve: bool) -> str {
+/// A day as the person's region orders it: "December 30, 2026" or "30 December 2026"; `short`: "Dec 30, 2026".
+fn day_words(date: std.time.Date, form: desk.clock.Form, short: bool) -> str {
+    let month = if short { std.time.month_short(date.month) } else { std.time.month_long(date.month) }
+    let day = date.day.to_u32()
+    if form.month_first { "$month $day, ${date.year}" } else { "$day $month ${date.year}" }
+}
+
+/// Seconds after 1970 as a day and a time, by `zone` ("not known" for none). `now`: the day of which
+/// is said as "Today" (0: none). `short`: for where the long one has no room.
+fn when_said(secs: i64, zone: desk.clock.Zone, now: i64, form: desk.clock.Form, short: bool = false) -> str {
     if secs <= 0 { return "not known" }
-    let local = secs + zone
+    let local = secs + zone.at(secs)
     let day = std.i64.div_floor(local, 86400)
     let of = (local - day * 86400).to_u32()
-    if now > 0 && day == std.i64.div_floor(now + zone, 86400) { return "Today, ${time_said(of, twelve)}" }
-    let date = std.time.civil_from_days(day)
-    let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-    "${date.day.to_u32()} ${months[(date.month.to_u32() - 1).to_u64()]} ${date.year} at ${time_said(of, twelve)}"
+    if now > 0 && day == std.i64.div_floor(now + zone.now, 86400) { return "Today, ${time_said(of, form.twelve)}" }
+    "${day_words(std.time.civil_from_days(day), form, short)} at ${time_said(of, form.twelve)}"
 }
 
 /// "4 KB (4 KB on disk)", or what is known of it.
@@ -377,20 +385,22 @@ fn tags_asked(tags: [str], text: str) -> Vec<(str, bool)> {
 }
 
 /// The window's parts for `wide`, with no more than `most` of height, and how high its content is. `now`, `zone`,
-/// `twelve`: how its dates are said.
-priv fn info_parts_of(i: InfoWin, wide: f32, most: f32, now: i64, zone: i64, twelve: bool, full: bool) -> (Vec<desk.scene.Part>, f32) {
+/// `form`: how its dates are said.
+priv fn info_parts_of(i: InfoWin, wide: f32, most: f32, now: i64, zone: desk.clock.Zone, form: desk.clock.Form, full: bool, tagged: (f32, f32)) -> (Vec<desk.scene.Part>, f32) {
     let out: Vec<desk.scene.Part> = []
     let name: str = shown_name(if i.file.is_empty() { last_name(i.path) } else { i.file })
     // the head: the picture, the name and the size beside it, the date under the name
     out.push(info_picture(14.0, 10.0, 26.0, i.icon))
     out.push(info_words("info:name", 46.0, 16.0, wide - 56.0 - 62.0, name, 13.0, 700u32, false, 0.0))
     out.push(info_words("info:sized", wide - 74.0, 16.0, 64.0, if i.bytes < 0 { INFO_ASKED } else { size_said(i.bytes.to_u64()) }, 13.0, 400u32, false, 2.0))
-    out.push(info_words("info:when", 46.0, 34.0, wide - 56.0, "Modified: ${when_said(i.modified, zone, now, twelve)}", 11.0, 400u32, true, 0.0))
+    let head = info_words("info:when", 46.0, 34.0, wide - 56.0, "Modified: ${when_said(i.modified, zone, now, form)}", 11.0, 400u32, true, 0.0)
+    head.short = "Modified: ${when_said(i.modified, zone, now, form, true)}"
+    out.push(move head)
     let y: f32 = 48.0
     // the Mac's tag box, under the head: the tags, typed into
     if full && i.tagged {
-        let field = info_part(desk.scene.SET_ENTRY, "info:tags", engine.geom.rect(10.0, y, wide - 20.0, 22.0), "", 0u32)
-        field.extra = 5.0
+        let field = info_part(desk.scene.SET_ENTRY, "info:tags", engine.geom.rect(10.0, y, wide - 20.0, tagged.0), "", 0u32)
+        field.extra = tagged.1
         field.size = 11.0
         field.other = "Add Tags…"
         match i.entry {
@@ -402,7 +412,7 @@ priv fn info_parts_of(i: InfoWin, wide: f32, most: f32, now: i64, zone: i64, twe
             .None => { field.text = tags_said(i.tags) }
         }
         out.push(move field)
-        y += 28.0
+        y += tagged.0 + 6.0
     }
     // a file's last reading is always there to be said (a folder's is the desk's own)
     let read = full && !i.dir && i.accessed > 0
@@ -430,8 +440,8 @@ priv fn info_parts_of(i: InfoWin, wide: f32, most: f32, now: i64, zone: i64, twe
                 rows.push((label.clone(), line.clone()))
                 label = ""
             }
-            rows.push(("Created:", when_said(i.created, zone, 0, twelve)))
-            rows.push(("Modified:", when_said(i.modified, zone, 0, twelve)))
+            rows.push(("Created:", when_said(i.created, zone, 0, form)))
+            rows.push(("Modified:", when_said(i.modified, zone, 0, form)))
             if !i.tags.is_empty() && !full {
                 let label: str = "Tags:"
                 for line in cut_lines(shown_name(std.text.join(i.tags, ", ")), 30, 3) {
@@ -465,7 +475,7 @@ priv fn info_parts_of(i: InfoWin, wide: f32, most: f32, now: i64, zone: i64, twe
                 rows.push((label.clone(), line.clone()))
                 label = ""
             }
-            if read { rows.push(("Accessed:", when_said(i.accessed, zone, 0, twelve))) }
+            if read { rows.push(("Accessed:", when_said(i.accessed, zone, 0, form))) }
             y += 8.0
             for row in rows {
                 if !row.0.is_empty() { out.push(info_words("info:label", 0.0, y, 75.0, row.0, 11.0, 400u32, false, 2.0)) }
@@ -576,7 +586,7 @@ fn exact_said(bytes: i64) -> str {
 
 /// The dialog: General or Details, and OK, Cancel, Apply under them. Nothing on it can be changed, so Apply stays
 /// pale; OK and Cancel close it.
-fn props_parts_of(i: InfoWin, wide: f32, zone: i64, twelve: bool) -> (Vec<desk.scene.Part>, f32) {
+fn props_parts_of(i: InfoWin, wide: f32, zone: desk.clock.Zone, form: desk.clock.Form) -> (Vec<desk.scene.Part>, f32) {
     let out: Vec<desk.scene.Part> = []
     let name: str = shown_name(if i.file.is_empty() { last_name(i.path) } else { i.file })
     let folder: str = folder_of(i.path)
@@ -599,8 +609,8 @@ fn props_parts_of(i: InfoWin, wide: f32, zone: i64, twelve: bool) -> (Vec<desk.s
         y = props_row(mut out, y, wide, "Size:", exact_said(i.bytes))
         y = props_row(mut out, y, wide, "Size on disk:", exact_said(i.disk))
         y = props_rule(mut out, y, wide)
-        y = props_row(mut out, y, wide, "Created:", when_said(i.created, zone, 0, twelve))
-        y = props_row(mut out, y, wide, "Modified:", when_said(i.modified, zone, 0, twelve))
+        y = props_row(mut out, y, wide, "Created:", when_said(i.created, zone, 0, form))
+        y = props_row(mut out, y, wide, "Modified:", when_said(i.modified, zone, 0, form))
     } else {
         out.push(info_words("info:col", 20.0, y, 100.0, "Property", 12.0, 600u32, true, 0.0))
         out.push(info_words("info:col", 124.0, y, wide - 136.0, "Value", 12.0, 600u32, true, 0.0))
@@ -610,7 +620,7 @@ fn props_parts_of(i: InfoWin, wide: f32, zone: i64, twelve: bool) -> (Vec<desk.s
         y = props_row(mut out, y, wide, "Item type", i.kind)
         y = props_row(mut out, y, wide, "Folder path", folder)
         y = props_row(mut out, y, wide, "Size", exact_said(i.bytes))
-        y = props_row(mut out, y, wide, "Date modified", when_said(i.modified, zone, 0, twelve))
+        y = props_row(mut out, y, wide, "Date modified", when_said(i.modified, zone, 0, form))
         if !i.dims.is_empty() { y = props_row(mut out, y, wide, "Dimensions", i.dims) }
         if !i.owner.is_empty() {
             y = props_row(mut out, y, wide, "Owner", i.owner)
@@ -668,9 +678,11 @@ fn Page.info_tags_keep(mut p: Page, k: u64) {
     }
 }
 
-/// The keys go to `to`: a box left typed in elsewhere is as it was.
+/// The keys go to `to`: a box left typed in elsewhere is as it was, and an Info window notes whom it takes them from.
 fn Page.info_keys_to(mut p: Page, to: u32) {
+    let had: u32 = p.v.hands.keys
     for k in 0..p.desktop.files.infos.len() {
+        if p.desktop.files.infos[k].id == to && had != to { p.desktop.files.infos[k].back = had }
         if p.desktop.files.infos[k].id != to && p.desktop.files.infos[k].entry is .Some(_) {
             p.desktop.files.infos[k].entry = .None
             p.info_fit(k)
@@ -679,6 +691,11 @@ fn Page.info_keys_to(mut p: Page, to: u32) {
 }
 
 // The windows.
+
+/// The window that gets the keys back when window `id` is closed (0: none, or `id` is no Info window).
+fn Page.info_back(p: Page, id: u32) -> u32 {
+    if p.info_index(id) is .Some(k) { p.desktop.files.infos[k].back } else { 0u32 }
+}
 
 fn Page.info_index(p: Page, id: u32) -> Option<u64> {
     for i in 0..p.desktop.files.infos.len() { if p.desktop.files.infos[i].id == id { return .Some(i) } }
@@ -691,7 +708,7 @@ fn Page.info_wide(p: Page) -> f32 { if p.props_wide() > 0.0 { p.props_wide() } e
 
 /// How high the content of window `k` is and what it is made of.
 fn Page.info_made(p: Page, k: u64) -> (Vec<desk.scene.Part>, f32) {
-    if p.props_wide() > 0.0 { return props_parts_of(p.desktop.files.infos[k], p.props_wide(), p.desktop.zone, p.settings.habit.clock_twelve) }
+    if p.props_wide() > 0.0 { return props_parts_of(p.desktop.files.infos[k], p.props_wide(), p.desktop.zone, p.dates_said()) }
     // from where it first comes to the line the dock leaves free
     let most = std.f32.max(p.above_dock() - p.settings.desk_value(kit.hold.INFO_Y, INFO_Y) - p.look.chrome.bar - 8.0, 200.0)
     let shown: InfoWin = p.desktop.files.infos[k].clone()
@@ -699,9 +716,15 @@ fn Page.info_made(p: Page, k: u64) -> (Vec<desk.scene.Part>, f32) {
     shown.tagged = tags.is_some()
     shown.tags = tags ?? []
     let full = p.settings.desk_value(kit.hold.INFO_FULL, 0.0) > 0.0
-    let made = info_parts_of(shown, p.info_wide(), most, p.desktop.today, p.desktop.zone, p.settings.habit.clock_twelve, full)
+    let high = p.settings.desk_value(kit.hold.INFO_TAGS, 0.0)
+    let tagged: (f32, f32) = if high > 0.0 { (high, p.settings.desk_value(kit.hold.INFO_TAGS_CORNER, 0.0)) } else { (22.0, 5.0) }
+    let made = info_parts_of(shown, p.info_wide(), most, p.desktop.today, p.desktop.zone, p.dates_said(), full, tagged)
     let ink = p.settings.desk_value(kit.hold.INFO_LINE, 0.0)
-    for part in mut made.0 { if part.name == "info:line" { part.fixed = ink } }
+    let pale = p.settings.desk_value(kit.hold.INFO_PALE, 0.0)
+    for part in mut made.0 {
+        if part.name == "info:line" { part.fixed = ink }
+        if part.name == "info:chevron" { part.extra = pale }
+    }
     made
 }
 
@@ -781,12 +804,12 @@ fn info_title(i: InfoWin, dialog: bool) -> str { "${shown_name(if i.file.is_empt
 fn Page.desktop_info_open(mut p: Page, file: str) -> str needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, host.wire.Wire, host.wire.Server } {
     let folder: str = p.desktop.listing.folder.clone()
     let path: str = if file.is_empty() { folder } else { p.desktop_path(file) }
-    p.info_open(file, path, false)
+    p.info_open(file, path, 0u32)
 }
 
-/// The window of `path`, shown as `file`. `elsewhere`: it is not on the desktop, so it follows no icon and has no
-/// tags of one.
-fn Page.info_open(mut p: Page, file: str, path: str, elsewhere: bool) -> str needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, host.wire.Wire, host.wire.Server } {
+/// The window of `path`, shown as `file`. `of`: the files window it was asked for in; 0: it is the desktop's. One that
+/// is not follows no icon and has no tags of one.
+fn Page.info_open(mut p: Page, file: str, path: str, of: u32) -> str needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, host.wire.Wire, host.wire.Server } {
     for i in p.desktop.files.infos {
         if i.path == path && p.plane.slab_index(i.id) is .Some(_) {
             let _ = p.go_to(i.id)
@@ -801,7 +824,7 @@ fn Page.info_open(mut p: Page, file: str, path: str, elsewhere: bool) -> str nee
     p.plane.slabs[k].app_id = INFO_APP
     p.plane.slabs[k].aside = true
     let id = p.plane.slabs[k].id
-    let i = InfoWin { id, file: file.clone(), path: path.clone(), ino: 0, icon: "", kind: "", dir: false, elsewhere }
+    let i = InfoWin { id, file: file.clone(), path: path.clone(), ino: 0, icon: "", kind: "", dir: false, elsewhere: of != 0 }
     p.info_about(mut i)
     // the file's own sign, for a look that puts one before the title
     p.plane.slabs[k].icon = i.icon.clone()
@@ -817,7 +840,7 @@ fn Page.info_open(mut p: Page, file: str, path: str, elsewhere: bool) -> str nee
     p.info_fit(p.desktop.files.infos.len() - 1)
     // where the Mac has it, each next one a step further
     if !p.plane.space.screens.is_empty() {
-        let s = p.plane.space.screens[0]
+        let s = p.screen_for(of)
         let step = 22.0 * n
         let x = s.x + p.settings.desk_value(kit.hold.INFO_X, INFO_X) + p.look.chrome.frame + step
         let y = s.y + p.settings.desk_value(kit.hold.INFO_Y, INFO_Y) + p.look.chrome.bar + step

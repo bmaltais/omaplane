@@ -40,6 +40,14 @@ def picture(name, body, view="0 0 64 64"):
 
 picture("folder-download", [path("M32 27.5 V40.5 M26 35 L32 41 L38 35 M21 42 V47.5 H43 V42", stroke="#1f6aa8", width=2.8)])
 
+# The folders with a meaning: a screen, a page, a picture, a note, a film.
+for _name, _d in (("user-desktop", "M20 28.5 H44 V43 H20 Z M32 43 V47.5 M26 47.5 H38"),
+                  ("folder-documents", "M24 27 H35 L40 32 V48 H24 Z M35 27 V32 H40 M28 37.5 H36 M28 42.5 H36"),
+                  ("folder-pictures", "M20 28.5 H44 V47 H20 Z M22 45 L29 37 L34 42 L37 39.5 L42 45 M37 33 h.2"),
+                  ("folder-music", "M29 45 V30 L41 28 V43 M29 45 a3.2 2.6 0 1 1 -.1 -.1 M41 43 a3.2 2.6 0 1 1 -.1 -.1"),
+                  ("folder-videos", "M20 29.5 H44 V46.5 H20 Z M29.5 33.5 L37 38 L29.5 42.5 Z")):
+    picture(_name, [path(_d, stroke="#1f6aa8", width=2.8)])
+
 # Pages: what is printed on one says its kind.
 
 

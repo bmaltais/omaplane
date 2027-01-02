@@ -1,0 +1,420 @@
+namespace office
+
+priv fn pdf_octal3(b: u64) -> str {
+    let a = b / 64u64
+    let mid = (b / 8u64) % 8u64
+    let c = b % 8u64
+    "${a}${mid}${c}"
+}
+
+/// WinAnsi (CP1252) code for a Unicode scalar, or 0 when it cannot be encoded.
+fn pdf_winansi_code(c: u32) -> u64 {
+    if c >= 32u32 && c <= 126u32 { return c.to_u64() }
+    if c >= 0xA0u32 && c <= 0xFFu32 { return c.to_u64() }
+    if c == 0x20ACu32 { return 0x80 }
+    if c == 0x201Au32 { return 0x82 }
+    if c == 0x0192u32 { return 0x83 }
+    if c == 0x201Eu32 { return 0x84 }
+    if c == 0x2026u32 { return 0x85 }
+    if c == 0x2020u32 { return 0x86 }
+    if c == 0x2021u32 { return 0x87 }
+    if c == 0x02C6u32 { return 0x88 }
+    if c == 0x2030u32 { return 0x89 }
+    if c == 0x0160u32 { return 0x8A }
+    if c == 0x2039u32 { return 0x8B }
+    if c == 0x0152u32 { return 0x8C }
+    if c == 0x017Du32 { return 0x8E }
+    if c == 0x2018u32 { return 0x91 }
+    if c == 0x2019u32 { return 0x92 }
+    if c == 0x201Cu32 { return 0x93 }
+    if c == 0x201Du32 { return 0x94 }
+    if c == 0x2022u32 { return 0x95 }
+    if c == 0x2013u32 { return 0x96 }
+    if c == 0x2014u32 { return 0x97 }
+    if c == 0x02DCu32 { return 0x98 }
+    if c == 0x2122u32 { return 0x99 }
+    if c == 0x0161u32 { return 0x9A }
+    if c == 0x203Au32 { return 0x9B }
+    if c == 0x0153u32 { return 0x9C }
+    if c == 0x017Eu32 { return 0x9E }
+    if c == 0x0178u32 { return 0x9F }
+    if c == 10u32 || c == 13u32 || c == 9u32 { return 32 }
+    0
+}
+
+/// Counts characters that have no WinAnsi representation (they render as '?').
+pub fn pdf_unsupported_chars(s: str) -> u64 {
+    let cnt = 0u64
+    for c in s.chars() {
+        if pdf_winansi_code(c) == 0 { cnt += 1 }
+    }
+    cnt
+}
+
+/// Counts unsupported characters across every string the PDF writer emits.
+pub fn pdf_doc_unsupported(doc: WriterDoc) -> u64 {
+    let cnt = 0u64
+    for p in doc.paragraphs {
+        cnt += pdf_unsupported_chars(p.text)
+        if para_is_table(p) {
+            for c in p.table.cells { cnt += pdf_unsupported_chars(c.text) }
+        }
+    }
+    for fn_text in doc.footnotes { cnt += pdf_unsupported_chars(fn_text) }
+    for cite in doc.citations { cnt += pdf_unsupported_chars(cite) }
+    cnt
+}
+
+fn pdf_literal_text(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let ch_lp: u32 = '('
+    let ch_rp: u32 = ')'
+    let ch_bs: u32 = '\\'
+    for c in s.chars() {
+        if c == ch_lp { out.push_str("\\(") }
+        else if c == ch_rp { out.push_str("\\)") }
+        else if c == ch_bs { out.push_str("\\\\") }
+        else if c >= 32u32 && c <= 126u32 { out.push_byte(c.to_u8()) }
+        else {
+            let code = pdf_winansi_code(c)
+            if code == 0 { out.push_byte('?') } else { out.push_str("\\${pdf_octal3(code)}") }
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn pad10(n: u64) -> str {
+    let base_s = "${n}"
+    let out = std.bytes.Bytes.new()
+    let cnt = if base_s.len() >= 10 { 0u64 } else { 10u64 - base_s.len() }
+    for _i in 0..cnt { out.push_byte('0') }
+    out.push_str(base_s)
+    out.to_str() ?? base_s
+}
+
+priv struct PdfTextLine {
+    text: str = ""
+    font: u64 = 1
+    size: u64 = 11
+    color: u32 = 0x1E1E28
+    indent: u64 = 0
+    gap_after: f64 = 4.0
+}
+
+fn pdf_table_stream(mut page_buf: std.bytes.Bytes, t: WTable, x0: f64, mut y: f64, width: f64, bottom: f64, start_row: u64) -> (f64, u64) {
+    let cols = if t.cols < 1 { 1u64 } else { t.cols }
+    let col_w = width / cols.to_f64()
+    let line_h = 11.0
+    let r = start_row
+    loop {
+        if r >= t.rows { return (y - 6.0, t.rows) }
+        let row_lines: Vec<Vec<str>> = []
+        let n_lines: u64 = 1
+        for c in 0..cols {
+            let ix = r * cols + c
+            let cell = if ix < t.cells.len() { t.cells[ix].clone() } else { WCell { text: "" } }
+            let is_head = t.header && r == 0
+            let font = if is_head || cell.bold { 2u64 } else { 1u64 }
+            let wrapped = wrap_para_words(cell.text, 9, font, col_w - 8.0)
+            if wrapped.len() > n_lines { n_lines = wrapped.len() }
+            row_lines.push(wrapped)
+        }
+        let row_h = 9.0 + n_lines.to_f64() * line_h
+        if y - row_h < bottom { return (y, r) }
+        for c in 0..cols {
+            let cx = x0 + c.to_f64() * col_w
+            let is_head = t.header && r == 0
+            let ix = r * cols + c
+            let bold = if ix < t.cells.len() { t.cells[ix].bold } else { false }
+            let font = if is_head || bold { 2u64 } else { 1u64 }
+            if is_head { page_buf.push_str("0.91 0.91 0.92 rg ${format_decimal(cx, 1, true)} ${format_decimal(y - row_h, 1, true)} ${format_decimal(col_w, 1, true)} ${format_decimal(row_h, 1, true)} re f
+") }
+            page_buf.push_str("0.79 0.8 0.86 RG 0.7 w ${format_decimal(cx, 1, true)} ${format_decimal(y - row_h, 1, true)} ${format_decimal(col_w, 1, true)} ${format_decimal(row_h, 1, true)} re S
+")
+            let col = "0.12 0.12 0.16"
+            let lines = row_lines[c]
+            for li in 0..lines.len() {
+                let ty = y - 4.0 - (li + 1).to_f64() * line_h + 3.0
+                page_buf.push_str("BT /F${font} 9 Tf ${col} rg 1 0 0 1 ${format_decimal(cx + 4.0, 1, true)} ${format_decimal(ty, 1, true)} Tm (${pdf_literal_text(lines[li])}) Tj ET
+")
+            }
+        }
+        y -= row_h
+        r += 1
+    }
+}
+
+fn estimate_char_w(size: u64, font: u64) -> f64 {
+    let factor = if font == 4 { 0.60 } else if font == 2 { 0.54 } else { 0.50 }
+    size.to_f64() * factor
+}
+
+fn wrap_para_words(text: str, size: u64, font: u64, max_width: f64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let t = text.trim()
+    if t.is_empty() { lines.push(""); return lines }
+    let char_w = estimate_char_w(size, font)
+    let max_chars = (max_width / char_w).to_u64()
+    let budget = if max_chars < 8 { 8u64 } else { max_chars }
+    let cur = ""
+    for w in t.split(" ") {
+        let word = w.trim()
+        if word.is_empty() { continue }
+        if cur.is_empty() {
+            cur = word.clone()
+        } else if cur.len() + 1 + word.len() <= budget {
+            cur.push(" ")
+            cur.push(word)
+        } else {
+            lines.push(cur.clone())
+            cur = word.clone()
+        }
+    }
+    if !cur.is_empty() { lines.push(cur.clone()) }
+    lines
+}
+
+priv fn rgb_pdf_tuple(rgb: u32) -> str {
+    let r = ((rgb >> 16) & 255).to_f64() / 255.0
+    let g = ((rgb >> 8) & 255).to_f64() / 255.0
+    let b = (rgb & 255).to_f64() / 255.0
+    "${format_decimal(r, 3, true)} ${format_decimal(g, 3, true)} ${format_decimal(b, 3, true)}"
+}
+
+fn pdf_font(p: WPara, fmt: WFmt) -> u64 {
+    if p.style == "Code" { 4 } else if fmt.bold { 2 } else if fmt.italic { 3 } else { 1 }
+}
+
+fn pdf_size(pt: u64) -> u64 { if pt < 8 { 8 } else if pt > 48 { 48 } else { pt } }
+
+fn pdf_blank(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
+pub fn pdf_run_line(p: WPara, line: str, start: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let at = start
+    let done: u64 = 0
+    while done < line.len() {
+        let fmt = para_fmt_at(p, at + 1)
+        let from = done
+        while done < line.len() && para_fmt_at(p, at + 1) == fmt {
+            if line.byte(done) == ' ' { while at < p.text.len() && pdf_blank(p.text.byte(at)) { at += 1 } } else { at += 1 }
+            done += 1
+        }
+        done = line.floor_char_boundary(done)
+        out.push_str("/F${pdf_font(p, fmt)} ${pdf_size(fmt.size_pt)} Tf ${rgb_pdf_tuple(parse_hex_color(fmt.color))} rg (${pdf_literal_text(line[from..done])}) Tj ")
+    }
+    out.into_vec()
+}
+
+fn pdf_line_start(p: WPara, from: u64) -> u64 {
+    let at = from
+    while at < p.text.len() && pdf_blank(p.text.byte(at)) { at += 1 }
+    at
+}
+
+fn pdf_line_end(p: WPara, line: str, from: u64) -> u64 {
+    let at = from
+    for i in 0..line.len() {
+        if line.byte(i) == ' ' { while at < p.text.len() && pdf_blank(p.text.byte(at)) { at += 1 } } else { at += 1 }
+    }
+    at
+}
+
+fn write_obj(mut out: std.bytes.Bytes, obj_num: u64, body: str) {
+    out.push_u64(obj_num)
+    out.push_str(" 0 obj\n")
+    out.push_str(body)
+    out.push_str("\nendobj\n")
+}
+
+pub struct PdfExport {
+    pub bytes: Vec<u8> = []
+    pub unsupported: u64 = 0
+}
+
+pub fn export_pdf_report(doc: WriterDoc) -> PdfExport {
+    let unsupported = pdf_doc_unsupported(doc)
+    PdfExport { bytes: render_pdf(doc), unsupported: unsupported }
+}
+
+pub fn export_pdf(doc: WriterDoc) -> Vec<u8> { render_pdf(doc) }
+
+fn render_pdf(doc: WriterDoc) -> Vec<u8> {
+    let page_w: f64 = 595.0
+    let page_h: f64 = 842.0
+    let margin_x: f64 = 56.0
+    let content_w: f64 = page_w - 2.0 * margin_x
+    let pages: Vec<str> = []
+    let page_buf = std.bytes.Bytes.new()
+    let y: f64 = page_h - margin_x
+    let num_counter: u64 = 0
+    let marks: Vec<(str, u64, f64)> = []
+
+    for p in doc.paragraphs {
+        if para_is_table(p) {
+            let mut_row = 0u64
+            loop {
+                if mut_row >= p.table.rows { break }
+                if y - 20.0 < 62.0 {
+                    pages.push(page_buf.to_str() ?? "")
+                    page_buf = std.bytes.Bytes.new()
+                    y = page_h - margin_x
+                }
+                let (ny, nr) = pdf_table_stream(mut page_buf, p.table, margin_x, mut y, content_w, 62.0, mut_row)
+                y = ny
+                if nr == mut_row { break }
+                mut_row = nr
+            }
+            y -= 8.0
+            continue
+        }
+        let font = pdf_font(p, para_fmt(p))
+        let sz = pdf_size(p.size_pt)
+        let read: u64 = 0
+        let is_bullet = p.list_kind == "bullet"
+        let is_num = p.list_kind == "number"
+        if is_num { num_counter += 1 } else { num_counter = 0 }
+        let prefix = if is_bullet { "- " } else if is_num { "${num_counter}. " } else { "" }
+        let indent: u64 = if is_bullet || is_num { 18u64 } else { 0u64 }
+        let max_w = content_w - indent.to_f64()
+        let wrapped = wrap_para_words(p.text, sz, font, max_w)
+        let line_h = sz.to_f64() * 1.28
+        for wi in 0..wrapped.len() {
+            if y - line_h < 62.0 {
+                pages.push(page_buf.to_str() ?? "")
+                page_buf = std.bytes.Bytes.new()
+                y = page_h - margin_x
+            }
+            let raw_line = wrapped[wi]
+            let line_text = if wi == 0 { "${prefix}${raw_line}" } else { raw_line }
+            let xs = format_decimal(margin_x + indent.to_f64(), 1, true)
+            let ys = format_decimal(y, 1, true)
+            let col = rgb_pdf_tuple(parse_hex_color(p.color))
+            if p.spans.is_empty() {
+                page_buf.push_str("BT /F${font} ${sz} Tf ${col} rg 1 0 0 1 ${xs} ${ys} Tm (${pdf_literal_text(line_text)}) Tj ET\n")
+            } else {
+                let start = pdf_line_start(p, read)
+                read = pdf_line_end(p, raw_line, start)
+                let mark = if wi == 0 && !prefix.is_empty() { "/F1 ${sz} Tf ${col} rg (${prefix}) Tj " } else { "" }
+                let runs = std.text.from_utf8_lossy(pdf_run_line(p, raw_line, start).view_of())
+                page_buf.push_str("BT 1 0 0 1 ${xs} ${ys} Tm ${mark}${runs}ET\n")
+            }
+            if wi == 0 && (p.style == "Title" || p.style == "Heading 1" || p.style == "Heading 2") && !p.text.trim().is_empty() {
+                marks.push((p.text.trim().clone(), pages.len(), y))
+            }
+            y -= line_h
+        }
+        y -= if p.style == "Title" || p.style == "Heading 1" || p.style == "Heading 2" { 10.0 } else { 5.0 }
+    }
+    if doc.footnotes.len() > 0 || doc.citations.len() > 0 {
+        if y - 30.0 < 62.0 {
+            pages.push(page_buf.to_str() ?? "")
+            page_buf = std.bytes.Bytes.new()
+            y = page_h - margin_x
+        }
+        let ys0 = format_decimal(y, 1, true)
+        page_buf.push_str("BT /F1 9 Tf 0.4 0.4 0.45 rg 1 0 0 1 56 ${ys0} Tm (----------------------------------------) Tj ET
+")
+        y -= 16.0
+        for i in 0..doc.footnotes.len() {
+            let line = "${i + 1}. ${doc.footnotes[i]}"
+            let ys = format_decimal(y, 1, true)
+            page_buf.push_str("BT /F1 9 Tf 0.4 0.4 0.45 rg 1 0 0 1 56 ${ys} Tm (${pdf_literal_text(line)}) Tj ET
+")
+            y -= 12.0
+        }
+        if doc.citations.len() > 0 {
+            let ysr = format_decimal(y - 4.0, 1, true)
+            page_buf.push_str("BT /F2 9 Tf 0.4 0.4 0.45 rg 1 0 0 1 56 ${ysr} Tm (References) Tj ET
+")
+            y -= 18.0
+            for i in 0..doc.citations.len() {
+                let line = "[${i + 1}] ${doc.citations[i]}"
+                let ys = format_decimal(y, 1, true)
+                page_buf.push_str("BT /F1 9 Tf 0.4 0.4 0.45 rg 1 0 0 1 56 ${ys} Tm (${pdf_literal_text(line)}) Tj ET
+")
+                y -= 12.0
+            }
+        }
+    }
+    pages.push(page_buf.to_str() ?? "")
+
+    let num_pages = pages.len()
+    // Append page numbers to each page stream
+    let final_pages: Vec<str> = []
+    for i in 0..num_pages {
+        let footer = "BT /F1 9 Tf 0.45 0.45 0.5 rg 1 0 0 1 270 28 Tm (Page ${i + 1} of ${num_pages}) Tj ET\n"
+        final_pages.push("${pages[i]}${footer}")
+    }
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    out.push_byte(0xE2u8)
+    out.push_byte(0xE3u8)
+    out.push_byte(0xCFu8)
+    out.push_byte(0xD3u8)
+    out.push_byte('\n')
+
+    let has_outline = marks.len() > 0
+    let outline_root = 7 + 2 * num_pages
+    let total_objs = 6 + 2 * num_pages + if has_outline { 1 + marks.len() } else { 0 }
+    let offsets: Vec<u64> = []
+
+    // Obj 1: Catalog
+    offsets.push(out.len())
+    let outline_ref = if has_outline { " /Outlines ${outline_root} 0 R" } else { "" }
+    write_obj(mut out, 1, "<< /Type /Catalog /Pages 2 0 R${outline_ref} >>")
+    // Obj 2: Pages
+    let kids = std.bytes.Bytes.new()
+    for i in 0..num_pages {
+        if i > 0 { kids.push_str(" ") }
+        kids.push_str("${7 + i} 0 R")
+    }
+    offsets.push(out.len())
+    write_obj(mut out, 2, "<< /Type /Pages /Count ${num_pages} /Kids [${kids.to_str() ?? ""}] >>")
+    // Fonts 3..6
+    offsets.push(out.len())
+    write_obj(mut out, 3, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    offsets.push(out.len())
+    write_obj(mut out, 4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    offsets.push(out.len())
+    write_obj(mut out, 5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>")
+    offsets.push(out.len())
+    write_obj(mut out, 6, "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>")
+
+    for i in 0..num_pages {
+        let pid = 7 + i
+        let cid = 7 + num_pages + i
+        offsets.push(out.len())
+        write_obj(mut out, pid, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents ${cid} 0 R >>")
+    }
+    for i in 0..num_pages {
+        let cid = 7 + num_pages + i
+        let data_b = std.bytes.of_str(final_pages[i])
+        offsets.push(out.len())
+        out.push_u64(cid)
+        out.push_str(" 0 obj\n<< /Length ${data_b.len()} >>\nstream\n")
+        out.push_bytes(data_b)
+        out.push_str("\nendstream\nendobj\n")
+    }
+
+    if has_outline {
+        offsets.push(out.len())
+        write_obj(mut out, outline_root, "<< /Type /Outlines /Count ${marks.len()} /First ${outline_root + 1} 0 R /Last ${outline_root + marks.len()} 0 R >>")
+        for i in 0..marks.len() {
+            let (title, pg, my) = marks[i]
+            let oid = outline_root + 1 + i
+            let prev = if i > 0 { " /Prev ${oid - 1} 0 R" } else { "" }
+            let next = if i + 1 < marks.len() { " /Next ${oid + 1} 0 R" } else { "" }
+            offsets.push(out.len())
+            write_obj(mut out, oid, "<< /Title (${pdf_literal_text(title)}) /Parent ${outline_root} 0 R${prev}${next} /Dest [${7 + pg} 0 R /XYZ 56 ${format_decimal(my, 1, true)} 0] >>")
+        }
+    }
+
+    let xref_pos = out.len()
+    out.push_str("xref\n0 ${total_objs + 1}\n0000000000 65535 f \n")
+    for off in offsets { out.push_str("${pad10(off)} 00000 n \n") }
+    out.push_str("trailer\n<< /Size ${total_objs + 1} /Root 1 0 R >>\nstartxref\n${xref_pos}\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+

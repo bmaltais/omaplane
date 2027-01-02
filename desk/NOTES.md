@@ -1957,3 +1957,19 @@ left open or that differ from it:
   settings' table and are made again when the look changes.
 - The file's `glass` is not read yet: the dock's glass is still the look's `[see-through] dock`.
 - `[set.dots]` off leaves the key's own marks (`dot = 0`), which lie under the picture on a plateless dock.
+
+## Editing in the viewer (2027-01-01)
+
+- Blood 0.0.30: a struct field's default cannot be a tuple (`(f32, f32) = (0.0, 0.0)`); `check` refuses it as
+  `field_default` at every place the struct is made, not only at the field. An array (`[f32; 2]`) is fine.
+- A key's code may be any number, 1 too (`wtype`'s own keymap): it cannot share a field with a marker value.
+- The picture is a layer over the window's parts, so the crop's frame is drawn into the preview's pixels.
+
+## Apps' rights: the internet and sound (2027-01-01)
+
+- Blood 0.0.30: `test` is a keyword; `derive(std.Json)` refuses `omit_empty` on a bool; a closure that captures cannot
+  be kept in a `let`, in tests too; a `for` element of an array of `str` is borrowed, so pass `x.clone()` on.
+- The runner has two limits for one event, `IN_MOST` (src/main.blood) and `IN_CAP` (c/shim.c): keep them equal.
+- `omaplane see` does not list words parts: a check reads them from `--stats`' `bundles:` lines.
+- A null output for checks: a PipeWire, WirePlumber and pipewire-pulse of one's own under `bwrap` with
+  `--tmpfs /dev/snd` (`tools/radio-app.sh`).

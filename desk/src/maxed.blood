@@ -251,12 +251,14 @@ fn Page.as_filled(p: Page, id: u32) -> (bool, bool, bool) {
 /// An empty slab is closed: it goes at once, and the keys it had to a window that lay full under it.
 fn Page.close_blank(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc } {
     let had = p.v.hands.keys == id
+    let back = p.info_back(id)
     if had { p.take_keys() }
     p.plane.drop_blank(id)
     p.slabs_moved()
     p.settle_hands()
     p.settle_large()
-    if had { p.keys_to_full() }
+    // Get Info gives them back to the window it was asked in
+    if had && back != 0 && p.plane.slab_index(back) is .Some(_) { p.give_keys(back) } else if had { p.keys_to_full() }
 }
 
 /// `app.maximize` of window `i`; `on`, `border`: as asked, left out: by what it is now and the setting.
@@ -281,6 +283,7 @@ fn Page.maximize_app(mut p: Page, i: u64, on: Option<bool>, border: Option<bool>
     // put back either way); `on` false also ends the maximise of one that lies
     let so = (p.v.of_plane.large is .Some(l) && l.id == id && (l.how.fullscreen || l.how.framed == how.framed)) || (lies && p.plane.slabs[i].maxed is .Some(m) && m.framed == how.framed)
     let to = on ?? !so
+    if to && !p.maxable(id) { return desk.act.no(p.fixed_why(id)) }
     if !to {
         if large || p.plane.maxed(id) || p.holder(id) is .Some(_) { p.unmaximise(id) }
         return p.answer(id)
@@ -420,4 +423,29 @@ fn Page.loosen(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } 
     p.plane.slabs[i].asked = .Some(Asked { w: size.0, h: size.1, at: p.now() })
     p.plane.tell_large(i, size.0, size.1, Filled { maximized: false, fullscreen: false })
     p.slabs_moved()
+}
+
+fn Page.close_app(mut p: Page, i: u64) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, std.sys.Fs, launch.Posix } {
+    let id = p.plane.slabs[i].id
+    let win = p.plane.slabs[i].win
+    let answer = p.answer(id)
+    // a terminal's program is asked first what runs there
+    if !p.term_may_close(id) {
+        answer.note = "asked what runs in its terminal"
+        return answer
+    }
+    // what is not saved is asked about first, in the window
+    if p.viewer_close_asks(id) || p.bundle_files_close(id) {
+        answer.note = "asked about unsaved changes"
+        return answer
+    }
+    p.reopen.closed.push(id)
+    p.plane.end_shell(p.plane.slabs[i])
+    if win != 0 {
+        p.plane.command(.Close { win })
+        answer.note = "asked to close"
+    } else {
+        p.close_blank(id)
+    }
+    answer
 }

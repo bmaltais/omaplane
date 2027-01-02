@@ -1,0 +1,324 @@
+/// What falls in front of the wallpaper: drops of water on the glass, snow, and the lift of the light in thunder.
+/// Rain has a state, kept by each window for its own pane (sky_water.blood), and so have the leaves, petals and
+/// motes, which each window keeps too, all in one air (sky_fall.blood, sky_air.blood); snow and ice are found
+/// from their number and the time alone. The shapes, their light and the table of what falls are the card's
+/// (engine/shaders/weather.wgsl); here is what there is to draw, and how often it changes. Nothing is
+/// fetched: until an app supplies the weather it is said by OMAPLANE_SKY (README), and there is none without it.
+namespace desk.app
+
+const SKY_NONE: u32 = 0
+const SKY_RAIN: u32 = 1
+const SKY_SNOW: u32 = 2
+const SKY_WETSNOW: u32 = 3
+const SKY_PELLETS: u32 = 4
+const SKY_PETALS: u32 = 5
+const SKY_MAPLE: u32 = 6
+const SKY_OAK: u32 = 7
+const SKY_BIRCH: u32 = 8
+const SKY_GINKGO: u32 = 9
+const SKY_WILLOW: u32 = 10
+const SKY_DUST: u32 = 11
+/// How many of the kinds fall through the air: `SKY_SNOW` and those after it, in the order of the card's table.
+const FALLS: u64 = 10
+/// The names a kind is said by, each at its number.
+const SKY_NAMES: [str; 12] = ["none", "rain", "snow", "wetsnow", "pellets", "petals", "maple", "oak", "birch", "ginkgo", "willow", "dust"]
+/// How many of each row's there are for as much: leaves are large and few, dust is small.
+const SHARES: [f32; 10] = [1.0, 1.0, 1.0, 0.45, 0.16, 0.16, 0.26, 0.18, 0.22, 0.6]
+
+/// `amount` from 0 to 1 and `wind` from -1 to 1, toward the right; `since`: what its time is counted from, ns.
+/// When there is less to fall through the air than there was, what was there falls out: `flakes` is the amount
+/// still on its way, and `ended` when no more of it came. When there is more, what is new comes up slowly: `was` is
+/// the amount that was there, `began` when more came. Each by its row of the card's table. A new wind is come to
+/// slowly too: from `wind_from` since `wind_at`, when it had carried `run` px. While the wallpaper is paused the
+/// weather's clock stands, since `held_at` (0: it runs); `held` is how long it has stood before (`sky_clock`).
+@derive(Copy)
+struct Sky { kind: u32 = 0, amount: f32 = 0.0, wind: f32 = 0.0, thunder: bool = false, since: u64 = 0, flakes: [f32; 10] = [0.0; 10], ended: [f32; 10] = [0.0; 10], was: [f32; 10] = [0.0; 10], began: [f32; 10] = [-100.0; 10], wind_from: f32 = 0.0, wind_at: f32 = 0.0, run: f32 = 0.0, held: u64 = 0, held_at: u64 = 0 }
+
+/// The kind a name says; none for a name unknown.
+fn sky_kind(name: str) -> u32 {
+    for i in 0..SKY_NAMES.len() { if name == SKY_NAMES[i] { return i.to_u32() } }
+    SKY_NONE
+}
+
+/// How long what is new and a new wind take, s; what came within this long of the start is there at once.
+const SKY_FADE: f32 = 6.0
+const SKY_AT_START: f32 = 5.0
+
+/// How long the weather has been played by `now`, ns: the time since `since` without its pauses. All of it is
+/// found from this, so that in a pause it stands where it is and goes on from there.
+fn sky_clock(s: Sky, now: u64) -> u64 {
+    let at = if s.held_at != 0 { s.held_at } else { now }
+    let from = s.since + s.held
+    if at > from { at - from } else { 0 }
+}
+
+/// The clock stands from `now` on, or goes on.
+fn sky_hold(s: Sky, on: bool, now: u64) -> Sky {
+    let next = s
+    if on && next.held_at == 0 { next.held_at = now }
+    if !on && next.held_at != 0 {
+        next.held += now - next.held_at
+        next.held_at = 0
+    }
+    next
+}
+
+/// The steady wind at `t`, on its way to what is asked.
+fn sky_wind_now(s: Sky, t: f32) -> f32 {
+    let far = std.f32.clamp((t - s.wind_at) / SKY_FADE, 0.0, 1.0)
+    s.wind_from + (s.wind - s.wind_from) * far
+}
+
+/// How far the steady wind has carried by `t` (the sum of its speed, `sky_wind`), without its slow turning.
+fn sky_run(s: Sky, t: f32) -> f32 {
+    let since = std.f32.max(t - s.wind_at, 0.0)
+    let going = std.f32.min(since, SKY_FADE)
+    let sum = s.wind_from * since + (s.wind - s.wind_from) * (going * going / (2.0 * SKY_FADE) + since - going)
+    s.run + 3.0 * since + 55.0 * sum
+}
+
+/// How far the wind without its gusts has carried by `t`: the card carries what falls by it.
+fn sky_way(s: Sky, t: f32) -> f32 { sky_run(s, t) - 1000.0 * std.f32.cos(0.02 * t + 1.0) }
+
+/// The longest the slowest flake takes to fall out, s.
+const FLAKES_OUT: f32 = 90.0
+
+/// How much of row `row` falls through the air at `t`: all that is still on its way, and of it what goes on coming.
+fn sky_falling(s: Sky, t: f32, row: u64) -> (f32, f32) {
+    let fed = if s.kind.to_u64() == SKY_SNOW.to_u64() + row { s.amount } else { 0.0 }
+    let leaving = if t - s.ended[row] < FLAKES_OUT { s.flakes[row] } else { 0.0 }
+    (std.f32.max(fed, leaving), fed)
+}
+
+fn sky_any_falls(s: Sky, t: f32) -> bool {
+    for row in 0..FALLS { if sky_falling(s, t, row).0 > 0.0 { return true } }
+    false
+}
+
+/// `want` after `old`, at `t`: the same count of time, what there is less of falls out, what there is more of and
+/// a new wind come slowly.
+fn sky_next(old: Sky, want: Sky, t: f32) -> Sky {
+    let next = want
+    next.since = old.since
+    next.flakes = [0.0; 10]
+    next.was = old.was
+    next.began = old.began
+    next.wind_from = old.wind_from
+    next.wind_at = old.wind_at
+    next.run = old.run
+    next.held = old.held
+    next.held_at = old.held_at
+    if want.wind != old.wind {
+        next.wind_from = sky_wind_now(old, t)
+        next.wind_at = t
+        next.run = sky_run(old, t)
+    }
+    for row in 0..FALLS {
+        let (was, was_fed) = sky_falling(old, t, row)
+        let fed = sky_falling(next, t, row).1
+        if was > fed {
+            next.flakes[row] = was
+            next.ended[row] = if was_fed > fed { t } else { old.ended[row] }
+        }
+        // (while some are still coming up, those are counted on from where they began)
+        if fed > was && t - old.began[row] >= SKY_FADE {
+            next.was[row] = was
+            next.began[row] = if t < SKY_AT_START { -100.0 } else { t }
+        }
+    }
+    // in a pause no time goes by in which anything could fall out or come up: what is chosen is there
+    if old.held_at != 0 {
+        next.flakes = [0.0; 10]
+        next.began = [-100.0; 10]
+        next.wind_from = next.wind
+    }
+    next
+}
+
+/// Between two pictures while something falls, while a drop of the pane slides or flows (two of its steps), and
+/// while all its drops stand, ns.
+const SKY_MOVING: u64 = 41666666
+const SKY_SLIDING: u64 = 50000000
+const SKY_RAINING: u64 = 250000000
+/// The time at which it stands, with reduced motion.
+const SKY_STILL: f32 = 20.0
+/// How many flakes, clumps, pellets or petals (`SHARES`) a window of 1920 by 1080 has in the heaviest fall.
+const MOST_FLAKES: f32 = 700.0
+/// One stroke of thunder in each stretch of this long; it rises, then falls, s.
+const THUNDER_EVERY: f32 = 19.0
+const THUNDER_RISE: f32 = 0.3
+const THUNDER_FALL: f32 = 2.7
+
+/// `KIND[:AMOUNT[:WIND[:thunder]]]`, KIND a name of `SKY_NAMES`: the amount from 0 to 1 and the wind from -1 (to
+/// the left) to 1, and what cannot be read is its usual (0.7 and 0). Anything else is no weather.
+fn sky_said(text: str) -> Sky {
+    let words = std.text.split(text, ":")
+    let kind = if words.is_empty() { SKY_NONE } else { sky_kind(words[0].clone()) }
+    if kind == SKY_NONE { return Sky {} }
+    let amount = if words.len() > 1 { sky_number(words[1].clone(), 0.7, 0.0) } else { 0.7 }
+    let wind = if words.len() > 2 { sky_number(words[2].clone(), 0.0, -1.0) } else { 0.0 }
+    Sky { kind, amount, wind, wind_from: wind, thunder: words.len() > 3 && words[3] == "thunder" }
+}
+
+fn sky_number(text: str, usual: f32, least: f32) -> f32 {
+    let v = std.num.parse_f32(text) catch { std.Malformed => { return usual } }
+    if !std.f32.is_finite(v) { return usual }
+    std.f32.clamp(v, least, 1.0)
+}
+
+/// 0 to 1 from two numbers, the same every time.
+fn sky_share(n: u64, salt: u64) -> f32 { (((n % 100003) * 2654435761 + salt * 40503 + 12345) % 10007).to_f32() / 10007.0 }
+
+/// How much thunder lifts the light at `t`, 0 to 1: one slow swell in each stretch, never a flash.
+fn sky_lift(t: f32) -> f32 {
+    let n = std.f32.floor(t / THUNDER_EVERY)
+    let at = n * THUNDER_EVERY + 3.0 + 13.0 * sky_share(n.to_u64(), 1)
+    let d = t - at
+    if d < 0.0 || d >= THUNDER_RISE + THUNDER_FALL { return 0.0 }
+    if d < THUNDER_RISE {
+        let r = d / THUNDER_RISE
+        return r * r * (3.0 - 2.0 * r)
+    }
+    let left = 1.0 - (d - THUNDER_RISE) / THUNDER_FALL
+    left * left
+}
+
+/// Between two pictures of the weather at `t`, ns; 0: it stands, and asks for none. `pane`: the water on the
+/// glass (`Water.pane`), or 3 while bodies fall (`Viewer.sky_pane`).
+fn sky_beat(s: Sky, t: f32, reduced: bool, pane: u32) -> u64 {
+    if reduced || s.held_at != 0 { return 0 }
+    if pane == 3 || sky_any_falls(s, t) { return SKY_MOVING }
+    let on = s.kind != SKY_NONE && s.amount > 0.0
+    // (a lift is looked for a little ahead, so that its rise is not missed)
+    if on && s.thunder && (sky_lift(t) > 0.0 || sky_lift(t + 0.25) > 0.0) { return SKY_MOVING }
+    if pane == 2 { return SKY_SLIDING }
+    if pane == 1 || (on && s.kind == SKY_RAIN) { SKY_RAINING } else { 0 }
+}
+
+/// The time it is drawn at, s, `now` ns: on the beat, so that a picture drawn between two beats for another
+/// reason has the same weather; still with reduced motion.
+fn sky_time(s: Sky, now: u64, reduced: bool, pane: u32) -> f32 {
+    if reduced { return SKY_STILL }
+    let passed = sky_clock(s, now)
+    let t = passed.to_f32() / 1000000000.0
+    // (a pause keeps to the beat it stopped on)
+    let going = s
+    going.held_at = 0
+    let beat = sky_beat(going, t, false, pane)
+    if beat == 0 { return t }
+    (passed / beat * beat).to_f32() / 1000000000.0
+}
+
+/// One draw: `what` (weather.wgsl) with three sets of four numbers after it.
+fn sky_draw(s: Sky, what: f32, t: f32, unit: f32, floor: f32, count: u64, a: [f32; 4], b: [f32; 4]) -> engine.ffi.WeatherDraw {
+    let v: [f32; 16] = [what, t, s.amount, unit, a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], s.wind, floor, sky_way(s, t), 0.0]
+    engine.ffi.WeatherDraw { count: count.to_u32(), v }
+}
+
+/// How many are drawn for `amount` where the heaviest fall has `each`.
+fn sky_count(each: f32, amount: f32) -> f32 { std.f32.clamp(std.f32.round(each * amount), 0.0, 4000.0) }
+
+/// How many flakes the heaviest fall has over `area`.
+fn sky_all(area: [f32; 4], unit: f32) -> f32 { MOST_FLAKES * (area[2] - area[0]) * (area[3] - area[1]) / (1920.0 * 1080.0 * unit * unit) }
+
+/// How many of each row's bodies are to fall over `area` at `t`, and which of the rows have been falling for a
+/// while: what is newly chosen comes in from above.
+fn sky_bodies(s: Sky, t: f32, area: [f32; 4], unit: f32) -> ([u64; 10], [bool; 10]) {
+    let want: [u64; 10] = [0; 10]
+    let there: [bool; 10] = [false; 10]
+    let all = sky_all(area, unit)
+    for row in FIRST_BODY_ROW..FALLS {
+        let fed = sky_falling(s, t, row).1
+        want[row] = sky_count(all * SHARES[row], fed).to_u64()
+        there[row] = t - s.began[row] > 1.0
+    }
+    (want, there)
+}
+
+/// What the view's weather asks pictures as (`sky_beat`).
+fn Viewer.sky_pane(v: Viewer) -> u32 { if v.fall.bodies.is_empty() { v.water.pane() } else { 3 } }
+
+/// What is drawn at `t` over the area of the ground that is seen, `floor`: the ground's height. `marks`: how many
+/// the rain's pane has. `lifts`: thunder may lift the light (not with reduced motion).
+fn sky_draws(s: Sky, t: f32, area: [f32; 4], unit: f32, floor: f32, lifts: bool, marks: u64) -> Vec<engine.ffi.WeatherDraw> {
+    let out: Vec<engine.ffi.WeatherDraw> = []
+    if unit <= 0.0 { return move out }
+    let wide = area[2] - area[0]
+    let tall = area[3] - area[1]
+    let whole: [f32; 4] = [area[0], area[1], wide, tall]
+    let none: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    // (a mark has its own place: the time is left out, so a pane that did not change is not drawn anew)
+    if marks > 0 { out.push(sky_draw(s, 0.0, 0.0, unit, floor, marks, none, none)) }
+    let all = sky_all(area, unit)
+    // (snow and ice; what has a state is among the marks)
+    for row in 0..FIRST_BODY_ROW {
+        let (flakes, fed) = sky_falling(s, t, row)
+        if flakes <= 0.0 { continue }
+        let each = all * SHARES[row]
+        let draw = sky_draw(s, 1.0, t, unit, floor, sky_count(each, flakes).to_u64(), whole, [row.to_f32(), sky_count(each, fed), s.ended[row], sky_count(each, s.was[row])])
+        draw.v[15] = s.began[row]
+        out.push(draw)
+    }
+    if s.kind != SKY_NONE && s.amount > 0.0 && s.thunder && lifts {
+        let lift = sky_lift(t)
+        if lift > 0.0 { out.push(sky_draw(s, 3.0, t, unit, floor, 1, whole, [lift, 0.0, 0.0, 0.0])) }
+    }
+    move out
+}
+
+/// The grain of a film over the area `whole` at `now` ns, over all that falls too. Each picture of the film (`beat` ns)
+/// has a number, and by it a grain of its own.
+fn film_draw(grain: f32, beat: u64, now: u64, whole: [f32; 4], floor: f32) -> engine.ffi.WeatherDraw {
+    let picture: u64 = if beat == 0 { 0 } else { now / beat % 65536 }
+    sky_draw(Sky {}, 4.0, picture.to_f32(), 1.0, floor, 1, whole, [grain, 0.0, 0.0, 0.0])
+}
+
+/// Whether the view at hand shows the ground at all: not the board, nor under a maximised window.
+fn Page.sky_seen(p: Page) -> bool { (p.sky.kind != SKY_NONE || p.sky.flakes != [0.0; 10] || p.v.sky_pane() != 0 || p.film_grain() > 0.0) && !p.v.board && !p.sky_covered() }
+
+/// What falls in the view at hand, to the card, before it draws.
+fn Page.sky_send(mut p: Page, g: u64) needs { engine.ffi.Gpu } {
+    if !p.sky_seen() {
+        engine.ffi.Gpu.weather(g, [], [], false)
+        return
+    }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let reduced = p.v.anim.reduced
+    let t = sky_time(p.sky, std.perf.now_ns(), reduced, p.v.sky_pane())
+    // seen straight on, the ground of the window; leaned or turned also what lies farther off
+    let at = p.v.camera.at
+    let seen = p.v.scene.seen(if at.tilt == 0.0 && at.turn == 0.0 { 0.0 } else { 600.0 }, w, h)
+    let unit = h / 1080.0
+    let rain = if p.sky.kind == SKY_RAIN { p.sky.amount } else { 0.0 }
+    let sky = p.sky
+    // a still picture has nothing on its way out or in, and its wind is the one asked
+    if reduced {
+        sky.flakes = [0.0; 10]
+        sky.began = [-100.0; 10]
+        sky.wind_from = sky.wind
+        if rain <= 0.0 { p.v.water = Water {} }
+    }
+    let mid: [f32; 2] = [(seen[0] + seen[2]) * 0.5, (seen[1] + seen[3]) * 0.5]
+    let marks: Vec<f32> = []
+    if unit > 0.0 && (rain > 0.0 || p.v.water.pane() != 0) {
+        p.v.water.advance(t, rain, sky_wind_now(sky, t), (seen[2] - seen[0]) / unit, (seen[3] - seen[1]) / unit)
+        marks = p.v.water.marks(mid, unit)
+    }
+    if unit > 0.0 {
+        let (want, there) = sky_bodies(sky, t, seen, unit)
+        if want != [0; 10] || !p.v.fall.bodies.is_empty() {
+            // each window has its own, not the same as another's
+            if p.v.fall.steps == 0 { p.v.fall.dice = 40127 + p.v.key.to_u64() * 65537 }
+            p.v.fall.advance(t, want, sky_wind_now(sky, t), (seen[2] - seen[0]) / unit, (seen[3] - seen[1]) / unit, there, reduced || sky.held_at != 0)
+            p.v.fall.marks(mut marks, mid, unit)
+        }
+        if want == [0; 10] && p.v.fall.bodies.is_empty() { p.v.fall = Fall {} }
+    }
+    let lifts = !reduced
+    let floor = p.v.scene.card.canvas.z
+    let draws = sky_draws(sky, t, seen, unit, floor, lifts, marks.len() / engine.ffi.MARK_WORDS)
+    let grain = p.film_grain()
+    if grain > 0.0 { draws.push(film_draw(grain, p.film_beat(), std.perf.now_ns(), [seen[0], seen[1], seen[2] - seen[0], seen[3] - seen[1]], floor)) }
+    engine.ffi.Gpu.weather(g, draws.view_of(), marks.view_of(), lifts && p.sky.thunder && sky_lift(t) > 0.0)
+}

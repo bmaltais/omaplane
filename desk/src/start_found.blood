@@ -14,8 +14,8 @@ fn Page.found_group(p: Page, what: desk.find.What) -> u64 {
             let group: str = if k < p.search.files.found.len() { file_group(p.search.files.found[k]) } else { "Documents" }
             if group == "Folders" { 4 } else if group == "Photos" { 5 } else { 3 }
         }
-        .Open(_) | .App(_) | .Bundle(_) => 0
-        .Action(_) | .Sum => 2
+        .Open(_) | .App(_) | .Bundle(_) | .Own(_) => 0
+        .Action(_) | .Sum | .Colour(_) => 2
         .Setting(_) | .Look(_) | .Wall(_) | .Device(_) | .Picture => 1
         .Omarchy(_) => 2
     }
@@ -23,13 +23,14 @@ fn Page.found_group(p: Page, what: desk.find.What) -> u64 {
 
 fn found_kind(what: desk.find.What) -> str {
     match what {
-        .Open(_) | .App(_) | .Bundle(_) => "App"
+        .Open(_) | .App(_) | .Bundle(_) | .Own(_) => "App"
         .Setting(_) => "Setting"
         .Action(_) => "Action"
         .Look(_) => "Look"
         .Wall(_) | .Picture => "Wallpaper"
         .Device(_) => "Sound device"
         .Sum => "Sum"
+        .Colour(_) => "Colour"
         .Omarchy(_) => "Omarchy"
         .File(_) => "File"
     }
@@ -128,11 +129,11 @@ fn Page.launcher_found_rows(p: Page, first: u64, column: engine.geom.Rect, best:
 /// A result's picture at `room`: an app's own, else its sign (the pane's gear for one without), never a letter.
 fn Page.launcher_result_picture(mut p: Page, e: desk.scene.Entry, what: desk.find.What, room: engine.geom.Rect, mut out: Vec<desk.scene.Part>, mut pictures: Vec<(u32, engine.geom.Rect)>) {
     if p.found_group(what) == 0 || !e.icon.is_empty() {
-        p.launcher_picture(e.icon, e.name, room, mut out, mut pictures)
+        p.launcher_picture(e.icon, e.sign.view_of(), e.name, room, mut out, mut pictures)
         return
     }
     // (a row's sign is in quarters, as Settings keeps them; the pane's are in whole units of its box)
-    let sign: Vec<thing.kind.Stroke> = e.sign.map { s => thing.kind.Stroke { line: s.line, at: [sign_unit(s.at[0]), sign_unit(s.at[1]), sign_unit(s.at[2]), sign_unit(s.at[3])] } }
+    let sign: Vec<thing.kind.Stroke> = e.sign.map { s => if s.mark { s } else { thing.kind.Stroke { line: s.line, at: [sign_unit(s.at[0]), sign_unit(s.at[1]), sign_unit(s.at[2]), sign_unit(s.at[3])] } } }
     if sign.is_empty() {
         let keys = p.launcher_keys(p.v.front.layout.panel, p.launcher_sizes())
         if !keys.is_empty() { sign = keys[0].sign.clone() }
@@ -150,18 +151,36 @@ fn Page.launcher_acts(p: Page, at: u64) -> Vec<PaneRow> {
     let title: str = if p.settings.launcher is .Some(b) { b.pane.text("title") ?? "" } else { "" }
     let what = p.v.front.rows[at]
     let entry: Option<u64> = .None
+    // what can be pinned that is no installed app: one of the desk's own, and (to the pane alone) one of one file
+    let pin: str = ""
+    let docked = true
     match what {
         .App(i) => {
             out.push(PaneRow { words: "Open", does: .Take(at, false), sign: "sign_open" })
             entry = .Some(i)
         }
-        .File(_) => {
+        .File(k) => {
             out.push(PaneRow { words: "Open", does: .Take(at, false), sign: "sign_open" })
             out.push(PaneRow { words: "Show in folder", does: .Take(at, true), sign: "sign_folder" })
+            // only where the computer has a command that shares one
+            if k < p.search.files.found.len() && !p.system_program(SHARE).is_empty() { out.push(PaneRow { words: "Share", does: .Share(p.search.files.found[k].path.clone()), sign: "sign_share" }) }
         }
         .Open(slab) => {
-            out.push(PaneRow { words: "Open", does: .Take(at, false) })
-            for a in p.open_apps() { if a.id == slab { entry = a.entry } }
+            out.push(PaneRow { words: "Open", does: .Take(at, false), sign: "sign_open" })
+            for a in p.open_apps() {
+                if a.id != slab { continue }
+                entry = a.entry
+                if entry.is_none() && own_at(a.app_id) is .Some(_) { pin = a.app_id.clone() }
+            }
+        }
+        .Own(k) => if k < own_apps().len() {
+            out.push(PaneRow { words: "Open", does: .Take(at, false), sign: "sign_open" })
+            pin = own_apps()[k].id.clone()
+        }
+        .Bundle(k) => if k < p.plane.bundles.apps.len() {
+            out.push(PaneRow { words: "Open", does: .Take(at, false), sign: "sign_open" })
+            pin = "omaplane.app:${p.plane.bundles.apps[k].id}"
+            docked = false
         }
         .Setting(i) => if i < p.settings.table.rows.len() {
             let kind = p.settings.table.rows[i].kind
@@ -174,22 +193,24 @@ fn Page.launcher_acts(p: Page, at: u64) -> Vec<PaneRow> {
         }
         _ => {
             let hint: str = p.v.front.entries[at].hint.clone()
-            out.push(PaneRow { words: if hint.is_empty() { "Open" } else { hint }, does: .Take(at, false) })
+            out.push(PaneRow { words: if hint.is_empty() { "Open" } else { hint }, does: .Take(at, false), sign: "sign_open" })
         }
     }
     if entry is .Some(i) && !p.plane.launchers.is_empty() && i < p.plane.launchers[0].apps.len() && p.plane.launchers[0].apps[i].app_name.is_empty() {
         let id: str = p.plane.launchers[0].apps[i].id.clone()
         for j in 0..p.plane.launchers[0].apps.len() {
-            if p.plane.launchers[0].apps[j].id.starts_with("$id:") { out.push(PaneRow { words: p.plane.launchers[0].apps[j].name.clone(), does: .Start(j) }) }
+            if p.plane.launchers[0].apps[j].id.starts_with("$id:") { out.push(PaneRow { words: p.plane.launchers[0].apps[j].name.clone(), does: .Start(.App(j)) }) }
         }
-        p.launcher_pin_rows(id, title, mut out)
+        p.launcher_pin_rows(id, title, true, mut out)
         let file: str = p.plane.launchers[0].apps[i].file.clone()
         if !file.is_empty() { out.push(PaneRow { words: "Open file location", does: .Folder(file_parent(file)), sign: "sign_folder" }) }
         // Omarchy's own row that removes such an app, where its menu is read: its question comes first
         let program = launch.command_of(p.plane.launchers[0].apps[i].exec)
         let row: str = if program.contains("omarchy-launch-webapp") || program.contains("omarchy-webapp") { "remove.webapp" } else if program.contains("xdg-terminal-exec") { "remove.tui" } else { "remove.package" }
-        if p.omenu.rows.any({ r => r.id == row }) { out.push(PaneRow { words: "Uninstall", does: .Uninstall(row), sign: "sign_uninstall" }) }
+        // a package's remover takes what the system holds, not a person's own starter
+        if (row != "remove.package" || file.starts_with("/usr/")) && p.omenu.rows.any({ r => r.id == row }) { out.push(PaneRow { words: "Uninstall", does: .Uninstall(row), sign: "sign_uninstall" }) }
     }
+    if !pin.is_empty() { p.launcher_pin_rows(pin, title, docked, mut out) }
     out
 }
 
@@ -321,7 +342,8 @@ fn Page.launcher_found_build(mut p: Page, panel: engine.geom.Rect, top: f32, mut
     let y = room.y + room.h + 24.0
     out.push(pane_words(card.cx(), y, card.w - 32.0, e.name, 18.0, 600, engine.palette.INK, 1.0))
     out.push(pane_words(card.cx(), y + 24.0, card.w - 32.0, found_kind(what), 12.0, 400, engine.palette.MUTE, 1.0))
-    if !e.second.is_empty() { out.push(pane_words(card.cx(), y + 44.0, card.w - 32.0, e.second, 12.0, 400, engine.palette.MUTE, 1.0)) }
+    // an open window's "open" stands at the end of its row, not a second time here
+    if !e.second.is_empty() && !(what is .Open(_)) { out.push(pane_words(card.cx(), y + 44.0, card.w - 32.0, e.second, 12.0, 400, engine.palette.MUTE, 1.0)) }
     let y = y + 64.0
     out.push(pane_box(engine.geom.rect(card.x, y, card.w, 1.0), 0.0, L_EDGE))
     let acts = p.launcher_acts(chosen)

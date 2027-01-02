@@ -1,0 +1,332 @@
+/// Many files renamed at once, the rules on plain data: what each name becomes, and why one cannot be. Nothing here
+/// reads or changes a file (rename_many_io.blood does). The rules for finding, casing and numbering follow Microsoft
+/// PowerToys' PowerRename (MIT), and the ways of formatting follow the Mac's Finder; written anew.
+namespace desk.app
+
+/// The three ways: find and replace, add text, a name of one form for all.
+const MANY_REPLACE: u32 = 0
+const MANY_ADD: u32 = 1
+const MANY_FORMAT: u32 = 2
+
+/// What of a name is searched and cased.
+const PART_NAME: u32 = 0
+const PART_ENDING: u32 = 1
+const PART_BOTH: u32 = 2
+
+const CASE_AS: u32 = 0
+const CASE_UPPER: u32 = 1
+const CASE_LOWER: u32 = 2
+const CASE_TITLE: u32 = 3
+const CASE_EACH: u32 = 4
+
+const FORMAT_INDEX: u32 = 0
+const FORMAT_COUNTER: u32 = 1
+const FORMAT_DATE: u32 = 2
+
+/// What is asked of the names. `exact`: case matters; `words`: whole words only; `all`: every match, not the first.
+/// `number`: `${start=1,increment=1,padding=3}` in `with` is the file's number. `before`: added text, or the format's
+/// number, goes before the name.
+struct NameRule {
+    mode: u32 = 0
+    find: str = ""
+    with: str = ""
+    exact: bool = false
+    words: bool = false
+    all: bool = false
+    part: u32 = 0
+    casing: u32 = 0
+    number: bool = false
+    before: bool = false
+    added: str = ""
+    format: u32 = 0
+    base: str = ""
+    start: u64 = 1
+}
+
+/// One of the chosen: its name on the disk, and when it was written, as a name says it.
+struct NameItem { file: str, dir: bool = false, date: str = "" }
+
+/// A line of the list: the name it has, the name it is to have, and why it cannot ("": it can).
+struct Renamed { old: str, new: str, why: str = "" }
+
+// Letters. The standard library cases ASCII only: Latin, Greek and Cyrillic letters are added.
+
+fn lower_of(c: u32) -> u32 {
+    if c >= 65 && c <= 90 { return c + 32 }
+    if c < 128 { return c }
+    if c >= 192 && c <= 222 && c != 215 { return c + 32 }
+    if c == 376 { return 255 }
+    // Latin Extended-A: a capital and its small letter side by side
+    if c >= 256 && c <= 311 || c >= 330 && c <= 375 { return if c % 2 == 0 { c + 1 } else { c } }
+    if c >= 313 && c <= 328 || c >= 377 && c <= 382 { return if c % 2 == 1 { c + 1 } else { c } }
+    if c >= 913 && c <= 939 && c != 930 { return c + 32 }
+    if c >= 1040 && c <= 1071 { return c + 32 }
+    if c >= 1024 && c <= 1039 { return c + 80 }
+    c
+}
+
+fn upper_of(c: u32) -> u32 {
+    if c >= 97 && c <= 122 { return c - 32 }
+    if c < 128 { return c }
+    if c >= 224 && c <= 254 && c != 247 { return c - 32 }
+    if c == 255 { return 376 }
+    if c >= 257 && c <= 311 || c >= 331 && c <= 375 { return if c % 2 == 1 { c - 1 } else { c } }
+    if c >= 314 && c <= 328 || c >= 378 && c <= 382 { return if c % 2 == 0 { c - 1 } else { c } }
+    if c == 962 { return 931 }
+    if c >= 945 && c <= 971 { return c - 32 }
+    if c >= 1072 && c <= 1103 { return c - 32 }
+    if c >= 1104 && c <= 1119 { return c - 80 }
+    c
+}
+
+fn letters(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in text.chars() {
+        let u: u32 = c
+        out.push(u)
+    }
+    out
+}
+
+/// Part of a word: a letter or a digit.
+fn of_a_word(c: u32) -> bool { c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 192 }
+
+fn is_space(c: u32) -> bool { c == 32 || c == 9 || c == 160 }
+
+fn is_mark(c: u32) -> bool { c < 128 && c > 32 && !of_a_word(c) }
+
+// Find and replace.
+
+/// `source` with what is sought replaced, and whether it was found at all.
+fn replaced(source: str, r: NameRule, with: str) -> (str, bool) {
+    let s = letters(source)
+    let f = letters(r.find)
+    if f.is_empty() { return (source.clone(), false) }
+    let out: str = ""
+    let found = false
+    let i: u64 = 0
+    while i < s.len() {
+        let hit = (r.all || !found) && i + f.len() <= s.len()
+        if hit {
+            for k in 0..f.len() {
+                if if r.exact { s[i + k] != f[k] } else { lower_of(s[i + k]) != lower_of(f[k]) } { hit = false }
+            }
+        }
+        if hit && r.words {
+            hit = (i == 0 || !of_a_word(s[i - 1])) && (i + f.len() == s.len() || !of_a_word(s[i + f.len()]))
+        }
+        if hit {
+            out.push(with)
+            found = true
+            i += f.len()
+        } else {
+            out.push(desk.scene.character(s[i]))
+            i += 1
+        }
+    }
+    (out, found)
+}
+
+// Numbers. `${}` in the text put in, with `start=`, `increment=` and `padding=` (PowerRename's).
+
+/// The number said after `key` in a placeholder, or `other`.
+fn said_number(inner: str, key: str, other: i64) -> i64 {
+    for part in std.text.split(inner, ",") {
+        let two = std.text.split(part.trim(), "=")
+        if two.len() != 2 || two[0].trim() != key { continue }
+        return two[1].trim().parse_i64() ?? other
+    }
+    other
+}
+
+fn padded(n: i64, wide: u64) -> str {
+    let digits: str = "${if n < 0 { -n } else { n }}"
+    while digits.len() < wide { digits = "0$digits" }
+    if n < 0 { "-$digits" } else { digits }
+}
+
+/// `with` with each placeholder as the number of the `n`th file (from 0), and whether it had one.
+fn numbered_in(with: str, n: u64) -> (str, bool) {
+    let out: str = ""
+    let any = false
+    let i: u64 = 0
+    while i < with.len() {
+        if with.byte(i) == '$' && i + 1 < with.len() && with.byte(i + 1) == '{' {
+            let end = i + 2
+            while end < with.len() && with.byte(end) != '}' { end += 1 }
+            if end < with.len() {
+                let inner: str = with[i + 2..end].clone()
+                let pad = std.num.max(std.num.min(said_number(inner, "padding", 0), 40), 0).to_u64()
+                let value = std.i64.wrapping_add(said_number(inner, "start", 0), std.i64.wrapping_mul(n.to_i64(), said_number(inner, "increment", 1)))
+                out.push(padded(value, pad))
+                any = true
+                i = end + 1
+                continue
+            }
+        }
+        let next = i + 1
+        while next < with.len() && !with.is_char_boundary(next) { next += 1 }
+        out.push(with[i..next])
+        i = next
+    }
+    (out, any)
+}
+
+// Casing.
+
+// (the list is PowerRename's: ../LICENSE-PowerToys)
+const SMALL_WORDS: [str; 16] = ["a", "an", "to", "the", "at", "by", "for", "in", "of", "on", "up", "and", "as", "but", "or", "nor"]
+
+/// `text` with every letter made large or small, or each word with a large first letter (`Title`: the small words
+/// stay small, but not the first and the last).
+fn cased(text: str, how: u32) -> str {
+    let s = letters(text)
+    if how == CASE_UPPER || how == CASE_LOWER {
+        let out: str = ""
+        for c in s { out.push(desk.scene.character(if how == CASE_UPPER { upper_of(c) } else { lower_of(c) })) }
+        return out
+    }
+    if how != CASE_TITLE && how != CASE_EACH { return text.clone() }
+    // marks and spaces at the end are no words
+    let end = s.len()
+    while end > 0 && (is_space(s[end - 1]) || is_mark(s[end - 1])) { end -= 1 }
+    let out: str = ""
+    let first = true
+    for i in 0..s.len() {
+        if i >= end {
+            out.push(desk.scene.character(s[i]))
+            continue
+        }
+        // a new word, unless the mark before is the apostrophe inside one
+        let starts = i == 0 || is_space(s[i - 1]) || is_mark(s[i - 1]) && (s[i - 1] != 39 || i == 1 || is_mark(s[i - 2]) || is_space(s[i - 2]))
+        if !starts || is_space(s[i]) || is_mark(s[i]) {
+            out.push(desk.scene.character(lower_of(s[i])))
+            continue
+        }
+        let word: str = ""
+        let k = i
+        while k < end && !is_space(s[k]) && !is_mark(s[k]) {
+            word.push(desk.scene.character(lower_of(s[k])))
+            k += 1
+        }
+        let small = how == CASE_TITLE && !first && k != end && SMALL_WORDS.any({ w => w == word })
+        out.push(desk.scene.character(if small { lower_of(s[i]) } else { upper_of(s[i]) }))
+        if !small { first = false }
+    }
+    out
+}
+
+/// `name` without the spaces at its ends.
+fn unspaced(name: str) -> str { name.trim().clone() }
+
+// The names.
+
+/// A name and its ending (with its dot). A folder has none.
+fn name_parts(file: str, dir: bool) -> (str, str) {
+    let at = ending_at(file, dir)
+    (file[0..at].clone(), file[at..file.len()].clone())
+}
+
+/// The name `item`, the `n`th that a number goes to, is to have, and whether it took a number.
+fn new_name(r: NameRule, item: NameItem, n: u64) -> (str, bool) {
+    let (stem, ending) = name_parts(item.file, item.dir)
+    if r.mode == MANY_ADD {
+        if r.added.is_empty() { return (item.file.clone(), false) }
+        return (if r.before { "${r.added}${item.file}" } else { "$stem${r.added}$ending" }, false)
+    }
+    if r.mode == MANY_FORMAT {
+        let base: str = if r.base.is_empty() { stem.clone() } else { r.base.clone() }
+        let mark: str = if r.format == FORMAT_DATE { item.date.clone() } else { padded(std.i64.wrapping_add(r.start.to_i64(), n.to_i64()), if r.format == FORMAT_COUNTER { 5u64 } else { 0u64 }) }
+        return (if r.before { "$mark $base$ending" } else { "$base $mark$ending" }, true)
+    }
+    // find and replace, then casing, on the part asked for
+    let dotless: str = if ending.is_empty() { "" } else { ending[1..ending.len()].clone() }
+    let part: u32 = if item.dir { PART_NAME } else { r.part }
+    // a folder has no ending, and a file without one has nothing to search there
+    if r.part == PART_ENDING && (item.dir || dotless.is_empty()) { return (item.file.clone(), false) }
+    let source: str = if part == PART_NAME { stem.clone() } else if part == PART_ENDING { dotless.clone() } else { item.file.clone() }
+    let with: str = r.with.clone()
+    let placed = false
+    if r.number {
+        let (said, any) = numbered_in(r.with, n)
+        with = said
+        placed = any
+    }
+    let (made, found) = replaced(source, r, with)
+    // with nothing sought, a number still numbers: the text put in is the name, else the name has it after
+    let unsought = r.number && r.find.is_empty()
+    let numbering = r.number && (found || unsought)
+    if unsought { made = if r.with.is_empty() { source.clone() } else { with.clone() } }
+    if numbering && !placed { made = "$made (${r.start.to_i64() + n.to_i64()})" }
+    let out: str = if part == PART_NAME { "$made$ending" } else if part == PART_ENDING { if made.is_empty() { stem.clone() } else { "$stem.$made" } } else { made.clone() }
+    if r.casing != CASE_AS {
+        let (a, b) = name_parts(out, item.dir)
+        let every = r.casing == CASE_UPPER || r.casing == CASE_LOWER
+        // an ending has no words to begin, and a whole name's words are those before its ending
+        if part == PART_ENDING { if every { out = "$a${cased(b, r.casing)}" } }
+        else if part == PART_BOTH && every { out = cased(out, r.casing) }
+        else { out = "${cased(a, r.casing)}$b" }
+    }
+    if out != item.file { out = unspaced(out) }
+    (out, numbering)
+}
+
+/// Why `new` cannot be the name of the file now called `old`, on its own.
+fn new_refused(old: str, new: str) -> str {
+    let why = name_refused(new)
+    // one that is hidden already may stay so
+    if old.starts_with(".") && why.starts_with("a name that begins") { return if new.len() > NAME_MOST { "the name is too long" } else { "" } }
+    why
+}
+
+/// Every chosen name and what it is to become, and why those that cannot. `there_names`: every name in the folder now.
+/// Nothing at all is renamed while one line says why.
+fn names_planned(r: NameRule, items: [NameItem], there_names: Map<str, bool>) -> Vec<Renamed> {
+    let out: Vec<Renamed> = []
+    let n: u64 = 0
+    // two of one date are told apart by a number
+    let dated: Map<str, u64> = Map.new()
+    for item in items {
+        let (new, numbering) = new_name(r, item, n)
+        if numbering { n += 1 }
+        if r.mode == MANY_FORMAT && r.format == FORMAT_DATE {
+            let had: u64 = dated.lookup(new) ?? 0u64
+            dated.insert(new.clone(), had + 1)
+            if had > 0 {
+                let (stem, ending) = name_parts(new, item.dir)
+                new = "$stem ${had + 1}$ending"
+            }
+        }
+        out.push(Renamed { old: item.file.clone(), new })
+    }
+    let taken: Map<str, u64> = Map.new()
+    let leaving: Map<str, bool> = Map.new()
+    for row in out {
+        taken.insert(row.new.clone(), (taken.lookup(row.new) ?? 0u64) + 1)
+        if row.new != row.old { leaving.insert(row.old.clone(), true) }
+    }
+    for i in 0..out.len() {
+        let old: str = out[i].old.clone()
+        let new: str = out[i].new.clone()
+        let why: str = ""
+        if !there_names.contains(old) {
+            why = "it is no longer there"
+        } else if new != old {
+            why = new_refused(old, new)
+            if why.is_empty() && (taken.lookup(new) ?? 0u64) > 1 { why = "two files would have this name" }
+            if why.is_empty() && there_names.contains(new) && !leaving.contains(new) { why = "something with that name is there" }
+        }
+        out[i].why = why
+    }
+    out
+}
+
+/// How many lines change a name, and how many cannot.
+fn names_counted(rows: [Renamed]) -> (u64, u64) {
+    let change: u64 = 0
+    let bad: u64 = 0
+    for row in rows {
+        if !row.why.is_empty() { bad += 1 } else if row.new != row.old { change += 1 }
+    }
+    (change, bad)
+}

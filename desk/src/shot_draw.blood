@@ -1,0 +1,253 @@
+/// A screenshot on the view (shot_run.blood): the still picture, darkened outside what is to be taken, the area's
+/// line and handles and the window's wash, as quads of the front layer's pictures; the bar of choices as a page of
+/// that layer, over them; and the small picture afterwards. Every measure and colour of it is the look's
+/// (`looks/shot/`), the bar's keys and pane those of the look's material.
+namespace desk.app
+
+/// The bar's page: its solids, ink and shading, and the numbers the shaders take.
+struct ShotPage {
+    scene: desk.scene.Scene
+    anim: engine.anim.Anim
+    parts: Vec<desk.scene.Part> = []
+    globals: Vec<f32> = []
+    /// Of which glass it is, by one over its number (kit.glass); 0: solid.
+    of: u32 = 0
+    old: bool = true
+    /// The atlas of letters was emptied while it was built.
+    again: bool = false
+}
+
+/// The three kinds' signs, lines in a box of 32 (`Scene.key_sign`): a dashed corner for an area, a window with
+/// its title bar, a screen on its foot.
+fn shot_sign(kind: ShotKind) -> str {
+    match kind {
+        .Area => "5 10 5 5 10 5; 14 5 18 5; 22 5 27 5 27 10; 27 14 27 18; 27 22 27 27 22 27; 18 27 14 27; 10 27 5 27 5 22; 5 18 5 14"
+        .Window => "5 6 27 6 27 26 5 26 5 6; 5 12 27 12"
+        .Screen => "4 5 28 5 28 22 4 22 4 5; 16 22 16 27; 10 27 22 27"
+    }
+}
+
+/// The bar's parts: its ground, the close key, a key for each kind with its sign, and the key that takes it.
+fn shot_parts(l: ShotLook, bar: ShotBar, on: ShotKind, plate: kit.look.Plate) -> Vec<desk.scene.Part> {
+    let out: Vec<desk.scene.Part> = []
+    out.push(desk.scene.Part { item: 3, extra: l.radius, ..desk.scene.part(desk.scene.SLAB, "", bar.panel, 0) })
+    out.push(desk.scene.Part { text: "✕", plate, ..desk.scene.part(desk.scene.KEY, "shot:close", bar.close, 1) })
+    for m in bar.modes {
+        let chosen = m.0 == on
+        out.push(desk.scene.Part { plate, sign: browse_strokes(shot_sign(m.0)), ..desk.scene.part(if chosen { desk.scene.PRIMARY } else { desk.scene.KEY }, "shot:${m.0.name()}", m.1, 1) })
+    }
+    if bar.go.w > 0.0 { out.push(desk.scene.Part { text: l.go.clone(), plate, ..desk.scene.part(desk.scene.KEY, "shot:go", bar.go, 1) }) }
+    out
+}
+
+/// How the page is lit: the night, the accent and its tint, whether things move, and the view's size.
+@derive(Copy)
+struct ShotLit { night: bool, accent: kit.colour.Accent, tint: f32, reduced: bool, lettering: bool, w: f32, h: f32 }
+
+/// The parts made into solids, ink, shade and the shaders' numbers.
+fn ShotPage.build(mut b: ShotPage, mut text: engine.text.Type, look: kit.look.Look, model: desk.scene.Model, seat: desk.scene.Seat, move parts: Vec<desk.scene.Part>, lit: ShotLit) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let (w, h) = (lit.w, lit.h)
+    let view = front_view()
+    let edit = desk.scene.Editor.new()
+    let of = look.panes[kit.glass.DIALOGS]
+    if b.parts.len() != parts.len() { b.anim = engine.anim.Anim.new(2 * parts.len()) }
+    b.anim.reduced = lit.reduced
+    b.parts = move parts
+    b.of = of
+    b.scene.glass = of != 0
+    b.scene.card.view = view
+    b.scene.card.lettering = lit.lettering
+    b.scene.solid(look, b.parts, model, seat, mut b.anim, w, h)
+    b.scene.front_ink(mut text, look, b.parts, model, seat, edit)
+    // the atlas ran full and was emptied while this was built: once more
+    b.again = text.refilled()
+    if b.again { b.scene.front_ink(mut text, look, b.parts, model, seat, edit) }
+    b.scene.shade(look, w, h)
+    kit.look.globals(mut b.globals, look, lit.night, lit.accent, w, h, view, b.scene.card.sheets.len())
+    kit.look.sections(mut b.globals, look.paint.theme(lit.night), lit.accent, lit.tint)
+    if of != 0 { kit.glass.words(mut b.globals, look.glasses[(of - 1).to_u64()], look.paint.theme(lit.night), lit.accent, lit.night) }
+    b.old = false
+}
+
+/// This page to the card, in the slot of the search and the menus.
+fn ShotPage.send(b: ShotPage, g: u64) needs { engine.ffi.Front } {
+    engine.ffi.Front.mesh(g, engine.ffi.OVER, b.scene.card.mesh.verts, b.scene.card.mesh.index)
+    engine.ffi.Front.shade(g, engine.ffi.OVER, b.scene.card.elems, b.scene.card.surfs, b.scene.card.cells, b.scene.card.near, b.scene.card.covers)
+    engine.ffi.Front.ink(g, engine.ffi.OVER, b.scene.card.inks)
+    engine.ffi.Front.globals(g, engine.ffi.OVER, b.globals)
+}
+
+/// Builds the bar's page for the view at hand.
+fn Page.shot_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.shot.bar.is_empty() {
+        let scene = desk.scene.Scene.new()
+        scene.bare = true
+        p.shot.bar.push(ShotPage { scene, anim: engine.anim.Anim.new(0) })
+    }
+    let look = p.look
+    let flat = look.chrome.dialog.plate
+    let n = if p.night { 1u64 } else { 0u64 }
+    let plate = kit.look.Plate { radius: flat.radius, fill: [flat.fill[n]; 2], line: [flat.line[n]; 2], top: [flat.top[n]; 2], foot: [flat.foot[n]; 2] }
+    let parts = if p.picking() { p.loupe_parts() } else { shot_parts(p.shot.look, p.shot_bar_here(), p.shot.kind, plate) }
+    let named: str = match p.shot.hover {
+        .Close => "shot:close"
+        .Go => "shot:go"
+        .Mode(k) => "shot:${k.name()}"
+        _ => ""
+    }
+    let hover: u32 = 0
+    let pressed: u32 = 0
+    for i in 0..parts.len() {
+        if named.is_empty() || parts[i].name != named { continue }
+        hover = (i + 1).to_u32()
+        if p.shot.held == p.shot.hover { pressed = hover }
+    }
+    let lit = ShotLit { night: p.night, accent: p.accented, tint: p.settings.habit.tint / 100.0, reduced: p.v.anim.reduced, lettering: p.v.scene.card.lettering, w: p.v.w.to_f32(), h: p.v.h.to_f32() }
+    p.shot.bar[0].build(mut p.text, look, p.plane.model, desk.scene.Seat { hover, pressed, focus: 0, role: 0 }, move parts, lit)
+    // the plane's names were in the atlas that was emptied
+    if p.shot.bar[0].again {
+        p.v.ink_old = true
+        p.pictures_old()
+    }
+}
+
+/// The bar as the page the search and the menus draw on: sends it if it is new, adds its quads and says what the
+/// picture has of it.
+fn Page.shot_page(mut p: Page, g: u64, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ffi.FrontPage needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.shot.bar.is_empty() || p.shot.bar[0].old { p.shot_build() }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    // sent with every frame that has it: the slot is the search's and the menus' too
+    p.text.upload(g)
+    p.shot.bar[0].send(g)
+    // and theirs goes again when they come
+    p.v.front.unsent = p.v.front.used
+    // the loupe's words lie on its own picture: no pane and no shadow of the page's
+    if p.picking() {
+        return engine.ffi.FrontPage { there: true, seen: 1.0, shadows: 0, icons: 0, clip: [0, 0, w.to_u32(), h.to_u32()], glass: 0, under: [0, 0, 0, 0], pane: kit.glass.drawn(p.look.glasses[0], p.night) }
+    }
+    let of = p.shot.bar[0].of
+    let numbers: [f32; 49] = p.look.glasses[(std.num.max(of, 1) - 1).to_u64()]
+    let strength = (if p.night { SHADOW_NIGHT } else { SHADOW_DAY }) * if of != 0 { kit.glass.shadow(numbers) } else { 1.0 } * p.look.shadows
+    let panel = p.shot_bar_here().panel
+    let radius = std.f32.min(p.shot.look.radius, panel.half_least())
+    let shadows: u32 = 0
+    if of != 0 {
+        shadows = pane_shade(mut quads, w, h, numbers, panel, radius, 1.0, p.look.shadows, p.night, strength, 0.0)
+    } else {
+        shadow_quad(mut quads, w, h, panel, radius, .None, strength)
+        shadows = 1
+    }
+    let cuts: Vec<kit.glass.Cut> = []
+    for cut in p.shot.bar[0].scene.panes { cuts.push(cut) }
+    let (glass, covered) = kit.glass.panes(mut quads, numbers, w, h, cuts.view_of(), 0.0, p.night)
+    let under: [u32; 4] = [0, 0, 0, 0]
+    if covered is .Some(o) { under = clip_of(w, h, o) }
+    engine.ffi.FrontPage { there: true, seen: 1.0, shadows, icons: 0, clip: [0, 0, w.to_u32(), h.to_u32()], glass, under, pane: kit.glass.drawn(numbers, p.night) }
+}
+
+/// The front layer's pictures as they are gathered: the quads of each, and how it is drawn.
+struct ShotPaint { w: f32, h: f32, out: Vec<engine.ffi.FrontWindow> = [], quads: Vec<engine.ffi.FrontVertex> }
+
+/// A quad over `r` showing the texels `tex` (x0 y0 x1 y1) of the picture `key`, `seen` of it, its corners rounded
+/// to `round` px. With `key` 0 it is a plain colour: `tex` says -1 and the colour.
+fn ShotPaint.quad(mut s: ShotPaint, key: u64, r: engine.geom.Rect, tex: [f32; 4], seen: f32, round: f32) {
+    if r.w <= 0.0 || r.h <= 0.0 || seen <= 0.0 { return }
+    let first = s.quads.len().to_u32()
+    // the corners' radius, and the quad's size in it; a square one has corners too small to be seen
+    let cut: (f32, f32) = if round > 0.0 { (r.w / std.f32.min(round, r.half_least()), r.h / std.f32.min(round, r.half_least())) } else { (4000.0, 4000.0) }
+    for c in [(0u64, 0u64), (1u64, 0u64), (1u64, 1u64), (0u64, 0u64), (1u64, 1u64), (0u64, 1u64)] {
+        let x = r.x + c.0.to_f32() * r.w
+        let y = r.y + c.1.to_f32() * r.h
+        s.quads.push(engine.ffi.FrontVertex { a: [x / s.w * 2.0 - 1.0, 1.0 - y / s.h * 2.0, tex[c.0 * 2], tex[c.1 * 2 + 1]], b: [c.0.to_f32(), c.1.to_f32(), cut.0, cut.1] })
+    }
+    s.out.push(engine.ffi.FrontWindow { key, first, count: 6, under: engine.ffi.OVER_PAGES, seen: std.f32.round(std.f32.min(seen, 1.0) * 255.0).to_u32() })
+}
+
+fn ShotPaint.plain(mut s: ShotPaint, r: engine.geom.Rect, colour: u32, seen: f32, round: f32 = 0.0) {
+    s.quad(0, r, [-1.0, colour.to_f32(), -1.0, colour.to_f32()], seen, round)
+}
+
+/// A line `wide` px round the inside of `r`'s edge, from just outside it.
+fn ShotPaint.frame(mut s: ShotPaint, r: engine.geom.Rect, wide: f32, colour: u32) {
+    if wide <= 0.0 { return }
+    s.plain(engine.geom.rect(r.x - wide, r.y - wide, r.w + 2.0 * wide, wide), colour, 1.0)
+    s.plain(engine.geom.rect(r.x - wide, r.y + r.h, r.w + 2.0 * wide, wide), colour, 1.0)
+    s.plain(engine.geom.rect(r.x - wide, r.y, wide, r.h), colour, 1.0)
+    s.plain(engine.geom.rect(r.x + r.w, r.y, wide, r.h), colour, 1.0)
+}
+
+/// The whole but `lit`, darkened by `dim`.
+fn ShotPaint.dim(mut s: ShotPaint, lit: engine.geom.Rect, dim: f32) {
+    if lit.w <= 0.0 || lit.h <= 0.0 {
+        s.plain(engine.geom.rect(0.0, 0.0, s.w, s.h), 0, dim)
+        return
+    }
+    s.plain(engine.geom.rect(0.0, 0.0, s.w, lit.y), 0, dim)
+    s.plain(engine.geom.rect(0.0, lit.y + lit.h, s.w, s.h - lit.y - lit.h), 0, dim)
+    s.plain(engine.geom.rect(0.0, lit.y, lit.x, lit.h), 0, dim)
+    s.plain(engine.geom.rect(lit.x + lit.w, lit.y, s.w - lit.x - lit.w, lit.h), 0, dim)
+}
+
+fn shot_rect(a: Area) -> engine.geom.Rect { engine.geom.rect(a.x0.to_f32(), a.y0.to_f32(), a.w().to_f32(), a.h().to_f32()) }
+
+/// The pictures of the view at hand: the still screen and what lies on it, and the small picture. They go after the
+/// quads already counted.
+fn Page.shot_quads(mut p: Page, mut windows: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    p.shot.stale = false
+    let s = ShotPaint { w: p.v.w.to_f32(), h: p.v.h.to_f32(), quads: [] }
+    if p.shot_up() { p.shot_paint(mut s) }
+    p.colour_note_paint(mut s)
+    if p.shot_thumb_here() {
+        let l = p.shot.look
+        let r = p.shot_thumb_at()
+        let first = s.quads.len().to_u32()
+        shadow_quad(mut s.quads, s.w, s.h, r.grow(2.0), l.thumb_radius, .None, if p.night { SHADOW_NIGHT } else { SHADOW_DAY })
+        s.out.push(engine.ffi.FrontWindow { key: engine.ffi.SHADOW_KEY, first, count: 6, under: engine.ffi.OVER_PAGES })
+        s.plain(r.grow(2.0), l.line, 1.0, l.thumb_radius + 2.0)
+        s.quad(SHOT_THUMB, r, [0.0, 0.0, p.shot.thumb.w.to_f32(), p.shot.thumb.h.to_f32()], 1.0, l.thumb_radius)
+    }
+    let base = quads.len().to_u32()
+    for v in s.quads { quads.push(v) }
+    for o in s.out { windows.push(engine.ffi.FrontWindow { first: o.first + base, ..o }) }
+}
+
+fn Page.shot_paint(p: Page, mut s: ShotPaint) {
+    let l = p.shot.look
+    let whole = engine.geom.rect(0.0, 0.0, s.w, s.h)
+    s.quad(SHOT_KEY, whole, [0.0, 0.0, p.shot.w.to_f32(), p.shot.h.to_f32()], 1.0, 0.0)
+    // nothing is darkened for a colour: its colours are what is looked at
+    if p.picking() {
+        p.loupe_paint(mut s)
+        return
+    }
+    if p.shot.kind == .Screen {
+        s.dim(engine.geom.rect(0.0, 0.0, 0.0, 0.0), l.dim * 0.5)
+        s.frame(whole.grow(-2.0 * l.line_w), 2.0 * l.line_w, l.line)
+    } else if p.shot.kind == .Window {
+        let lit: Option<Area> = if p.shot.lit != 0 { p.shot_window_box(p.shot.lit) } else { Option<Area>.None }
+        if lit is .Some(a) {
+            let r = shot_rect(a)
+            s.dim(r, l.dim)
+            s.plain(r, l.lit, l.lit_by, p.shot_corner(p.shot.lit))
+            s.frame(r, 2.0 * l.line_w, l.lit)
+        } else {
+            s.dim(engine.geom.rect(0.0, 0.0, 0.0, 0.0), l.dim)
+        }
+    } else {
+        let a = p.shot.area
+        if a.none() {
+            s.dim(engine.geom.rect(0.0, 0.0, 0.0, 0.0), l.dim)
+            return
+        }
+        let r = shot_rect(a)
+        s.dim(r, l.dim)
+        s.frame(r, l.line_w, l.line)
+        let half = std.f32.floor(l.handle * 0.5)
+        for at in [(0.0f32, 0.0f32), (0.5, 0.0), (1.0, 0.0), (0.0, 0.5), (1.0, 0.5), (0.0, 1.0), (0.5, 1.0), (1.0, 1.0)] {
+            let h = engine.geom.rect(std.f32.round(r.x + at.0 * r.w) - half, std.f32.round(r.y + at.1 * r.h) - half, l.handle, l.handle)
+            s.plain(h.grow(1.0), 0, 0.35, if l.handle_round { h.w } else { 0.0 })
+            s.plain(h, l.line, 1.0, if l.handle_round { h.w } else { 0.0 })
+        }
+    }
+}

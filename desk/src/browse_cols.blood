@@ -1,0 +1,332 @@
+/// The column view: the folders from the home (or the top) down to the window's, a column each, and beside the last
+/// what is chosen in it. The window's folder and choice are as in the other views; the columns before it are listings
+/// of their own, kept in `trail`.
+namespace desk.app
+
+const VIEW_COLUMNS: u32 = 2
+/// The most listings kept for the columns.
+const TRAIL_MOST: u64 = 24
+
+/// A folder listed for a column. `serial`: what it was last asked.
+struct FilesTrail { folder: str, serial: u64 = 0, entries: Vec<FileEntry> = [] }
+
+/// How far the column of `folder` is scrolled, and how far it may be; `wide`: how wide it was dragged (0: the look's). `next`: what is chosen in it, as last brought
+/// into sight; from then on the wheel has it.
+struct ColRoll { folder: str, next: str = "", scroll: f32 = 0.0, most: f32 = 0.0, wide: f32 = 0.0 }
+
+/// The folders of the columns for `folder`, the first the home, the Trash or `/`, the last `folder` itself.
+fn browse_chain(folder: str, home: str, trash: str) -> Vec<str> {
+    // (Recents lies in no folder)
+    if !folder.starts_with("/") { return [folder.clone()] }
+    let root: str = "/"
+    let bin = "$trash/files"
+    if folder == home || folder.starts_with("$home/") { root = home.clone() }
+    if !trash.is_empty() && (folder == bin || folder.starts_with("$bin/")) { root = bin.clone() }
+    let back: Vec<str> = [folder.clone()]
+    let at: str = folder.clone()
+    while at != root && at != "/" {
+        at = folder_of(at)
+        back.push(at.clone())
+    }
+    let out: Vec<str> = []
+    for i in 0..back.len() { out.push(back[back.len() - 1 - i].clone()) }
+    out
+}
+
+fn Page.browse_trail_at(p: Page, folder: str) -> Option<u64> {
+    for i in 0..p.plane.browse.trail.len() { if p.plane.browse.trail[i].folder == folder { return .Some(i) } }
+    .None
+}
+
+/// The listing of `folder` is kept as it is known now.
+fn Page.browse_trail_keep(mut p: Page, folder: str, entries: Vec<FileEntry>) {
+    if p.browse_trail_at(folder) is .Some(i) {
+        p.plane.browse.trail[i].entries = entries.clone()
+        return
+    }
+    if p.plane.browse.trail.len() >= TRAIL_MOST { let _ = p.plane.browse.trail.remove(0) catch { std.NotFound { .. } => { return } } }
+    p.plane.browse.trail.push(FilesTrail { folder: folder.clone(), entries: entries.clone() })
+}
+
+/// `folder` is asked for, for its column.
+fn Page.browse_trail_list(mut p: Page, folder: str) {
+    if p.browse_trail_at(folder).is_none() { p.browse_trail_keep(folder, []) }
+    let .Some(at) = p.browse_trail_at(folder) else { return }
+    p.plane.browse.serial += 1
+    let serial = p.plane.browse.serial
+    p.plane.browse.trail[at].serial = serial
+    p.plane.browse.jobs.push(BrowseJob { serial, folder: folder.clone(), watch: -1 })
+}
+
+/// The folders before the window's are asked for; `again`: those already kept too.
+fn Page.browse_trail_ask(mut p: Page, k: u64, again: bool) {
+    let chain = browse_chain(p.plane.browse.wins[k].folder, p.plane.browse.home, p.plane.browse.trash)
+    for i in 0..chain.len() - 1 {
+        if chain.len() - i > 8 { continue }
+        if again || p.browse_trail_at(chain[i]).is_none() { p.browse_trail_list(chain[i]) }
+    }
+}
+
+/// A reading that a column waits for.
+fn Page.browse_trail_got(mut p: Page, got: BrowseRead) {
+    for i in 0..p.plane.browse.trail.len() {
+        if p.plane.browse.trail[i].serial == got.serial && p.plane.browse.trail[i].folder == got.folder {
+            p.plane.browse.trail[i].entries = got.entries.clone()
+            p.settings_redraw()
+        }
+    }
+}
+
+/// A column's files as the window orders them.
+fn Page.browse_trail_shown(p: Page, k: u64, folder: str) -> Vec<FileEntry> {
+    let .Some(i) = p.browse_trail_at(folder) else { return [] }
+    let w: FilesWin = p.plane.browse.wins[k].brief()
+    arranged(p.plane.browse.trail[i].entries.view_of(), w.hidden, w.by, w.turned, p.plane.browse.look.folders_first)
+}
+
+/// The place of `folder`'s column in the window's `rolled`.
+fn Page.browse_rolled(mut p: Page, k: u64, folder: str) -> u64 {
+    for i in 0..p.plane.browse.wins[k].rolled.len() { if p.plane.browse.wins[k].rolled[i].folder == folder { return i } }
+    if p.plane.browse.wins[k].rolled.len() >= TRAIL_MOST { p.plane.browse.wins[k].rolled = [] }
+    p.plane.browse.wins[k].rolled.push(ColRoll { folder: folder.clone() })
+    p.plane.browse.wins[k].rolled.len() - 1
+}
+
+/// The least a column of the column view is dragged to, and the most.
+const COL_LEAST: f32 = 120.0
+const COL_MOST: f32 = 600.0
+/// The most folders whose column's width is kept.
+const COL_KEPT: u64 = 64
+
+/// The width `said` keeps for the column of `folder` (0: none).
+fn col_kept(said: str, folder: str) -> f32 {
+    for line in std.text.split(said, "\n") {
+        let tab = line.find("\t") ?? continue
+        if line[tab + 1..line.len()] == folder { return std.f32.clamp(browse_number(line[0..tab].clone(), 0.0), COL_LEAST, COL_MOST) }
+    }
+    0.0
+}
+
+/// `said` with `folder`'s column `wide` across, as the newest line; the oldest go past `COL_KEPT`.
+fn col_keep(said: str, folder: str, wide: f32) -> str {
+    let lines: Vec<str> = []
+    for line in std.text.split(said, "\n") {
+        let tab = line.find("\t") ?? continue
+        if line[tab + 1..line.len()] != folder { lines.push(line.clone()) }
+    }
+    lines.push("${std.f32.round(wide).to_u32()}\t$folder")
+    let from = if lines.len() > COL_KEPT { lines.len() - COL_KEPT } else { 0u64 }
+    let out: str = ""
+    for i in from..lines.len() { out.push("${lines[i]}\n") }
+    out
+}
+
+/// A drag of a column's edge has ended: that folder's column is this wide in the windows to come.
+fn Page.browse_col_keep(mut p: Page, id: u32, folder: str) needs { std.sys.Fs } {
+    let .Some(k) = p.browse_index(id) else { return }
+    p.plane.browse.kept_cols = col_keep(p.plane.browse.kept_cols, folder, p.browse_col_wide(k, folder))
+    p.browse_view_keep("column-view", p.plane.browse.kept_cols)
+}
+
+fn Page.browse_col_wide(p: Page, k: u64, folder: str) -> f32 {
+    for i in 0..p.plane.browse.wins[k].rolled.len() {
+        if p.plane.browse.wins[k].rolled[i].folder == folder && p.plane.browse.wins[k].rolled[i].wide > 0.0 { return p.plane.browse.wins[k].rolled[i].wide }
+    }
+    let kept = col_kept(p.plane.browse.kept_cols, folder)
+    if kept > 0.0 { return kept }
+    p.plane.browse.look.col_wide
+}
+
+/// A press on the line at the right of the column `depth` of the chain: it is dragged wider or narrower.
+fn Page.browse_col_edge(mut p: Page, k: u64, depth: u64, x: f32, y: f32) {
+    let chain = browse_chain(p.plane.browse.wins[k].folder, p.plane.browse.home, p.plane.browse.trash)
+    if depth >= chain.len() { return }
+    let wide = p.browse_col_wide(k, chain[depth])
+    p.plane.browse.drag = .Some(FilesDrag { from: p.plane.browse.wins[k].id, folder: p.plane.browse.wins[k].folder.clone(), paths: [], start: [x, y], now: [x, y], edge: "column", file: chain[depth].clone(), widths: [("column", wide)] })
+}
+
+/// The folder whose column stands at `depth`: one of the chain, or after the window's own the folder chosen in it.
+fn Page.browse_col_folder(p: Page, k: u64, depth: u64) -> Option<str> {
+    let chain = browse_chain(p.plane.browse.wins[k].folder, p.plane.browse.home, p.plane.browse.trash)
+    if depth < chain.len() { return .Some(chain[depth].clone()) }
+    let peeked: str = p.plane.browse.wins[k].peeked.clone()
+    if depth > chain.len() || peeked.is_empty() { return .None }
+    .Some(peeked)
+}
+
+/// The wheel over the column `depth`.
+fn Page.browse_col_wheel(mut p: Page, k: u64, depth: u64, down: f32) {
+    let .Some(folder) = p.browse_col_folder(k, depth) else { return }
+    let i = p.browse_rolled(k, folder)
+    let c: ColRoll = p.plane.browse.wins[k].rolled[i].clone()
+    let to = std.f32.clamp(c.scroll + down * p.plane.browse.look.row * 3.0, 0.0, c.most)
+    if to == c.scroll { return }
+    p.plane.browse.wins[k].rolled[i].scroll = to
+    p.settings_redraw()
+}
+
+/// A press in a column that is not the window's own: entry `n` of the column at `depth`.
+fn Page.browse_col_press(mut p: Page, k: u64, depth: u64, n: u64) {
+    let .Some(folder) = p.browse_col_folder(k, depth) else { return }
+    let shown = p.browse_trail_shown(k, folder)
+    if n >= shown.len() {
+        p.browse_go(k, folder)
+        return
+    }
+    let path = if folder == "/" { "/${shown[n].file}" } else { "$folder/${shown[n].file}" }
+    if shown[n].dir {
+        p.browse_go(k, path)
+    } else {
+        p.browse_go(k, folder)
+        p.browse_pick(k, shown[n].file.clone())
+    }
+}
+
+/// The arrows in the column view. A folder chosen is gone into, so that its column stands beside it; with nothing
+/// chosen the window's folder is what is chosen, in the column before.
+fn Page.browse_col_key(mut p: Page, k: u64, key: u32, shift: bool) {
+    let folder: str = p.plane.browse.wins[k].folder.clone()
+    let chain = browse_chain(folder, p.plane.browse.home, p.plane.browse.trash)
+    let none = p.plane.browse.wins[k].picked.is_empty()
+    if key == KEY_LEFT {
+        if !none {
+            p.plane.browse.wins[k].picked.clear()
+        } else if chain.len() > 1 {
+            p.browse_go(k, chain[chain.len() - 2].clone())
+        }
+    } else if key == KEY_RIGHT {
+        if none && !p.plane.browse.wins[k].shown.is_empty() { p.browse_step(k, 1, false) }
+        p.browse_col_into(k)
+    } else if none && chain.len() > 1 {
+        // along the column before
+        let up: str = chain[chain.len() - 2].clone()
+        let shown = p.browse_trail_shown(k, up)
+        let name = last_name(folder)
+        for i in 0..shown.len() {
+            if shown[i].file != name { continue }
+            let to = if key == KEY_UP { if i == 0 { 0u64 } else { i - 1 } } else { std.num.min(i + 1, shown.len() - 1) }
+            p.browse_col_press(k, chain.len() - 2, to)
+            return
+        }
+    } else {
+        p.browse_step(k, if key == KEY_UP { -1 } else { 1 }, shift)
+        if !shift { p.browse_col_into(k) }
+    }
+}
+
+/// The one folder chosen is gone into.
+fn Page.browse_col_into(mut p: Page, k: u64) {
+    if p.plane.browse.wins[k].picked.len() != 1 { return }
+    let file: str = p.plane.browse.wins[k].picked[0].clone()
+    if p.browse_entry(k, file) is .Some(i) && p.plane.browse.wins[k].shown[i].dir { p.browse_go(k, p.browse_path(k, file)) }
+}
+
+/// The column of `folder` at `depth`, drawn `wide` across from `at`; `next`: the name chosen in it ("": none),
+/// `active`: that one is what the keys are on.
+fn Page.browse_col_list(mut p: Page, k: u64, mut l: Laid, depth: u64, folder: str, next: str, active: bool, at: f32, y: f32, wide: f32, high: f32) {
+    let look = p.plane.browse.look.clone()
+    let pick = if p.night { look.pick_night } else { look.pick }
+    let shown = p.browse_trail_shown(k, folder)
+    let n = p.browse_rolled(k, folder)
+    let roll: ColRoll = p.plane.browse.wins[k].rolled[n].clone()
+    roll.most = std.f32.max(shown.len().to_f32() * look.row + 12.0 - high, 0.0)
+    // what is chosen comes into sight when it changes, and after that the wheel has the column
+    if roll.next != next {
+        for i in 0..shown.len() {
+            if shown[i].file != next { continue }
+            let its = i.to_f32() * look.row
+            roll.scroll = std.f32.min(std.f32.max(roll.scroll, its + look.row + 8.0 - high), its)
+            roll.next = next.clone()
+        }
+    }
+    // (not yet listed, it keeps where it was)
+    if !shown.is_empty() { roll.scroll = std.f32.clamp(roll.scroll, 0.0, roll.most) }
+    let scroll = roll.scroll
+    p.plane.browse.wins[k].rolled[n] = roll
+    let from = l.parts.len()
+    let rows = (high / look.row).to_u64() + 2
+    let top = (scroll / look.row).to_u64()
+    let _ = l.hit("col:$depth:999999999", at, y, wide, high, 1u32)
+    if p.browse_takes(p.plane.browse.wins[k].id, DROP_ITEM, folder) { let _ = l.shade("drop-col:$depth", at, y, wide, high, 0.08, 0.0) }
+    for i in top..std.num.min(shown.len(), top + rows) {
+        let ry = y + i.to_f32() * look.row - scroll
+        let cy = ry + look.row * 0.5
+        let e: FileEntry = shown[i].clone()
+        let chosen = e.file == next
+        let keys = chosen && active
+        if keys {
+            if pick == 0 {
+                let n = l.put(desk.scene.SET_FILL, "col-pick:$depth", at + 6.0, ry, wide - 12.0, look.row, "")
+                l.parts[n].colour = engine.palette.FILL
+                l.parts[n].extra = look.radius
+            } else {
+                l.ground("col-pick:$depth", at + 6.0, ry, wide - 12.0, look.row, pick, look.radius)
+            }
+        } else if chosen {
+            let _ = l.shade("col-was:$depth", at + 6.0, ry, wide - 12.0, look.row, 0.1, look.radius)
+        }
+        let ink: u32 = if keys && pick == 0 { engine.palette.ON_FILL } else { engine.palette.INK }
+        let path = if folder == "/" { "/${e.file}" } else { "$folder/${e.file}" }
+        let icon: str = if e.dir { p.browse_folder_icon(path) } else { p.file_icon(path, e.modified, kind_icon(e.file)) }
+        let side = std.f32.min(look.row - 6.0, 18.0)
+        l.picture("col-icon:$depth:$i", at + 12.0, cy - side * 0.5, side, icon)
+        let _ = l.said("col-name:$depth:$i", at + side + 20.0, cy, wide - side - 40.0, p.file_shown(e.name), look.text, ink, 400u32, 0.0)
+        if e.dir { let _ = l.said("col-into:$depth:$i", at + wide - 20.0, cy, 12.0, "›", look.text, if keys && pick == 0 { ink } else { engine.palette.MUTE }, 400u32, 1.0) }
+        if e.dir && p.browse_takes(p.plane.browse.wins[k].id, DROP_ITEM, path) { l.takes("drop-row:$depth:$i", at + 6.0, ry, wide - 12.0, look.row, look) }
+        let _ = l.hit("col:$depth:$i", at + 6.0, ry, wide - 12.0, look.row, 0u32)
+    }
+    l.clipped(from, y, y + high)
+    l.line("col-line:$depth", at + wide - 1.0, y, 1.0, high)
+}
+
+/// The folder chosen, whose column stands after the window's own ("": none): it is listed when it comes to be chosen.
+fn Page.browse_col_peek(mut p: Page, k: u64, folder: str) {
+    if p.plane.browse.wins[k].peeked == folder { return }
+    p.plane.browse.wins[k].peeked = folder.clone()
+    if !folder.is_empty() { p.browse_trail_list(folder) }
+}
+
+/// The columns before the window's and what stands after it. Answers where the window's own column is: from where,
+/// and how wide. `x`, `y`: the files' corner, `across` by `high` their room.
+fn Page.browse_cols_parts(mut p: Page, k: u64, mut l: Laid, x: f32, y: f32, across: f32, high: f32) -> (f32, f32) {
+    let look = p.plane.browse.look.clone()
+    let w: FilesWin = p.plane.browse.wins[k].brief()
+    let chain = browse_chain(w.folder, p.plane.browse.home, p.plane.browse.trash)
+    let seen: Option<u64> = if w.picked.len() == 1 { p.browse_entry(k, w.picked[0]) } else { .None }
+    // a folder chosen stands in the next column with what is in it, however it came to be chosen
+    let peek: str = ""
+    if seen is .Some(i) && p.plane.browse.wins[k].shown[i].dir {
+        peek = p.browse_path(k, w.picked[0])
+        seen = .None
+    }
+    p.browse_col_peek(k, peek)
+    let all = chain.len() + if seen.is_some() || !peek.is_empty() { 1u64 } else { 0u64 }
+    // the last ones that fit; the window's own is always one of them
+    let first = chain.len() - 1
+    let used = std.f32.min(p.browse_col_wide(k, chain[first]), across) + if all > chain.len() { look.col_wide } else { 0.0 }
+    while first > 0 && used + p.browse_col_wide(k, chain[first - 1]) <= across {
+        first -= 1
+        used += p.browse_col_wide(k, chain[first])
+    }
+    let at = x
+    for depth in first..chain.len() - 1 {
+        let wide = std.f32.min(p.browse_col_wide(k, chain[depth]), across)
+        // the window's own folder is what the keys are on while nothing in it is chosen
+        p.browse_col_list(k, mut l, depth, chain[depth], last_name(chain[depth + 1]), w.picked.is_empty() && depth + 2 == chain.len(), at, y, wide, high)
+        let _ = l.hit("coledge:$depth", at + wide - 5.0, y, 9.0, high, 0u32)
+        at += wide
+    }
+    let own = at
+    let wide = std.f32.min(p.browse_col_wide(k, chain[chain.len() - 1]), x + across - own)
+    l.line("col-own", own + wide - 1.0, y, 1.0, high)
+    let _ = l.hit("coledge:${chain.len() - 1}", own + wide - 5.0, y, 9.0, high, 0u32)
+    let after = own + wide
+    let room = x + across - after
+    if !peek.is_empty() && room >= 140.0 {
+        p.browse_col_list(k, mut l, chain.len(), peek, "", false, after, y, std.f32.min(p.browse_col_wide(k, peek), room), high)
+    }
+    if seen is .Some(i) && room >= 140.0 {
+        p.browse_about(k, mut l, after, y, room, high, [p.plane.browse.wins[k].shown[i].clone()])
+    }
+    (own, wide)
+}

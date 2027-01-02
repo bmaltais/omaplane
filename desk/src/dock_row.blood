@@ -33,6 +33,11 @@ struct Dock {
     hold_due: u64 = 0
     hold_at: Option<[f32; 2]> = .None
     wants: Option<(str, bool)> = .None
+    /// A stack to open (its key), and the folder it is of (stack.blood).
+    opens: str = ""
+    downloads: str = ""
+    /// What the Downloads key was last dressed with (stack.blood; "": the folder).
+    face: str = ""
     layout: desk.dock.Layout
     /// The same before anything has grown, and where the HUD last had the row.
     rest: desk.dock.Layout
@@ -63,6 +68,8 @@ struct Dock {
     piece_down: Option<(u64, u32)> = .None
     /// The piece of a bar over the whole width that the pointer is on: it has the plate the apps' keys have.
     lit_piece: Option<u64> = .None
+    /// The counts on its icons as last drawn (counts.blood).
+    counted: str = ""
 }
 
 /// The apps kept in the dock and their order: one for all views (`Page.pins`).
@@ -161,7 +168,7 @@ fn pictured(items: [desk.dock.Item]) -> u64 {
 }
 
 /// Every object on the plane, and on its way there, as the dock sees it.
-fn Page.dock_open(p: Page) -> Vec<desk.dock.Open> {
+fn Page.dock_open(p: Page, every_desktop: bool = false) -> Vec<desk.dock.Open> {
     let out: Vec<desk.dock.Open> = []
     for a in p.open_apps() {
         let coming = p.plane.coming_index(a.id)
@@ -169,7 +176,7 @@ fn Page.dock_open(p: Page) -> Vec<desk.dock.Open> {
         // a group is no app: the dock has none
         if coming is .None && (o.gone || o.mat) { continue }
         // a look's bar may have the windows of the desktop in use only
-        if coming is .None && p.look.chrome.desktops.bar_here && p.plane.space.flat && p.plane.space.desk_of(o) != p.plane.space.desks.at { continue }
+        if coming is .None && !every_desktop && p.look.chrome.desktops.bar_here && p.plane.space.flat && p.plane.space.desk_of(o) != p.plane.space.desks.at { continue }
         let slab: Option<Slab> = if coming is .Some(k) { .Some(p.plane.coming[k].clone()) } else if p.plane.slab_index(a.id) is .Some(i) { .Some(p.plane.slabs[i].clone()) } else { .None }
         let card = p.plane.space.card(a.id)
         let starting = false
@@ -219,17 +226,10 @@ fn Page.dock_dress(p: Page, mut items: Vec<desk.dock.Item>) {
             if !c.icon.is_empty() { it.icon = c.icon.clone() }
         }
         // (one kept before its action was known has a line that opens nothing)
-        if own_start(it.key) == "settings" {
-            it.sign = desk.scene.COG.to_vec()
-            it.icon = desk.scene.SETTINGS_ICON
-            it.start = own_start(it.key)
-        } else if own_start(it.key) == "viewer.open" {
-            it.sign = desk.scene.VIEWER_SIGN.to_vec()
-            it.icon = desk.scene.VIEWER_ICON
-            it.start = own_start(it.key)
-        } else if !own_start(it.key).is_empty() {
-            it.icon = "folder"
-            it.start = own_start(it.key)
+        if own_app(it.key) is .Some(o) {
+            it.sign = o.sign.clone()
+            it.icon = o.icon.clone()
+            it.start = o.action.clone()
         }
         if !p.plane.space.cards.any({ c => !c.window }) && it.key == console_card().app_id {
             it.sign = console_card().sign
@@ -324,7 +324,7 @@ fn Page.dock_places(p: Page, mut items: Vec<desk.dock.Item>) {
         if call.name != "apps.place" { continue }
         let which: str = call.text("which") ?? ""
         // the icon theme's own names
-        let icon: str = if which == "downloads" { "folder-download" } else if p.v.dock.full { "user-trash-full" } else { "user-trash" }
+        let icon: str = if which == "downloads" && !p.v.dock.face.is_empty() { p.v.dock.face.clone() } else if which == "downloads" { "folder-download" } else if p.v.dock.full { "user-trash-full" } else { "user-trash" }
         items.push(desk.dock.Item { key: "place $which", name: line.words.clone(), icon, start: line.line.clone(), kept: false, starting: false, open: [], place: which.clone() })
     }
 }
@@ -387,6 +387,7 @@ fn Page.dock_find(p: Page, name: str) -> Option<u64> {
 fn Page.dock_item(p: Page, name: str) -> Option<desk.dock.Item> {
     if p.plane.space.named(name) is .Some(g) && p.plane.space.is_group(g) { return .Some(p.tray_item(g)) }
     if p.dock_find(name) is .Some(i) { return .Some(p.v.dock.items[i].clone()) }
+    if own_app(name) is .Some(o) { return .Some(desk.dock.Item { key: o.id.clone(), name: o.name.clone(), icon: o.icon.clone(), sign: o.sign.clone(), start: o.action.clone(), kept: false, starting: false, open: [] }) }
     if p.plane.launchers.is_empty() { return .None }
     let .Some(i) = p.plane.launchers[0].place(name) else { return .None }
     let id: str = p.plane.launchers[0].apps[i].id.clone()
@@ -414,6 +415,12 @@ fn Page.dock_mind(mut p: Page) {
         p.dock_marked()
     }
     // once a change, so that a tray nothing builds asks for no pictures
+    // and the counts on its icons
+    let counted = p.counts_line()
+    if p.v.dock.counted != counted {
+        p.v.dock.counted = counted.clone()
+        p.v.hud.trays[desk.hud.DOCK].old = true
+    }
     let lit = p.dock_in_use()
     if p.v.dock.lit != lit {
         p.v.dock.lit = lit
@@ -603,6 +610,10 @@ fn Page.dock_open_one(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs 
 
 /// What a press on a key does.
 fn Page.dock_press(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.stacks(it) {
+        p.v.dock.opens = it.key.clone()
+        return desk.act.done()
+    }
     let one: u32 = if it.open.len() == 1 { it.open[0].0 } else { 0u32 }
     // a miniature is not all of it in view: its key fills the view with it rather than going back
     let seen = one != 0 && p.plane.coming_index(one) is .None && p.whole_in_view(one) && (p.as_filled(one).0 || !p.plane.maxed(one)) && p.holder(one) is .None
@@ -626,7 +637,7 @@ fn Page.dock_press(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { h
 
 /// What `apps.front` does, a press on a dock's key as on the Mac (`Page.windows_front`).
 fn Page.dock_front(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    if it.open.is_empty() { return p.dock_open_one(it) }
+    if it.open.is_empty() { return if p.stacks(it) { p.dock_press(it) } else { p.dock_open_one(it) } }
     let ids: Vec<u32> = it.open.map { o => o.0 }
     // what was hidden comes back, every window of it
     for id in ids {
@@ -742,6 +753,10 @@ fn Page.dock_menu(mut p: Page, key: str, choose: bool) needs { host.wire.Wire, h
     if p.plane.space.named(key) is .Some(id) { it = it.only(id) }
     let r = if p.target_of(key) is .Some(i) { p.v.dock.targets[i].r } else { p.v.hud.trays[desk.hud.DOCK].panel }
     let x = p.dock_along([r.cx(), r.cy()])
+    if p.stacks(it) {
+        p.stack_choices(it, r)
+        return
+    }
     p.v.dock.menu_of = key.clone()
     let how: WinRows = if choose { .Choose } else if p.held() { .Titles } else { .Rows }
     p.tray_menu(move it, key, how, x, p.dock_extent(), p.v.hud.trays[desk.hud.DOCK].place)
@@ -1176,6 +1191,8 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
     let in_use = p.dock_in_use()
     let keys: Vec<desk.scene.DockKey> = []
     let icons: Vec<(u32, engine.geom.Rect)> = []
+    // the counts, which lie over every icon
+    let counts: Vec<(u32, engine.geom.Rect)> = []
     // the dragged key goes with the pointer
     if dragged is .Some(i) && i < layout.keys.len() && p.v.dock.drag is .Some(d) {
         // (as in a row, and turned where the dock stands), a little out from the edge
@@ -1192,9 +1209,19 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
         let more = layout.more && i + 1 == layout.keys.len()
         let at = p.hopped_key(it, layout.keys[i])
         let face = p.dock_key_face(it, more, in_use, at, mut icons)
+        let progress: Option<f32> = .None
+        // on an app's own icon, not on a window's picture
+        if !more && it.window == 0 {
+            progress = p.progress_of(it.key)
+            let n = p.count_of(it.key)
+            if n > 0 {
+                let side = style.picture(at.w)
+                if p.count_picture(n, engine.geom.rect(at.cx() - side * 0.5, at.cy() - side * 0.5, side, side)) is .Some(made) { counts.push(made) }
+            }
+        }
         // where it stands, the dot is at the edge's side of the key, which a hop does not take along
         let edge: [f32; 2] = if up { [sx, if sx < 0.0 { layout.keys[i].x } else { layout.keys[i].x + layout.keys[i].w }] } else { [0.0, 0.0] }
-        keys.push(desk.scene.DockKey { hop: [at.x - layout.keys[i].x, at.y - layout.keys[i].y], edge, ..face })
+        keys.push(desk.scene.DockKey { hop: [at.x - layout.keys[i].x, at.y - layout.keys[i].y], edge, progress, ..face })
     }
     // the picture of a key held down is smaller
     if style.press_icon < 1.0 && p.v.hud.trays[desk.hud.DOCK].pressed is .Some(down) && down.0 < layout.keys.len() {
@@ -1236,6 +1263,7 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
     }
     p.dock_named(label.clone())
     if full { for one in p.full_pictures(layout.panel.cy(), spots.view_of()) { icons.push(one) } }
+    for one in counts { icons.push(one) }
     p.v.hud.trays[desk.hud.DOCK].icons = icons
     // the icon under its open menu is darkened
     let shade = p.dock_style().menu_shade
@@ -1298,6 +1326,11 @@ fn Page.dock_option_on(p: Page, what: str, to: str) -> Option<bool> {
         return .Some(p.settings.value(i) > 0.5)
     }
     if to.is_empty() { return .None }
+    if what == "sort" || what == "view" || what == "show" {
+        let words = stack_words(what)
+        if p.settings.table.find("dock.stack_$what") is .None { return .None }
+        return .Some(p.stack_choice(what).to_u64() < words.len() && words[p.stack_choice(what).to_u64()] == to)
+    }
     if what == "position" { return .Some(p.settings.habit.hud[dock][desk.hud.PLACE].to_u32() == dock_place_of(to)) }
     let .Some(i) = p.settings.table.find("app.minimise_effect") else { return .None }
     .Some(minimise_genie(p.settings.value(i), p.look.chrome.stow_plain) != (to == "scale"))
@@ -1315,6 +1348,11 @@ fn Page.dock_option(mut p: Page, c: desk.act.Call) -> desk.act.Answer needs { st
     if what == "hiding" { return p.set_to("dock.show", (if on { desk.hud.ALWAYS } else { desk.hud.EDGE }).to_f32()) }
     if what == "magnification" { return p.set_to("dock.grow", if on { 0.0 } else { 1.0 }) }
     if what == "position" { return p.set_to("dock.place", dock_place_of(to).to_f32()) }
+    if what == "sort" || what == "view" || what == "show" {
+        let words = stack_words(what)
+        for i in 0..words.len() { if words[i] == to { return p.set_to("dock.stack_$what", i.to_f32()) } }
+        return desk.act.no("there is no such choice of the stack: $to")
+    }
     p.set_to("app.minimise_effect", if to == "scale" { 2.0 } else { 1.0 })
 }
 
@@ -1362,9 +1400,9 @@ fn Page.dock_rows(p: Page, said: str, it: Option<desk.dock.Item>, group: u32) ->
 fn Page.dock_key_face(mut p: Page, it: desk.dock.Item, more: bool, in_use: u32, r: engine.geom.Rect, mut icons: Vec<(u32, engine.geom.Rect)>) -> desk.scene.DockKey {
     let side = p.dock_style().picture(r.w)
     // a window's picture, which the card draws (stow.blood): its app's icon small on the lower right corner
-    // (the desk's own window has no app's picture: its icon is its picture, below)
-    let own = p.plane.slab_index(it.window) is .Some(k) && p.plane.slabs[k].phase == .Own
-    if !more && it.window != 0 && !own {
+    // (one of the desk's own with no picture taken: its icon is its picture, below)
+    let bare = p.plane.slab_index(it.window) is .Some(k) && p.plane.slabs[k].phase == .Own && !p.plane.slabs[k].pictured
+    if !more && it.window != 0 && !bare {
         // the icon comes with the picture, when the window has landed
         if p.stow.flights.any({ f => f.id == it.window }) { return desk.scene.DockKey { name: it.name.clone(), icon: 0, open: 0, starting: false, in_use: false, picture: true } }
         let small = std.f32.round(side * 0.45)
@@ -1374,6 +1412,8 @@ fn Page.dock_key_face(mut p: Page, it: desk.dock.Item, more: bool, in_use: u32, 
     }
     // one with a mesh rests on the dock: its number goes with the picture's, and the card throws its shade
     let icon: u32 = if more { 0u32 } else { p.icons.get(it.icon, side, true) }
+    // a stack's newest file is the folder until its picture is made
+    if icon == 0 && !more && it.place == "downloads" { icon = p.icons.get("folder-download", side, true) }
     if icon != 0 { icons.push((icon, engine.geom.rect(std.f32.round(r.cx() - side * 0.5), std.f32.round(r.cy() - side * 0.5), side, side))) }
     let used = false
     for o in it.open { if o.0 == in_use { used = true } }
@@ -1383,6 +1423,9 @@ fn Page.dock_key_face(mut p: Page, it: desk.dock.Item, more: bool, in_use: u32, 
 // Kept over a restart.
 
 fn Page.dock_read(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let config: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"
+    p.v.dock.downloads = user_dir(said_in("$config/user-dirs.dirs") ?? "", home, ("XDG_DOWNLOAD_DIR", "Downloads"))
     let .Some(file) = state_file("dock") else { return }
     let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return } }
     p.pins.order.kept = desk.dock.read(text)

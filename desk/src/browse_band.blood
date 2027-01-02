@@ -1,0 +1,138 @@
+/// The two drags of a files window that move no file: a box drawn over bare ground, which chooses what it touches,
+/// and an edge of the list's headings, which shares the room of the two columns beside it.
+namespace desk.app
+
+/// The least a column is dragged to.
+const COLUMN_LEAST: f32 = 60.0
+
+/// The widths after the edge left of column `at` is moved `by` from where it was: what one side gains the other
+/// gives. The name's column (width 0) takes what is left, so only its neighbour changes.
+fn columns_dragged(all: [(str, f32)], at: u64, by: f32) -> Vec<(str, f32)> {
+    let out: Vec<(str, f32)> = []
+    for c in all { out.push((c.0.clone(), c.1)) }
+    if at == 0 || at >= out.len() { return out }
+    let left = out[at - 1].1
+    let right = out[at].1
+    let d = by
+    if right > 0.0 { d = std.f32.min(d, right - COLUMN_LEAST) }
+    if left > 0.0 { d = std.f32.max(d, COLUMN_LEAST - left) }
+    if left > 0.0 { out[at - 1].1 = left + d }
+    if right > 0.0 { out[at].1 = right - d }
+    out
+}
+
+/// The list's columns of window `k`: as its headings were last dragged, else as any window's last were in this look,
+/// else the look's.
+fn Page.browse_widths(p: Page, k: u64) -> Vec<(str, f32)> {
+    let own: Vec<(str, f32)> = p.plane.browse.wins[k].widths.clone()
+    if !own.is_empty() { return own }
+    widths_kept(p.plane.browse.look.columns.view_of(), p.plane.browse.kept_widths)
+}
+
+/// `all`, each with the width `said` keeps for it (`name:width …`), where it keeps one that will do.
+fn widths_kept(all: [(str, f32)], said: str) -> Vec<(str, f32)> {
+    let out: Vec<(str, f32)> = []
+    for c in all {
+        let wide = c.1
+        for word in browse_words(said.trim()) {
+            let two = std.text.split(word, ":")
+            // (the name's column takes what is left, whatever is said)
+            if two.len() == 2 && two[0] == c.0 && c.1 > 0.0 { wide = std.f32.clamp(browse_number(two[1], c.1), COLUMN_LEAST, 600.0) }
+        }
+        out.push((c.0.clone(), wide))
+    }
+    out
+}
+
+/// Where the widths of this look's columns are kept ("": nowhere).
+fn Page.browse_widths_file(p: Page) -> str {
+    if p.plane.browse.recents.is_empty() { return "" }
+    "${folder_of(p.plane.browse.recents)}/files-columns-${if p.plane.browse.look.enter_renames { "finder" } else { "explorer" }}"
+}
+
+/// A drag of a heading's edge has ended: its widths are kept for the windows to come.
+fn Page.browse_widths_keep(mut p: Page, id: u32) needs { std.sys.Fs } {
+    let .Some(k) = p.browse_index(id) else { return }
+    let said: str = ""
+    for c in p.browse_widths(k) { said.push("${c.0}:${std.f32.round(c.1).to_u32()} ") }
+    p.plane.browse.kept_widths = said.clone()
+    let file = p.browse_widths_file()
+    if file.is_empty() { return }
+    try {
+        std.sys.Fs.make_dir_all(folder_of(file))?
+        std.sys.Fs.write(file, std.bytes.of_str(said))?
+    } catch { std.sys.IoError { .. } => { return } }
+}
+
+/// A press on bare ground may become a box; with `Ctrl` what is chosen stays.
+fn Page.browse_band_start(mut p: Page, k: u64, x: f32, y: f32, kept: Vec<str>) {
+    p.plane.browse.drag = .Some(FilesDrag { from: p.plane.browse.wins[k].id, folder: p.plane.browse.wins[k].folder.clone(), paths: [], start: [x, y], now: [x, y], band: true, picked: kept.clone() })
+}
+
+/// A press on the edge left of the column named `column`.
+fn Page.browse_edge_start(mut p: Page, k: u64, column: str, x: f32, y: f32) {
+    let widths = p.browse_widths(k)
+    p.plane.browse.drag = .Some(FilesDrag { from: p.plane.browse.wins[k].id, folder: p.plane.browse.wins[k].folder.clone(), paths: [], start: [x, y], now: [x, y], edge: column.clone(), widths })
+}
+
+/// The pointer of either at `x y`.
+fn Page.browse_band_over(mut p: Page, move from: FilesDrag, x: f32, y: f32) {
+    let d = from
+    d.now = [x, y]
+    d.moved = true
+    let .Some(k) = p.browse_index(d.from) else { return }
+    if d.edge == "column" {
+        let n = p.browse_rolled(k, d.file)
+        p.plane.browse.wins[k].rolled[n].wide = std.f32.clamp(d.widths[0].1 + x - d.start[0], COL_LEAST, COL_MOST)
+    } else if d.edge == "tab" {
+        // the tab in hand takes the place of the one it is over
+        let words = std.text.split(p.name_of(p.hit(x, y)), ":")
+        if words.len() > 3 && words[0] == "fw" && words[1] == "${d.from}" && (words[2] == "tab" || words[2] == "tab-close") {
+            let to: u64 = std.num.parse_u64(words[3]) catch { std.Malformed { .. } | std.Overflow => 0u64 }
+            let w: FilesWin = p.plane.browse.wins[k].clone()
+            if w.tab_move(w.tab, to) { p.plane.browse.wins[k] = w }
+        }
+    } else if !d.edge.is_empty() {
+        for i in 0..d.widths.len() {
+            if d.widths[i].0 == d.edge { p.plane.browse.wins[k].widths = columns_dragged(d.widths.view_of(), i, x - d.start[0]) }
+        }
+    } else if p.browse_current(k) {
+        // what the box touches: a row by its height, an icon by its middle
+        let rows = p.plane.browse.wins[k].view == VIEW_LIST || p.plane.browse.wins[k].view == VIEW_COLUMNS
+        let (low_x, high_x) = (std.f32.min(d.start[0], x), std.f32.max(d.start[0], x))
+        let (low_y, high_y) = (std.f32.min(d.start[1], y), std.f32.max(d.start[1], y))
+        let head = "fw:${d.from}:item:"
+        let (w, h): (f32, f32) = (p.v.w.to_f32(), p.v.h.to_f32())
+        let picked: Vec<str> = d.picked.clone()
+        for i in 0..p.v.parts.len() {
+            let name: str = p.v.parts[i].name.clone()
+            if !name.starts_with(head) { continue }
+            let n: u64 = std.num.parse_u64(name[head.len()..name.len()]) catch { std.Malformed { .. } | std.Overflow => { continue } }
+            if n >= p.plane.browse.wins[k].shown.len() { continue }
+            if p.v.scene.middle((i + 1).to_u32(), w, h, p.v.camera.at) is .Some(at) && at.1 >= low_y - 8.0 && at.1 <= high_y + 8.0 && (rows || at.0 >= low_x - 16.0 && at.0 <= high_x + 16.0) {
+                let file: str = p.plane.browse.wins[k].shown[n].file.clone()
+                if !picked.contains(file) { picked.push(file) }
+            }
+        }
+        if !picked.is_empty() { p.plane.browse.wins[k].cursor = picked[picked.len() - 1].clone() }
+        p.plane.browse.wins[k].picked = picked
+    }
+    p.plane.browse.drag = .Some(d)
+    p.settings_redraw()
+}
+
+/// The box as it is drawn, in window `id`.
+fn Page.browse_band_parts(p: Page, id: u32, mut l: Laid) {
+    let .Some(d) = p.plane.browse.drag.clone() else { return }
+    if !d.band || !d.moved || d.from != id { return }
+    let (pan_x, pan_y) = (p.v.camera.to.pan_x, p.v.camera.to.pan_y)
+    let x = std.f32.min(d.start[0], d.now[0]) + pan_x - l.x
+    let y = std.f32.min(d.start[1], d.now[1]) + pan_y - l.y
+    let wide = std.f32.max(d.start[0] - d.now[0], d.now[0] - d.start[0])
+    let high = std.f32.max(d.start[1] - d.now[1], d.now[1] - d.start[1])
+    let _ = l.shade("band", x, y, wide, high, 0.1, 2.0)
+    l.line("band-top", x, y, wide, 1.0)
+    l.line("band-foot", x, y + high, wide, 1.0)
+    l.line("band-left", x, y, 1.0, high)
+    l.line("band-right", x + wide, y, 1.0, high)
+}

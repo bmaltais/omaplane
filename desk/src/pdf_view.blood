@@ -1,0 +1,349 @@
+/// A PDF in the viewer: its pages on the card and where they lie, and what a person does with them: scrolling, zoom,
+/// going to a page, finding, selecting and copying.
+namespace desk.app
+
+/// A notch of the wheel and a press of an arrow, px.
+const PDF_NOTCH: f32 = 90.0
+const PDF_LINE: f32 = 60.0
+/// The most places kept of what is looked for.
+const PDF_MARKS: u64 = 10000
+/// Presses this close in time and place count on.
+const PDF_AGAIN_NS: u64 = 400000000
+
+/// The viewer is given the PDF at its path.
+fn Page.pdf_open(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    p.pdf_stop()
+    p.plane.viewer.pdf.on = true
+    p.plane.viewer.serial += 1
+    p.plane.viewer.got = p.plane.viewer.serial
+    p.plane.viewer.asked = std.perf.now_ns()
+    p.plane.viewer.late = false
+    p.plane.viewer.why = ""
+    p.plane.viewer.beside = []
+    p.plane.viewer.pending = .None
+    p.plane.viewer.send = []
+    p.plane.viewer.key = 0
+    p.plane.viewer.off = [0.0, 0.0]
+    p.pdf_start()
+    p.viewer_lay()
+    p.settings_redraw()
+}
+
+fn Page.pdf_reading(p: Page) -> bool { p.plane.viewer.pdf.on && p.plane.viewer.pdf.state == .Open && !p.plane.viewer.pdf.sizes.is_empty() }
+
+fn Page.pdf_places(p: Page) -> PdfLay { pdf_lay(p.plane.viewer.pdf.sizes.view_of(), p.plane.viewer.pdf.zoom, p.plane.viewer.look.pdf_gap) }
+
+/// The pages seen.
+fn Page.pdf_seen(p: Page) -> (u64, u64) {
+    if !p.pdf_reading() { return (0, 0) }
+    let lay = p.pdf_places()
+    pdf_range(lay.tops.view_of(), p.plane.viewer.pdf.top, p.plane.viewer.room[3])
+}
+
+/// The page a person reads: the one a little above the middle of the room.
+fn Page.pdf_page(p: Page) -> u64 {
+    if !p.pdf_reading() { return 0 }
+    let lay = p.pdf_places()
+    pdf_at(lay.tops.view_of(), p.plane.viewer.pdf.top + p.plane.viewer.room[3] * 0.4)
+}
+
+/// The zoom a fit asks for, and the view held within the pages.
+fn Page.pdf_settle(mut p: Page) {
+    if !p.pdf_reading() { return }
+    let room: [f32; 4] = p.plane.viewer.room
+    if room[2] <= 0.0 { return }
+    let gap = p.plane.viewer.look.pdf_gap
+    if p.plane.viewer.pdf.fit != 0 {
+        let lay = p.pdf_places()
+        let n = p.pdf_page()
+        // by the largest page, so that the zoom does not jump as pages of other sizes come by
+        let widest: f32 = 0.0
+        let tallest: f32 = 0.0
+        for s in p.plane.viewer.pdf.sizes {
+            widest = std.f32.max(widest, s.0)
+            tallest = std.f32.max(tallest, s.1)
+        }
+        let zoom = pdf_fit((widest, tallest), widest, (room[2], room[3]), gap, p.plane.viewer.pdf.fit == 2)
+        if zoom != p.plane.viewer.pdf.zoom {
+            // the same page stays at the top
+            let within = (p.plane.viewer.pdf.top - lay.tops[n]) / std.f32.max(p.plane.viewer.pdf.sizes[n].1 * p.plane.viewer.pdf.zoom, 1.0)
+            p.plane.viewer.pdf.zoom = zoom
+            let after = p.pdf_places()
+            let top = if p.plane.viewer.pdf.top == 0.0 { 0.0 } else { after.tops[n] + within * p.plane.viewer.pdf.sizes[n].1 * zoom }
+            p.plane.viewer.pdf.top = top
+            p.plane.viewer.pdf.to = top
+        }
+    }
+    let lay = p.pdf_places()
+    let most = std.f32.max(lay.tall - room[3], 0.0)
+    p.plane.viewer.pdf.top = std.f32.clamp(p.plane.viewer.pdf.top, 0.0, most)
+    p.plane.viewer.pdf.to = std.f32.clamp(p.plane.viewer.pdf.to, 0.0, most)
+    p.plane.viewer.pdf.left = std.f32.clamp(p.plane.viewer.pdf.left, 0.0, std.f32.max(lay.wide + 2.0 * gap - room[2], 0.0))
+}
+
+fn Page.pdf_gliding(p: Page) -> bool { p.plane.viewer.pdf.to != p.plane.viewer.pdf.top }
+
+/// The view goes on its way: most of it in the first tenth of a second.
+fn Page.pdf_glide(mut p: Page) {
+    if !p.pdf_gliding() { return }
+    let now = std.perf.now_ns()
+    let ms = std.f32.min((now - p.plane.viewer.pdf.moved).to_f32() / 1000000.0, 50.0)
+    p.plane.viewer.pdf.moved = now
+    let rest = p.plane.viewer.pdf.to - p.plane.viewer.pdf.top
+    let step = rest * std.f32.clamp(ms / 45.0, 0.0, 1.0)
+    p.plane.viewer.pdf.top = if std.f32.abs(rest - step) < 1.0 { p.plane.viewer.pdf.to } else { p.plane.viewer.pdf.top + step }
+    p.pdf_moved()
+}
+
+fn Page.pdf_moved(mut p: Page) {
+    p.viewer_lay()
+    p.viewer_titled()
+    p.settings_redraw()
+}
+
+/// `by` px further down (up when less than 0), gliding.
+fn Page.pdf_scroll(mut p: Page, by: f32) {
+    if !p.pdf_reading() { return }
+    if !p.pdf_gliding() { p.plane.viewer.pdf.moved = std.perf.now_ns() - 8000000 }
+    p.plane.viewer.pdf.to += by
+    p.pdf_settle()
+    p.pdf_moved()
+}
+
+/// To page `n`'s top, at once.
+fn Page.pdf_goto(mut p: Page, n: u64) {
+    if !p.pdf_reading() { return }
+    let lay = p.pdf_places()
+    let top = lay.tops[std.num.min(n, lay.tops.len() - 1)] - p.plane.viewer.look.pdf_gap
+    p.plane.viewer.pdf.top = top
+    p.plane.viewer.pdf.to = top
+    p.pdf_settle()
+    p.pdf_moved()
+}
+
+/// The page and the point on it under `at`, px from the room's corner.
+fn Page.pdf_under(p: Page, at: (f32, f32)) -> Option<PdfPoint> {
+    if !p.pdf_reading() { return .None }
+    let lay = p.pdf_places()
+    let y = p.plane.viewer.pdf.top + at.1
+    let n = pdf_at(lay.tops.view_of(), y)
+    let zoom = p.plane.viewer.pdf.zoom
+    let size = p.plane.viewer.pdf.sizes[n]
+    let x = pdf_x(std.f32.round(size.0 * zoom), lay.wide, p.plane.viewer.room[2], p.plane.viewer.look.pdf_gap, p.plane.viewer.pdf.left)
+    .Some(PdfPoint { page: n, x: (at.0 - x) / zoom, y: (y - lay.tops[n]) / zoom })
+}
+
+/// Zoomed to `to`, the point `at` (px from the room's corner) staying where it is.
+fn Page.pdf_zoom(mut p: Page, to: f32, at: (f32, f32)) {
+    let .Some(point) = p.pdf_under(at) else { return }
+    p.plane.viewer.pdf.fit = 0
+    let zoom = std.f32.clamp(to, PDF_ZOOM_LEAST, PDF_ZOOM_MOST)
+    p.plane.viewer.pdf.zoom = zoom
+    let lay = p.pdf_places()
+    let size = p.plane.viewer.pdf.sizes[point.page]
+    let top = lay.tops[point.page] + point.y * zoom - at.1
+    p.plane.viewer.pdf.top = top
+    p.plane.viewer.pdf.to = top
+    let room = p.plane.viewer.room[2]
+    let unscrolled = pdf_x(std.f32.round(size.0 * zoom), lay.wide, room, p.plane.viewer.look.pdf_gap, 0.0)
+    p.plane.viewer.pdf.left = unscrolled + point.x * zoom - at.0
+    p.pdf_settle()
+    p.pdf_moved()
+}
+
+/// The middle of the room, from its corner.
+fn Page.pdf_middle(p: Page) -> (f32, f32) { (p.plane.viewer.room[2] * 0.5, p.plane.viewer.room[3] * 0.4) }
+
+/// Fitted again: 1 the widest page across, 2 the page read whole.
+fn Page.pdf_fitted(mut p: Page, how: u32) {
+    if !p.pdf_reading() { return }
+    let n = p.pdf_page()
+    p.plane.viewer.pdf.fit = how
+    p.plane.viewer.pdf.left = 0.0
+    p.pdf_settle()
+    if how == 2 { p.pdf_goto(n) } else { p.pdf_moved() }
+}
+
+// ---------------------------------------------------------------- finding
+
+/// Looks for what the box says, from the page read on. The same words again: to the next place.
+fn Page.pdf_find(mut p: Page, back: bool) {
+    let text: str = p.plane.viewer.pdf.find.text.clone()
+    if !p.pdf_reading() { return }
+    if text == p.plane.viewer.pdf.query {
+        p.pdf_step_found(back)
+        return
+    }
+    let from = p.pdf_page()
+    p.plane.viewer.pdf.serial = p.plane.viewer.pdf.serial.wrapping_add(1u32)
+    p.plane.viewer.pdf.query = text.clone()
+    p.plane.viewer.pdf.found = []
+    p.plane.viewer.pdf.at = 0
+    p.plane.viewer.pdf.next = from
+    p.plane.viewer.pdf.left_to = if pdf_words(text).trim().is_empty() { 0u64 } else { p.plane.viewer.pdf.sizes.len() }
+    p.pdf_marks_moved()
+    p.pdf_moved()
+}
+
+/// A page's places have come.
+fn Page.pdf_found(mut p: Page, n: u64, move boxes: Vec<PdfBox>) {
+    if p.plane.viewer.pdf.left_to == 0 || n != p.plane.viewer.pdf.next { return }
+    p.plane.viewer.pdf.left_to -= 1
+    p.plane.viewer.pdf.next = (n + 1) % p.plane.viewer.pdf.sizes.len()
+    let first = p.plane.viewer.pdf.found.is_empty() && !boxes.is_empty()
+    for b in boxes { if p.plane.viewer.pdf.found.len() < PDF_MARKS { p.plane.viewer.pdf.found.push(b) } }
+    if p.plane.viewer.pdf.found.len() >= PDF_MARKS { p.plane.viewer.pdf.left_to = 0 }
+    if first {
+        p.plane.viewer.pdf.at = 0
+        p.pdf_show_found()
+    }
+    p.pdf_marks_moved()
+}
+
+fn Page.pdf_step_found(mut p: Page, back: bool) {
+    let n = p.plane.viewer.pdf.found.len()
+    if n == 0 { return }
+    p.plane.viewer.pdf.at = (p.plane.viewer.pdf.at + if back { n - 1 } else { 1u64 }) % n
+    p.pdf_marks_moved()
+    p.pdf_show_found()
+}
+
+/// The place shown is brought into the room, if it is not in it.
+fn Page.pdf_show_found(mut p: Page) {
+    if p.plane.viewer.pdf.at >= p.plane.viewer.pdf.found.len() { return }
+    let b = p.plane.viewer.pdf.found[p.plane.viewer.pdf.at]
+    let lay = p.pdf_places()
+    let y = lay.tops[b.page] + b.r[1] * p.plane.viewer.pdf.zoom
+    let high = p.plane.viewer.room[3]
+    if y < p.plane.viewer.pdf.top + 8.0 || y > p.plane.viewer.pdf.top + high - 40.0 {
+        p.plane.viewer.pdf.top = y - high * 0.35
+        p.plane.viewer.pdf.to = p.plane.viewer.pdf.top
+    }
+    p.pdf_settle()
+    p.pdf_moved()
+}
+
+// ---------------------------------------------------------------- selecting
+
+/// A press on the pages: a selection starts there; pressed again at once it takes a word, then a line.
+fn Page.pdf_press(mut p: Page, at: (f32, f32)) {
+    let now = std.perf.now_ns()
+    let again = now - p.plane.viewer.pdf.clicked < PDF_AGAIN_NS && std.f32.abs(at.0 - p.plane.viewer.pdf.click_x) < 5.0 && std.f32.abs(at.1 - p.plane.viewer.pdf.click_y) < 5.0
+    p.plane.viewer.pdf.clicks = if again { p.plane.viewer.pdf.clicks % 3 + 1 } else { 1u32 }
+    p.plane.viewer.pdf.clicked = now
+    p.plane.viewer.pdf.click_x = at.0
+    p.plane.viewer.pdf.click_y = at.1
+    let had = !p.plane.viewer.pdf.lines.is_empty()
+    p.plane.viewer.pdf.serial = p.plane.viewer.pdf.serial.wrapping_add(1u32)
+    p.plane.viewer.pdf.lines = []
+    p.plane.viewer.pdf.copy = false
+    p.plane.viewer.pdf.from = p.pdf_under(at)
+    p.plane.viewer.pdf.till = p.plane.viewer.pdf.from ?? PdfPoint {}
+    p.plane.viewer.pdf.grain = p.plane.viewer.pdf.clicks
+    // one press alone selects nothing
+    p.plane.viewer.pdf.stale = p.plane.viewer.pdf.clicks > 1
+    if had { p.pdf_marks_moved() }
+    p.pdf_moved()
+}
+
+/// The pointer goes on with the button held; past the room's edge the pages follow.
+fn Page.pdf_stretch(mut p: Page, at: (f32, f32)) {
+    if p.plane.viewer.pdf.from is .None { return }
+    let high = p.plane.viewer.room[3]
+    if at.1 < 0.0 { p.pdf_scroll(std.f32.max(at.1, -60.0)) }
+    if at.1 > high { p.pdf_scroll(std.f32.min(at.1 - high, 60.0)) }
+    if p.pdf_under((at.0, std.f32.clamp(at.1, 0.0, high))) is .Some(point) {
+        p.plane.viewer.pdf.till = point
+        p.plane.viewer.pdf.stale = true
+    }
+}
+
+/// What is selected is to be copied, once its text has come.
+fn Page.pdf_copy(mut p: Page) {
+    if p.plane.viewer.pdf.from is .Some(_) && !p.plane.viewer.pdf.lines.is_empty() { p.plane.viewer.pdf.copy = true }
+}
+
+// ---------------------------------------------------------------- what is drawn
+
+/// The marks are other ones: the pages that are here go to the card again.
+fn Page.pdf_marks_moved(mut p: Page) {
+    for i in 0..p.plane.viewer.pdf.held.len() { p.plane.viewer.pdf.held[i].send = true }
+}
+
+/// A colour of the look (rgb and one) as `b g r`.
+fn pdf_bgr(c: u32) -> [u32; 3] {
+    let v = c - 1
+    [v & 255, (v >> 8) & 255, (v >> 16) & 255]
+}
+
+fn Page.pdf_marks_of(p: Page, n: u64) -> Vec<([f32; 4], [u32; 3])> {
+    let look = p.plane.viewer.look.clone()
+    let out: Vec<([f32; 4], [u32; 3])> = []
+    // (a look's colour for the viewer is one more than its rgb)
+    let chosen = if p.look.chrome.names.mark is .Some(c) { c + 1 } else { look.pdf_selected }
+    for b in p.plane.viewer.pdf.lines { if b.page == n { out.push((b.r, pdf_bgr(chosen))) } }
+    for i in 0..p.plane.viewer.pdf.found.len() {
+        let b = p.plane.viewer.pdf.found[i]
+        if b.page == n { out.push((b.r, pdf_bgr(if i == p.plane.viewer.pdf.at { look.pdf_current } else { look.pdf_match }))) }
+    }
+    out
+}
+
+/// Sends the pages that wait to the card.
+fn Page.pdf_upload(mut p: Page, g: u64) needs { engine.ffi.Shows } {
+    if !p.plane.viewer.pdf.on { return }
+    let any = false
+    let (first, last) = p.pdf_seen()
+    for i in 0..p.plane.viewer.pdf.held.len() {
+        let n = p.plane.viewer.pdf.held[i].n
+        // one not seen gets its marks when it is
+        if !p.plane.viewer.pdf.held[i].send || n + 1 < first || n > last + 1 { continue }
+        p.plane.viewer.pdf.held[i].send = false
+        any = true
+        let (w, h, key) = (p.plane.viewer.pdf.held[i].w, p.plane.viewer.pdf.held[i].h, p.plane.viewer.pdf.held[i].key)
+        let marks = p.pdf_marks_of(n)
+        let sent = if marks.is_empty() {
+            engine.ffi.Shows.picture(g, key, w, h, p.plane.viewer.pdf.held[i].pixels.view_of(), 0, 0, w, h)
+        } else {
+            let marked = pdf_marked(p.plane.viewer.pdf.held[i].pixels.view_of(), w.to_u64(), h.to_u64(), p.plane.viewer.pdf.sizes[n], marks.view_of())
+            engine.ffi.Shows.picture(g, key, w, h, marked.view_of(), 0, 0, w, h)
+        }
+        if sent != .Yes {
+            p.plane.viewer.pdf.bad.push(n)
+            p.plane.viewer.pdf.held[i].key = 0
+        }
+    }
+    if any {
+        if p.plane.viewer.pdf.first_ms == 0 { p.plane.viewer.pdf.first_ms = std.num.max((std.perf.now_ns() - p.plane.viewer.asked) / 1000000, 1u64) }
+        let keys: Vec<u64> = []
+        for x in p.plane.viewer.pdf.held { if x.key != 0 && !x.send { keys.push(x.key) } }
+        p.plane.view_keys = move keys
+        p.viewer_lay()
+        p.settings_redraw()
+    }
+}
+
+/// The pages that are seen and here, as the window's pictures.
+fn Page.pdf_layers(p: Page) -> Vec<Layer> {
+    let layers: Vec<Layer> = []
+    if !p.pdf_reading() { return layers }
+    let room: [f32; 4] = p.plane.viewer.room
+    let lay = p.pdf_places()
+    let zoom = p.plane.viewer.pdf.zoom
+    let (first, last) = p.pdf_seen()
+    for n in first..last + 1 {
+        for x in p.plane.viewer.pdf.held {
+            if x.n != n || x.key == 0 || !p.plane.view_keys.contains(x.key) { continue }
+            let size = p.plane.viewer.pdf.sizes[n]
+            let wide = std.f32.round(size.0 * zoom)
+            let high = std.f32.round(size.1 * zoom)
+            let left = pdf_x(wide, lay.wide, room[2], p.plane.viewer.look.pdf_gap, p.plane.viewer.pdf.left)
+            let top = std.f32.round(lay.tops[n] - p.plane.viewer.pdf.top)
+            let off = (left - (room[2] - wide) * 0.5, top - (room[3] - high) * 0.5)
+            if viewer_seen((wide, high), 1.0, off, (room[2], room[3]), (x.w.to_f32(), x.h.to_f32())) is .Some(seen) {
+                layers.push(Layer { surface: x.key, x: room[0].to_i64() + seen.x, y: room[1].to_i64() + seen.y, w: seen.w, h: seen.h, popup: false, pw: x.w, ph: x.h, src: seen.src })
+            }
+        }
+    }
+    layers
+}

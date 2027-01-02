@@ -1,0 +1,140 @@
+/// Folders opened in place in the list, as Finder's (the look's `disclose`): what lies in one is listed under it, its
+/// `file` the path from the window's folder, so that choosing, dragging, renaming and the rest go on by that path.
+namespace desk.app
+
+/// The most folders open in one window.
+const OPEN_MOST: u64 = 64
+/// How far a level stands in from the one above it.
+const OPEN_STEP: f32 = 16.0
+
+/// A folder open in place. `file`: its path from the window's folder. `serial`: what it was last asked; `got`: what
+/// was last answered.
+struct FilesOpen { file: str, serial: u64 = 0, got: u64 = 0, wd: i32 = -1, entries: Vec<FileEntry> = [] }
+
+/// How the whole list is arranged, which each level is too.
+@derive(Copy)
+struct FilesOrder { hidden: bool = false, by: u32 = 0, turned: bool = false, folders: bool = false }
+
+/// `top`, arranged already, with what lies in the open folders under them.
+fn tree_rows(top: [FileEntry], open: [FilesOpen], under: str, order: FilesOrder) -> Vec<FileEntry> {
+    let out: Vec<FileEntry> = []
+    for e in top {
+        let file: str = if under.is_empty() { e.file.clone() } else { "$under/${e.file}" }
+        let row = e.clone()
+        row.file = file.clone()
+        out.push(row)
+        if !e.dir { continue }
+        for o in open {
+            if o.file != file { continue }
+            let below = arranged(o.entries.view_of(), order.hidden, order.by, order.turned, order.folders)
+            for r in tree_rows(below.view_of(), open, file, order) { out.push(r.clone()) }
+        }
+    }
+    out
+}
+
+/// The folder a path from the window's folder lies in, as such a path ("": the window's own).
+fn held_in(file: str) -> str { if file.contains("/") { folder_of(file) } else { "" } }
+
+/// The name at the end of it.
+fn own_name(file: str) -> str { if file.contains("/") { last_name(file) } else { file.clone() } }
+
+/// `path`, which lies under `folder`, as a path from it.
+fn path_from(folder: str, path: str) -> str {
+    let base: str = if folder == "/" { "/" } else { "$folder/" }
+    if path.starts_with(base) { path[base.len()..path.len()].clone() } else { last_name(path) }
+}
+
+/// `file` with its beginning `was` (a folder that has been renamed) now `now`.
+fn renamed_under(file: str, was: str, now: str) -> str {
+    if file == was { return now.clone() }
+    if file.starts_with("$was/") { return "$now${file[was.len()..file.len()]}" }
+    file.clone()
+}
+
+/// Whether window `k` lists folders in place now.
+fn Page.browse_tree(p: Page, k: u64) -> bool {
+    p.plane.browse.look.disclose && p.plane.browse.wins[k].view == VIEW_LIST && p.plane.browse.wins[k].find.text.is_empty()
+        && p.plane.browse.wins[k].folder.starts_with("/") && p.fpicking(p.plane.browse.wins[k].id).is_none()
+}
+
+fn Page.browse_open_at(p: Page, k: u64, file: str) -> Option<u64> {
+    for i in 0..p.plane.browse.wins[k].open.len() { if p.plane.browse.wins[k].open[i].file == file { return .Some(i) } }
+    .None
+}
+
+/// Open folder `i` of window `k` is asked for (again).
+fn Page.browse_ask_one(mut p: Page, k: u64, i: u64) {
+    p.plane.browse.serial += 1
+    let serial = p.plane.browse.serial
+    p.plane.browse.wins[k].open[i].serial = serial
+    let folder: str = p.browse_path(k, p.plane.browse.wins[k].open[i].file)
+    p.plane.browse.jobs.push(BrowseJob { serial, folder, watch: p.plane.browse.watch })
+}
+
+fn Page.browse_ask_open(mut p: Page, k: u64) {
+    for i in 0..p.plane.browse.wins[k].open.len() { p.browse_ask_one(k, i) }
+}
+
+/// A reading that an open folder waits for.
+fn Page.browse_open_got(mut p: Page, got: BrowseRead) {
+    for k in 0..p.plane.browse.wins.len() {
+        for i in 0..p.plane.browse.wins[k].open.len() {
+            if p.plane.browse.wins[k].open[i].serial != got.serial { continue }
+            p.plane.browse.wins[k].open[i].got = got.serial
+            p.plane.browse.wins[k].open[i].wd = got.wd
+            p.plane.browse.wins[k].open[i].entries = got.entries.clone()
+            p.browse_arrange(k)
+            p.settings_redraw()
+        }
+    }
+}
+
+/// The folder `file` of the list opens in place, or closes with what is open under it.
+fn Page.browse_fold(mut p: Page, k: u64, file: str) {
+    if !p.browse_tree(k) { return }
+    p.browse_rename_keep(k)
+    if p.browse_open_at(k, file).is_none() {
+        if p.plane.browse.wins[k].open.len() >= OPEN_MOST {
+            p.looks_show(["there are $OPEN_MOST folders open; close one first"])
+            return
+        }
+        p.plane.browse.wins[k].open.push(FilesOpen { file: file.clone() })
+        p.browse_ask_one(k, p.plane.browse.wins[k].open.len() - 1)
+    } else {
+        let under = "$file/"
+        let open: Vec<FilesOpen> = []
+        for i in 0..p.plane.browse.wins[k].open.len() {
+            let its: str = p.plane.browse.wins[k].open[i].file.clone()
+            if its != file && !its.starts_with(under) { open.push(p.plane.browse.wins[k].open[i].clone()) }
+        }
+        p.plane.browse.wins[k].open = move open
+        // what was chosen in it is chosen no longer; the keys are then on the folder
+        let picked: Vec<str> = []
+        for f in p.plane.browse.wins[k].picked.clone() { if !f.starts_with(under) { picked.push(f.clone()) } }
+        p.plane.browse.wins[k].picked = move picked
+        if p.plane.browse.wins[k].cursor.starts_with(under) {
+            p.plane.browse.wins[k].cursor = file.clone()
+            p.plane.browse.wins[k].anchor = file.clone()
+            if p.plane.browse.wins[k].picked.is_empty() { p.plane.browse.wins[k].picked = [file.clone()] }
+        }
+        p.browse_arrange(k)
+    }
+    p.settings_redraw()
+}
+
+/// Right and Left in the list: open the folder the keys are on, close it, or go to the folder it lies in.
+fn Page.browse_tree_key(mut p: Page, k: u64, right: bool) {
+    let file: str = p.plane.browse.wins[k].cursor.clone()
+    if p.plane.browse.wins[k].picked.is_empty() { return }
+    let .Some(i) = p.browse_entry(k, file) else { return }
+    let dir = p.plane.browse.wins[k].shown[i].dir
+    let opened = dir && p.browse_open_at(k, file).is_some()
+    if right {
+        if dir && !opened { p.browse_fold(k, file) }
+    } else if opened {
+        p.browse_fold(k, file)
+    } else if file.contains("/") {
+        p.browse_pick(k, held_in(file))
+    }
+}

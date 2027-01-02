@@ -34,7 +34,7 @@ A=$H/Applications
 mkdir -p "$A" "$S/second" "$XDG_CONFIG_HOME"
 cp "$out/Counter.omaplane" "$A/"
 # a second app: the same program under another name, with a look of its own
-(cd "$S/second" && unzip -q "$out/Counter.omaplane" && sed -i 's/^id = .*/id = "org.omaplane.sample.tally"/; s/^name = .*/name = "Tally"/' app.toml \
+(cd "$S/second" && unzip -q "$out/Counter.omaplane" && sed -i 's/^id = .*/id = "org.omaplane.sample.tally"/; s/^name = .*/name = "Tally"/; s/^resizable = .*/resizable = false/' app.toml \
   && mkdir -p looks && printf '[day.role.equals]\nfill = "#e8710a"\n[role.equals]\nshape = round\n[day.role.display]\nfill = "#101820"\nwords = "#ffffff"\n[box.keys]\ngap = 14\n' >"looks/$file.toml" && zip -qrX "$A/Tally.omaplane" .)
 printf 'not a zip' >"$A/Broken.omaplane"
 echo notes >"$A/notes.txt"
@@ -103,6 +103,22 @@ says "a row chosen" '<display=12>'
 act 'night on=true'
 shot night
 act 'night on=false'
+# its own menu: in Glass a title of the top bar, elsewhere a sign in its title bar that opens the list
+if [ "$look" = Glass ]; then
+  for _ in $(seq 60); do grep -q "\[more [^]]*'Count'\]" "$now" && break; sleep 0.1; done
+  grep -q "\[more [^]]*'Count'\]" "$now" && echo "  ok: its menu has a title" || fail "no title Count in the top bar"
+else
+  press p~~menus
+  says "a sign in its title bar opens its menu" '\[row Count in tens ' menu
+  shot menu
+  key Escape
+fi
+act 'app.menu_row id=plus'
+act 'app.menu_row id=minus'
+act 'app.menu_row id=plus'
+says "a row of its menu is chosen" '<display=22>'
+act 'app.menu_row id=minus'
+says "and another" '<display=12>'
 wtype -M ctrl -k w -m ctrl; sleep 0.5
 says "Ctrl+W closes" '^bundles: apps <Broken> <Counter> <Tally>$'
 [ "$(cat "$XDG_STATE_HOME/omaplane/apps/org.omaplane.sample.counter.state")" = 12 ] && echo "  ok: state kept" || fail "no state kept"
@@ -116,6 +132,21 @@ says "and it starts again" ' ready .*<display=12>'
 act 'omaplane.app file=Tally'
 says "two at once, the second with its look" 'id <org.omaplane.sample.counter> .*id <org.omaplane.sample.tally> '
 shot two
+# the second app's size is fixed: its edge gives no other, and it does not fill the screen
+box() { timeout 20 build/desk see --json 2>/dev/null | python3 -I -c 'import json,sys
+for p in json.load(sys.stdin)["parts"]:
+    if p["kind"] == "window" and "Tally" in p["name"] + p["words"]: print(p["x"], p["y"], p["w"], p["h"]); break'; }
+was=$(box)
+read -r wx wy ww wh <<<"$was"
+# (16: the rim round what is seen of a window)
+edge=$((${wx:-0} + ${ww:-0} - 17)) half=$((${wy:-0} + ${wh:-0} / 2))
+point "to $edge $half"; point down; point "to $((edge + 40)) $half"; point "to $((edge + 90)) $half"
+held=$(box)
+point up
+read -r _ _ hw hh <<<"$held"
+[ -n "$was" ] && [ "${hw:-}x${hh:-}" = "${ww}x${wh}" ] && echo "  ok: a fixed size is not dragged" || fail "a fixed window went from '$was' to '$held' in the hand"
+timeout 20 build/desk "do" 'app.maximize app=Tally' >"$out/fixed.log" 2>&1
+grep -q 'its size is fixed' "$out/fixed.log" && echo "  ok: nor does it fill the screen" || fail "maximised: $(cut -c1-200 "$out/fixed.log")"
 [ "$(pgrep -fc '/app/runner /app/file.omaplane')" -ge 2 ] && echo "  ok: one process each" || fail "runners: $(pgrep -af /app/runner)"
 act 'omaplane.app file=Broken'
 says "a broken file says so" ' stopped .*why <not a zip>'

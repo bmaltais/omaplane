@@ -1,0 +1,120 @@
+namespace text_editor
+
+fn said(mut h: Held, line: str) -> Answer {
+    let .Some(e) = read(std.bytes.of_str(line).view_of()) else { return Answer {} }
+    turn(mut h, e)
+}
+
+fn has(a: Answer, id: str) -> bool { a.parts.any({ p => p.id == id }) }
+
+test "it starts with a page and, by the look's values, a status line and menu words" {
+    let h = Held {}
+    let a = said(mut h, r#"{"start":{"abi":1,"state":"","values":{"status":"off","menu_words":"on","size":13}}}"#)
+    assert has(a, "text") && has(a, "edit") && !has(a, "status") && (a.title ?? "") == "Untitled"
+    assert a.gone.any({ g => g == "status" }) && size_of(h) == 13
+}
+
+test "Ctrl+F opens the find bar, asks for the chosen words and searches for them; typing searches, Return goes on" {
+    let h = Held {}
+    let a = said(mut h, r#"{"key":{"name":"f","mods":["ctrl"]}}"#)
+    assert has(a, "find") && !has(a, "with") && a.asks.len() == 2 && a.asks[1].chosen.is_some()
+    assert a.asks[0].focus is .Some(f) && f.id == "find" && f.all
+    let c = said(mut h, r#"{"chosen":{"id":"text","value":"cat"}}"#)
+    assert h.find == "cat" && c.parts.any({ p => p.id == "find" && p.words == "cat" })
+    assert c.asks[0].find is .Some(s) && s.mark && s.stay && s.text == "cat"
+    let t = said(mut h, r#"{"text":{"id":"find","value":"ox"}}"#)
+    assert t.parts.is_empty() && t.asks[0].find is .Some(s2) && s2.text == "ox" && s2.mark && s2.stay
+    let b = said(mut h, r#"{"key":{"name":"Return","mods":["shift"]}}"#)
+    assert b.asks[0].find is .Some(s3) && s3.back && !s3.stay && s3.with.is_none()
+    let g = said(mut h, r#"{"key":{"name":"g","mods":["ctrl"]}}"#)
+    assert g.asks[0].find is .Some(s5) && !s5.back && s5.mark
+    assert said(mut h, r#"{"key":{"name":"G","mods":["ctrl","shift"]}}"#).asks[0].find is .Some(s6) && s6.back
+    // a press of an arrow gives the field the keys again
+    assert said(mut h, r#"{"press":{"id":"next"}}"#).asks[1].focus is .Some(f2) && f2.id == "find" && !f2.all
+    let shut = said(mut h, r#"{"key":{"name":"Escape","mods":[]}}"#)
+    assert shut.gone.any({ g => g == "find" }) && h.bar == NO_BAR
+    assert shut.asks.any({ x => (x.find ?? Find { id: "", text: "-", back: false, with: .None, all: false, case: false, word: false, mark: true, stay: false }).text.is_empty() })
+    // with the bar shut F3 still finds the next, and marks nothing
+    let n = said(mut h, r#"{"key":{"name":"F3","mods":[]}}"#)
+    assert n.asks[0].find is .Some(s4) && s4.text == "ox" && !s4.mark && !s4.back
+}
+
+test "the count says which place of how many, that there are more, or that there are none" {
+    let h = Held { bar: FIND, find: "a" }
+    let a = said(mut h, r#"{"edited":{"line":1,"column":1,"match":3,"matches":12,"more":false}}"#)
+    assert a.parts[0].id == "count" && a.parts[0].words == "3 of 12"
+    let _ = said(mut h, r#"{"edited":{"line":1,"column":1,"match":0,"matches":10000,"more":true}}"#)
+    assert count_words(h) == "more than 10000 matches"
+    let _ = said(mut h, r#"{"edited":{"line":1,"column":1,"match":0,"matches":0}}"#)
+    assert count_words(h) == "Not found"
+    h.find = ""
+    assert count_words(h) == ""
+}
+
+test "replace: its own row, the options, Replace All, and the look says the bar's shape and the key" {
+    let h = Held {}
+    let a = said(mut h, r#"{"key":{"name":"h","mods":["ctrl"]}}"#)
+    assert has(a, "with") && has(a, "all") && !has(a, "findbox")
+    assert h.own_replace_key == false && said(mut h, r#"{"key":{"name":"f","mods":["ctrl","alt"]}}"#).parts.any({ p => p.id == "with" })
+    let _ = said(mut h, r#"{"text":{"id":"find","value":"cat"}}"#)
+    let _ = said(mut h, r#"{"text":{"id":"with","value":""}}"#)
+    let r = said(mut h, r#"{"press":{"id":"all"}}"#)
+    // one ask: the keys are left with the text
+    assert r.asks.len() == 1 && r.asks[0].find is .Some(f) && f.all && (f.with ?? "-").is_empty()
+    let c = said(mut h, r#"{"press":{"id":"opt-case"}}"#)
+    assert h.kept.match_case && (c.state ?? "").contains("match_case") && c.asks[1].find is .Some(f2) && f2.case && !f2.word
+    let w = said(mut h, r#"{"press":{"id":"opt-word"}}"#)
+    assert w.parts.any({ p => p.id == "opt-word" && p.words == "✓ Whole word" })
+    let v = said(mut h, r#"{"values":{"find_bar":"box","replace_key":"ctrl+alt+f"}}"#)
+    assert has(v, "findbox") && v.menus.any({ m => m.rows.any({ x => x.id == "find-replace" && x.key == "Ctrl+Alt+F" }) })
+    let less = said(mut h, r#"{"press":{"id":"expand"}}"#)
+    assert !has(less, "with") && less.gone.any({ g => g == "with" })
+}
+
+test "what the person chose is kept and comes back; the zoom is bounded" {
+    let h = Held {}
+    let a = said(mut h, r#"{"menu_row":{"id":"wrap"}}"#)
+    let .Some(kept) = a.state.clone() else { assert false }
+    for _ in 0..40 { let _ = said(mut h, r#"{"key":{"name":"-","mods":["ctrl"]}}"#) }
+    assert h.kept.zoom == ZOOM_LEAST && !h.kept.wrap
+    let again = Held {}
+    let _ = said(mut again, "{\"start\":{\"state\":${std.json.encode(kept)}}}")
+    assert !again.kept.wrap && again.kept.zoom == 100
+}
+
+test "an edit changes the status line alone, so that a field keeps what is typed" {
+    let h = Held {}
+    let a = said(mut h, r#"{"edited":{"line":3,"column":7,"selected":2,"chars":40,"words":1}}"#)
+    assert a.parts.len() == 5 && a.parts[0].words == "Ln 3, Col 7" && a.parts[1].words == "2 of 40 characters" && a.parts[2].words == "1 word"
+}
+
+test "the title names the file and says when it is not saved, and the keys ask the desk" {
+    let h = Held {}
+    let a = said(mut h, r#"{"key":{"name":"s","mods":["ctrl"]}}"#)
+    let .Some(f) = a.asks[0].file.clone() else { assert false }
+    assert f.what == "save" && f.id == "text" && f.name == "Untitled.txt"
+    let b = said(mut h, r#"{"file":{"opened":{"id":"text","handle":1,"name":"notes.md","bytes":4}}}"#)
+    assert (b.title ?? "") == "notes.md"
+    let c = said(mut h, r#"{"edited":{"line":1,"column":2,"chars":5,"words":1,"differs":true}}"#)
+    assert (c.title ?? "") == "● notes.md"
+    let d = said(mut h, r#"{"file":{"saved":{"id":"text","handle":1,"name":"notes.md","bytes":5}}}"#)
+    assert (d.title ?? "") == "notes.md" && !h.differs
+    let e = said(mut h, r#"{"file":{"new":{"id":"text"}}}"#)
+    assert (e.title ?? "") == "Untitled"
+}
+
+test "a font is looked for, chosen and kept, and the size is its own" {
+    let h = Held {}
+    let a = said(mut h, r#"{"menu_row":{"id":"fonts"}}"#)
+    assert has(a, "fontfind") && has(a, "font-mono") && a.asks.len() == 2
+    let b = said(mut h, r#"{"fonts":{"names":["Inter","Iosevka"]}}"#)
+    assert has(b, "font-1") && !has(b, "fontfind")
+    let c = said(mut h, r#"{"press":{"id":"font-0"}}"#)
+    assert h.kept.family == "Inter" && c.parts.any({ p => p.id == "text" && p.family == "Inter" })
+    let kept = c.state.clone() ?? ""
+    assert kept.contains("Inter")
+    let _ = said(mut h, r#"{"press":{"id":"size-up"}}"#)
+    assert size_of(h) == 15
+    let d = said(mut h, r#"{"key":{"name":"Escape"}}"#)
+    assert d.gone.any({ g => g == "fontbar" })
+}

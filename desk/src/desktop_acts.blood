@@ -22,8 +22,9 @@ struct DeskDone { from: str = "", to: str = "", bin: Option<Binned> = .None, ino
 
 /// What one action did, as the history knows it: by its number. `made`: new files (a folder, copies). A `holder`
 /// among the items is a folder made round the others, which were moved into it. `places`: icons put elsewhere
-/// (Sort By, Clean Up), each where it was and where it went; no file is touched by those.
-struct DeskStep { id: u64, made: bool, items: Vec<DeskDone>, places: Vec<(Place, Place)> = [] }
+/// (Sort By, Clean Up), each where it was and where it went; no file is touched by those. `together`: names changed at
+/// once, which go back and forth all or none.
+struct DeskStep { id: u64, made: bool, items: Vec<DeskDone>, places: Vec<(Place, Place)> = [], together: bool = false, tagged: Option<(str, bool, Vec<str>)> = .None }
 
 /// How it went to take a step back or do it again: done; nothing known of it; nothing left of it, and why (it is
 /// forgotten, and no other step is taken in its place); or it has to wait, and why.
@@ -35,11 +36,16 @@ struct Renaming { file: str, edit: desk.scene.Editor, box_: engine.geom.Rect = e
 
 /// A copy that waits: from where, into which folder, and the name it is to have or one like it. With `packed`, those files of the
 /// folder are to be packed into one instead.
-struct CopyAsked { from: str, into: str, name: str, packed: Vec<str> = [] }
+struct CopyAsked { from: str, into: str, name: str, packed: Vec<str> = [], form: str = "zip", unpack: bool = false, single: bool = false, bare: bool = false }
 
 struct DeskFiles {
-    /// The Trash being emptied, beside the loop; asked for at the dock, and agreed to on the card.
+    /// The Trash being emptied, or files being deleted for good, beside the loop, and what is said if not all of it
+    /// goes. The Trash's is asked for at the dock, and agreed to on the card.
     emptying: Option<Job> = .None
+    unfinished: str = ""
+    /// What the card of a delete for good is about (browse_bin.blood), and that it was agreed to.
+    doomed: Doomed = Doomed {}
+    doom_agreed: bool = false
     asks: bool = false
     agreed: bool = false
     /// Presses and keys so far, and how many there had been when files were last asked to be made: what is made is
@@ -116,6 +122,30 @@ fn Page.desktop_renamed(mut p: Page, was: str, now: str) needs { std.os.Libc } {
     p.desktop_redraw()
 }
 
+/// Many have other names at once: each icon keeps its place, though names may have gone from one to another.
+fn Page.desktop_renamed_many(mut p: Page, pairs: [(str, str)]) needs { std.os.Libc } {
+    let to: Map<str, str> = Map.new()
+    let got: Map<str, bool> = Map.new()
+    for r in pairs {
+        to.insert(r.0.clone(), r.1.clone())
+        got.insert(r.1.clone(), true)
+    }
+    p.desktop.places.retain { at => !got.contains(at.file) || to.contains(at.file) }
+    for i in 0..p.desktop.places.len() {
+        if to.lookup(p.desktop.places[i].file) is .Some(now) { p.desktop.places[i] = Place { file: now, col: p.desktop.places[i].col, row: p.desktop.places[i].row } }
+    }
+    for i in 0..p.desktop.listing.items.len() {
+        if to.lookup(p.desktop.listing.items[i].file) is .Some(now) {
+            p.desktop.listing.items[i].name = shown_name(now)
+            p.desktop.listing.items[i].file = now
+        }
+    }
+    for i in 0..p.desktop.selected.len() { if to.lookup(p.desktop.selected[i]) is .Some(now) { p.desktop.selected[i] = now } }
+    p.desktop.stale = true
+    let _ = p.desktop_keep()
+    p.desktop_redraw()
+}
+
 // Taking back.
 
 /// Makes a step of what was done, in the history's line with all the rest.
@@ -123,6 +153,11 @@ fn Page.desktop_record(mut p: Page, made: bool, move items: Vec<DeskDone>) needs
     if items.is_empty() { return }
     for d in mut items { if d.ino == 0 { d.ino = which_file(if d.bin is .Some(b) { b.slot.clone() } else { d.to.clone() }) } }
     p.desktop_remember(DeskStep { id: 0, made, items })
+}
+
+/// A step of names changed at once.
+fn Page.desktop_record_together(mut p: Page, move items: Vec<DeskDone>) {
+    if !items.is_empty() { p.desktop_remember(DeskStep { id: 0, made: false, items, together: true }) }
 }
 
 /// Puts a step into the history's line, under a number of its own.
@@ -173,8 +208,36 @@ priv fn done_over(mut d: DeskDone, made: bool, again: bool, trash: str, zone: i6
 }
 
 /// How far the clock on the wall is from UTC, seconds: what the trash dates its notes by.
-fn zone_now() -> i64 needs { std.sys.Clock } {
+fn zone_now() -> i64 needs { std.sys.Clock } { zone_of(std.sys.Clock.wall()) }
+
+/// The same with the changes of the last thirty years, which dates of files are told by. Looked for month by month,
+/// then to the quarter of an hour.
+fn zone_read() -> desk.clock.Zone needs { std.sys.Clock } {
     let now = std.sys.Clock.wall()
+    let secs = std.i64.div_floor(now.ns, 1000000000)
+    let out = desk.clock.Zone { now: zone_of(now) }
+    let from = std.i64.div_floor(secs, 900) * 900 - 360 * 2592000
+    let held = zone_of(std.time.Timestamp { ns: from * 1000000000 })
+    out.turns.push((from, held))
+    while from < secs {
+        let to = from + 2592000
+        let then = zone_of(std.time.Timestamp { ns: to * 1000000000 })
+        if then != held {
+            let low = from
+            let high = to
+            while high - low > 900 {
+                let mid = low + std.i64.div_floor(high - low, 1800) * 900
+                if zone_of(std.time.Timestamp { ns: mid * 1000000000 }) == held { low = mid } else { high = mid }
+            }
+            out.turns.push((high, then))
+            held = then
+        }
+        from = to
+    }
+    out
+}
+
+fn zone_of(now: std.time.Timestamp) -> i64 needs { std.sys.Clock } {
     let t = std.time.local(now) catch { std.sys.IoError { .. } => return 0 }
     let said = std.time.days_from_civil(t.date) * 86400 + (t.time.hour.to_u32() * 3600 + t.time.minute.to_u32() * 60 + t.time.second.to_u32()).to_i64()
     said - std.i64.div_floor(now.ns, 1000000000)
@@ -210,7 +273,8 @@ priv fn steps_over(move items: Vec<DeskDone>, made: bool, again: bool, trash: st
             } else if !d.holder && !holder.is_empty() && again && which_file(holder) != inode {
                 "the folder is not the one it was"
             } else {
-                done_over(mut d, made || d.holder, again, trash, zone)
+                // (one with no `from` was made, as a picture made smaller beside the one that went to the trash)
+                done_over(mut d, made || d.holder || d.from.is_empty(), again, trash, zone)
             }
             if said.is_empty() {
                 d.undone = !again
@@ -236,11 +300,34 @@ priv fn steps_over(move items: Vec<DeskDone>, made: bool, again: bool, trash: st
     over
 }
 
+/// Names changed at once are taken back or done again at once, or not at all.
+priv fn names_over(move items: Vec<DeskDone>, again: bool) -> DeskOver needs { desk.ffi.Proc, std.sys.Fs } {
+    let verb: str = if again { "done again" } else { "taken back" }
+    let moves: Vec<NameMove> = []
+    for d in items { moves.push(if again { NameMove { from: d.from.clone(), to: d.to.clone(), ino: d.ino } } else { NameMove { from: d.to.clone(), to: d.from.clone(), ino: d.ino } }) }
+    let got = names_moved(moves.view_of())
+    if got.why.is_empty() {
+        for d in mut items { d.undone = !again }
+        let renamed: Vec<(str, str)> = []
+        for m in moves { renamed.push((last_name(m.from), last_name(m.to))) }
+        return DeskOver { kept: move items, renamed }
+    }
+    let why = "not $verb: ${names_said(got)}"
+    // a taken name can be freed, and it is tried again; anything else holds up nothing before it
+    if got.waits { return DeskOver { kept: move items, why } }
+    DeskOver { kept: [], lost: why }
+}
+
 /// The step `id` of the history, taken back or with `again` done once more.
 fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { desk.ffi.Proc, std.sys.Fs, std.os.Libc } {
     let at: Option<u64> = .None
     for i in 0..p.desktop.files.steps.len() { if p.desktop.files.steps[i].id == id { at = .Some(i) } }
     let .Some(k) = at else { return .Gone }
+    // a tag put on or taken off is written by the loop, which has the kernel's calls
+    if p.desktop.files.steps[k].tagged is .Some(t) {
+        p.desktop.files.tagging.push((t.0.clone(), t.1 == again, t.2.clone()))
+        return .Done
+    }
     if !p.desktop.files.steps[k].places.is_empty() {
         let places = p.desktop.files.steps[k].places.clone()
         for pair in places {
@@ -255,10 +342,21 @@ fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { de
     let made = p.desktop.files.steps[k].made
     let items = p.desktop.files.steps[k].items.clone()
     let trash: str = p.desktop.trash.clone()
-    let over = steps_over(move items, made, again, trash, p.desktop.zone)
+    let together = p.desktop.files.steps[k].together
+    let changed: Vec<str> = []
+    for d in items {
+        changed.push(d.from.clone())
+        changed.push(d.to.clone())
+    }
+    let over = if together { names_over(move items, again) } else { steps_over(move items, made, again, trash, p.desktop.zone.now) }
     let folder: str = p.desktop.listing.folder.clone()
-    if p.desktop.files.steps[k].items.any({ d => folder_of(d.from) == folder }) { for r in over.renamed { p.desktop_renamed(r.0, r.1) } }
+    if together {
+        let of: str = folder_of(p.desktop.files.steps[k].items[0].from)
+        p.browse_renamed(of, over.renamed.view_of())
+        if of == folder { p.desktop_renamed_many(over.renamed.view_of()) }
+    } else if p.desktop.files.steps[k].items.any({ d => folder_of(d.from) == folder }) { for r in over.renamed { p.desktop_renamed(r.0, r.1) } }
     p.desktop_reread()
+    p.viewer_files_changed(changed.view_of())
     let gone = over.kept.is_empty()
     p.desktop.files.steps[k].items = over.kept.clone()
     if !over.why.is_empty() { return .Stays(over.why.clone()) }
@@ -269,14 +367,23 @@ fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { de
 
 // The actions.
 
+/// The desktop's folder need not be there (Omarchy has none): it is made by the first thing put in it. Where it
+/// cannot be, that is said.
+fn Page.desktop_folder_made(mut p: Page) needs { std.sys.Fs } {
+    let folder: str = p.desktop.listing.folder.clone()
+    if folder.is_empty() || is_folder(folder) { return }
+    try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { .. } => { p.looks_show(["the desktop's folder could not be made"]) } }
+}
+
 /// `desktop.file`: what is done to the chosen icons, or to the desktop. `app`: the one "open-with" opens with.
 fn Page.desktop_file(mut p: Page, what: str, app: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if !p.desktop.on || p.desktop.listing.folder.is_empty() { return desk.act.no("there are no icons on a desktop here") }
     let chosen = p.desktop_chosen()
-    let asks = what == "new-folder" || what == "new-shortcut" || what == "new-file" || what == "paste" || what == "duplicate" || what == "compress" || what == "alias" || what == "send-link" || what == "send-documents"
+    let asks = what == "new-folder" || what == "new-shortcut" || what == "new-file" || what == "paste" || what == "duplicate" || what.starts_with("compress") || what == "alias" || what == "send-link" || what == "send-documents"
     if asks { p.desktop.files.asked_at = p.desktop.files.acted }
     let alone = what == "new-folder" || what == "new-shortcut" || what == "paste" || what == "info" || what == "clean-up" || what.starts_with("sort-") || what == "new-file" || what == "window" || what == "terminal" || what == "refresh"
     if chosen.is_empty() && !alone { return desk.act.no("no icon is chosen") }
+    if what == "paste" || what.starts_with("new-") { p.desktop_folder_made() }
     let why: str = ""
     if what == "open" {
         for file in chosen { if p.desktop_item(file) is .Some(i) { p.desktop_open(i) } }
@@ -315,8 +422,10 @@ fn Page.desktop_file(mut p: Page, what: str, app: str) -> desk.act.Answer needs 
         why = p.desktop_gather(chosen.view_of())
     } else if what == "duplicate" {
         for file in chosen { p.desktop.files.queue.push(CopyAsked { from: p.desktop_path(file), into: p.desktop.listing.folder.clone(), name: file.clone() }) }
-    } else if what == "compress" {
-        p.desktop.files.queue.push(CopyAsked { from: p.desktop_path(chosen[0]), into: p.desktop.listing.folder.clone(), name: chosen[0].clone(), packed: chosen.clone() })
+    } else if what.starts_with("compress") {
+        // "compress" is a ZIP; "compress-7z" and "compress-tar" say their kind
+        let form: str = if what == "compress" { "zip" } else { what[9..what.len()].clone() }
+        p.desktop.files.queue.push(CopyAsked { from: p.desktop_path(chosen[0]), into: p.desktop.listing.folder.clone(), name: chosen[0].clone(), packed: chosen.clone(), form, bare: p.look.chrome.names.enter_opens })
     } else if what == "alias" || what == "send-link" {
         why = p.desktop_alias(chosen.view_of())
     } else if what == "send-documents" {
@@ -467,7 +576,7 @@ fn Page.desktop_keys_here(mut p: Page) needs { host.wire.Wire, host.wire.Server,
 fn Page.desktop_trash(mut p: Page, files: [str]) -> str needs { desk.ffi.Proc, std.sys.Fs } {
     let paths: Vec<str> = []
     for file in files { paths.push(p.desktop_path(file)) }
-    let (items, why) = trashed(paths.view_of(), p.desktop.trash, p.desktop.zone)
+    let (items, why) = trashed(paths.view_of(), p.desktop.trash, p.desktop.zone.now)
     p.desktop_record(false, items.clone())
     p.desktop_reread()
     why
@@ -489,20 +598,25 @@ fn trashed(paths: [str], trash: str, zone: i64) -> (Vec<DeskDone>, str) needs { 
 /// Asks before what is in the Trash is deleted for good. Cancel is the chosen key, and nothing but the person's
 /// answer to this card deletes.
 fn Page.ask_empty_bin(mut p: Page) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
-    if p.v.board { return desk.act.no("the board is shown: apps are on the desk's page") }
-    if p.plane_holds() { return desk.act.no("a button is held: let go of it first") }
     let n = bin_holds(p.desktop.trash)
     if n == 0 { return desk.act.no("the Trash is empty") }
+    let said: str = p.settings.store.shelf.pages_of(p.settings.kept).row_word("desktop.bin")
+    let word: str = if said.is_empty() { "Trash" } else { said }
+    let means: str = "${if n == 1 { "The one item in it is" } else { "The $n items in it are" }} deleted for good. This cannot be undone."
+    p.ask_delete(BIN_QUESTION, "Empty the $word?", means, "Empty", Doomed {})
+}
+
+/// The card before anything is deleted for good, with Cancel chosen. `doomed`: what its yes deletes.
+fn Page.ask_delete(mut p: Page, of: u32, question: str, means: str, yes: str, move doomed: Doomed) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    if p.v.board { return desk.act.no("the board is shown: apps are on the desk's page") }
+    if p.plane_holds() { return desk.act.no("a button is held: let go of it first") }
     if p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 { p.search_hide() }
     p.leave()
     p.point_nowhere()
     p.v.seat.hover = 0
     p.v.front.menu = Menu {}
-    let said: str = p.settings.store.shelf.pages_of(p.settings.kept).row_word("desktop.bin")
-    let word: str = if said.is_empty() { "Trash" } else { said }
     let near = engine.geom.rect(p.v.w.to_f32() * 0.5 - 1.0, p.v.h.to_f32() * 0.4, 2.0, 2.0)
-    let means: str = "${if n == 1 { "The one item in it is" } else { "The $n items in it are" }} deleted for good. This cannot be undone."
-    p.put_question(Closing { of: BIN_QUESTION, near, question: "Empty the $word?", means, keep: true, no: "Cancel", yes: "Empty", bin: true })
+    p.put_question(Closing { of, near, question: question.clone(), means: means.clone(), keep: true, no: "Cancel", yes: yes.clone(), bin: true, doomed: move doomed })
     desk.act.done()
 }
 
@@ -511,7 +625,10 @@ fn Page.bin_empty(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
     if p.desktop.files.emptying is .Some(_) { return }
     let .Some(argv) = emptying(p.desktop.trash) else { return }
     match job_start(EMPTIER.clone(), move argv, [], 0u64, false) {
-        .Ok(job) => { p.desktop.files.emptying = .Some(move job) }
+        .Ok(job) => {
+            p.desktop.files.emptying = .Some(move job)
+            p.desktop.files.unfinished = "not all of the Trash could be deleted"
+        }
         .Err(why) => { p.looks_show(["the Trash was not emptied: $why"]) }
     }
 }
@@ -570,7 +687,10 @@ fn Page.desktop_rename(mut p: Page, file: str) -> str needs { std.sys.Fs } {
     let .Some(i) = p.desktop_item(file) else { return "it is no longer there" }
     // a launcher shows the name it gives itself, not its file's
     if p.desktop.listing.items[i].entry { return "a launcher's name is not its file's" }
-    let edit = desk.scene.Editor { text: file.clone(), caret: ending_at(file, is_folder(p.desktop_path(file))), anchor: 0, most: NAME_MOST }
+    let folder = is_folder(p.desktop_path(file))
+    let text: str = if folder { file.clone() } else { p.file_shown(file) }
+    let caret: u64 = if text == file { ending_at(file, folder) } else { text.len() }
+    let edit = desk.scene.Editor { text, caret, anchor: 0, most: NAME_MOST }
     p.desktop.files.renaming = .Some(Renaming { file: file.clone(), edit: move edit })
     p.desktop.files.slow_due = 0
     p.desktop.selected = [file.clone()]
@@ -588,7 +708,7 @@ fn Page.desktop_rename_cancel(mut p: Page) {
 fn Page.desktop_rename_keep(mut p: Page, stay: bool) needs { desk.ffi.Proc, std.sys.Fs, std.os.Libc } {
     let .Some(r) = p.desktop.files.renaming.clone() else { return }
     let was: str = r.file.clone()
-    let name: str = r.edit.text.clone()
+    let name: str = p.file_meant(was, r.edit.text)
     // none typed: the old one stays, and nothing is said
     if name == was || name.is_empty() {
         p.desktop_rename_cancel()
@@ -690,6 +810,28 @@ fn Page.desktop_step_choice(mut p: Page, way: (i32, i32)) {
     p.desktop_redraw()
 }
 
+/// A key of the desktop's files: what it does (`desktop.file`'s `what`), what is held, the key and how a menu
+/// writes it. This list is the only place that says them, for the keys themselves and for the menus.
+struct FileChord { what: str, mods: u32, key: u32, cap: str }
+
+/// The keys there are in this look. Where two do the same, the first is the one a menu writes.
+fn file_chords(keys: kit.look.Names) -> Vec<FileChord> {
+    let out: Vec<FileChord> = []
+    out.push(FileChord { what: "trash", mods: 0, key: outside.XK_DELETE, cap: "Del" })
+    if keys.enter_opens { out.push(FileChord { what: "open", mods: 0, key: KEY_ENTER, cap: "Enter" }) }
+    if !keys.enter_opens { out.push(FileChord { what: "rename", mods: 0, key: KEY_ENTER, cap: "Enter" }) }
+    if keys.rename_f2 { out.push(FileChord { what: "rename", mods: 0, key: XK_F2, cap: "F2" }) }
+    if keys.info_alt_enter { out.push(FileChord { what: "info", mods: outside.ALT, key: KEY_ENTER, cap: "Alt+Enter" }) }
+    out.push(FileChord { what: "info", mods: outside.CTRL, key: 105, cap: "Ctrl+I" })
+    out.push(FileChord { what: "cut", mods: outside.CTRL, key: 120, cap: "Ctrl+X" })
+    out.push(FileChord { what: "copy", mods: outside.CTRL, key: 99, cap: "Ctrl+C" })
+    out.push(FileChord { what: "duplicate", mods: outside.CTRL, key: 100, cap: "Ctrl+D" })
+    out.push(FileChord { what: "paste", mods: outside.CTRL, key: 118, cap: "Ctrl+V" })
+    out.push(FileChord { what: "new-folder", mods: outside.CTRL | outside.SHIFT, key: 110, cap: "Ctrl+Shift+N" })
+    if keys.path_keys { out.push(FileChord { what: "copy-path", mods: outside.CTRL | outside.SHIFT, key: 99, cap: "Ctrl+Shift+C" }) }
+    out
+}
+
 /// The keys of the chosen icons, when nothing else has taken them.
 fn Page.desktop_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if ev.kind != outside.KEY || !p.desktop.on || !p.desktop.files.active || p.keys_app() != 0 { return false }
@@ -704,7 +846,7 @@ fn Page.desktop_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wi
     let c = if ev.key >= 65 && ev.key <= 90 { ev.key + 32 } else { ev.key }
     let one = p.desktop.selected.len()
     let what: str = ""
-    // Delete, as the file managers here; Shift+Delete, which elsewhere deletes for good, is not ours
+    // Delete, as the file managers here; Shift+Delete, which deletes for good in a Files window of some looks, does nothing here
     if one == 1 && a_stack(p.desktop.selected[0]) && enter && !alt && !ctrl && !shift {
         let file: str = p.desktop.selected[0].clone()
         p.desktop_stack_press(file)
@@ -714,37 +856,25 @@ fn Page.desktop_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wi
         p.desktop_bin_open()
         return true
     }
-    if ev.key == outside.XK_DELETE && !shift && one > 0 {
-        what = "trash"
-    } else if alt {
-        if !ctrl && !shift && one > 0 { what = "info" }
-    } else if enter && !ctrl && !shift && keys.enter_opens && one > 0 {
-        what = "open"
-    } else if enter && !ctrl && !shift && !keys.enter_opens && one == 1 {
-        what = "rename"
-    } else if ev.key == XK_F2 && !ctrl && !shift && keys.rename_f2 && one == 1 {
-        what = "rename"
-    } else if ctrl && !shift && c == 97 && keys.all_ctrl_a {
+    if ctrl && !shift && c == 97 && keys.all_ctrl_a && !alt {
         let all: Vec<str> = []
         for item in p.desktop.listing.items { if !a_pseudo(item.file) { all.push(item.file.clone()) } }
         p.desktop.selected = all
         p.desktop_redraw()
         return true
-    } else if keys.arrows_move && !ctrl && !shift && arrow_of(ev.key) is .Some(way) {
+    } else if keys.arrows_move && !alt && !ctrl && !shift && arrow_of(ev.key) is .Some(way) {
         p.desktop_step_choice(way)
         return true
-    } else if ctrl && !shift && c == 99 && one > 0 {
-        what = "copy"
-    } else if ctrl && !shift && c == 120 && one > 0 && p.settings.desk_value(kit.hold.CUT, 0.0) > 0.0 {
-        what = "cut"
-    } else if ctrl && !shift && c == 105 {
-        what = "info"
-    } else if ctrl && !shift && c == 100 && one > 0 {
-        what = "duplicate"
-    } else if ctrl && !shift && c == 118 && p.desktop_can_paste() {
-        what = "paste"
-    } else if ctrl && shift && c == 110 {
-        what = "new-folder"
+    }
+    // Delete asks nothing of Ctrl
+    let held = if ev.key == outside.XK_DELETE { ev.mods & (outside.SHIFT | outside.ALT) } else { ev.mods & (outside.SHIFT | outside.CTRL | outside.ALT) }
+    let key = if enter { KEY_ENTER } else { c }
+    for chord in file_chords(keys) {
+        if chord.mods != held || chord.key != key { continue }
+        let w: str = chord.what
+        let can = if w == "rename" { one == 1 } else if w == "paste" { p.desktop_can_paste() } else if w == "cut" { one > 0 && p.settings.desk_value(kit.hold.CUT, 0.0) > 0.0 } else if w == "new-folder" || (w == "info" && !alt) { true } else { one > 0 }
+        if can { what = w.clone() }
+        break
     }
     if what.is_empty() { return false }
     // a held key does it once
@@ -774,17 +904,23 @@ fn Page.desktop_file_row(p: Page, what: str) -> Option<desk.scene.MenuRow> {
     // on the one chosen folder, when something was cut
     if what == "paste-into" && !(n == 1 && p.clip.by == .Desk && p.clip.cut && !p.clip.files.is_empty() && p.desktop_item(chosen[0]) is .Some(at) && p.desktop.listing.items[at].icon == "folder" && !p.desktop_is_cut(chosen[0])) { return .None }
     let row = desk.scene.row(0, desk.scene.file_words(what), desk_file(what))
-    if what == "cut" { row.cap = "Ctrl+X" }
-    // the key that does the same, where the look has one
-    let keys = p.look.chrome.names
-    if what == "open" && keys.enter_opens { row.cap = "Enter" }
-    if what == "info" && keys.info_alt_enter { row.cap = "Alt+Enter" }
+    // a right click's menu says few keys; a bar's says them all (`bar_caps`)
+    if what == "cut" || what == "open" || what == "copy-path" || (what == "info" && p.look.chrome.names.info_alt_enter) { row.cap = p.file_cap(what) }
     .Some(row)
 }
 
+/// How a menu writes the key that does `what` to the desktop's files, "" for none.
+fn Page.file_cap(p: Page, what: str) -> str {
+    for chord in file_chords(p.look.chrome.names) { if chord.what == what { return chord.cap.clone() } }
+    ""
+}
+
+/// Whether a row packs files.
+fn packing(r: desk.scene.MenuRow) -> bool { r.call.text("what") is .Some(what) && what.starts_with("compress") }
+
 /// A look's menu of files as it can be shown: "Open With" gets its apps (none: no row), and without a packer
 /// there is no "Compress".
-fn Page.menu_filled(p: Page, mut rows: Vec<desk.scene.MenuRow>) needs { std.sys.Fs } {
+fn Page.menu_filled(p: Page, mut rows: Vec<desk.scene.MenuRow>) needs { desk.ffi.Proc, std.sys.Fs } {
     let packs = there(PACKER)
     let opens: Vec<desk.scene.MenuRow> = []
     let chosen = p.desktop_chosen()
@@ -797,11 +933,14 @@ fn Page.menu_filled(p: Page, mut rows: Vec<desk.scene.MenuRow>) needs { std.sys.
             r.call = desk.act.call("")
         }
     }
-    rows.retain { r => !(r.call.name.is_empty() && r.sub.is_empty()) && (packs || r.call.text("what") != .Some("compress")) }
+    if !packs {
+        for r in mut rows { r.sub.retain { s => !packing(s) } }
+    }
+    rows.retain { r => !(r.call.name.is_empty() && r.sub.is_empty()) && (packs || !packing(r)) }
 }
 
 /// The rows of the chosen icons' menu, in the Mac's order and words, for what we can do.
-fn Page.desktop_rows(p: Page, i: u64) -> Vec<desk.scene.MenuRow> needs { std.sys.Fs } {
+fn Page.desktop_rows(p: Page, i: u64) -> Vec<desk.scene.MenuRow> needs { desk.ffi.Proc, std.sys.Fs } {
     let chosen = p.desktop_chosen()
     let n = chosen.len()
     let item = p.desktop.listing.items[i].clone()
@@ -819,6 +958,7 @@ fn Page.desktop_rows(p: Page, i: u64) -> Vec<desk.scene.MenuRow> needs { std.sys
         let takes: Vec<(str, str)> = if entry || is_folder(p.desktop_path(file)) { [] } else { p.desktop_opened_by(known, file) }
         if k == 0 { apps = move takes } else { apps.retain { a => takes.any({ t => t.0 == a.0 }) } }
     }
+    if n == 1 && !item.entry { for a in p.file_openers(item.file) { apps.push((a.0.clone(), a.1.clone())) } }
     if !apps.is_empty() {
         let sub: Vec<desk.scene.MenuRow> = []
         for a in apps { sub.push(desk.scene.row(0, a.1, desk_file("open-with").word("app", a.0))) }
@@ -1005,10 +1145,10 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
     p.desktop_info_mind(again)
     if p.desktop.files.copying.is_none() && !p.desktop.files.queue.is_empty() {
         let next = p.desktop.files.queue.remove(0) catch { std.NotFound { .. } => { return } }
-        let started = if next.packed.is_empty() { copy_start(next.from, next.into, next.name) } else { zip_start(next.into, next.packed.view_of()) }
+        let started = if next.unpack { unzip_start(next.from, next.single, UNPACK_MOST_BYTES, UNPACK_MOST_FILES) } else if next.packed.is_empty() { copy_start(next.from, next.into, next.name) } else { zip_start(next.into, next.packed.view_of(), next.form, next.bare) }
         match started {
             .Ok(c) => { p.desktop.files.copying = .Some(move c) }
-            .Err(why) => { p.looks_show(["${shown_name(next.name)} was not ${if next.packed.is_empty() { "copied" } else { "compressed" }}: $why"]) }
+            .Err(why) => { p.looks_show(["${shown_name(next.name)} was not ${if next.unpack { "extracted" } else if next.packed.is_empty() { "copied" } else { "compressed" }}: $why"]) }
         }
     }
     if std.mem.take(mut p.desktop.files.asks) {
@@ -1016,10 +1156,14 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
         if !answer.done { p.looks_show([answer.why.clone()]) }
     }
     if std.mem.take(mut p.desktop.files.agreed) { p.bin_empty() }
+    if std.mem.take(mut p.desktop.files.doom_agreed) { p.browse_delete() }
     if std.mem.take(mut p.desktop.files.emptying) is .Some(j) {
         let job = j
         if job.mind(std.perf.now_ns(), mut p.plane.uncollected) is .Some(ended) {
-            if ended.end != .Fine { p.looks_show(["not all of the Trash could be deleted"]) }
+            if ended.end != .Fine { p.looks_show([p.desktop.files.unfinished.clone()]) }
+            // what is gone leaves the windows, a search's list and a folder open in place too
+            for k in 0..p.plane.browse.wins.len() { p.browse_read(k) }
+            p.desktop_reread()
             // the bin's own picture says whether anything is in it
             p.desktop_restack()
             p.desktop_redraw()
@@ -1039,7 +1183,7 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
                         p.desktop.files.copied.push(DeskDone { to: to.clone(), ino: which_file(to) })
                         p.desktop_reread()
                     }
-                    .Err(why) => { p.looks_show(["${shown_name(c.name)} was not ${if c.numbered { "compressed" } else { "copied" }}: $why"]) }
+                    .Err(why) => { if !c.stopped { p.looks_show(["${shown_name(c.name)} was not ${if c.unpack != 0 { "extracted" } else if c.numbered { "compressed" } else { "copied" }}: $why"]) } }
                 }
             }
         }
@@ -1074,4 +1218,30 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
         p.desktop_redraw()
     }
     if p.desktop.files.renaming is .Some(r) && (!p.desktop.on || p.desktop_item(r.file).is_none()) { p.desktop_rename_cancel() }
+}
+
+/// The copy under way is ended and those waiting are dropped; what was copied before stays, and Undo takes it back.
+fn Page.copies_stop(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    p.size_stop()
+    p.desktop.files.queue.clear()
+    if std.mem.take(mut p.desktop.files.copying) is .Some(c) {
+        let copy = c
+        if copy.stop(mut p.plane.uncollected) { p.desktop.files.copying = .Some(move copy) }
+    }
+}
+
+/// What is copied now, in words, and how far the one under way is (under 0: not known). "": nothing worth saying.
+fn Page.copy_said(p: Page) -> (str, f32) {
+    // pictures being resized are said where a copy is, and stopped by the same key
+    let sizing = p.size_said()
+    if !sizing.0.is_empty() { return (sizing.0.clone(), sizing.1) }
+    let .Some(c) = p.desktop.files.copying else { return ("", -1.0) }
+    if c.stopped || std.perf.now_ns() < c.since + COPY_QUIET_NS { return ("", -1.0) }
+    let share: f32 = if c.total == 0 { -1.0 } else { std.f32.min(c.done.to_f32() / c.total.to_f32(), 1.0) }
+    let before = p.desktop.files.copied.len()
+    let all = before + 1 + p.desktop.files.queue.len()
+    let words: str = "${if c.unpack != 0 { "Extracting" } else if c.numbered { "Compressing" } else { "Copying" }} “${shown_name(c.name)}” to ${p.browse_called(c.folder)}"
+    if all > 1 { words = "$words  ·  ${before + 1} of $all" }
+    if share >= 0.0 { words = "$words  ·  ${(share * 100.0).to_i32()}%" }
+    (words, share)
 }

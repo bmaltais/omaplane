@@ -1,0 +1,811 @@
+namespace office
+
+/// Suite-wide error surfaced to file dialogs, status bar, and CLI.
+@derive(Eq, Show)
+pub enum OError {
+    Invalid { message: str }
+}
+
+priv fn hex_digit(c: u8) -> u64 {
+    if c >= '0' && c <= '9' { return (c - '0').to_u64() }
+    if c >= 'a' && c <= 'f' { return (c - 'a' + 10).to_u64() }
+    if c >= 'A' && c <= 'F' { return (c - 'A' + 10).to_u64() }
+    255
+}
+
+/// Parse a 6-digit hex color such as "C8283C" or "#C8283C" into packed RGB u32.
+pub fn parse_hex_color(raw: str) -> u32 {
+    let s = raw.trim()
+    let t = if s.starts_with("#") { s[1..s.len()] } else { s[0..s.len()] }
+    if t.len() != 6 { return 0x1E1E28u32 }
+    let d0 = hex_digit(t.byte(0))
+    let d1 = hex_digit(t.byte(1))
+    let d2 = hex_digit(t.byte(2))
+    let d3 = hex_digit(t.byte(3))
+    let d4 = hex_digit(t.byte(4))
+    let d5 = hex_digit(t.byte(5))
+    if d0 > 15 || d1 > 15 || d2 > 15 || d3 > 15 || d4 > 15 || d5 > 15 { return 0x1E1E28u32 }
+    ((d0 * 16 + d1) * 65536 + (d2 * 16 + d3) * 256 + (d4 * 16 + d5)).to_u32()
+}
+
+pub fn hex_color_str(rgb: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    for i in 0..6u64 {
+        let shift: u64 = (5 - i) * 4
+        let nib: u64 = (rgb.to_u64() >> shift) & 15u64
+        out.push_byte(digits.byte(nib))
+    }
+    out.to_str() ?? "1E1E28"
+}
+
+@derive(std.Json, Eq)
+pub struct WPara {
+    pub text: str = ""
+    pub style: str = "Normal"
+    pub align: str = "left"
+    pub bold: bool = false
+    pub italic: bool = false
+    pub underline: bool = false
+    pub size_pt: u64 = 11
+    pub color: str = "1E1E28"
+    pub list_kind: str = "none"
+    pub table: WTable = WTable {}
+    pub font: str = ""
+    pub strike: bool = false
+    pub vert: str = ""
+    pub highlight: str = ""
+    pub indent_left: i64 = 0
+    pub indent_right: i64 = 0
+    pub indent_first: i64 = 0
+    pub line: u64 = 0
+    /// Tracked-changes state for this paragraph: "" (normal), "ins", "del".
+    pub rev: str = ""
+    pub orig_xml: str = ""
+    pub orig_key: str = ""
+    pub spans: Vec<WSpan> = []
+}
+
+/// Canonical fingerprint of every modelled paragraph field. Stored at import
+/// time in `orig_key`; export reuses the original DOCX block only while the
+/// fingerprint still matches, so unchanged paragraphs stay byte-identical.
+pub fn para_fingerprint(p: WPara) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(p.style)
+    out.push_str("\u{1}")
+    out.push_str(p.align)
+    out.push_str("\u{1}")
+    out.push_str(if p.bold { "1" } else { "0" })
+    out.push_str(if p.italic { "1" } else { "0" })
+    out.push_str(if p.underline { "1" } else { "0" })
+    out.push_str("\u{1}")
+    out.push_str("${p.size_pt}")
+    out.push_str("\u{1}")
+    out.push_str(p.color)
+    out.push_str("\u{1}")
+    out.push_str(p.list_kind)
+    out.push_str("\u{1}")
+    out.push_str(p.font)
+    out.push_str("\u{1}")
+    out.push_str(if p.strike { "1" } else { "0" })
+    out.push_str("\u{1}")
+    out.push_str(p.vert)
+    out.push_str("\u{1}")
+    out.push_str(p.highlight)
+    out.push_str("\u{1}")
+    out.push_str("${p.indent_left}/${p.indent_right}/${p.indent_first}/${p.line}")
+    out.push_str("\u{1}")
+    out.push_str(p.rev)
+    out.push_str("\u{1}")
+    for span in p.spans { out.push_str("${span.from}-${span.to}:${span.fmt.bold}${span.fmt.italic}${span.fmt.underline}${span.fmt.strike}${span.fmt.size_pt}/${span.fmt.color}/${span.fmt.highlight}/${span.fmt.font}/${span.fmt.vert}\u{1}") }
+    out.push_str(p.text)
+    if para_is_table(p) {
+        out.push_str("\u{2}")
+        out.push_str("${p.table.rows}x${p.table.cols}")
+        out.push_str(if p.table.header { "1" } else { "0" })
+        for c in p.table.cells {
+            out.push_str("\u{1}")
+            out.push_str(c.text)
+            out.push_str("\u{1}")
+            out.push_str(if c.bold { "1" } else { "0" })
+            out.push_str("\u{1}")
+            out.push_str(c.align)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+@derive(std.Json, Eq)
+pub struct WCell {
+    pub text: str = ""
+    pub bold: bool = false
+    pub align: str = "left"
+}
+
+@derive(std.Json, Eq)
+pub struct WTable {
+    pub rows: u64 = 2
+    pub cols: u64 = 3
+    pub header: bool = true
+    pub cells: Vec<WCell> = []
+}
+
+pub fn table_para(move t: WTable) -> WPara {
+    WPara { style: "Table", table: t }
+}
+
+pub fn para_is_table(p: WPara) -> bool {
+    p.style == "Table" && p.table.cols > 0u64
+}
+
+pub fn table_new(rows: u64, cols: u64) -> WTable {
+    let r = if rows < 1 { 1u64 } else { rows }
+    let c = if cols < 1 { 1u64 } else { if cols > 8 { 8u64 } else { cols } }
+    let cells: Vec<WCell> = []
+    for i in 0..r * c {
+        let header_row = i < c
+        cells.push(WCell {
+            text: if header_row { "Header ${i + 1}" } else { "" }
+            bold: header_row
+        })
+    }
+    WTable { rows: r, cols: c, header: true, cells: cells }
+}
+
+pub fn table_cell_text(t: WTable, r: u64, c: u64) -> str {
+    if r >= t.rows || c >= t.cols { return "" }
+    let ix = r * t.cols + c
+    if ix >= t.cells.len() { return "" }
+    t.cells[ix].text.clone()
+}
+
+pub fn table_cell_bold(t: WTable, r: u64, c: u64) -> bool {
+    if r >= t.rows || c >= t.cols { return false }
+    let ix = r * t.cols + c
+    if ix >= t.cells.len() { return false }
+    t.cells[ix].bold
+}
+
+pub fn table_cell_align(t: WTable, r: u64, c: u64) -> str {
+    if r >= t.rows || c >= t.cols { return "left" }
+    let ix = r * t.cols + c
+    if ix >= t.cells.len() { return "left" }
+    t.cells[ix].align.clone()
+}
+
+pub fn table_with_cell(move t: WTable, r: u64, c: u64, move text: str) -> WTable {
+    if r >= t.rows || c >= t.cols { return t }
+    let ix = r * t.cols + c
+    if ix >= t.cells.len() { return t }
+    let cells = t.cells.clone()
+    cells[ix].text = text
+    WTable { rows: t.rows, cols: t.cols, header: t.header, cells: cells }
+}
+
+pub fn table_with_cell_bold(move t: WTable, r: u64, c: u64, bold: bool) -> WTable {
+    if r >= t.rows || c >= t.cols { return t }
+    let ix = r * t.cols + c
+    if ix >= t.cells.len() { return t }
+    let cells = t.cells.clone()
+    cells[ix].bold = bold
+    WTable { rows: t.rows, cols: t.cols, header: t.header, cells: cells }
+}
+
+pub fn table_with_cell_align(move t: WTable, r: u64, c: u64, move align: str) -> WTable {
+    if r >= t.rows || c >= t.cols { return t }
+    let ix = r * t.cols + c
+    if ix >= t.cells.len() { return t }
+    let cells = t.cells.clone()
+    cells[ix].align = align
+    WTable { rows: t.rows, cols: t.cols, header: t.header, cells: cells }
+}
+
+pub fn table_with_rows(t: WTable, rows: u64) -> WTable {
+    let nr = if rows < 1 { 1u64 } else { if rows > 30 { 30u64 } else { rows } }
+    let cells = t.cells.clone()
+    if nr > t.rows {
+        for i in 0..(nr - t.rows) * t.cols {
+            cells.push(WCell { text: "" })
+        }
+    } else if nr < t.rows {
+        cells.truncate(nr * t.cols)
+    }
+    WTable { rows: nr, cols: t.cols, header: t.header, cells: cells }
+}
+
+pub fn table_with_cols(t: WTable, cols: u64) -> WTable {
+    let nc = if cols < 1 { 1u64 } else { if cols > 8 { 8u64 } else { cols } }
+    let cells: Vec<WCell> = []
+    for r in 0..t.rows {
+        for c in 0..nc {
+            if c < t.cols {
+                let ix = r * t.cols + c
+                if ix < t.cells.len() { cells.push(t.cells[ix].clone()) } else { cells.push(WCell { text: "" }) }
+            } else {
+                cells.push(WCell { text: "", bold: t.header && r == 0 })
+            }
+        }
+    }
+    WTable { rows: t.rows, cols: nc, header: t.header, cells: cells }
+}
+
+pub fn table_from_grid(move rows: Vec<Vec<WCell>>, header: bool) -> WTable {
+    let cols = 0u64
+    for row in rows { if row.len() > cols { cols = row.len() } }
+    let cells: Vec<WCell> = []
+    for row in rows {
+        for cell in row { cells.push(cell.clone()) }
+        for _ in row.len()..cols { cells.push(WCell { text: "" }) }
+    }
+    WTable { rows: rows.len(), cols: cols, header: header, cells: cells }
+}
+
+@derive(std.Json, Eq)
+pub struct WComment {
+    /// Index of the paragraph the comment is attached to.
+    pub para: u64 = 0
+    pub author: str = "You"
+    pub text: str = ""
+    pub resolved: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct WriterDoc {
+    pub title: str = "Untitled Document"
+    pub author: str = "Blood Office"
+    pub paragraphs: Vec<WPara> = []
+    /// Source package kept for byte-preserving re-save; empty for new docs.
+    pub src_zip: Vec<u8> = []
+    pub src_prefix: str = ""
+    pub src_suffix: str = ""
+    pub comments: Vec<WComment> = []
+    /// Page layout (Word twips; A4 portrait is the default).
+    pub orientation: str = "portrait"
+    pub margin_top: u64 = 1440
+    pub margin_right: u64 = 1440
+    pub margin_bottom: u64 = 1440
+    pub margin_left: u64 = 1440
+    pub header: str = ""
+    pub footer: str = ""
+    pub footnotes: Vec<str> = []
+    pub citations: Vec<str> = []
+    pub watermark: str = ""
+    pub page_color: str = ""
+    /// Layout controls that round-trip through `w:sectPr`.
+    pub columns: u64 = 1
+    pub page_border: str = ""
+    pub line_numbers: bool = false
+    pub hyphenation: bool = false
+}
+
+pub fn style_default_size(style: str) -> u64 {
+    match style {
+        "Title" => 32
+        "Subtitle" => 16
+        "Heading 1" => 22
+        "Heading 2" => 17
+        "Heading 3" => 14
+        "Quote" => 12
+        "Code" => 10
+        _ => 11
+    }
+}
+
+pub fn style_default_bold(style: str) -> bool {
+    match style {
+        "Title" | "Heading 1" | "Heading 2" | "Heading 3" => true
+        _ => false
+    }
+}
+
+pub fn para_default(style: str) -> WPara {
+    WPara {
+        style: style.clone()
+        size_pt: style_default_size(style)
+        bold: style_default_bold(style)
+        color: if style == "Quote" { "555566" } else { "1E1E28" }
+    }
+}
+
+pub fn writer_blank(title: str) -> WriterDoc {
+    WriterDoc { title: title.clone(), paragraphs: [WPara {}] }
+}
+
+pub fn word_count(d: WriterDoc) -> u64 {
+    let total: u64 = 0
+    for p in d.paragraphs {
+        if para_is_table(p) {
+            for cell in p.table.cells {
+                let t = cell.text.trim()
+                if !t.is_empty() {
+                    for piece in t.split(" ") {
+                        if !piece.trim().is_empty() { total += 1 }
+                    }
+                }
+            }
+            continue
+        }
+        let t = p.text.trim()
+        if !t.is_empty() {
+            for piece in t.split(" ") {
+                if !piece.trim().is_empty() { total += 1 }
+            }
+        }
+    }
+    total
+}
+
+pub fn char_count(d: WriterDoc) -> u64 {
+    let total: u64 = 0
+    for p in d.paragraphs {
+        if para_is_table(p) {
+            for cell in p.table.cells { total += cell.text.len() }
+            continue
+        }
+        total += p.text.len()
+    }
+    total
+}
+
+pub fn writer_plain_text(d: WriterDoc) -> str {
+    let parts: Vec<str> = []
+    for p in d.paragraphs {
+        if para_is_table(p) {
+            for r in 0..p.table.rows {
+                let row: Vec<str> = []
+                for c in 0..p.table.cols { row.push(table_cell_text(p.table, r, c)) }
+                parts.push(std.text.join(row, "\t"))
+            }
+            continue
+        }
+        parts.push(p.text.clone())
+    }
+    std.text.join(parts, "\n\n")
+}
+
+// Only backslashes running into a pipe are escape syntax; all others stay as written.
+fn md_cell_text(t: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..t.len() {
+        if t.byte(i) != '|' { continue }
+        let run = i
+        while run > from && t.byte(run - 1) == '\\' { run -= 1 }
+        out.push(t[from..i])
+        out.push(t[run..i])
+        out.push("\\|")
+        from = i + 1
+    }
+    out.push(t[from..t.len()])
+    out.replace("\n", " ")
+}
+
+fn table_markdown(t: WTable) -> str {
+    let lines: Vec<str> = []
+    for r in 0..t.rows {
+        let row: Vec<str> = []
+        for c in 0..t.cols { row.push(md_cell_text(table_cell_text(t, r, c))) }
+        lines.push("| ${std.text.join(row, " | ")} |")
+        if r == 0 && t.header {
+            let seps: Vec<str> = []
+            for _c in 0..t.cols { seps.push("---") }
+            lines.push("| ${std.text.join(seps, " | ")} |")
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+fn para_markdown_line(p: WPara) -> str {
+    if para_is_table(p) { return table_markdown(p.table) }
+    match p.style {
+        "Title" => "# ${p.text}"
+        "Heading 1" => "## ${p.text}"
+        "Heading 2" => "### ${p.text}"
+        "Heading 3" => "#### ${p.text}"
+        "Quote" => "> ${p.text}"
+        "Code" => "```\n${p.text}\n```"
+        _ => {
+            let prefix = if p.list_kind == "bullet" { "- " } else if p.list_kind == "number" { "1. " } else { "" }
+            let body = if p.bold && p.italic { "***${p.text}***" } else if p.bold { "**${p.text}**" } else if p.italic { "*${p.text}*" } else { p.text.clone() }
+            "${prefix}${body}"
+        }
+    }
+}
+
+pub fn writer_to_markdown(d: WriterDoc) -> str {
+    let parts: Vec<str> = []
+    for p in d.paragraphs { parts.push(para_markdown_line(p)) }
+    std.text.join(parts, "\n\n")
+}
+
+fn strip_md_inline(text: str) -> str {
+    let a = text.replace("***", "")
+    let b = a.replace("**", "")
+    let c = b.replace("*", "")
+    let d = c.replace("`", "")
+    d.clone()
+}
+
+// Before a pipe, 2n backslashes mean n and a delimiter; 2n + 1 mean n and a literal pipe.
+fn md_split_row(line: str) -> Vec<str> {
+    let cells: Vec<str> = []
+    let cell = ""
+    let from: u64 = if line.starts_with("|") { 1 } else { 0 }
+    for i in from..line.len() {
+        if line.byte(i) != '|' { continue }
+        let run = i
+        while run > from && line.byte(run - 1) == '\\' { run -= 1 }
+        let slashes = i - run
+        cell.push(line[from..run + slashes / 2])
+        if slashes % 2 == 1 {
+            cell.push("|")
+        } else {
+            cells.push(cell.clone())
+            cell = ""
+        }
+        from = i + 1
+    }
+    if from < line.len() || !cell.is_empty() {
+        cell.push(line[from..line.len()])
+        cells.push(cell)
+    }
+    cells
+}
+
+fn md_row_is_separator(cells: Vec<str>) -> bool {
+    if cells.len() == 0 { return false }
+    let all_sep = true
+    for c in cells {
+        let t = c.trim().replace("-", "").replace(":", "")
+        if !t.is_empty() { all_sep = false }
+    }
+    all_sep
+}
+
+pub fn writer_from_markdown(text: str, title: str) -> WriterDoc {
+    let paras: Vec<WPara> = []
+    let in_code = false
+    let code_buf = ""
+    let grid_rows: Vec<Vec<WCell>> = []
+    let grid_pending = false
+    let grid_header = false
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if line.starts_with("```") {
+            if in_code {
+                paras.push(WPara { text: code_buf.clone(), style: "Code", size_pt: 10 })
+                code_buf = ""
+            }
+            in_code = !in_code
+            continue
+        }
+        if in_code {
+            if !code_buf.is_empty() { code_buf.push("\n") }
+            code_buf.push(line)
+            continue
+        }
+        if line.starts_with("|") && line.len() > 2 {
+            let cells_raw = md_split_row(line)
+            if md_row_is_separator(cells_raw) {
+                if grid_pending { grid_header = true }
+                continue
+            }
+            let row: Vec<WCell> = []
+            for cr in cells_raw { row.push(WCell { text: cr.trim().clone() }) }
+            grid_rows.push(row)
+            grid_pending = true
+            continue
+        }
+        if grid_pending {
+            let t = table_from_grid(grid_rows.clone(), grid_header)
+            paras.push(table_para(t))
+            grid_rows = []
+            grid_pending = false
+            grid_header = false
+        }
+        if line.is_empty() { continue }
+        if line.starts_with("#### ") {
+            paras.push(WPara { text: strip_md_inline(line[5..line.len()].clone()), style: "Heading 3", size_pt: 14, bold: true })
+        } else if line.starts_with("### ") {
+            paras.push(WPara { text: strip_md_inline(line[4..line.len()].clone()), style: "Heading 2", size_pt: 17, bold: true })
+        } else if line.starts_with("## ") {
+            paras.push(WPara { text: strip_md_inline(line[3..line.len()].clone()), style: "Heading 1", size_pt: 22, bold: true })
+        } else if line.starts_with("# ") {
+            paras.push(WPara { text: strip_md_inline(line[2..line.len()].clone()), style: "Title", size_pt: 32, bold: true })
+        } else if line.starts_with("> ") {
+            paras.push(WPara { text: strip_md_inline(line[2..line.len()].clone()), style: "Quote", italic: true, size_pt: 12 })
+        } else if line.starts_with("- ") || line.starts_with("* ") {
+            paras.push(WPara { text: strip_md_inline(line[2..line.len()].clone()), list_kind: "bullet" })
+        } else if line.len() > 3 && line.byte(0) >= '0' && line.byte(0) <= '9' && line.contains(". ") {
+            let pos = line.find(". ") ?? 0
+            paras.push(WPara { text: strip_md_inline(line[pos + 2..line.len()].clone()), list_kind: "number" })
+        } else {
+            paras.push(WPara { text: strip_md_inline(line) })
+        }
+    }
+    if grid_pending {
+        let t = table_from_grid(grid_rows.clone(), grid_header)
+        paras.push(table_para(t))
+        grid_rows = []
+        grid_pending = false
+        grid_header = false
+    }
+    if paras.is_empty() { paras.push(WPara {}) }
+    WriterDoc { title: title.clone(), author: "Blood Office", paragraphs: paras }
+}
+
+pub fn writer_find_paragraphs(d: WriterDoc, query: str) -> Vec<u64> {
+    let hits: Vec<u64> = []
+    if query.is_empty() { return hits }
+    let q = std.text.ascii_lower_str(query)
+    for i in 0..d.paragraphs.len() {
+        if std.text.ascii_lower_str(d.paragraphs[i].text).contains(q) { hits.push(i) }
+    }
+    hits
+}
+
+pub fn writer_replace_all(d: WriterDoc, needle: str, replacement: str) -> (WriterDoc, u64) {
+    let total: u64 = 0
+    let out = d.paragraphs.clone()
+    if !needle.is_empty() {
+        for i in 0..out.len() {
+            total += para_replace(mut out[i], needle, replacement, std.u64.MAX)
+        }
+    }
+    (WriterDoc { paragraphs: out, ..d.clone() }, total)
+}
+
+/// Replaces the first occurrence of `needle` at or after paragraph `start_ix`
+/// and returns the updated doc plus the paragraph index that changed (or
+/// `start_ix` when nothing matched).
+pub fn writer_replace_first_from(d: WriterDoc, needle: str, replacement: str, start_ix: u64) -> (WriterDoc, u64) {
+    let begin = if start_ix > d.paragraphs.len() { d.paragraphs.len() } else { start_ix }
+    if needle.is_empty() { return (d.clone(), begin) }
+    let out = d.paragraphs.clone()
+    for i in begin..out.len() {
+        if out[i].text.contains(needle) {
+            let _ = para_replace(mut out[i], needle, replacement, 1)
+            return (WriterDoc { paragraphs: out, ..d.clone() }, i)
+        }
+    }
+    (d.clone(), begin)
+}
+
+pub fn writer_insert_para(d: WriterDoc, at: u64, para: WPara) -> WriterDoc {
+    let out: Vec<WPara> = []
+    let pos = if at > d.paragraphs.len() { d.paragraphs.len() } else { at }
+    for i in 0..d.paragraphs.len() {
+        if i == pos { out.push(para.clone()) }
+        out.push(d.paragraphs[i].clone())
+    }
+    if pos == d.paragraphs.len() { out.push(para.clone()) }
+    WriterDoc { paragraphs: out, ..d.clone() }
+}
+
+pub fn writer_delete_para(d: WriterDoc, at: u64) -> WriterDoc {
+    if d.paragraphs.len() <= 1 { return WriterDoc { paragraphs: [WPara {}], ..d.clone() } }
+    let out: Vec<WPara> = []
+    for i in 0..d.paragraphs.len() {
+        if i != at { out.push(d.paragraphs[i].clone()) }
+    }
+    WriterDoc { paragraphs: out, ..d.clone() }
+}
+
+fn html_entity_decode(text: str) -> str {
+    let a = text.replace("&amp;", "&")
+    let b = a.replace("&lt;", "<")
+    let c = b.replace("&gt;", ">")
+    let d = c.replace("&quot;", "\"")
+    let e = d.replace("&#39;", "'")
+    let f = e.replace("&nbsp;", " ")
+    f.clone()
+}
+
+fn html_tag_name(tag: str) -> str {
+    // tag includes the angle brackets; returns the lowercase element name
+    let inner = if tag.len() >= 2 { tag[1..tag.len() - 1].clone() } else { "" }
+    let body = if inner.starts_with("/") { inner[1..inner.len()].clone() } else { inner }
+    let name = std.text.ascii_lower_str(body.trim())
+    let end = name.len()
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')) { end = i }
+        if end != name.len() { break }
+    }
+    name[0..end].clone()
+}
+
+fn html_is_closing(tag: str) -> bool {
+    tag.len() >= 3 && tag.byte(1) == '/'
+}
+
+/// Import simple HTML (h1-h4, p, li, blockquote, pre, b/strong runs, and tables)
+/// into a Writer document. Unknown tags are skipped; their text still flows.
+pub fn writer_from_html(text: str, title: str) -> WriterDoc {
+    let paras: Vec<WPara> = []
+    let style = "Normal"
+    let list_kind = "none"
+    let bold_run = false
+    let buf = ""
+    let skip_depth: u64 = 0
+    let grid_rows: Vec<Vec<WCell>> = []
+    let in_table = false
+    let in_cell = false
+    let cell_bold = false
+
+    // Hand-rolled scan: split into tags and text runs.
+    let i: u64 = 0
+    let n = text.len()
+    let cell_buf = ""
+    loop {
+        if i >= n { break }
+        let ch = text.byte(i)
+        if ch == '<' {
+            // flush pending text as content of the current context
+            let txt = html_entity_decode(buf)
+            buf = ""
+            if !txt.is_empty() && skip_depth == 0 {
+                if in_cell {
+                    cell_buf.push(txt)
+                } else if in_table {
+                    // stray text inside a table but outside cells is dropped
+                } else {
+                    paras.push(WPara {
+                        text: txt
+                        style: style.clone()
+                        list_kind: list_kind.clone()
+                        bold: bold_run
+                    })
+                }
+            }
+            // read the tag
+            let close_ix = text.find_from(">", i) ?? n
+            let tag = text[i..close_ix + 1].clone()
+            i = close_ix + 1
+            let name = html_tag_name(tag)
+            let closing = html_is_closing(tag)
+            if name == "script" || name == "style" {
+                if closing { if skip_depth > 0 { skip_depth -= 1 } } else { skip_depth += 1 }
+            } else if skip_depth > 0 {
+                continue
+            } else if name == "h1" && !closing {
+                style = "Title"; bold_run = true; list_kind = "none"
+            } else if name == "h2" && !closing {
+                style = "Heading 1"; bold_run = true; list_kind = "none"
+            } else if name == "h3" && !closing {
+                style = "Heading 2"; bold_run = true; list_kind = "none"
+            } else if name == "h4" && !closing {
+                style = "Heading 3"; bold_run = true; list_kind = "none"
+            } else if name == "blockquote" && !closing {
+                style = "Quote"; list_kind = "none"
+            } else if name == "pre" || name == "code" {
+                if !closing { style = "Code" }
+            } else if name == "li" && !closing {
+                list_kind = "bullet"
+            } else if name == "b" || name == "strong" {
+                bold_run = !closing
+            } else if name == "table" && !closing {
+                in_table = true
+                grid_rows = []
+            } else if name == "table" && closing {
+                if grid_rows.len() > 0 {
+                    let header = grid_rows.len() > 1
+                    for cell in grid_rows[0] {
+                        if !cell.bold { header = false }
+                    }
+                    paras.push(table_para(table_from_grid(grid_rows.clone(), header)))
+                }
+                in_table = false
+                grid_rows = []
+            } else if name == "tr" && !closing {
+                grid_rows.push([])
+            } else if (name == "td" || name == "th") && !closing {
+                in_cell = true
+                cell_buf = ""
+                cell_bold = name == "th"
+            } else if (name == "td" || name == "th") && closing {
+                if in_cell { grid_rows[grid_rows.len() - 1].push(WCell { text: cell_buf.clone(), bold: cell_bold }) }
+                in_cell = false
+                cell_buf = ""
+            } else if (name == "p" || name == "h1" || name == "h2" || name == "h3" || name == "h4" || name == "li" || name == "blockquote" || name == "pre") && closing {
+                let txt2 = html_entity_decode(buf)
+                buf = ""
+                if !txt2.is_empty() {
+                    paras.push(WPara {
+                        text: txt2
+                        style: style.clone()
+                        list_kind: list_kind.clone()
+                        bold: bold_run
+                    })
+                }
+                style = "Normal"
+                list_kind = "none"
+                bold_run = false
+            }
+            continue
+        }
+        // accumulate text until the next tag
+        let start = i
+        loop {
+            if i >= n { break }
+            if text.byte(i) == '<' { break }
+            i += 1
+        }
+        let raw = text[start..i].clone()
+        if !raw.is_empty() {
+            let piece = raw.trim()
+            if !piece.is_empty() {
+                buf.push(if buf.is_empty() { piece } else { " ${piece}" })
+            } else if !buf.is_empty() {
+                buf.push(" ")
+            }
+        }
+    }
+    if !buf.is_empty() && skip_depth == 0 && !in_table {
+        paras.push(WPara { text: html_entity_decode(buf), style: style.clone(), list_kind: list_kind.clone(), bold: bold_run })
+    }
+    if paras.is_empty() {
+        for line in text.lines() {
+            let t = line.trim()
+            if !t.is_empty() { paras.push(WPara { text: html_entity_decode(t) }) }
+        }
+    }
+    if paras.is_empty() { paras.push(WPara {}) }
+    WriterDoc { title: title.clone(), author: "Blood Office", paragraphs: paras }
+}
+
+fn fill_fields(text: str, fields: Vec<str>, values: Vec<str>) -> str {
+    let out = text.clone()
+    for i in 0..fields.len() {
+        if i < values.len() {
+            out = out.replace("{${fields[i]}}", values[i].clone())
+        }
+    }
+    out
+}
+
+/// Replaces every `{Field}` placeholder with the matching value across
+/// paragraph text and table cells (mail-merge template fill).
+pub fn writer_merge_template(doc: WriterDoc, fields: Vec<str>, values: Vec<str>) -> WriterDoc {
+    let paras: Vec<WPara> = []
+    for p in doc.paragraphs {
+        if para_is_table(p) {
+            let cells: Vec<WCell> = []
+            for cell in p.table.cells {
+                cells.push(WCell { text: fill_fields(cell.text, fields, values), bold: cell.bold, align: cell.align.clone() })
+            }
+            paras.push(WPara { table: WTable { cells, ..p.table.clone() }, ..p.clone() })
+        } else {
+            let filled = p.clone()
+            for i in 0..fields.len() {
+                if i < values.len() { let _ = para_replace(mut filled, "{${fields[i]}}", values[i], std.u64.MAX) }
+            }
+            paras.push(filled)
+        }
+    }
+    WriterDoc { title: fill_fields(doc.title, fields, values), paragraphs: paras, ..doc.clone() }
+}
+
+/// Accept all tracked changes: drop deleted paragraphs, keep inserted ones as normal.
+pub fn accept_revisions(doc: WriterDoc) -> WriterDoc {
+    let out: Vec<WPara> = []
+    for p in doc.paragraphs {
+        if p.rev == "del" { continue }
+        let q = p.clone()
+        q.rev = ""
+        out.push(q)
+    }
+    WriterDoc { paragraphs: out, ..doc.clone() }
+}
+
+/// Reject all tracked changes: drop inserted paragraphs, keep deleted ones as normal.
+pub fn reject_revisions(doc: WriterDoc) -> WriterDoc {
+    let out: Vec<WPara> = []
+    for p in doc.paragraphs {
+        if p.rev == "ins" { continue }
+        let q = p.clone()
+        q.rev = ""
+        out.push(q)
+    }
+    WriterDoc { paragraphs: out, ..doc.clone() }
+}

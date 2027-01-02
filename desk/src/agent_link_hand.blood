@@ -10,24 +10,49 @@ struct HandSaid { id: i64, done: bool, why: str, note: str }
 
 fn hand_said(id: i64, why: str, note: str) -> str { std.json.encode(HandSaid { id, done: why.is_empty(), why: why.clone(), note: note.clone() }) }
 
-/// The one thing `name` names: by its name, by the name after its group, or by its words.
-fn hand_find(seen: [Beheld], name: str) -> Result<Beheld, str> {
+/// A name without the quotes round it.
+fn unquoted(name: str) -> str {
+    let n = name.len()
+    if n > 1 && (name.byte(0) == 34u8 || name.byte(0) == 39u8) && name.byte(n - 1) == name.byte(0) { name[1..n - 1].clone() } else { name.clone() }
+}
+
+/// The one thing `name` names: by its name, by the name after its group, or by its words. Else why not; none when
+/// nothing is called so.
+fn hand_named(seen: [Beheld], name: str) -> Option<Result<Beheld, str>> {
     let low = name.lower()
+    // a name is one word
+    let one = low.replace(" ", "_")
     for way in 0..3u32 {
         let found: Vec<Beheld> = []
         for s in seen {
-            let fits = if way == 0 { s.name == name } else if way == 1 { s.name.lower().ends_with(":$low") || s.name.lower() == low } else { s.words.lower() == low }
+            let fits = if way == 0 { s.name == name } else if way == 1 { s.name.lower().ends_with(":$one") || s.name.lower() == one } else { s.words.lower() == low }
             if fits && (s.w > 0 || s.h > 0) { found.push(s.clone()) }
         }
-        if found.len() == 1 { return .Ok(found[0].clone()) }
+        if found.len() == 1 { return .Some(.Ok(found[0].clone())) }
         if found.len() > 1 {
             let names: Vec<str> = []
-            for s in found { if names.len() < 8 { names.push(s.name.clone()) } }
-            return .Err("more than one is '$name': ${std.text.join(names, ", ")}")
+            for s in found { if names.len() < 8 { names.push(if s.win != 0 && s.kind != "window" { "${s.name} (in slab.${s.win})" } else { s.name.clone() }) } }
+            let in_one = found.all({ s => s.win == found[0].win })
+            return .Some(.Err("more than one is '$name': say ${std.text.join(names, ", ")}${if in_one { "" } else { ", or WINDOW/$name" }}"))
         }
     }
+    .None
+}
+
+/// `hand_named`, and `WINDOW/THING` for one in a window; a refusal says what there is.
+fn Page.hand_find(p: Page, seen: [Beheld], name: str) -> Result<Beheld, str> {
+    if hand_named(seen, name) is .Some(found) { return found }
+    let halves = std.text.split(name, "/")
+    let ids: Vec<u32> = if halves.len() > 1 { p.link_windows(halves[0]) } else { [] }
+    let inside: Vec<Beheld> = []
+    if !ids.is_empty() {
+        for s in seen { if ids.contains(s.win) { inside.push(s.clone()) } }
+        let rest: str = name[halves[0].len() + 1..name.len()].clone()
+        if hand_named(inside.view_of(), rest) is .Some(found) { return found }
+    }
     let there: Vec<str> = []
-    for s in seen { if (s.w > 0 || s.h > 0) && there.len() < 40 { there.push(s.name.clone()) } }
+    let from: [Beheld] = if ids.is_empty() { seen } else { inside.view_of() }
+    for s in from { if (s.w > 0 || s.h > 0) && there.len() < 40 && !see_off(s, p.v.w.to_i64(), p.v.h.to_i64()) { there.push(s.name.clone()) } }
     .Err("there is no '$name' on the screen; there is: ${std.text.join(there, " ")}")
 }
 
@@ -35,7 +60,7 @@ fn hand_find(seen: [Beheld], name: str) -> Result<Beheld, str> {
 fn Page.hand_spot(p: Page, seen: [Beheld], at: Beheld) -> Result<[f32; 2], str> {
     let x = (at.x + at.w / 2).to_f32()
     let y = (at.y + at.h / 2).to_f32()
-    if x < 0.0 || y < 0.0 || x >= p.v.w.to_f32() || y >= p.v.h.to_f32() { return .Err("'${at.name}' is not on the screen") }
+    if x < 0.0 || y < 0.0 || x >= p.v.w.to_f32() || y >= p.v.h.to_f32() { return .Err("'${at.name}' is not on the screen${if at.win != 0 { ": do app.go slab.${at.win} first" } else { "" }}") }
     let layer = see_layer(at.kind)
     for s in seen {
         if see_layer(s.kind) <= layer || (s.kind == "row" || s.kind == "item" || s.kind == "key" || s.kind == "in") { continue }
@@ -45,8 +70,8 @@ fn Page.hand_spot(p: Page, seen: [Beheld], at: Beheld) -> Result<[f32; 2], str> 
         let hit = p.hit(x, y)
         let over: str = if hit != 0 && hit.to_u64() <= p.v.parts.len() { link_part_name(p.v.parts[hit.to_u64() - 1].name) } else { "" }
         // a window of ours is the window of its parts: its own body does not cover them
-        let name: str = at.name.clone()
-        let window: str = hand_window(p.v.parts.view_of(), name)
+        let name: str = std.text.split(at.name, "#")[0].clone()
+        let window: str = if at.win != 0 && at.kind != "window" { space.slab_name(at.win) } else { "" }
         if !over.is_empty() && over != window && see_name(over) != name { return .Err("'$name' is covered by $over") }
         if p.under(x, y) is .Body(id) && space.slab_name(id) != window && over.is_empty() { return .Err("'$name' is covered by ${space.slab_name(id)}") }
     }
@@ -58,12 +83,6 @@ fn hand_chord(chord: str) -> str {
     let n = chord.len()
     if n < 3 || chord.byte(n - 2) != 43u8 || chord.byte(n - 1) < 65u8 || chord.byte(n - 1) > 90u8 { return chord.clone() }
     "${chord[0..n - 1]}${chord[n - 1..n].lower()}"
-}
-
-/// The window of ours that the part `name` belongs to, by its app's name ("": none).
-fn hand_window(parts: [desk.scene.Part], name: str) -> str {
-    for part in parts { if part.role != desk.scene.NO_ROLE && part.role != 0 && see_name(link_part_name(part.name)) == name { return space.slab_name(part.role) } }
-    ""
 }
 
 /// Who has the keys now.
@@ -82,8 +101,9 @@ fn Page.link_hand(mut p: Page, win: u64, ask: LinkAsk) -> str needs { std.sys.En
     p.turn_to(p.keys_at)
     let what: str = ask.what.clone()
     let line: str = ask.line.clone()
-    // a password, a pairing or a question of Omarchy's is the person's to answer: a connection can only leave it
-    if p.link_secret_up() && !(what == "key" && line == "Escape") { return hand_said(ask.id, "a secret field or a question is up: a connection can only press Escape there", "") }
+    // a password, a pairing, a question of Omarchy's or one before something is deleted for good is the person's to
+    // answer: a connection can only leave it
+    if (p.link_secret_up() || p.link_doom_up()) && !(what == "key" && line == "Escape") { return hand_said(ask.id, "a secret field or a question is up: a connection can only press Escape there", "") }
     if what == "key" {
         let .Some(k) = stroke_of(hand_chord(line)) else { return hand_said(ask.id, "there is no key called '$line' (Ctrl+Z, Enter, Escape, Tab, a)", "") }
         let took = p.hand_note()
@@ -100,7 +120,7 @@ fn Page.link_hand(mut p: Page, win: u64, ask: LinkAsk) -> str needs { std.sys.En
         let took = p.hand_note()
         for i in 0..line.len() {
             // a field that has turned secret meanwhile gets no more
-            if p.link_secret_up() { return hand_said(ask.id, "a secret field came up: the rest is not typed", "") }
+            if p.link_secret_up() || p.link_doom_up() { return hand_said(ask.id, "a secret field or a question came up: the rest is not typed", "") }
             if typed(line.byte(i).to_u32()) is .Some(k) {
                 p.film_key(win, k, true)?
                 p.film_key(win, k, false)?
@@ -109,10 +129,38 @@ fn Page.link_hand(mut p: Page, win: u64, ask: LinkAsk) -> str needs { std.sys.En
         p.front_done()?
         return hand_said(ask.id, "", "to $took")
     }
-    let words = std.text.split(line, " ")
-    if words.is_empty() || words[0].is_empty() { return hand_said(ask.id, "$what needs a NAME (see)", "") }
+    let said = line.trim()
+    if said.is_empty() { return hand_said(ask.id, "$what needs a NAME (see)", "") }
     let seen = p.link_seen()
-    let at = match hand_find(seen.view_of(), words[0]) {
+    // a name may be several words; what follows it is the last word
+    let words = std.text.split(said, " ")
+    let last: str = words[words.len() - 1].clone()
+    let name: str = said.clone()
+    let how: str = ""
+    if words.len() > 1 && (what == "scroll" || (what == "press" && (last == "right" || last == "double"))) {
+        how = last.clone()
+        name = said[0..said.len() - last.len() - 1].trim().clone()
+    }
+    if what == "drag" {
+        // the first place to part the two names where both are found
+        let parted = for i in 1..said.len() {
+            if said.byte(i) != 32u8 { continue }
+            let from: str = unquoted(said[0..i].trim())
+            let onto: str = unquoted(said[i..said.len()].trim())
+            if p.hand_find(seen.view_of(), from) is .Ok(_) && p.hand_find(seen.view_of(), onto) is .Ok(_) {
+                name = from
+                how = onto
+                break true
+            }
+        } else {
+            false
+        }
+        if !parted {
+            name = unquoted(words[0])
+            how = unquoted(said[words[0].len()..said.len()].trim())
+        }
+    }
+    let at = match p.hand_find(seen.view_of(), unquoted(name)) {
         .Ok(s) => s.clone()
         .Err(why) => { return hand_said(ask.id, why, "") }
     }
@@ -120,11 +168,10 @@ fn Page.link_hand(mut p: Page, win: u64, ask: LinkAsk) -> str needs { std.sys.En
         .Ok(s) => s
         .Err(why) => { return hand_said(ask.id, why, "") }
     }
-    let how: str = if words.len() > 1 { words[1].clone() } else { "" }
     let to: [f32; 2] = from
     let notches: f32 = 0.0
     if what == "drag" {
-        let spot = match hand_find(seen.view_of(), how) {
+        let spot = match p.hand_find(seen.view_of(), how) {
             .Ok(s) => s.clone()
             .Err(why) => { return hand_said(ask.id, why, "") }
         }
@@ -133,8 +180,6 @@ fn Page.link_hand(mut p: Page, win: u64, ask: LinkAsk) -> str needs { std.sys.En
         let n = std.num.parse_i64(how) catch { std.Malformed { .. } | std.Overflow { .. } => { 0i64 } }
         if n == 0 || n > 100 || n < -100 { return hand_said(ask.id, "scroll needs NAME and notches, -100 to 100", "") }
         notches = n.to_f32()
-    } else if what == "press" && !(how == "" || how == "right" || how == "double") {
-        return hand_said(ask.id, "press NAME [right|double]", "")
     }
     p.window_event(win, event(outside.MOTION, from[0], from[1]))?
     if what == "press" {

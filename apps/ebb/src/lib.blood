@@ -1,0 +1,1771 @@
+/// Ebb: soft colours that drift, as a wallpaper (desk/README.md, An app's wallpaper). The desk runs it twice: as a
+/// window, where the canvas is the live picture, and on its own as the wallpaper, asked for one picture at a time.
+/// The idea is from Drift for the Mac (driftwallpaper.com); no code or artwork of it. The formula is from
+/// omarchy-drift.
+namespace ebb
+
+const WIDE: u32 = 240
+const HIGH: u32 = 135
+const ASPECT: f32 = 1.7777778
+/// Rest & drift: still for `REST` seconds, then drifting for as long, eased in and out over `EASE`.
+const REST: f32 = 30.0
+const EASE: f32 = 3.0
+/// Between two pictures of the window's own canvas, ms.
+const STEP: u32 = 100
+
+const NAMES: [str; 9] = ["Kiln", "Heather", "Shoal", "Nightfall", "Polar", "Lichen", "Slate", "Peach", "Damson"]
+/// Eight colours for each; fewer pools use the first ones.
+const PALETTES: [[u32; 8]; 9] = [
+    [0xb8402cu32, 0x6e1c34u32, 0xe06a26u32, 0x8c2a1eu32, 0xd98a4au32, 0x541a2au32, 0xa8452fu32, 0xc77b52u32]
+    [0x4d56a8u32, 0x8466a8u32, 0xa8548cu32, 0x7a4462u32, 0x5f6bb8u32, 0x93709fu32, 0xb56a86u32, 0x6f5c96u32]
+    [0x2f94a0u32, 0x25406eu32, 0x47b8a6u32, 0x1d5a8cu32, 0x66c4bcu32, 0x16304fu32, 0x2c7a94u32, 0x8fd0c4u32]
+    [0xd8663cu32, 0x6c3476u32, 0x263a74u32, 0xb84662u32, 0xe8984cu32, 0x3c2466u32, 0x9c4278u32, 0x1e2a58u32]
+    [0x1c8a80u32, 0x274c9cu32, 0x5a4aa8u32, 0x2fb494u32, 0x16306cu32, 0x7460bcu32, 0x44a4c0u32, 0x12384eu32]
+    [0x6f8452u32, 0xa3ad7cu32, 0x45573cu32, 0xbfb98au32, 0x5d7460u32, 0x8f9a76u32, 0x303e34u32, 0xaab495u32]
+    [0x37404au32, 0x62707cu32, 0x1c2129u32, 0x87929cu32, 0x4a545eu32, 0x272d36u32, 0x707a82u32, 0x414a56u32]
+    [0xeaa27au32, 0xd86c74u32, 0xf2c28cu32, 0xb85a86u32, 0xf08c68u32, 0x8c5a8cu32, 0xe47a5cu32, 0xf4d0a4u32]
+    [0x6a2458u32, 0x34204eu32, 0x96325cu32, 0x22183au32, 0x7c3a7au32, 0x4a1838u32, 0xa84a66u32, 0x2c2a5cu32]
+]
+/// Palettes of one's own, made by the spark, stand after the nine: numbers `OWN` on, `OWNS` at the most.
+const OWN: u32 = 9
+const OWNS: u32 = 12
+/// A saved picture: its width, and the shapes of screen it is offered in.
+const SAVED: u64 = 1920
+const SHAPES: [u64; 3] = [1080, 1200, 1280]
+/// The places the formula is worked out at for a saved picture, across and down.
+const KNOTS: u64 = 321
+const KNOTS_DOWN: u64 = 181
+const SHAPE_IDS: [str; 3] = ["save-wide", "save-16-10", "save-3-2"]
+const SHAPE_WORDS: [str; 3] = ["Wide Screen, 16:9…", "16:10 Screen…", "3:2 Screen…"]
+const FALLING: [str; 12] = ["Nothing", "Rain", "Snow", "Wet snow", "Ice pellets", "Petals", "Maple leaves", "Oak leaves", "Birch leaves", "Ginkgo leaves", "Willow leaves", "Dust and pollen"]
+const WAYS: [str; 2] = ["Left", "Right"]
+/// Going from one palette to the next takes this long, seconds.
+const BLEND: f32 = 40.0
+/// The head's height in the window, points.
+const HEAD: f32 = 150.0
+/// A change of the light and the sky takes this long, seconds; following the day a still picture is worked out
+/// anew this often, ms.
+const RAMP: f32 = 6.0
+const FOLLOW_MS: u32 = 60000
+
+/// The places a day may be followed at: big towns of the world, from north to south of it. 0 is none.
+const PLACES: [str; 12] = ["6 and 18 o'clock", "Reykjavík", "London", "Cairo", "Delhi", "Tokyo", "New York", "Los Angeles", "Singapore", "Nairobi", "São Paulo", "Sydney"]
+/// Degrees north and east.
+const NORTH: [f32; 12] = [0.0, 64.147, 51.507, 30.044, 28.614, 35.690, 40.713, 34.052, 1.352, -1.292, -23.551, -33.869]
+const EAST: [f32; 12] = [0.0, -21.942, -0.128, 31.236, 77.209, 139.692, -74.006, -118.244, 103.820, 36.822, -46.633, 151.209]
+
+/// What is chosen. `jump`: how many times it was shuffled.
+@repr(C) @derive(Copy)
+pub struct Chosen {
+    palette: u32, blobs: u32
+    /// 3 to 100.
+    speed: u32
+    paused: u32, rest: u32, jump: u32, weather: u32, amount: u32, blend: u32, grain: u32
+    /// The number of the last palette made (0: none yet); a number is not given twice.
+    mix: u32
+    /// The palettes of one's own there are, each by its number.
+    mine: u32, own: [u32; 12]
+    /// Follow the day, at which of `PLACES`; which of `SKIES`; the wind of 100 and whether it blows to the left;
+    /// thunder with rain; the small clock.
+    follow: u32, place: u32, sky: u32, wind: u32, left: u32, thunder: u32, clock: u32
+}
+
+/// What the air is like. The choices by hand fill it (`by_hand`); real weather is to fill the same.
+@repr(C) @derive(Copy)
+pub struct Air {
+    /// What falls (`KINDS`) and how much, of 100.
+    kind: u32, amount: u32
+    /// 0: no sky is said and the colours are the palette's own; else cloud and haze count, of 100 each.
+    sky: u32, cloud: u32, haze: u32
+    /// Of 100, and whether it blows to the left.
+    wind: u32, left: u32, thunder: u32
+}
+
+const SKIES: [str; 5] = ["Just colour", "Clear", "A few clouds", "Overcast", "Haze"]
+
+fn by_hand(c: Chosen) -> Air {
+    let cloud: [u32; 5] = [0, 0, 35, 100, 10]
+    let haze: [u32; 5] = [0, 0, 0, 0, 100]
+    Air { kind: c.weather, amount: c.amount, sky: if c.sky == 0 { 0u32 } else { 1u32 }, cloud: cloud[c.sky.to_u64()], haze: haze[c.sky.to_u64()], wind: c.wind, left: c.left, thunder: c.thunder }
+}
+
+/// How the light and the sky are just now, each share 0 to 1: they go slowly to what is chosen (`aim`).
+@repr(C) @derive(Copy)
+pub struct Mood {
+    sky: f32, cloud: f32, haze: f32
+    /// How much the day is followed, how light it is and how warm.
+    day: f32, bright: f32, warm: f32
+    /// -1 to 1, toward the right.
+    wind: f32
+}
+
+/// The picture as it was when saving it was asked for; `shape` is which of `SHAPES`.
+@repr(C) @derive(Copy)
+pub struct Still { chosen: Chosen, time: f32, mixing: f32, mood: Mood, blown: f32, shape: u32 }
+
+/// All zero at first. `time` is the drift's own, `cycle` the seconds into Rest & drift, `mixing` the seconds of
+/// going from palette to palette, `wide` the window's width as it was last said. `gone` is the palette deleted last
+/// (0: none) and `gone_at` its place, `before` what was chosen before a reset (`undo`: there is one). `rows` is where
+/// the rows of the picture being saved are (0: none), `behind` is 1 in the run that is the wallpaper. `now` is the
+/// time, ms since 1970 (0: not said), `offset` the minutes the clock is ahead of UTC, `calm` 1 where nothing is to
+/// move; `mood` is the light and sky now (`settled`: it has been set), `blown` how far the banks of cloud have come.
+/// `on`: Ebb is the wallpaper (`told`: the window has heard whether). `live` is the real weather (real.blood); `fall`
+/// is how much of it falls just now, on its way to what was answered, and `slow` says that it goes there gradually.
+@repr(C) @derive(Copy)
+pub struct State { chosen: Chosen, on: u32, time: f32, cycle: f32, mixing: f32, wide: u32, gone: u32, gone_at: u32, undo: u32, before: Chosen, still: Still, rows: u64, behind: u32, now: i64, offset: i32, calm: u32, mood: Mood, settled: u32, blown: f32, told: u32, live: Live, fall: f32, slow: u32 }
+
+@derive(std.Json)
+pub struct Part {
+    id: str
+    kind: str = "key"
+    words: str = ""
+    role: str = ""
+    lay: str = ""
+    @std.Json(rename: "in") within: str = ""
+    on: bool = false
+    chosen: bool = false
+    w: u32 = 0
+    h: u32 = 0
+    zoom: f32 = 1.0
+    enabled: bool = true
+    /// Of a canvas: where in it the part's upper left corner is.
+    x: u32 = 0
+    y: u32 = 0
+    @std.Json(omit_empty) sign: Vec<Stroke> = []
+    /// Of a slider: where it stands between its ends, its steps and a sign at each end.
+    @std.Json(omit_empty) value: Option<u32> = .None
+    @std.Json(omit_empty) min: Option<u32> = .None
+    @std.Json(omit_empty) max: Option<u32> = .None
+    steps: u32 = 0
+    @std.Json(omit_empty) low: Vec<Stroke> = []
+    @std.Json(omit_empty) high: Vec<Stroke> = []
+    /// Of a key: drawn as a well of this colour.
+    @std.Json(omit_empty) swatch: str = ""
+    /// Of a field: what it shows while empty.
+    @std.Json(omit_empty) hint: str = ""
+}
+
+/// A stroke of a sign: a line `[x1, y1, x2, y2]` or a solid piece `[x, y, wide, high]`, in a box of 32.
+@derive(std.Json)
+pub struct Stroke {
+    @std.Json(omit_empty) line: Vec<u32> = []
+    @std.Json(omit_empty) fill: Vec<u32> = []
+}
+
+@derive(std.Json)
+pub struct MenuRow { id: str, words: str, on: bool = true, group: u32 = 0, @std.Json(omit_empty) rows: Vec<MenuRow> = [] }
+@derive(std.Json)
+pub struct Menu { id: str, rows: Vec<MenuRow> }
+@derive(std.Json)
+pub struct Weather { kind: str, amount: u32, wind: i32, thunder: bool }
+
+@derive(std.Json)
+pub struct Paint { id: str, w: u32, h: u32, rect: Vec<i32> }
+@derive(std.Json, Copy)
+pub struct Timer { ms: u32 }
+@derive(std.Json, Copy)
+pub struct Wall { on: bool }
+/// A file asked of the desk: `do` is `save_as`.
+@derive(std.Json)
+pub struct Filing { @std.Json(rename: "do") what: str, types: Vec<str>, name: str }
+@derive(std.Json)
+pub struct Fetch { id: u64, url: str }
+/// The question whether Ebb may use the internet is to be put.
+@derive(std.Json, Copy)
+pub struct Right { ask: bool }
+@derive(std.Json)
+pub struct Ask { timer: Option<Timer> = .None, wallpaper: Option<Wall> = .None, file: Option<Filing> = .None, fetch: Option<Fetch> = .None, rights: Option<Right> = .None }
+/// The sign in the desk's bar and what its panel holds (the person turns it on).
+@derive(std.Json)
+pub struct Bar { sign: Vec<Stroke>, parts: Vec<Part> }
+@derive(std.Json)
+pub struct Answer {
+    parts: Vec<Part>
+    paint: Option<Paint> = .None
+    asks: Vec<Ask> = []
+    state: Option<str> = .None
+    @std.Json(omit_empty) menus: Vec<Menu> = []
+    @std.Json(omit_empty) weather: Option<Weather> = .None
+    /// As the wallpaper: how much film grain the desk lays over it, of 100.
+    @std.Json(omit_empty) grain: Option<u32> = .None
+    /// As the wallpaper: it is paused, and the desk holds what falls over it.
+    @std.Json(omit_empty) paused: Option<bool> = .None
+    /// As the wallpaper: the desk draws a small clock on it.
+    @std.Json(omit_empty) clock: Option<bool> = .None
+    @std.Json(omit_empty) bar: Option<Bar> = .None
+    /// Parts of the window that are there no longer, and the order of those that are.
+    @std.Json(omit_empty) gone: Vec<str> = []
+    @std.Json(omit_empty) order: Vec<str> = []
+}
+
+fn fresh() -> Chosen { Chosen { palette: 1, blobs: 6, speed: 50, paused: 0, rest: 0, jump: 0, weather: 0, amount: 60, blend: 0, grain: 0, mix: 0, mine: 0, own: [0; 12], follow: 0, place: 0, sky: 0, wind: 0, left: 0, thunder: 0, clock: 0 } }
+
+/// The kept words: eleven numbers, then how many palettes of one's own and the number of each; one that is none or
+/// out of range leaves its own as it is. Eleven and no more is what was kept while there was one such palette. Then
+/// follow, place, sky, wind, left, thunder and clock, which what was kept before has not.
+fn read(text: str, mut c: Chosen) {
+    let top: [u32; 11] = [OWN + OWNS - 1, 8, 100, 1, 1, 1000000, 11, 100, 1, 100, 1000000]
+    let more: [u32; 7] = [1, 11, 4, 100, 1, 1, 1]
+    let before = c.palette
+    let n: u64 = 0
+    let v: u32 = 0
+    let some = false
+    let coming: u64 = 0
+    for i in 0..=text.len() {
+        let b = if i < text.len() { text.byte(i) } else { ' ' }
+        if b >= '0' && b <= '9' && v <= 1000000 {
+            v = v * 10 + (b.to_u32() - 48)
+            some = true
+            continue
+        }
+        if some && n < 11 && v <= top[n] {
+            if n == 0 { c.palette = v }
+            if n == 1 && v >= 2 { c.blobs = v }
+            // (0, 1 and 2 are the three speeds of before)
+            if n == 2 { c.speed = if v == 0 { 27 } else if v == 1 { 50 } else if v == 2 { 84 } else { v } }
+            if n == 3 { c.paused = v }
+            if n == 4 { c.rest = v }
+            if n == 5 { c.jump = v }
+            if n == 6 { c.weather = v }
+            if n == 7 { c.amount = v }
+            if n == 8 { c.blend = v }
+            if n == 9 { c.grain = v }
+            if n == 10 { c.mix = v }
+        }
+        if some && n == 11 && v <= OWNS {
+            coming = v.to_u64()
+            c.mine = 0
+        }
+        if some && n > 11 && n <= 11 + coming && v >= 1 && v <= 1000000 {
+            c.own[c.mine.to_u64()] = v
+            c.mine += 1
+        }
+        if some && n >= 12 + coming && n < 19 + coming && v <= more[n - 12 - coming] {
+            let k = n - 12 - coming
+            if k == 0 { c.follow = v }
+            if k == 1 { c.place = v }
+            if k == 2 { c.sky = v }
+            if k == 3 { c.wind = v }
+            if k == 4 { c.left = v }
+            if k == 5 { c.thunder = v }
+            if k == 6 { c.clock = v }
+        }
+        if some { n += 1 }
+        v = 0
+        some = false
+    }
+    if n == 11 && c.mix != 0 {
+        c.mine = 1
+        c.own[0] = c.mix
+    }
+    if c.palette >= OWN + c.mine { c.palette = if before < OWN + c.mine { before } else { fresh().palette } }
+}
+
+fn kept(c: Chosen) -> str {
+    let out: str = "${c.palette} ${c.blobs} ${c.speed} ${c.paused} ${c.rest} ${c.jump} ${c.weather} ${c.amount} ${c.blend} ${c.grain} ${c.mix} ${c.mine}"
+    for i in 0..c.mine.to_u64() {
+        let n = c.own[i]
+        out.push(" $n")
+    }
+    let rest: str = " ${c.follow} ${c.place} ${c.sky} ${c.wind} ${c.left} ${c.thunder} ${c.clock}"
+    out.push(rest)
+    out
+}
+
+/// How far the drift's own time goes in a second.
+fn rate(speed: u32) -> f32 {
+    let p = speed.to_f32() * 0.01
+    0.1 + 2.0 * p * p
+}
+
+/// A share of the way round the colours (degrees), at a saturation and a lightness of 0 to 1, as `0xrrggbb`.
+fn hsl(hue: f32, sat: f32, light: f32) -> u32 {
+    let turn = hue / 30.0
+    let reach = sat * (if light < 0.5 { light } else { 1.0 - light })
+    (channel(0.0, turn, light, reach) << 16) | (channel(8.0, turn, light, reach) << 8) | channel(4.0, turn, light, reach)
+}
+
+/// One of the three colours of `hsl`: `n` 0 red, 8 green, 4 blue.
+fn channel(n: f32, turn: f32, light: f32, reach: f32) -> u32 {
+    let k = n + turn
+    let k = k - (k / 12.0).to_u32().to_f32() * 12.0
+    let m = if k - 3.0 < 9.0 - k { k - 3.0 } else { 9.0 - k }
+    let m = if m > 1.0 { 1.0 } else if m < -1.0 { -1.0 } else { m }
+    ((light - reach * m) * 255.0 + 0.5).to_u32()
+}
+
+/// What a palette is called: one of the nine by its name, one of one's own by its number.
+fn name_of(c: Chosen, which: u32) -> str {
+    if which < OWN { return NAMES[which.to_u64()].clone() }
+    let n = c.own[(which - OWN).to_u64()]
+    "Own mix $n"
+}
+
+/// A palette's eight colours: one of the nine, or one made from its number: colours near one hue, with one or two far
+/// from it.
+fn colours(c: Chosen, which: u32) -> [u32; 8] {
+    if which < OWN { return PALETTES[which.to_u64()] }
+    let number = c.own[(which - OWN).to_u64()]
+    let hue = ((number.to_u64() * 137508u64 + 41000u64) % 360000u64).to_u32().to_f32() * 0.001
+    let off: [f32; 8] = [0.0, 28.0, 336.0, 52.0, 14.0, 320.0, 160.0, 36.0]
+    let light: [f32; 8] = [0.46, 0.30, 0.58, 0.38, 0.66, 0.24, 0.52, 0.42]
+    let out: [u32; 8] = [0; 8]
+    for i in 0..8u64 { out[i] = hsl(hue + off[i], 0.55, light[i]) }
+    out
+}
+
+/// The spark: one more palette of one's own, and it is the one in use. False: there are `OWNS` already.
+fn make(mut c: Chosen) -> bool {
+    if c.mine >= OWNS { return false }
+    c.mix = c.mix % 1000000 + 1
+    c.own[c.mine.to_u64()] = c.mix
+    c.palette = OWN + c.mine
+    c.mine += 1
+    true
+}
+
+/// Deletes the palette of one's own that is in use; a shipped one takes its place. False: a shipped one is in use.
+fn delete(mut s: State) -> bool {
+    let c = s.chosen
+    if c.palette < OWN { return false }
+    let at = c.palette - OWN
+    s.gone = c.own[at.to_u64()]
+    s.gone_at = at
+    for i in at.to_u64()..(c.mine - 1).to_u64() { s.chosen.own[i] = s.chosen.own[i + 1] }
+    s.chosen.mine -= 1
+    s.chosen.palette = fresh().palette
+    s.mixing = 0.0
+    true
+}
+
+/// Puts the palette deleted last back where it was, and into use. False: there is none, or no room for it.
+fn put_back(mut s: State) -> bool {
+    if s.gone == 0 || s.chosen.mine >= OWNS { return false }
+    let at = if s.gone_at < s.chosen.mine { s.gone_at } else { s.chosen.mine }
+    let i = s.chosen.mine.to_u64()
+    while i > at.to_u64() {
+        s.chosen.own[i] = s.chosen.own[i - 1]
+        i -= 1
+    }
+    s.chosen.own[at.to_u64()] = s.gone
+    s.chosen.mine += 1
+    s.chosen.palette = OWN + at
+    s.mixing = 0.0
+    s.gone = 0
+    true
+}
+
+/// `from`'s settings with `keep`'s palettes of its own.
+fn settings_of(from: Chosen, keep: Chosen) -> Chosen {
+    let c = from
+    c.mix = keep.mix
+    c.mine = keep.mine
+    c.own = keep.own
+    if c.palette >= OWN + c.mine { c.palette = fresh().palette }
+    c
+}
+
+/// Whether a reset would change anything.
+fn changed(c: Chosen) -> bool { kept(c) != kept(settings_of(fresh(), c)) }
+
+/// Every setting as at first; one's own palettes stay.
+fn reset(mut s: State) -> bool {
+    if !changed(s.chosen) { return false }
+    s.before = s.chosen
+    s.undo = 1
+    s.chosen = settings_of(fresh(), s.chosen)
+    s.cycle = 0.0
+    s.mixing = 0.0
+    true
+}
+
+fn unreset(mut s: State) -> bool {
+    if s.undo == 0 { return false }
+    s.chosen = settings_of(s.before, s.chosen)
+    s.undo = 0
+    s.cycle = 0.0
+    s.mixing = 0.0
+    true
+}
+
+/// The palette `n` steps on from the chosen one.
+fn on_the_way(c: Chosen, n: u32) -> u32 {
+    if n == 0 { c.palette } else if c.palette < OWN { (c.palette + n) % OWN } else { (n - 1) % OWN }
+}
+
+/// The colours now: the chosen palette's, or on the way from one to the next (`mixing` seconds along it).
+fn now(c: Chosen, mixing: f32) -> [u32; 8] {
+    if c.blend == 0 { return colours(c, c.palette) }
+    let along = mixing / BLEND
+    let step = along.to_u32()
+    let far = along - step.to_f32()
+    let (a, b) = (colours(c, on_the_way(c, step)), colours(c, on_the_way(c, step + 1)))
+    let out: [u32; 8] = [0; 8]
+    for i in 0..8u64 {
+        let v: u32 = 0
+        for shift in [16u32, 8u32, 0u32] {
+            let (p, q) = (((a[i] >> shift) & 255u32).to_f32(), ((b[i] >> shift) & 255u32).to_f32())
+            v |= (p + (q - p) * far + 0.5).to_u32() << shift
+        }
+        out[i] = v
+    }
+    out
+}
+
+/// How fast it drifts now, 0 to 1, `cycle` seconds into Rest & drift.
+fn pace(cycle: f32) -> f32 {
+    if cycle < REST { return 0.0 }
+    let up = (cycle - REST) / EASE
+    let down = (REST * 2.0 - cycle) / EASE
+    let least = if up < down { up } else { down }
+    if least > 1.0 { 1.0 } else if least < 0.0 { 0.0 } else { least }
+}
+
+/// `x` held to 0 to 1, and eased at both ends.
+fn ease(x: f32) -> f32 {
+    let t = if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The sine of `a` radians, right to a few in ten thousand: for the sun (`wave` is coarser and quicker).
+fn sine(a: f32) -> f32 {
+    let turns = a * 0.15915494
+    let u = turns - turns.to_i64().to_f32()
+    let u = if u >= 0.5 { u - 1.0 } else if u < -0.5 { u + 1.0 } else { u }
+    // folded into a quarter turn either way
+    let u = if u > 0.25 { 0.5 - u } else if u < -0.25 { -0.5 - u } else { u }
+    let x = u * 6.2831853
+    let q = x * x
+    x * (1.0 - q / 6.0 * (1.0 - q / 20.0 * (1.0 - q / 42.0 * (1.0 - q / 72.0))))
+}
+
+fn cosine(a: f32) -> f32 { sine(a + 1.5707963) }
+
+/// The angle, 0 to half a turn, whose cosine is `x`.
+fn arc(x: f32) -> f32 {
+    let lo = 0.0f32
+    let hi = 3.1415927f32
+    for _ in 0..24 {
+        let mid = (lo + hi) * 0.5
+        if cosine(mid) > x { lo = mid } else { hi = mid }
+    }
+    (lo + hi) * 0.5
+}
+
+/// The sun at a place on day `day` of the year (1 on): when it stands highest, minutes of the day by UTC, and for
+/// how many minutes before and after that it is up (0: not at all, 720: all day). The short formula of NOAA's
+/// solar calculator (Spencer's series), good to a few minutes.
+fn sun(north: f32, east: f32, day: f32) -> (f32, f32) {
+    let g = (day - 1.0) * 0.017214206
+    let (c1, s1, c2, s2) = (cosine(g), sine(g), cosine(2.0 * g), sine(2.0 * g))
+    let late = 229.18 * (0.000075 + 0.001868 * c1 - 0.032077 * s1 - 0.014615 * c2 - 0.040849 * s2)
+    let tilt = 0.006918 - 0.399912 * c1 + 0.070257 * s1 - 0.006758 * c2 + 0.000907 * s2 - 0.002697 * cosine(3.0 * g) + 0.00148 * sine(3.0 * g)
+    let high = north * 0.017453292
+    // its upper rim at the horizon, the air's bending counted: 90.833 degrees from straight up
+    let x = (-0.014539 - sine(high) * sine(tilt)) / (cosine(high) * cosine(tilt))
+    let half = if x >= 1.0 { 0.0 } else if x <= -1.0 { 720.0 } else { arc(x) * 229.18312 }
+    (720.0 - 4.0 * east - late, half)
+}
+
+/// How light and how warm it is at `place` (0: a day from 6 to 18 by this clock) at `now`, ms since 1970.
+fn daylight(place: u32, now: i64, offset: i32) -> (f32, f32) {
+    daylight_at(if place == 0 { .None } else { .Some((NORTH[place.to_u64()], EAST[place.to_u64()])) }, now, offset)
+}
+
+fn daylight_at(at: Option<(f32, f32)>, now: i64, offset: i32) -> (f32, f32) {
+    let minutes = now / 60000
+    let clock = (minutes % 1440).to_i32().to_f32()
+    let (noon, half): (f32, f32) = match at {
+        .None => (720.0 - offset.to_f32(), 360.0)
+        .Some(spot) => {
+            let days = (minutes / 1440).to_i32().to_f32()
+            let years = (days / 365.2425).to_i64().to_f32()
+            sun(spot.0, spot.1, days - years * 365.2425 + 1.0)
+        }
+    }
+    // minutes from the sun's highest, the nearer way round
+    let from = clock - noon
+    let from = from - ((from + 2160.0) / 1440.0).to_i64().to_f32() * 1440.0 + 1440.0
+    let from = if from < 0.0 { -from } else { from }
+    // minutes into the day: under 0 before sunrise and after sunset
+    let into = if half >= 720.0 { 600.0 } else if half <= 0.0 { -600.0 } else { half - from }
+    let off = into - 20.0
+    (ease((into + 60.0) / 160.0), ease(1.0 - (if off < 0.0 { -off } else { off }) / 130.0))
+}
+
+/// What the light and sky are going to.
+fn aim(s: State) -> Mood {
+    let air = air_of(s)
+    let follows = s.chosen.follow != 0 && s.now > 0
+    // with real weather the day is that of its place
+    let (bright, warm) = if !follows { (s.mood.bright, s.mood.warm) }
+        else if real(s) { daylight_at(.Some((s.live.spot.north.to_f32() * 0.01, s.live.spot.east.to_f32() * 0.01)), s.now, s.offset) }
+        else { daylight(s.chosen.place, s.now, s.offset) }
+    let wind = air.wind.to_f32() * 0.01
+    Mood { sky: air.sky.to_f32(), cloud: air.cloud.to_f32() * 0.01, haze: air.haze.to_f32() * 0.01, day: if follows { 1.0 } else { 0.0 }, bright, warm, wind: if air.left != 0 { -wind } else { wind } }
+}
+
+fn toward(from: f32, to: f32, most: f32) -> f32 { if to - from > most { from + most } else if from - to > most { from - most } else { to } }
+
+/// The light and sky go `seconds` on their way; at once at first and where nothing is to move. True: not there yet.
+fn settle(mut s: State, seconds: f32) -> bool {
+    let to = aim(s)
+    let amount = air_of(s).amount.to_f32()
+    if s.settled == 0 || s.calm != 0 {
+        s.settled = 1
+        s.mood = to
+        s.fall = amount
+        return false
+    }
+    // (a day that was not followed has no light of before to come from)
+    if s.mood.day <= 0.0 {
+        s.mood.bright = to.bright
+        s.mood.warm = to.warm
+    }
+    let m = seconds / RAMP
+    // what a later answer changes of the weather comes over minutes
+    let w = if s.slow != 0 && s.chosen.paused == 0 { seconds / SLOW_RAMP } else { m }
+    let at = s.mood
+    s.mood = Mood { sky: toward(at.sky, to.sky, m), cloud: toward(at.cloud, to.cloud, w), haze: toward(at.haze, to.haze, w), day: toward(at.day, to.day, m), bright: toward(at.bright, to.bright, m), warm: toward(at.warm, to.warm, m), wind: toward(at.wind, to.wind, w) }
+    s.fall = toward(s.fall, amount, w * 100.0)
+    easing(s)
+}
+
+fn easing(s: State) -> bool {
+    let (a, b) = (s.mood, aim(s))
+    s.calm == 0 && (real(s) && s.fall != air_of(s).amount.to_f32() || a.sky != b.sky || a.cloud != b.cloud || a.haze != b.haze || a.day != b.day || a.wind != b.wind || b.day > 0.0 && (a.bright != b.bright || a.warm != b.warm))
+}
+
+/// `seconds` go by.
+fn drift(mut s: State, seconds: f32) {
+    let _ = settle(mut s, seconds)
+    if s.chosen.paused != 0 { return }
+    let much = 1.0f32
+    if s.chosen.rest != 0 {
+        s.cycle += seconds
+        if s.cycle >= REST * 2.0 { s.cycle -= REST * 2.0 }
+        much = pace(s.cycle)
+    }
+    s.time += seconds * rate(s.chosen.speed) * much
+    // banks of cloud go with the wind, slowly also when there is none; they come round after 256 (`banks`)
+    let way = if air_of(s).left != 0 { -1.0 } else { 1.0 }
+    s.blown += seconds * much * (0.012 * way + 0.11 * s.mood.wind)
+    if s.blown >= 256.0 { s.blown -= 256.0 }
+    if s.blown < 0.0 { s.blown += 256.0 }
+    // (the nine come round again after this long)
+    if s.chosen.blend != 0 {
+        s.mixing += seconds * much
+        if s.mixing >= BLEND * 90.0 { s.mixing -= BLEND * 90.0 }
+    }
+}
+
+/// Milliseconds until the picture changes again. Where nothing is to move only the day changes it.
+fn next_ms(s: State) -> u32 {
+    // (real weather is asked for and grows old by the time too)
+    let follows = s.chosen.follow != 0 || real(s)
+    if s.calm != 0 { return if follows { FOLLOW_MS } else { 3600000u32 } }
+    if easing(s) { return 0 }
+    if s.chosen.paused != 0 { return if follows { FOLLOW_MS } else { 3600000u32 } }
+    if s.chosen.rest != 0 && s.cycle < REST { return ((REST - s.cycle) * 1000.0).to_u32() + 1 }
+    0
+}
+
+/// The sine of `a` radians, near enough for a drift: the module has no maths of its own to call.
+fn wave(a: f32) -> f32 {
+    let turns = a * 0.15915494
+    let u = turns - turns.to_i64().to_f32()
+    let u = if u >= 0.5 { u - 1.0 } else if u < -0.5 { u + 1.0 } else { u }
+    let v = if u < 0.0 { -u } else { u }
+    let s = 8.0 * u * (1.0 - 2.0 * v)
+    let m = if s < 0.0 { -s } else { s }
+    s * (0.775 + 0.225 * m)
+}
+
+/// exp(-z), near enough and 0 from 16 on.
+fn fall(z: f32) -> f32 {
+    let t = 1.0 - z * 0.0625
+    if t <= 0.0 { return 0.0 }
+    let t = t * t
+    let t = t * t
+    let t = t * t
+    t * t
+}
+
+/// What a picture of any size is made of: where the pools stand, how wide, their colours, the ground under them and
+/// how far a grain of the film may go from the colour, of 255.
+@derive(Copy)
+struct Field { n: u64, across: [f32; 8], tall: [f32; 8], rr: [f32; 8], rgb: [[f32; 3]; 8], ground: [f32; 3], grain: f32 }
+
+fn mix(a: f32, b: f32, far: f32) -> f32 { a + (b - a) * far }
+
+/// A colour, 0 to 255, as the hour has it: deep and blue at night, clear at noon, warm near sunrise and sunset.
+fn hour(c: [f32; 3], m: Mood) -> [f32; 3] {
+    if m.day <= 0.0 { return c }
+    let night: [f32; 3] = [0.20, 0.25, 0.42]
+    let floor: [f32; 3] = [3.0, 5.0, 13.0]
+    let warm: [f32; 3] = [1.24, 0.94, 0.66]
+    let glow: [f32; 3] = [50.0, 18.0, 0.0]
+    let out = c
+    for k in 0..3u64 {
+        let d = mix(c[k] * night[k] + floor[k], c[k] + (255.0 - c[k]) * 0.14, m.bright)
+        let d = mix(d, d * warm[k] + glow[k] * (0.3 + 0.7 * m.bright), 0.75 * m.warm)
+        out[k] = std.f32.clamp(mix(c[k], d, m.day), 0.0, 255.0)
+    }
+    out
+}
+
+/// A colour of the palette under the sky and at the hour: clear is brighter and fuller, overcast flatter and greyer,
+/// haze pale with little between light and dark. `mean`: how light the palette is on the whole.
+fn lit(c: [f32; 3], m: Mood, mean: f32) -> [f32; 3] {
+    let clear = m.sky * (1.0 - m.cloud) * (1.0 - m.haze)
+    let grey = m.sky * m.cloud
+    let veil = m.sky * m.haze
+    let lum = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11
+    let dull: [f32; 3] = [mean * 0.5 + 72.0, mean * 0.5 + 76.0, mean * 0.5 + 84.0]
+    let pale: [f32; 3] = [mean * 0.2 + 170.0, mean * 0.2 + 167.0, mean * 0.2 + 160.0]
+    let out = c
+    for k in 0..3u64 {
+        let v = lum + (c[k] - lum) * (1.0 + 0.24 * clear - 0.6 * grey)
+        let v = v + (255.0 - v) * 0.07 * clear
+        let v = mix(mix(v, dull[k], 0.6 * grey), pale[k], 0.6 * veil)
+        out[k] = std.f32.clamp(v, 0.0, 255.0)
+    }
+    hour(out, m)
+}
+
+fn parts_of(c: u32) -> [f32; 3] { [(c >> 16).to_f32(), ((c >> 8) & 255u32).to_f32(), (c & 255u32).to_f32()] }
+
+/// How light a palette is on the whole, 0 to 255.
+fn mean_of(hues: [u32; 8]) -> f32 {
+    let mean = 0.0f32
+    for i in 0..8u64 {
+        let c = parts_of(hues[i])
+        mean += (c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11) * 0.125
+    }
+    mean
+}
+
+fn field(chosen: Chosen, time: f32, mixing: f32, m: Mood) -> Field {
+    let f = Field { n: chosen.blobs.to_u64(), across: [0.0; 8], tall: [0.0; 8], rr: [1.0; 8], rgb: [[0.0; 3]; 8], ground: [0.0; 3], grain: chosen.grain.to_f32() * 0.39 }
+    let t = time + chosen.jump.to_f32() * 97.31
+    let hues = now(chosen, mixing)
+    let mean = mean_of(hues)
+    for i in 0..f.n {
+        let k = i.to_f32()
+        f.across[i] = (0.5 + 0.46 * wave(t * 0.31 * (1.0 + 0.17 * k) + k * 2.1)) * ASPECT
+        f.tall[i] = 0.5 + 0.46 * wave(t * 0.27 * (1.0 + 0.13 * k) + k * 3.7 + 1.5707963)
+        let r = 0.36 + 0.09 * wave(t * 0.2 + k * 1.3)
+        f.rr[i] = 1.0 / (r * r)
+        f.rgb[i] = lit(parts_of(hues[i]), m, mean)
+    }
+    let base = lit(parts_of(hues[0]), m, mean)
+    f.ground = [base[0] * 0.12, base[1] * 0.12, base[2] * 0.12]
+    f
+}
+
+/// A number by chance for each place, the same for the same one.
+fn chance(x: u64, y: u64) -> u32 {
+    let h = x.to_u32().wrapping_mul(0x9e3779b1u32) ^ y.to_u32().wrapping_mul(0x85ebca77u32)
+    let h = (h ^ (h >> 15)).wrapping_mul(0xc2b2ae35u32)
+    h ^ (h >> 16)
+}
+
+/// A number of its own, -1 to 1 and mostly little, for each place: the same grain in the same place, so that it does
+/// not crawl.
+fn speck(x: u64, y: u64) -> f32 {
+    let two = chance(x, y)
+    ((two & 65535u32).to_f32() - (two >> 16).to_f32()) / 65535.0
+}
+
+/// A grid on the picture, whose height is 1 and width `ASPECT`: `wide` columns, the first at `from`, `step` apart.
+@derive(Copy)
+struct Grid { from: f32, step: f32, wide: u64 }
+
+/// Each pool is `exp(-d²/r²)`, which is the product of a number for the column and one for the row. These are the
+/// columns' numbers, into `cols` (room for eight times the grid's width).
+fn columns(f: Field, g: Grid, mut cols: [f32]) {
+    for i in 0..f.n {
+        for x in 0..g.wide {
+            let d = g.from + g.step * x.to_f32() - f.across[i]
+            cols[i * g.wide + x] = fall(d * d * f.rr[i])
+        }
+    }
+}
+
+/// The colours (of 255) of the grid's row at height `v`, three numbers a place, into `out`; `thick`: the banks of
+/// cloud (`banks`).
+fn line_of(f: Field, g: Grid, v: f32, cols: [f32], mut out: [f32]) {
+    let lines: [f32; 8] = [0.0; 8]
+    for i in 0..f.n {
+        let d = v - f.tall[i]
+        lines[i] = fall(d * d * f.rr[i])
+    }
+    for x in 0..g.wide {
+        let (r, gr, b, sum) = (f.ground[0], f.ground[1], f.ground[2], 0.12f32)
+        for i in 0..f.n {
+            let w = cols[i * g.wide + x] * lines[i]
+            r += f.rgb[i][0] * w
+            gr += f.rgb[i][1] * w
+            b += f.rgb[i][2] * w
+            sum += w
+        }
+        let to = 1.0 / sum
+        out[x * 3] = r * to
+        out[x * 3 + 1] = gr * to
+        out[x * 3 + 2] = b * to
+    }
+}
+
+/// A colour of 0 to 255 as a byte; `d` of 0.5 rounds to the nearest.
+fn byte(c: f32, d: f32) -> u8 { std.f32.clamp(c + d, 0.0, 255.0).to_u8() }
+
+/// The small picture, `WIDE` by `HIGH` RGBA, the window's canvas and the wallpaper: the rows from `y0` on into `out`.
+/// The desk dithers it as it lays it over the screen. `grained`: the window's, where a pixel is about one of the
+/// screen; the wallpaper is stretched over all of it, so the desk lays its grain (`Answer.grain`).
+fn small(s: State, grained: bool, y0: u32, rows: u32, mut out: [u8]) {
+    let f = field(s.chosen, s.time, s.mixing, s.mood)
+    let sky = clouds(s.chosen, s.mixing, s.mood, s.blown)
+    let thick: Vec<f32> = Vec.filled(CLOUD_ROOM, 0.0)
+    banks(sky, mut thick.items.slice_mut(0, CLOUD_ROOM))
+    // under clouds the colours are worked out at every other pixel across, and halfway between for the rest: both
+    // are soft, and the clouds' own places lie further apart than that
+    let halved = sky.cover > 0.0
+    let g = if halved { Grid { from: ASPECT / 480.0, step: ASPECT / 120.0, wide: 121 } } else { Grid { from: ASPECT / 480.0, step: ASPECT / 240.0, wide: 240 } }
+    let cols: [f32; 1920] = [0.0; 1920]
+    let line: [f32; 720] = [0.0; 720]
+    columns(f, g, mut cols)
+    for row in 0..rows.to_u64() {
+        let y = y0.to_u64() + row
+        let v = (y.to_f32() + 0.5) / 135.0
+        line_of(f, g, v, cols, mut line)
+        if halved {
+            cloud_over(g, v, thick.view_of(), mut line)
+            doubled(mut line)
+        }
+        for x in 0..240u64 {
+            let at = (row * 240 + x) * 4
+            let d: f32 = 0.5
+            if grained && f.grain > 0.0 { d += speck(x, y) * f.grain }
+            out[at] = byte(line[x * 3], d)
+            out[at + 1] = byte(line[x * 3 + 1], d)
+            out[at + 2] = byte(line[x * 3 + 2], d)
+            out[at + 3] = 255u8
+        }
+    }
+}
+
+/// A row of 121 colours, each for every other pixel, made one of 240 in its place, from the far end down.
+fn doubled(mut line: [f32; 720]) {
+    let k: u64 = 120
+    while k > 0 {
+        k -= 1
+        for c in 0..3u64 {
+            let (a, b) = (line[k * 3 + c], line[k * 3 + 3 + c])
+            line[k * 6 + 3 + c] = (a + b) * 0.5
+            line[k * 6 + c] = a
+        }
+    }
+}
+
+/// The bytes of one row of a saved picture: a byte that says how the row is written, and three a pixel.
+const LONG: u64 = 1 + SAVED * 3
+
+/// The rows from `from` to `to` of what a screen of a shape shows of the wallpaper, which fills it: its middle, the
+/// sides cut, `SAVED` across. Into `bytes`, which holds all of the picture's rows, as a PNG has them: a 1 and then each
+/// pixel's red, green and blue as the step from the pixel before.
+///
+/// The pools are so soft that the formula, worked out at every sixth pixel and taken evenly between, is within a
+/// twentieth of a step of it at every pixel; an app has not the fuel for the formula two million times. Between those
+/// places the sums are in whole numbers (65536 to a step). Each pixel is rounded up or down by chance, so that the
+/// picture has no bands.
+fn still(p: Still, from: u64, to: u64, mut bytes: [u8]) {
+    let f = field(p.chosen, p.time, p.mixing, p.mood)
+    let sky = clouds(p.chosen, p.mixing, p.mood, p.blown)
+    let thick: Vec<f32> = Vec.filled(CLOUD_ROOM, 0.0)
+    banks(sky, mut thick.items.slice_mut(0, CLOUD_ROOM))
+    let high = SHAPES[p.shape.to_u64()]
+    let span = SAVED.to_f32() / high.to_f32()
+    let g = Grid { from: (ASPECT - span) * 0.5, step: span / (KNOTS - 1).to_f32(), wide: KNOTS }
+    let cols: [f32; 2568] = [0.0; 2568]
+    columns(f, g, mut cols)
+    // the grid's row above the picture's row and the one under it, and one between the two (256 to a step)
+    let above: [f32; 963] = [0.0; 963]
+    let below: [f32; 963] = [0.0; 963]
+    let line: [i32; 963] = [0; 963]
+    let grain = (f.grain * 256.0).to_i32()
+    let had = KNOTS_DOWN
+    for y in from..to {
+        let along = (y.to_f32() + 0.5) / high.to_f32() * (KNOTS_DOWN - 1).to_f32()
+        let k = along.to_u64()
+        let t = along - k.to_f32()
+        if k != had {
+            line_of(f, g, k.to_f32() / (KNOTS_DOWN - 1).to_f32(), cols, mut above)
+            if sky.cover > 0.0 { cloud_over(g, k.to_f32() / (KNOTS_DOWN - 1).to_f32(), thick.view_of(), mut above) }
+            line_of(f, g, (k + 1).to_f32() / (KNOTS_DOWN - 1).to_f32(), cols, mut below)
+            if sky.cover > 0.0 { cloud_over(g, (k + 1).to_f32() / (KNOTS_DOWN - 1).to_f32(), thick.view_of(), mut below) }
+            had = k
+        }
+        for i in 0..KNOTS * 3 { line[i] = ((above[i] * (1.0 - t) + below[i] * t) * 256.0).to_i32() }
+        bytes[y * LONG] = 1u8
+        let before: [u8; 3] = [0u8; 3]
+        for x in 0..SAVED {
+            // the place in the grid, 256 to a place
+            let place = (x * 2 + 1) * (KNOTS - 1) * 128 / SAVED
+            let i = (place >> 8) * 3
+            let on = (place & 255).to_i32()
+            // the difference of two chances: up to a step either way, mostly little
+            let two = chance(x, y)
+            let d = 32768 + (two & 65535u32).to_i32() - (two >> 16).to_i32()
+            if grain > 0 {
+                let two = chance(x + 7919, y)
+                d += (((two & 65535u32).to_i32() - (two >> 16).to_i32()) * grain) >> 8
+            }
+            let at = y * LONG + 1 + x * 3
+            for c in 0..3u64 {
+                let v = (line[i + c] * (256 - on) + line[i + 3 + c] * on + d) >> 16
+                let now: u8 = if v < 0 { 0u8 } else if v > 255 { 255u8 } else { v.to_u8() }
+                bytes[at + c] = now.wrapping_sub(before[c])
+                before[c] = now
+            }
+        }
+    }
+}
+
+/// The picture is worked out in two halves, each in a call of its own: the fuel of one is not enough for both. The
+/// first when saving is asked for, the second when the place is chosen; the file is packed in a third.
+fn half(mut s: State, second: bool) {
+    let high = SHAPES[s.still.shape.to_u64()]
+    let rows: Vec<u8> = if !second { Vec.filled(high * LONG, 0u8) } else { std.hot.box_take(s.rows) }
+    if !second { forget(mut s) }
+    let (from, to) = if !second { (0u64, high / 2) } else { (high / 2, high) }
+    still(s.still, from, to, mut rows.items.slice_mut(0, high * LONG))
+    if second { std.hot.box_put(s.rows, move rows) } else { s.rows = std.hot.box_new(move rows) }
+}
+
+/// Lets the rows go.
+fn forget(mut s: State) {
+    if s.rows == 0 { return }
+    std.hot.box_drop<Vec<u8>>(s.rows)
+    s.rows = 0
+}
+
+fn crc(bytes: [u8]) -> u32 {
+    let table: [u32; 256] = [0; 256]
+    for n in 0..256u64 {
+        let c = n.to_u32()
+        for _ in 0..8 { c = if c & 1u32 != 0u32 { 0xedb88320u32 ^ (c >> 1) } else { c >> 1 } }
+        table[n] = c
+    }
+    let c = 0xffffffffu32
+    for b in bytes { c = table[((c ^ b.to_u32()) & 255u32).to_u64()] ^ (c >> 8) }
+    c ^ 0xffffffffu32
+}
+
+fn big_end(v: u32, mut out: Vec<u8>) { for shift in [24u32, 16u32, 8u32, 0u32] { out.push(((v >> shift) & 255u32).to_u8()) } }
+
+/// A PNG chunk: its length, its name and what it holds, and the sum of the last two.
+fn chunk(name: str, data: [u8], mut out: Vec<u8>) {
+    big_end(data.len().to_u32(), mut out)
+    let from = out.len()
+    for b in std.bytes.of_str(name) { out.push(b) }
+    for b in data { out.push(b) }
+    let sum = crc(out.view_of()[from..out.len()])
+    big_end(sum, mut out)
+}
+
+/// The saved picture's file, of its rows: red, green and blue, a byte each.
+fn png(p: Still, rows: [u8]) -> Vec<u8> {
+    let head: Vec<u8> = []
+    big_end(SAVED.to_u32(), mut head)
+    big_end(SHAPES[p.shape.to_u64()].to_u32(), mut head)
+    // eight bits, colour, deflate, a filter a row, not interlaced
+    for b in [8u8, 2u8, 0u8, 0u8, 0u8] { head.push(b) }
+    let out: Vec<u8> = []
+    for b in [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8] { out.push(b) }
+    chunk("IHDR", head.view_of(), mut out)
+    // packed the least there is, which is all a call has fuel for; specks pack badly and too slowly, so they are not
+    let packed = std.compress.deflate.deflate_zlib_level(rows, if p.chosen.grain == 0 { 1u8 } else { 0u8 })
+    chunk("IDAT", packed.view_of(), mut out)
+    let none: Vec<u8> = []
+    chunk("IEND", none.view_of(), mut out)
+    out
+}
+
+fn boxed(id: str, lay: str) -> Part { Part { id: id.clone(), kind: "box", lay: lay.clone() } }
+
+/// A box inside another.
+fn held(move b: Part, into: str) -> Part {
+    b.within = into.clone()
+    b
+}
+
+fn words(id: str, text: str, into: str) -> Part { Part { id: id.clone(), kind: "words", words: text.clone(), within: into.clone() } }
+
+fn named(move p: Part, role: str) -> Part {
+    p.role = role.clone()
+    p
+}
+
+/// A row of a card: its name at the left (with a quiet line under it, if any); the control comes after it.
+fn row(id: str, name: str, under: Option<str>, card: str, mut out: Vec<Part>) -> str {
+    let row: str = "r-$id"
+    out.push(held(named(boxed(row, "row"), "row"), card))
+    let both: str = "c-$id"
+    out.push(held(boxed(both, "column"), row))
+    out.push(named(words("n-$id", name, both), "name"))
+    if under is .Some(quiet) { out.push(named(words("u-$id", quiet, both), "under")) }
+    row
+}
+
+/// A group: its heading and the card of its rows.
+fn group(id: str, name: str, mut out: Vec<Part>) {
+    // room over the heading, which stands nearer to its own card than to the one before
+    out.push(words("gap-$id", "", "mid"))
+    out.push(named(words("h-$id", name, "mid"), "group"))
+    out.push(named(held(boxed(id, "column"), "mid"), "card"))
+}
+
+/// A row that is chosen from a list: what is chosen, and a key that opens the list.
+fn choice(id: str, name: str, under: Option<str>, card: str, of: [str], prefix: str, chosen: u32, say: str, mut out: Vec<Part>) {
+    let at = row(id, name, under, card, mut out)
+    out.push(named(words("$id-value", of[chosen.to_u64()], at), "value"))
+    let list: str = "$id-list"
+    out.push(Part { id: list.clone(), kind: "menu", words: say.clone(), role: "round", sign: sign("more"), within: at })
+    for i in 0..of.len() { out.push(Part { id: "$prefix-$i", kind: "row", words: of[i].clone(), within: list.clone(), chosen: chosen.to_u64() == i }) }
+}
+
+fn slider(id: str, value: u32, lo: u32, hi: u32, move into: str) -> Part {
+    Part { id: id.clone(), kind: "slider", role: "slide", within: into, value: .Some(value), min: .Some(lo), max: .Some(hi) }
+}
+
+fn line(x0: u32, y0: u32, x1: u32, y1: u32) -> Stroke { Stroke { line: [x0, y0, x1, y1] } }
+fn block(x: u32, y: u32, w: u32, h: u32) -> Stroke { Stroke { fill: [x, y, w, h] } }
+
+/// Lines from each point to the next.
+fn path(at: [[u32; 2]], mut out: Vec<Stroke>) {
+    for i in 1..at.len() { out.push(line(at[i - 1][0], at[i - 1][1], at[i][0], at[i][1])) }
+}
+
+/// Our own drawings, in a box of 32.
+fn sign(which: str) -> Vec<Stroke> {
+    let out: Vec<Stroke> = []
+    if which == "pause" { out = [block(9, 7, 5, 18), block(18, 7, 5, 18)] }
+    else if which == "play" { path([[10, 7], [25, 16], [10, 25], [10, 7]], mut out) }
+    else if which == "shuffle" {
+        path([[4, 10], [10, 10], [20, 22], [27, 22]], mut out)
+        path([[4, 22], [10, 22], [20, 10], [27, 10]], mut out)
+        path([[23, 6], [28, 10], [23, 14]], mut out)
+        path([[23, 18], [28, 22], [23, 26]], mut out)
+    } else if which == "screen" {
+        path([[4, 6], [28, 6], [28, 22], [4, 22], [4, 6]], mut out)
+        path([[16, 22], [16, 27]], mut out)
+        path([[10, 27], [22, 27]], mut out)
+    } else if which == "spark" { path([[14, 5], [17, 14], [26, 17], [17, 20], [14, 29], [11, 20], [2, 17], [11, 14], [14, 5]], mut out); out.push(block(24, 4, 3, 7)); out.push(block(22, 6, 7, 3)) }
+    else if which == "more" {
+        path([[10, 12], [16, 6], [22, 12]], mut out)
+        path([[10, 20], [16, 26], [22, 20]], mut out)
+    } else if which == "snail" {
+        path([[3, 26], [27, 26], [27, 14], [30, 10]], mut out)
+        path([[27, 14], [23, 11]], mut out)
+        path([[10, 22], [6, 18], [6, 12], [10, 8], [17, 8], [21, 12], [21, 18], [17, 22], [10, 22]], mut out)
+        path([[11, 16], [13, 13], [16, 13], [17, 16], [15, 18]], mut out)
+    } else if which == "waves" {
+        for y in [6u32, 14u32, 22u32] { path([[4, y + 3], [9, y], [16, y + 3], [23, y + 6], [28, y + 3]], mut out) }
+    } else { path([[19, 3], [7, 18], [15, 18], [12, 29], [25, 13], [17, 13], [19, 3]], mut out) }
+    out
+}
+
+/// A key of the foot.
+fn key(id: str, words: str, role: str) -> Part { Part { id: id.clone(), words: words.clone(), role: role.clone(), within: "foot" } }
+
+/// What the head says the picture is doing.
+fn doing(s: State) -> str {
+    if s.chosen.paused != 0 { "Paused" } else if s.chosen.rest != 0 && s.cycle < REST { "Resting" } else { "Moving" }
+}
+
+/// The live picture across the head, its middle in sight, with the name on it.
+fn hero(s: State, mut out: Vec<Part>) {
+    let wide = if s.wide > 420 { s.wide } else { 420u32 }
+    let zoom = wide.to_f32() / WIDE.to_f32()
+    let down = (HIGH.to_f32() - HEAD / zoom) * 0.5
+    out.push(boxed("hero", "grid"))
+    out.push(Part { id: "head", kind: "canvas", role: "head", w: WIDE, h: HIGH, zoom, y: if down > 0.0 { down.to_u32() } else { 0u32 }, within: "hero" })
+    out.push(named(words("state", doing(s), "hero"), "state"))
+    out.push(named(words("title", "Ebb", "hero"), "title"))
+    out.push(named(words("line", "Slow colour behind your work.", "hero"), "sub"))
+}
+
+fn window(s: State) -> Vec<Part> {
+    let c = s.chosen
+    // `top` is an empty title row, for a look with no bar of its own: the picture then runs to the window's top
+    let parts: Vec<Part> = [boxed("top", "row")]
+    hero(s, mut parts)
+    parts.push(boxed("mid", "column"))
+    group("look", "Colour", mut parts)
+    let at = row("colour", "Palette", .None, "look", mut parts)
+    parts.push(named(words("palette", name_of(c, c.palette), at), "value"))
+    parts.push(Part { id: "atmosphere", kind: "menu", words: "Choose a palette", role: "round", sign: sign("more"), within: at.clone() })
+    for i in 0..OWN {
+        parts.push(Part { id: "palette-$i", kind: "row", words: NAMES[i.to_u64()].clone(), within: "atmosphere", chosen: c.palette == i })
+    }
+    let full = c.mine >= OWNS
+    parts.push(Part { id: "spark", words: if full { "Twelve of your own: delete one first" } else { "Make a new palette" }, role: "round", sign: sign("spark"), within: at, enabled: !full })
+    // one's own have a list of their own: a list of the desk's shows twelve rows, which is as many as there can be
+    if c.mine != 0 {
+        let at = row("mine", "My palettes", .None, "look", mut parts)
+        let n = c.mine
+        let held: str = if c.palette >= OWN { name_of(c, c.palette) } else { "$n kept" }
+        parts.push(named(words("mine-value", held, at), "value"))
+        parts.push(Part { id: "mine", kind: "menu", words: "Choose one of yours", role: "round", sign: sign("more"), within: at })
+        for i in OWN..OWN + c.mine { parts.push(Part { id: "palette-$i", kind: "row", words: name_of(c, i), within: "mine", chosen: c.palette == i }) }
+    }
+    let at = row("blend", "Blend", .Some("Go slowly from one palette to the next"), "look", mut parts)
+    parts.push(Part { id: "blend", kind: "switch", on: c.blend != 0, within: at })
+    let at = row("follow", "Follow the day", .Some(if real(s) { "By the sun of the weather's place" } else { "Bright at noon, deep at night" }), "look", mut parts)
+    parts.push(Part { id: "follow", kind: "switch", on: c.follow != 0, within: at })
+    if c.follow != 0 && !real(s) { choice("place", "Place", .Some("For sunrise and sunset"), "look", PLACES, "place", c.place, "Choose a place", mut parts) }
+    group("sky", "Sky", mut parts)
+    let on = s.live.real != 0 && s.live.allowed != 0
+    let line: str = weather_line(s)
+    let at = row("real", "Weather", .Some(line), "sky", mut parts)
+    parts.push(Part { id: "real", kind: "tabs", role: "segments", within: at })
+    for i in 0..2u64 { parts.push(Part { id: "real-$i", kind: "row", words: ["By hand", "Real"][i].clone(), within: "real", role: "segment", chosen: (i == 1) == on }) }
+    if on { weather_rows(s, mut parts) } else { hand_rows(c, mut parts) }
+    group("motion", "Motion", mut parts)
+    let at = row("speed", "Speed", .Some("How fast the colours drift"), "motion", mut parts)
+    let speed = slider("speed", c.speed, 3, 100, at)
+    speed.low = sign("snail")
+    speed.high = sign("bolt")
+    parts.push(move speed)
+    let at = row("rest", "Rest & drift", .Some("Still for a while, then drifting"), "motion", mut parts)
+    parts.push(Part { id: "rest", kind: "switch", on: c.rest != 0, within: at })
+    group("shape", "Shape", mut parts)
+    let at = row("grain", "Grain", .Some("Specks, as on a film"), "shape", mut parts)
+    parts.push(slider("grain", c.grain, 0, 100, at))
+    let at = row("blobs", "Pools", .Some("Patches of colour"), "shape", mut parts)
+    let pools = slider("blobs", c.blobs, 2, 8, at)
+    pools.steps = 7
+    pools.words = "${c.blobs}"
+    parts.push(move pools)
+    let at = row("clock", "Clock", .Some("Small, bottom left of the wallpaper"), "shape", mut parts)
+    parts.push(Part { id: "clock", kind: "switch", on: c.clock != 0, within: at })
+    parts.push(named(boxed("foot", "row"), "foot"))
+    let pause = key("pause", if c.paused != 0 { "Play" } else { "Pause" }, "plain")
+    pause.sign = sign(if c.paused != 0 { "play" } else { "pause" })
+    parts.push(move pause)
+    let shuffle = key("shuffle", "Shuffle", "plain")
+    shuffle.sign = sign("shuffle")
+    parts.push(move shuffle)
+    parts.push(words("pad", "", "foot"))
+    let used = key("use", if s.on != 0 { "This is your wallpaper" } else { "Use as wallpaper" }, "use")
+    used.sign = sign("screen")
+    parts.push(move used)
+    parts
+}
+
+/// The sky, what falls and the wind, chosen by hand: kept also while real weather stands in their place.
+fn hand_rows(c: Chosen, mut parts: Vec<Part>) {
+    choice("heaven", "Sky", .Some("Chosen by hand"), "sky", SKIES, "sky", c.sky, "Choose a sky", mut parts)
+    choice("weather", "Falling", .None, "sky", FALLING, "weather", c.weather, "Choose what falls", mut parts)
+    if c.weather != 0 {
+        let at = row("amount", "How much", .None, "sky", mut parts)
+        parts.push(slider("amount", c.amount, 0, 100, at))
+    }
+    if c.weather == 1 {
+        let at = row("thunder", "Thunder", .None, "sky", mut parts)
+        parts.push(Part { id: "thunder", kind: "switch", on: c.thunder != 0, within: at })
+    }
+    let at = row("wind", "Wind", .Some("Moves clouds and what falls"), "sky", mut parts)
+    parts.push(slider("wind", c.wind, 0, 100, at))
+    let at = row("wind-to", "Blows to", .None, "sky", mut parts)
+    parts.push(Part { id: "wind-to", kind: "tabs", role: "segments", within: at })
+    for i in 0..2u64 { parts.push(Part { id: "wind-to-$i", kind: "row", words: WAYS[i].clone(), within: "wind-to", role: "segment", chosen: (1 - c.left).to_u64() == i }) }
+}
+
+/// The place of real weather, the places found for a name, the degrees and whose data it is.
+fn weather_rows(s: State, mut parts: Vec<Part>) {
+    let l = s.live
+    let name: str = if l.searching == 1 { "Looking…" } else if l.searching == 2 { "No place of that name" } else if l.searching == 3 { "Open-Meteo cannot be reached" } else if l.placed != 0 { short_of(l.spot) } else { "None yet" }
+    let at = row("where", "Place", .Some(name), "sky", mut parts)
+    parts.push(Part { id: "find", kind: "field", words: text_of_name(l.typed), hint: "A place's name", role: "entry", within: at.clone() })
+    parts.push(Part { id: "find-go", words: "Find", role: "round", within: at })
+    if l.founds != 0 {
+        parts.push(named(held(boxed("spots", "column"), "sky"), "spots"))
+        for i in 0..std.num.min(l.founds.to_u64(), FOUNDS) {
+            parts.push(Part { id: "spot-$i", words: text_of_name(l.found[i].label), role: "plain", within: "spots" })
+        }
+    }
+    // what a forecast does not speak of is still chosen by hand
+    let c = s.chosen
+    let dry = if c.weather >= FIRST_DRY { c.weather } else { 0u32 }
+    let at = row("dry", "On dry days", .Some("Leaves, petals, dust"), "sky", mut parts)
+    parts.push(named(words("weather-value", FALLING[dry.to_u64()], at), "value"))
+    parts.push(Part { id: "weather-list", kind: "menu", words: "Choose what falls on dry days", role: "round", sign: sign("more"), within: at })
+    for i in 0..FALLING.len() {
+        if i > 0 && i < FIRST_DRY.to_u64() { continue }
+        parts.push(Part { id: "weather-$i", kind: "row", words: FALLING[i].clone(), within: "weather-list", chosen: dry.to_u64() == i })
+    }
+    if dry != 0 {
+        let at = row("amount", "How much", .None, "sky", mut parts)
+        parts.push(slider("amount", c.amount, 0, 100, at))
+    }
+    let at = row("unit", "Degrees", .None, "sky", mut parts)
+    parts.push(Part { id: "unit", kind: "tabs", role: "segments", within: at })
+    for i in 0..2u64 { parts.push(Part { id: "unit-$i", kind: "row", words: ["°C", "°F"][i].clone(), within: "unit", role: "segment", chosen: i == l.fahrenheit.to_u64() }) }
+    parts.push(named(words("credit", CREDIT, "sky"), "under"))
+}
+
+/// `0xrrggbb` as `#rrggbb`.
+fn hex(rgb: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out: str = "#"
+    for n in 0..6u32 {
+        let d = ((rgb >> (20 - 4 * n)) & 15u32).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
+/// The panel of the sign in the bar: the palettes as wells of paint, the next one, pause, shuffle and the speed.
+/// The desk adds its own key to the window.
+fn bar(s: State) -> Bar {
+    let c = s.chosen
+    let parts: Vec<Part> = [words("bar-name", "Ebb", ""), words("bar-doing", name_of(c, c.palette), "")]
+    parts[0].role = "name"
+    parts[1].role = "under"
+    if real(s) {
+        let place: str = short_of(s.live.spot)
+        let now: str = weather_said_of(s)
+        parts.push(named(words("bar-sky", "$place · $now", ""), "under"))
+        parts.push(named(words("bar-credit", CREDIT, ""), "under"))
+    }
+    parts.push(boxed("wells", "row"))
+    for i in 0..OWN {
+        parts.push(Part { id: "palette-$i", role: "round", within: "wells", on: c.palette == i, swatch: hex(PALETTES[i.to_u64()][0]) })
+    }
+    parts.push(words("bar-gap", "", ""))
+    parts.push(boxed("keys", "row"))
+    let pause = Part { id: "pause", words: if c.paused != 0 { "Play" } else { "Pause" }, role: "plain", within: "keys", sign: sign(if c.paused != 0 { "play" } else { "pause" }) }
+    parts.push(move pause)
+    parts.push(Part { id: "next", words: "Next palette", role: "plain", within: "keys" })
+    parts.push(Part { id: "shuffle", words: "Shuffle", role: "plain", within: "keys", sign: sign("shuffle") })
+    let speed = slider("speed", c.speed, 3, 100, "")
+    speed.low = sign("snail")
+    speed.high = sign("bolt")
+    parts.push(move speed)
+    Bar { sign: sign("waves"), parts }
+}
+
+/// What the window does not show: saving a picture, deleting a palette of one's own, reset, and about (the credit is
+/// there alone).
+fn menus(s: State) -> Vec<Menu> {
+    let c = s.chosen
+    let save = MenuRow { id: "save", words: "Save Picture" }
+    for i in 0..3u64 { save.rows.push(MenuRow { id: SHAPE_IDS[i].clone(), words: SHAPE_WORDS[i].clone() }) }
+    let own = c.palette >= OWN
+    let delete_words: str = "Delete My Palette"
+    if own {
+        let name = name_of(c, c.palette)
+        delete_words = "Delete “$name”"
+    }
+    let edit: Vec<MenuRow> = [MenuRow { id: "delete", words: delete_words, on: own }]
+    if s.gone != 0 {
+        let n = s.gone
+        edit.push(MenuRow { id: "put-back", words: "Put Back “Own mix $n”", on: c.mine < OWNS })
+    }
+    edit.push(MenuRow { id: "reset", words: "Reset Settings", on: changed(c), group: 1 })
+    if s.undo != 0 { edit.push(MenuRow { id: "unreset", words: "Undo Reset", group: 1 }) }
+    let about = MenuRow { id: "about", words: "About Ebb" }
+    about.rows = [MenuRow { id: "about-what", words: "Slow colour behind your work." }, MenuRow { id: "about-idea", words: "The idea is from Drift (driftwallpaper.com)." }, MenuRow { id: "about-weather", words: CREDIT }]
+    [Menu { id: "file", rows: [move save] }, Menu { id: "edit", rows: move edit }, Menu { id: "view", rows: [move about] }]
+}
+
+/// What falls, by its place in the choice.
+const KINDS: [str; 12] = ["none", "rain", "snow", "wetsnow", "pellets", "petals", "maple", "oak", "birch", "ginkgo", "willow", "dust"]
+
+/// What falls over the wallpaper, as the desk hears it.
+fn sky(a: Air) -> Weather {
+    let wind: i32 = a.wind.to_i32()
+    Weather { kind: KINDS[a.kind.to_u64()].clone(), amount: a.amount, wind: if a.left != 0 { -wind } else { wind }, thunder: a.thunder != 0 && a.kind == 1 }
+}
+
+/// What falls now: by hand as it is chosen; real weather on its way, in steps of 5, so that the desk is told a new
+/// one now and then and not with every picture.
+fn falling(s: State) -> Weather {
+    let a = air_of(s)
+    if real(s) {
+        a.amount = ((s.fall + 2.5) / 5.0).to_u32() * 5
+        let w = if s.mood.wind < 0.0 { -s.mood.wind } else { s.mood.wind }
+        a.wind = (w * 20.0 + 0.5).to_u32() * 5
+        a.left = if s.mood.wind < 0.0 { 1u32 } else { 0u32 }
+    }
+    sky(a)
+}
+
+/// A slider was moved to `value`. False: not one of ours.
+fn slid(mut s: State, id: str, value: f64) -> bool {
+    let v = std.f64.clamp(value, 0.0, 100.0).to_u32()
+    if id == "speed" && v >= 3 { s.chosen.speed = v }
+    else if id == "blobs" && v >= 2 && v <= 8 { s.chosen.blobs = v }
+    else if id == "amount" { s.chosen.amount = v }
+    else if id == "grain" { s.chosen.grain = v }
+    else if id == "wind" { s.chosen.wind = v }
+    else { return false }
+    true
+}
+
+/// What a press chooses. False: not one of ours.
+fn press(mut s: State, id: str) -> bool {
+    for i in 0..OWN + s.chosen.mine {
+        if id == "palette-$i" {
+            s.chosen.palette = i
+            s.mixing = 0.0
+            return true
+        }
+    }
+    for i in 0..KINDS.len() { if id == "weather-$i" { s.chosen.weather = i.to_u32(); return true } }
+    for i in 0..SKIES.len() { if id == "sky-$i" { s.chosen.sky = i.to_u32(); return true } }
+    for i in 0..PLACES.len() { if id == "place-$i" { s.chosen.place = i.to_u32(); return true } }
+    for i in 0..2u64 { if id == "wind-to-$i" { s.chosen.left = 1 - i.to_u32(); return true } }
+    for i in 0..2u64 { if id == "unit-$i" { s.live.fahrenheit = i.to_u32(); return true } }
+    for i in 0..FOUNDS { if id == "spot-$i" { return choose_spot(mut s, i) } }
+    if id == "delete" { return delete(mut s) }
+    if id == "put-back" { return put_back(mut s) }
+    if id == "reset" { return reset(mut s) }
+    if id == "unreset" { return unreset(mut s) }
+    if id == "spark" {
+        if !make(mut s.chosen) { return false }
+        s.mixing = 0.0
+    } else if id == "rest" {
+        s.chosen.rest = 1 - s.chosen.rest
+        s.cycle = 0.0
+    } else if id == "follow" { s.chosen.follow = 1 - s.chosen.follow }
+    else if id == "thunder" { s.chosen.thunder = 1 - s.chosen.thunder }
+    else if id == "clock" { s.chosen.clock = 1 - s.chosen.clock }
+    else if id == "blend" {
+        s.chosen.blend = 1 - s.chosen.blend
+        s.mixing = 0.0
+    } else if id == "pause" { s.chosen.paused = 1 - s.chosen.paused }
+    else if id == "next" {
+        s.chosen.palette = on_the_way(s.chosen, 1)
+        s.mixing = 0.0
+    }
+    else if id == "shuffle" { s.chosen.jump += 1 }
+    else { return false }
+    true
+}
+
+/// A row that saves a picture: the picture as it is now is set aside, and the desk asks where it goes. The app hears
+/// `write` once that is chosen, and the desk then takes the bytes (`oa_data_out`).
+fn save(mut s: State, id: str) -> Option<Filing> {
+    for i in 0..3u64 {
+        if id != SHAPE_IDS[i] { continue }
+        s.still = Still { chosen: s.chosen, time: s.time, mixing: s.mixing, mood: s.mood, blown: s.blown, shape: i.to_u32() }
+        half(mut s, false)
+        let name = name_of(s.chosen, s.chosen.palette)
+        return .Some(Filing { what: "save_as", types: ["png"], name: "Ebb $name.png" })
+    }
+    .None
+}
+
+fn painted(move id: str) -> Option<Paint> { .Some(Paint { id, w: WIDE, h: HIGH, rect: [0, 0, 240, 135] }) }
+
+/// An answer with the whole window. The desk keeps a part that is not said again and puts a new one at the end, so
+/// the rows that are not there now are named as gone, and the others in their order.
+fn whole(s: State, move said: Answer) -> Answer {
+    let a = said
+    a.parts = window(s)
+    let most = s
+    most.chosen.follow = 1
+    most.chosen.weather = 1
+    most.chosen.mine = OWNS
+    most.live.real = 0
+    let live = most
+    live.live.real = 1
+    live.live.allowed = 1
+    live.live.founds = FOUNDS.to_u32()
+    for other in [most, live] {
+        for part in window(other) { if !a.parts.any({ p => p.id == part.id }) && !a.gone.any({ g => g == part.id }) { a.gone.push(part.id.clone()) } }
+    }
+    for part in a.parts { a.order.push(part.id.clone()) }
+    a
+}
+
+fn put(move out_answer: Answer, mut out: [u8]) -> u32 {
+    let bytes = std.bytes.of_str(std.json.encode(out_answer))
+    if bytes.len() > out.len() { return 0xffffffffu32 }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+fn member(v: std.json.Value, key: str) -> std.json.Value {
+    try { v.get(key)? } catch { std.NotFound { .. } => std.json.Value.Null }
+}
+
+fn heard(ev: [u8]) -> std.json.Value {
+    let text: str = std.text.from_utf8_slice(ev) catch { std.Malformed { .. } => { return .Null } }
+    std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => .Null }
+}
+
+/// The time, the clock's lead over UTC and whether nothing is to move, as `start`, a tick and a `wallpaper` say
+/// them; what is not said stays.
+fn told_time(mut s: State, v: std.json.Value) {
+    if member(v, "now_ms").as_f64() is .Some(t) && t > 0.0 && t < 100000000000000.0 { s.now = t.to_i64() }
+    if member(member(v, "locale"), "offset").as_f64() is .Some(o) && o >= -1440.0 && o <= 1440.0 { s.offset = o.to_i32() }
+    if member(v, "still").as_bool() is .Some(still) { s.calm = if still { 1u32 } else { 0u32 } }
+}
+
+/// The window's next tick, while it moves.
+fn tick_in(s: State) -> Vec<Ask> {
+    if s.chosen.paused != 0 && s.chosen.follow == 0 && !easing(s) { return [] }
+    // (the window's head goes on also where the wallpaper stands)
+    let seen = s
+    seen.calm = 0
+    let ms = next_ms(seen)
+    [Ask { timer: .Some(Timer { ms: if ms > STEP { ms } else { STEP } }) }]
+}
+
+@export("oa_state_size")
+pub fn state_size() -> u32 { std.mem.size_of<State>().to_u32() }
+
+/// What the desk says the app may do, among `start`'s words or alone.
+fn heard_rights(mut s: State, v: std.json.Value) {
+    if member(v, "rights") is .Object { .. } { told_rights(mut s, member(member(v, "rights"), "net").as_bool() ?? false) }
+}
+
+/// The window said anew, with what is kept, the panel and the picture.
+fn changed_answer(s: State, move asks: Vec<Ask>) -> Answer {
+    whole(s, Answer { parts: [], paint: painted("head"), asks, state: .Some(kept_all(s)), menus: menus(s), bar: .Some(bar(s)) })
+}
+
+@export("oa_start")
+pub fn start(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let v = member(heard(ev), "start")
+    s.chosen = fresh()
+    read_all(member(v, "state").as_str() ?? "", mut s)
+    s.slow = 0
+    told_time(mut s, v)
+    heard_rights(mut s, v)
+    let _ = settle(mut s, 0.0)
+    put(Answer { parts: window(s), paint: painted("head"), asks: tick_in(s), menus: menus(s), bar: .Some(bar(s)) }, mut out)
+}
+
+@export("oa_event")
+pub fn event(mut s: State, ev: [u8], mut out: [u8]) -> u32 {
+    let v = heard(ev)
+    // as the wallpaper: the time gone by, what was chosen meanwhile, and a picture
+    let wall = member(v, "wallpaper")
+    if wall is .Object { .. } {
+        s.behind = 1
+        let was: str = if real(s) { weather_said_of(s) } else { "" }
+        let told = member(wall, "state").as_str()
+        if told is .Some(text) { read_all(text, mut s) }
+        told_time(mut s, wall)
+        let now: str = if real(s) { weather_said_of(s) } else { "" }
+        let said: Option<Bar> = if told is .Some(_) || was != now { .Some(bar(s)) } else { .None }
+        drift(mut s, std.f64.clamp(member(wall, "ms").as_f64() ?? 0.0, 0.0, 60000.0).to_f32() * 0.001)
+        let ms = next_ms(s)
+        let asks: Vec<Ask> = if ms > 0 { [Ask { timer: .Some(Timer { ms }) }] } else { [] }
+        let state: Option<str> = .None
+        if weather_due(mut s) is .Some(ask) {
+            asks.push(move ask)
+            state = .Some(kept_all(s))
+        }
+        return put(Answer { parts: [], paint: painted("wallpaper"), asks, state, weather: .Some(falling(s)), grain: .Some(s.chosen.grain), paused: .Some(s.chosen.paused != 0), clock: .Some(s.chosen.clock != 0), bar: said }, mut out)
+    }
+    if member(v, "tick") is .Object { .. } {
+        let was: str = "${doing(s)} ${weather_line(s)}"
+        told_time(mut s, member(v, "tick"))
+        drift(mut s, STEP.to_f32() * 0.001)
+        let now: str = "${doing(s)} ${weather_line(s)}"
+        let asks = tick_in(s)
+        let state: Option<str> = .None
+        if weather_due(mut s) is .Some(ask) {
+            asks.push(move ask)
+            state = .Some(kept_all(s))
+        }
+        // the window is said again only when it has something else to say
+        if was == now { return put(Answer { parts: [], paint: painted("head"), asks, state }, mut out) }
+        return put(whole(s, Answer { parts: [], paint: painted("head"), asks, state, bar: .Some(bar(s)) }), mut out)
+    }
+    let size = member(v, "size")
+    if size is .Object { .. } {
+        s.wide = std.f64.clamp(member(size, "w").as_f64() ?? 0.0, 0.0, 4096.0).to_u32()
+        return put(whole(s, Answer { parts: [] }), mut out)
+    }
+    let told = member(v, "wallpaper_is")
+    if told is .Object { .. } {
+        s.on = if member(told, "on").as_bool() ?? false { 1u32 } else { 0u32 }
+        s.told = 1
+        return put(whole(s, Answer { parts: [] }), mut out)
+    }
+    // what the wallpaper's run kept: its answer of the weather, which this window does not ask for itself
+    let theirs = member(v, "wallpaper_kept")
+    if theirs is .Object { .. } {
+        if kept_live(member(theirs, "state").as_str() ?? "") is .Some(k) { merge_report(mut s, k) }
+        return put(changed_answer(s, tick_in(s)), mut out)
+    }
+    if member(v, "rights") is .Object { .. } {
+        heard_rights(mut s, v)
+        return put(changed_answer(s, tick_in(s)), mut out)
+    }
+    let answer = member(v, "fetched")
+    if answer is .Object { .. } {
+        let _ = fetched(mut s, answer)
+        return put(changed_answer(s, tick_in(s)), mut out)
+    }
+    // what is typed in the field for a place
+    let typed = member(v, "text")
+    if typed is .Object { .. } {
+        if member(typed, "id").as_str() is .Some(field) && field == "find" { s.live.typed = name_from(member(typed, "value").as_str() ?? "") }
+        return put(Answer { parts: [] }, mut out)
+    }
+    let key: str = member(member(v, "key"), "name").as_str() ?? ""
+    let pressed: str = member(member(v, "press"), "id").as_str() ?? (member(member(v, "menu_row"), "id").as_str() ?? "")
+    let id: str = if key == " " || key == "space" { "pause" } else if key == "Return" { "find-go" } else if pressed.is_empty() { member(member(v, "choose"), "item").as_str() ?? "" } else { pressed }
+    // what is heard of the file: its place is chosen (the second half is worked out), or it is not to be
+    let file = member(v, "file")
+    if file is .Object { .. } {
+        if member(file, "write") is .Object { .. } && s.rows != 0 { half(mut s, true) }
+        if member(file, "cancelled") is .Object { .. } || member(file, "failed") is .Object { .. } { forget(mut s) }
+        return put(Answer { parts: [] }, mut out)
+    }
+    let slide = member(v, "slide")
+    if slide is .Object { .. } {
+        if !slid(mut s, member(slide, "id").as_str() ?? "", member(slide, "value").as_f64() ?? 0.0) { return put(Answer { parts: [] }, mut out) }
+        return put(changed_answer(s, tick_in(s)), mut out)
+    }
+    if save(mut s, id) is .Some(filing) { return put(Answer { parts: [], asks: [Ask { file: .Some(move filing) }] }, mut out) }
+    if id == "use" {
+        // the desk says whether it is so (`wallpaper_is`)
+        return put(Answer { parts: [], asks: [Ask { wallpaper: .Some(Wall { on: s.on == 0 }) }] }, mut out)
+    }
+    if id == "real-0" || id == "real-1" {
+        let ask = want_real(mut s, id == "real-1")
+        let asks = tick_in(s)
+        if ask { asks.push(Ask { rights: .Some(Right { ask: true }) }) }
+        return put(changed_answer(s, move asks), mut out)
+    }
+    if id == "find-go" {
+        if s.live.real == 0 { return put(Answer { parts: [] }, mut out) }
+        let asks = tick_in(s)
+        if search(mut s) is .Some(ask) { asks.push(move ask) }
+        return put(changed_answer(s, move asks), mut out)
+    }
+    if !press(mut s, id) { return put(Answer { parts: [] }, mut out) }
+    // (a window has one timer: asking again only sets it anew, which a pause or a change of the sky may need)
+    put(changed_answer(s, tick_in(s)), mut out)
+}
+
+/// The rows of the picture; the canvas and the wallpaper are the same one.
+@export("oa_paint")
+pub fn paint(mut s: State, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) {
+    if x == 0 && w == WIDE && y + h <= HIGH { small(s, s.behind == 0, y, h, mut out) }
+}
+
+/// The saved picture's file, a PNG. Never none: the desk would write an empty file in its place.
+@export("oa_data_out")
+pub fn data_out(mut s: State, mut room: [u8]) -> u32 {
+    if s.rows == 0 { return 0xffffffffu32 }
+    let rows: Vec<u8> = std.hot.box_take(s.rows)
+    let bytes = png(s.still, rows.view_of())
+    std.hot.box_put(s.rows, move rows)
+    forget(mut s)
+    if bytes.len() > room.len() { return 0xffffffffu32 }
+    for i in 0..bytes.len() { room[i] = bytes[i] }
+    bytes.len().to_u32()
+}
+
+fn dim() -> Mood { Mood { sky: 0.0, cloud: 0.0, haze: 0.0, day: 0.0, bright: 0.0, warm: 0.0, wind: 0.0 } }
+
+fn untouched() -> State {
+    State { chosen: fresh(), on: 0, time: 0.0, cycle: 0.0, mixing: 0.0, wide: 0, gone: 0, gone_at: 0, undo: 0, before: fresh(), still: Still { chosen: fresh(), time: 0.0, mixing: 0.0, mood: dim(), blown: 0.0, shape: 0 }, rows: 0, behind: 0, now: 0, offset: 0, calm: 0, mood: dim(), settled: 0, blown: 0.0, told: 0, live: no_live(), fall: 0.0, slow: 0 }
+}
+
+test "what was kept comes back, and a wrong number leaves its own" {
+    let c = fresh()
+    read("3 8 70 1 1 7 2 40 1 20 4", mut c)
+    assert kept(c) == "3 8 70 1 1 7 2 40 1 20 4 1 4 0 0 0 0 0 0 0"
+    read("10 1 101 3 2 9000000 12 101 2 101 9000000", mut c)
+    assert kept(c) == "3 8 70 1 1 7 2 40 1 20 4 1 4 0 0 0 0 0 0 0"
+    // what was kept before: a speed of three, and no more
+    let old = fresh()
+    read("1 6 2 0 0 0", mut old)
+    assert old.speed == 84 && old.grain == 0 && old.mine == 0
+}
+
+test "the one palette of before is still there, and several are kept" {
+    // eleven numbers, the chosen one the made one
+    let c = fresh()
+    read("9 6 50 0 0 0 0 60 0 0 3", mut c)
+    assert c.mine == 1 && c.own[0] == 3 && c.palette == 9 && name_of(c, 9) == "Own mix 3"
+    let none = fresh()
+    read("2 6 50 0 0 0 0 60 0 0 0", mut none)
+    assert none.mine == 0 && none.palette == 2
+    let several = fresh()
+    read("11 6 50 0 0 0 0 60 0 0 7 3 2 5 7", mut several)
+    let again = fresh()
+    read(kept(several), mut again)
+    assert kept(again) == "11 6 50 0 0 0 0 60 0 0 7 3 2 5 7 0 0 0 0 0 0 0" && again.own[2] == 7
+    // a run that has palettes hears that all are deleted; one that is not there leaves the chosen one
+    read("1 6 50 0 0 0 0 60 0 0 7 0", mut again)
+    assert again.mine == 0 && again.palette == 1
+    read("12 6 50 0 0 0 0 60 0 0 7 1 7", mut again)
+    assert again.mine == 1 && again.palette == 1
+}
+
+test "rest and drift holds still, then drifts; a pause asks for nothing soon" {
+    assert pace(10.0) == 0.0 && pace(45.0) == 1.0
+    let s = untouched()
+    s.chosen.rest = 1
+    drift(mut s, 10.0)
+    assert s.time == 0.0 && next_ms(s) > 19000
+    s.chosen.paused = 1
+    assert next_ms(s) == 3600000
+}
+
+test "the picture has the palette's colours and no holes" {
+    let s = untouched()
+    s.time = 3.0
+    let out: Vec<u8> = Vec.filled(240 * 2 * 4, 0u8)
+    small(s, true, 60, 2, mut out.items.slice_mut(0, 1920))
+    assert out[3] == 255u8 && out[0] > 0u8
+}
+
+test "the sine is near enough" {
+    assert std.f32.abs(wave(1.5707963) - 1.0) < 0.01 && std.f32.abs(wave(-1.5707963) + 1.0) < 0.01
+    assert std.f32.abs(wave(0.5235988) - 0.5) < 0.01 && std.f32.abs(wave(100.0) - std.f32.sin(100.0)) < 0.02
+}
+
+test "the spark makes palettes of one's own, and blending goes from one to the next" {
+    let s = untouched()
+    assert !press(mut s, "palette-9") && press(mut s, "spark") && s.chosen.palette == OWN
+    let first = now(s.chosen, 0.0)
+    assert press(mut s, "spark") && s.chosen.palette == OWN + 1 && now(s.chosen, 0.0)[0] != first[0]
+    assert press(mut s, "palette-9") && now(s.chosen, 0.0)[0] == first[0]
+    assert press(mut s, "palette-0") && press(mut s, "blend") && now(s.chosen, s.mixing)[0] == PALETTES[0][0]
+    drift(mut s, BLEND)
+    assert now(s.chosen, s.mixing)[0] == PALETTES[1][0]
+    drift(mut s, BLEND * 0.5)
+    assert now(s.chosen, s.mixing)[0] != PALETTES[1][0] && now(s.chosen, s.mixing)[0] != PALETTES[2][0]
+}
+
+test "a palette of one's own is deleted and put back, twelve at the most" {
+    let s = untouched()
+    assert !press(mut s, "delete")
+    for _ in 0..12 { assert press(mut s, "spark") }
+    // each list is one the desk shows whole (12 rows)
+    let (shipped, own) = (0u32, 0u32)
+    for p in window(s) {
+        if p.within == "atmosphere" { shipped += 1 }
+        if p.within == "mine" { own += 1 }
+    }
+    assert shipped == OWN && own == OWNS
+    // (the desk takes 256 parts)
+    assert !press(mut s, "spark") && s.chosen.mine == OWNS && window(s).len() < 200 && bar(s).parts.len() < 48
+    assert press(mut s, "palette-11") && name_of(s.chosen, 11) == "Own mix 3"
+    // a shipped one takes its place; the rest move up
+    assert press(mut s, "delete") && s.chosen.palette == fresh().palette && s.chosen.mine == 11 && s.chosen.own[2] == 4
+    assert press(mut s, "put-back") && s.chosen.palette == 11 && s.chosen.own[2] == 3 && s.chosen.own[11] == 12
+    assert !press(mut s, "put-back")
+    // the last one of all, and the place filled meanwhile
+    assert press(mut s, "delete") && press(mut s, "spark") && !press(mut s, "put-back")
+}
+
+test "a reset keeps one's own palettes, and can be undone" {
+    let s = untouched()
+    assert !press(mut s, "reset") && !press(mut s, "unreset")
+    assert press(mut s, "spark") && press(mut s, "pause") && press(mut s, "weather-2") && slid(mut s, "speed", 80.0)
+    let before: str = kept(s.chosen)
+    assert press(mut s, "reset") && s.chosen.speed == 50 && s.chosen.paused == 0 && s.chosen.weather == 0 && s.chosen.mine == 1
+    assert press(mut s, "unreset") && kept(s.chosen) == before
+}
+
+test "the saved picture is the wallpaper's, larger and of the screen's shape" {
+    let s = untouched()
+    s.time = 3.0
+    assert save(mut s, "pause").is_none() && save(mut s, "save-16-10").is_some()
+    assert s.still.shape == 1 && s.still.time == 3.0 && s.rows != 0
+    // the drift goes on meanwhile; the picture is the one of the press
+    drift(mut s, 5.0)
+    half(mut s, true)
+    let rows: Vec<u8> = std.hot.box_take(s.rows)
+    // the file reads as a picture of that size, and its middle is the small picture's middle, whatever the shape
+    // (the rounding by chance is a step or so)
+    let file = png(s.still, rows.view_of())
+    // two halves are the same as one whole
+    let whole: Vec<u8> = Vec.filled(1200 * LONG, 0u8)
+    still(s.still, 0, 1200, mut whole.items.slice_mut(0, 1200 * LONG))
+    assert whole.len() == rows.len()
+    for i in 0..whole.len() { assert whole[i] == rows[i] }
+    std.hot.box_put(s.rows, move rows)
+    forget(mut s)
+    assert s.rows == 0
+    let read: Option<image.Image> = try { .Some(image.png_decode(file.view_of(), image.Caps { max_pixels: 8000000 }, image.PngConversion.Libpng)?) } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None }
+    let .Some(large) = read else { assert false
+        return }
+    assert large.w == 1920 && large.h == 1200 && file.len() < 16777216
+    let little: Vec<u8> = Vec.filled(240 * 4, 0u8)
+    s.time = 3.0
+    small(s, true, 67, 1, mut little.items.slice_mut(0, 960))
+    for i in 0..3u64 {
+        let (a, b) = (little[120 * 4 + i].to_i32(), large.pixels[(600 * 1920 + 964) * 4 + i].to_i32())
+        assert a - b < 4 && b - a < 4
+    }
+    for i in 0..3u64 {
+        let shape = SAVED.to_f32() / SHAPES[i].to_f32()
+        assert std.f32.abs(shape - [1.7777778f32, 1.6, 1.5][i]) < 0.001
+    }
+}
+
+test "a speck is between -1 and 1, and unlike its neighbour" {
+    let sum = 0.0f32
+    for x in 0..1000u64 {
+        let v = speck(x, 7)
+        assert v >= -1.0 && v <= 1.0 && v != speck(x + 1, 7)
+        sum += v
+    }
+    assert std.f32.abs(sum / 1000.0) < 0.05
+}
+
+test "the panel's keys choose, and its sign is there" {
+    let s = untouched()
+    let b = bar(s)
+    assert !b.sign.is_empty() && b.parts.len() < 48 && hex(0x0a1b2cu32) == "#0a1b2c"
+    assert press(mut s, "next") && s.chosen.palette == fresh().palette + 1
+}
+
+test "the sun rises and sets when it does, within a few minutes" {
+    // (place, day of the year, sunrise and sunset by UTC in minutes, as almanacs give them)
+    let known: [(u32, f32, f32, f32); 8] = [
+        (2, 172.0, 223.0, 1221.0), (2, 355.0, 484.0, 953.0), (5, 172.0, 1165.0, 600.0), (11, 355.0, 1121.0, 545.0),
+        (9, 80.0, 217.0, 944.0), (6, 172.0, 565.0, 31.0), (7, 355.0, 895.0, 47.0), (1, 172.0, 175.0, 4.0)
+    ]
+    for k in known {
+        let (noon, half) = sun(NORTH[k.0.to_u64()], EAST[k.0.to_u64()], k.1)
+        for (want, got) in [(k.2, noon - half), (k.3, noon + half)] {
+            let off = got - want + 4320.0
+            let off = off - ((off + 720.0) / 1440.0).to_i64().to_f32() * 1440.0
+            assert off < 8.0 && off > -8.0
+        }
+    }
+}
+
+test "a day is dark at night, light at noon and warm near its ends, by a place or from 6 to 18" {
+    // 1 January 2027, 00:00 UTC
+    let day: i64 = 1798761600000
+    let at: i64 = 3600000
+    // no place, a clock 5 hours behind UTC: by this clock it is 12:00, 00:00, 18:00 and 6:00
+    let (noon, noon_warm) = daylight(0, day + 17 * at, -300)
+    let (night, _) = daylight(0, day + 5 * at, -300)
+    let (_, evening) = daylight(0, day + 23 * at, -300)
+    let (_, morning) = daylight(0, day + 11 * at, -300)
+    assert noon == 1.0 && noon_warm == 0.0 && night == 0.0 && evening > 0.9 && morning > 0.9
+    // Tokyo in January: noon there is near 03:00 UTC
+    let (there, _) = daylight(5, day + 3 * at, -300)
+    let (dark, _) = daylight(5, day + 15 * at, -300)
+    assert there == 1.0 && dark == 0.0
+}
+
+test "the light and the sky go slowly to what is chosen, at once where nothing is to move" {
+    let s = untouched()
+    let _ = settle(mut s, 0.0)
+    assert press(mut s, "sky-3") && press(mut s, "wind-to-0") && slid(mut s, "wind", 100.0)
+    assert s.mood.cloud == 0.0 && next_ms(s) == 0
+    drift(mut s, RAMP * 0.5)
+    assert s.mood.cloud > 0.4 && s.mood.cloud < 0.6 && s.mood.wind < -0.4 && s.mood.wind > -0.6
+    // also while paused
+    assert press(mut s, "pause")
+    drift(mut s, RAMP)
+    assert s.mood.cloud == 1.0 && s.mood.wind == -1.0 && next_ms(s) == 3600000
+    // following the day while nothing is to move is a picture a minute
+    assert press(mut s, "follow")
+    s.calm = 1
+    s.now = 1798761600000
+    assert press(mut s, "sky-4")
+    drift(mut s, 0.1)
+    assert s.mood.haze == 1.0 && s.mood.day == 1.0 && next_ms(s) == FOLLOW_MS
+}
+
+test "the choices of the sky and the day are kept, and what was kept before them is read as before" {
+    let c = fresh()
+    read("1 6 50 0 0 0 2 60 0 0 0 0 1 5 3 40 1 1 1", mut c)
+    assert c.weather == 2 && c.follow == 1 && c.place == 5 && c.sky == 3 && c.wind == 40 && c.left == 1 && c.thunder == 1 && c.clock == 1
+    assert kept(c) == "1 6 50 0 0 0 2 60 0 0 0 0 1 5 3 40 1 1 1"
+    // wrong ones leave their own
+    read("1 6 50 0 0 0 12 60 0 0 0 0 2 12 5 101 2 2 2", mut c)
+    assert kept(c) == "1 6 50 0 0 0 2 60 0 0 0 0 1 5 3 40 1 1 1"
+    // an older Ebb's words say nothing of them
+    let old = fresh()
+    read("3 8 70 1 1 7 1 40 1 20 4 2 4 9", mut old)
+    assert old.follow == 0 && old.sky == 0 && old.wind == 0 && old.clock == 0 && old.weather == 1 && old.mine == 2 && old.own[1] == 9
+}
+
+test "by hand fills the record of the air, and the desk hears what falls of it" {
+    let s = untouched()
+    assert press(mut s, "sky-2") && press(mut s, "weather-6") && slid(mut s, "wind", 30.0) && press(mut s, "wind-to-0") && press(mut s, "thunder")
+    let air = by_hand(s.chosen)
+    assert air.sky == 1 && air.cloud == 35 && air.haze == 0 && air.kind == 6 && air.wind == 30 && air.left == 1
+    let said = sky(air)
+    // (thunder is rain's)
+    assert said.kind == "maple" && said.wind == -30 && !said.thunder
+    assert press(mut s, "weather-1") && press(mut s, "wind-to-1") && sky(by_hand(s.chosen)).thunder && sky(by_hand(s.chosen)).wind == 30
+    // each list is one the desk shows whole
+    assert FALLING.len() <= 12 && PLACES.len() <= 12 && KINDS.len() == FALLING.len()
+}
+
+/// How light the whole picture is and how much colour it has, on the average.
+fn spread(s: State) -> (f32, f32) {
+    let out: Vec<u8> = Vec.filled(240 * 135 * 4, 0u8)
+    small(s, true, 0, 135, mut out.items.slice_mut(0, 129600))
+    let (sum, colour) = (0.0f32, 0.0f32)
+    for i in 0..32400u64 {
+        let (r, g, b) = (out[i * 4].to_f32(), out[i * 4 + 1].to_f32(), out[i * 4 + 2].to_f32())
+        sum += r * 0.3 + g * 0.59 + b * 0.11
+        colour += std.f32.max(std.f32.max(r, g), b) - std.f32.min(std.f32.min(r, g), b)
+    }
+    (sum / 32400.0, colour / 32400.0)
+}
+
+/// `s` with `id` pressed, the light and sky there at once.
+fn chosen_now(s: State, id: str) -> State {
+    let t = s
+    t.settled = 0
+    let _ = press(mut t, id)
+    let _ = settle(mut t, 0.0)
+    t
+}
+
+test "a sky changes the ground: clear fuller, overcast flatter, haze pale, night deep" {
+    let s = untouched()
+    s.time = 3.0
+    let _ = settle(mut s, 0.0)
+    let plain = spread(s)
+    let clear = spread(chosen_now(s, "sky-1"))
+    let grey = spread(chosen_now(s, "sky-3"))
+    let haze = spread(chosen_now(s, "sky-4"))
+    assert clear.0 > plain.0 && clear.1 > plain.1
+    assert grey.1 < plain.1 * 0.6
+    assert haze.0 > plain.0 + 30.0 && haze.1 < plain.1 * 0.7
+    // midnight by a clock that is UTC's
+    s.now = 1798761600000
+    assert spread(chosen_now(s, "follow")).0 < plain.0 * 0.5
+}
+
+test "a row that goes is named as gone, and one that comes back takes its place" {
+    let s = untouched()
+    let bare = whole(s, Answer { parts: [] })
+    for id in ["place-list", "amount", "thunder"] { assert bare.gone.any({ g => g == id }) && !bare.order.any({ o => o == id }) }
+    s.chosen.follow = 1
+    s.chosen.weather = 1
+    let all = whole(s, Answer { parts: [] })
+    for id in ["place-list", "amount", "thunder"] { assert all.order.any({ o => o == id }) && !all.gone.any({ g => g == id }) }
+    // "How much" stands before the wind
+    let at: u64 = 0
+    let wind: u64 = 0
+    for i in 0..all.order.len() {
+        if all.order[i] == "amount" { at = i }
+        if all.order[i] == "wind" { wind = i }
+    }
+    assert at > 0 && at < wind
+}

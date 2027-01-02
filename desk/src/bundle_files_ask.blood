@@ -1,0 +1,154 @@
+/// The two questions about an app's file, asked in its own window: what is not saved (Save, Don't Save, Cancel) and a
+/// file another program has changed (Replace, Save As, Cancel). Only a press or a key answers: no action does, so no
+/// agent on a safe connection can.
+namespace desk.app
+
+const ASK_UNSAVED: u32 = 1
+const ASK_CHANGED: u32 = 2
+
+const SAY_YES: u32 = 0
+const SAY_NO: u32 = 1
+const SAY_CANCEL: u32 = 2
+
+/// `chosen`: the answer `Enter` gives.
+struct FileQuestion { job: FileJob, kind: u32, chosen: u32 = 0 }
+
+fn Page.file_ask(mut p: Page, kind: u32, move job: FileJob) {
+    let win = job.win
+    p.plane.bundles.files.questions.retain { q => q.job.win != win }
+    // the question takes the place of a chooser still up, which would keep a `Save` from asking where
+    for i in 0..p.plane.bundles.files.fpicks.len() { if p.plane.bundles.files.fpicks[i].job.win == win { p.plane.bundles.files.fpicks[i].done = true } }
+    // `Enter` saves, but does not write over another program's work
+    p.plane.bundles.files.questions.push(FileQuestion { job: move job, kind, chosen: if kind == ASK_CHANGED { SAY_CANCEL } else { SAY_YES } })
+    if p.bundle_index(win) is .Some(k) { p.plane.bundles.wins[k].menu = "" }
+    let _ = p.go_to_soon(win)
+    p.settings_redraw()
+}
+
+/// The window the question is in is to be seen (a close asked from the dock may come while it is not).
+fn Page.go_to_soon(mut p: Page, win: u32) -> bool {
+    p.plane.bundles.calls.push(desk.act.call("app.go").word("app", space.slab_name(win)))
+    true
+}
+
+fn Page.file_question(p: Page, win: u32) -> Option<u64> {
+    for i in 0..p.plane.bundles.files.questions.len() { if p.plane.bundles.files.questions[i].job.win == win { return .Some(i) } }
+    .None
+}
+
+fn Page.file_answer(mut p: Page, i: u64, say: u32) {
+    let q = p.plane.bundles.files.questions[i].clone()
+    let _ = p.plane.bundles.files.questions.remove(i) catch { std.NotFound { .. } => { return } }
+    let job = q.job
+    p.settings_redraw()
+    // a file that was to be made and was not is let go; Replace makes it again
+    if q.kind == ASK_CHANGED { p.file_unmade(job.handle) }
+    if say == SAY_CANCEL {
+        p.file_event(job.win, "{\"cancelled\":{}}")
+        return
+    }
+    if q.kind == ASK_UNSAVED {
+        if say == SAY_YES {
+            // (a close asks with no name and no endings of its own: the app's word for them)
+            let types: Vec<str> = job.types.clone()
+            let name: str = job.name.clone()
+            if p.bundle_index(job.win) is .Some(k) {
+                if name.is_empty() { name = p.plane.bundles.wins[k].saves_name.clone() }
+                if types.is_empty() { types = p.plane.bundles.wins[k].saves_types.clone() }
+            }
+            p.file_queue(FileJob { win: job.win, what: JOB_SAVE, types, name, then: job.what, after: job.path.clone() })
+        } else {
+            job.sure = true
+            p.file_queue(job)
+        }
+    } else {
+        if say == SAY_YES { job.force = true } else {
+            job.what = JOB_SAVE_AS
+            if !job.path.is_empty() { job.name = last_name(job.path) }
+            job.path = ""
+            job.spot = .None
+        }
+        job.sure = true
+        p.file_queue(job)
+    }
+}
+
+/// A press in a window with a question up: the question's keys alone take it.
+fn Page.bundle_files_press(mut p: Page, win: u32, x: f32, y: f32) -> bool {
+    let .Some(i) = p.file_question(win) else { return false }
+    let name: str = p.name_of(p.hit(x, y))
+    if name == "ab:$win:p~~yes" { p.file_answer(i, SAY_YES) }
+    else if name == "ab:$win:p~~no" { p.file_answer(i, SAY_NO) }
+    else if name == "ab:$win:p~~cancel" { p.file_answer(i, SAY_CANCEL) }
+    true
+}
+
+fn Page.bundle_files_key(mut p: Page, win: u32, key: u32, mods: u32) -> bool {
+    let .Some(i) = p.file_question(win) else { return false }
+    if mods & (outside.REPEAT | outside.CTRL | outside.ALT) != 0 { return true }
+    let at = p.plane.bundles.files.questions[i].chosen
+    if key == KEY_ESCAPE { p.file_answer(i, SAY_CANCEL) }
+    else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER { p.file_answer(i, at) }
+    else if key == KEY_TAB || key == KEY_RIGHT || key == KEY_LEFT {
+        p.plane.bundles.files.questions[i].chosen = (at + if key == KEY_LEFT { 2u32 } else { 1u32 }) % 3
+        p.settings_redraw()
+    }
+    true
+}
+
+/// A key of the desk's own in a window it draws: filled for what `Enter` does.
+fn Laid.choice(mut l: Laid, name: str, x: f32, y: f32, w: f32, words: str, chosen: bool, corner: f32) {
+    l.fill("cg~$name", x, y, w, 28.0, Fill { token: .Some(if chosen { engine.palette.FILL } else { engine.palette.WELL }), rgb: 0 }, corner)
+    let _ = l.said("cw~$name", x, y + 14.0, w, words, 13.0, if chosen { engine.palette.ON_FILL } else { engine.palette.INK }, if chosen { 600u32 } else { 400u32 }, 1.0)
+    let _ = l.hit(name, x, y, w, 28.0, 0u32)
+}
+
+/// Where that card lies in window `id`, when one is up: x, y, width, height. A canvas is drawn round it.
+fn Page.file_card_room(p: Page, id: u32, wide: f32, tall: f32) -> Option<[f32; 4]> {
+    if p.file_question(id).is_none() { return .None }
+    let w = std.f32.min(wide - 16.0, 400.0)
+    let h: f32 = 130.0
+    let top: f32 = if p.bundle_index(id) is .Some(k) && p.bundle_merged(k) { p.look.chrome.bar } else { 0.0 }
+    let middle = p.look.chrome.dialog.sheet_middle
+    let y: f32 = if p.look.chrome.keys_left && !middle { top } else { std.f32.max((tall - h) * if middle { 0.5 } else { 0.4 }, top) }
+    .Some([(wide - w) * 0.5, y, w, h])
+}
+
+/// The card of the question over window `id`: where the keys are on the left its ways out are in that system's order
+/// and it comes down from the top, as a sheet, unless the look says `sheet_middle`; elsewhere it stands in the middle.
+fn Page.bundle_files_card(p: Page, id: u32, mut l: Laid, wide: f32, tall: f32) {
+    let .Some(i) = p.file_question(id) else { return }
+    let q = p.plane.bundles.files.questions[i]
+    let sheet = p.look.chrome.keys_left
+    let corner: f32 = if sheet { 12.0 } else { 6.0 }
+    let .Some(room) = p.file_card_room(id, wide, tall) else { return }
+    let (x, y, w, h) = (room[0], room[1], room[2], room[3])
+    // nothing under it is pressed or pointed at
+    l.parts.retain { part => part.item != desk.scene.SET_HIT }
+    let _ = l.shade("dim", 0.0, 0.0, wide, tall, 0.22, if p.bundle_index(id) is .Some(k) { p.bundle_round(k) } else { 0.0 })
+    let _ = l.hit("p~~under", 0.0, 0.0, wide, tall, 1u32)
+    l.fill("card", x, y, w, h, Fill { token: .Some(engine.palette.RAISED), rgb: 0 }, corner)
+    let edge = l.put(desk.scene.SET_EDGE, "cardedge", x, y, w, h, "")
+    l.parts[edge].extra = corner
+    let name: str = match p.file_hold(id, q.job.handle) {
+        .Some(h) => shown_name(last_name(p.plane.bundles.files.holds[h].spot.path))
+        .None => "Untitled"
+    }
+    let head: str = if q.kind == ASK_CHANGED { "“$name” was changed by another program" } else { "Save the changes to “$name”?" }
+    let more: str = if q.kind == ASK_CHANGED { "Saving writes over what it holds now." } else { "What is not saved will be lost." }
+    let _ = l.said("ask-head", x + 16.0, y + 28.0, w - 32.0, head, 14.0, engine.palette.INK, 700u32, 0.0)
+    let _ = l.said("ask-more", x + 16.0, y + 54.0, w - 32.0, more, 12.5, engine.palette.MUTE, 400u32, 0.0)
+    let yes: str = if q.kind == ASK_CHANGED { "Replace" } else { "Save" }
+    let no: str = if q.kind == ASK_CHANGED { "Save As…" } else { "Don't Save" }
+    let by = y + h - 44.0
+    let bw = std.f32.min((w - 56.0) / 3.0, 110.0)
+    if sheet {
+        l.choice("p~~no", x + 16.0, by, bw, no, q.chosen == SAY_NO, 14.0)
+        l.choice("p~~cancel", x + w - 2.0 * bw - 28.0, by, bw, "Cancel", q.chosen == SAY_CANCEL, 14.0)
+        l.choice("p~~yes", x + w - bw - 16.0, by, bw, yes, q.chosen == SAY_YES, 14.0)
+    } else {
+        l.choice("p~~yes", x + w - 3.0 * bw - 32.0, by, bw, yes, q.chosen == SAY_YES, 4.0)
+        l.choice("p~~no", x + w - 2.0 * bw - 24.0, by, bw, no, q.chosen == SAY_NO, 4.0)
+        l.choice("p~~cancel", x + w - bw - 16.0, by, bw, "Cancel", q.chosen == SAY_CANCEL, 4.0)
+    }
+}

@@ -79,7 +79,7 @@ struct Desktop {
     said_more: u64 = 0
     /// The home's trash folder ("": none), and what is done to the files (desktop_acts.blood).
     trash: str = ""
-    zone: i64 = 0
+    zone: desk.clock.Zone = desk.clock.Zone {}
     /// The time now, s after 1970, as last looked at: what Get Info says "Today" by.
     today: i64 = 0
     /// The person's config folder, for the lists of which app opens what.
@@ -94,6 +94,12 @@ fn Page.desktop_text(p: Page) -> f32 { p.settings.desk_value(kit.hold.ICON_TEXT,
 /// Whether the bare ground of the icons is what is under this point, with nothing over it.
 fn Page.desktop_bare(p: Page, x: f32, y: f32) -> bool {
     p.desktop_here() && p.hit(x, y) == 0 && p.under(x, y) is .Ground
+}
+
+/// Whether the bare ground of a flat desktop is under this point, on whichever screen: files dragged there go to
+/// the desktop's folder.
+fn Page.desktop_takes_at(p: Page, x: f32, y: f32) -> bool {
+    p.desktop.on && p.held() && !p.v.of_plane.covered() && !p.v.of_plane.aside && !p.v.spread.up && p.hit(x, y) == 0 && p.under(x, y) is .Ground
 }
 
 /// Whether the view at hand shows the ground the icons lie on: a flat desktop's first screen, with nothing over all.
@@ -177,7 +183,7 @@ fn Page.desktop_mind(mut p: Page, jobs: std.sync.Channel<i32>, done: std.sync.Ch
         if on {
             if p.desktop.fd < 0 { p.desktop.fd = desk.ffi.Proc.inotify_init(LOOK_WATCH_FLAGS) }
             p.desktop_places_read()
-            p.desktop.zone = zone_now()
+            p.desktop.zone = zone_read()
             p.desktop.today = std.i64.div_floor(std.sys.Clock.wall().ns, 1000000000)
             // what changed while they were off is read now
             p.desktop.due = 1
@@ -412,7 +418,7 @@ fn Page.desktop_paint(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.
         let .Some(cell) = p.desktop_cell(i) else { continue }
         let picture = p.desktop_picture(cell)
         let file: str = p.desktop.listing.items[i].file.clone()
-        let name: str = p.desktop.listing.items[i].name.clone()
+        let name: str = p.file_shown(p.desktop.listing.items[i].name)
         let typed = p.desktop.files.renaming is .Some(r) && r.file == file
         let chosen = p.desktop.selected.contains(file)
         let lines: Vec<str> = if typed { [] } else { p.desktop_lines(name, cell.w - 14.0, chosen) }
@@ -626,11 +632,11 @@ fn desk_frame(a: [f32; 2], b: [f32; 2]) -> engine.geom.Rect {
 }
 
 /// What `app.start` is given for item `i`: a desktop entry is started as the dock starts an app, anything else is
-/// opened by the person's default program. A file is never run for being executable.
-fn Page.desktop_line(p: Page, i: u64) -> str {
+/// opened by the person's default program. A file is never run for being executable, but an AppImage is an app.
+fn Page.desktop_line(p: Page, i: u64) -> str needs { std.sys.Fs, desk.ffi.Proc } {
     let item = p.desktop.listing.items[i].clone()
     let path = "${p.desktop.listing.folder}/${item.file}"
-    if item.entry { path } else { "xdg-open ${shell_quoted(path)}" }
+    if item.entry { path } else { opening_line(path) }
 }
 
 fn Page.desktop_open(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
@@ -647,7 +653,7 @@ fn Page.desktop_open(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Serv
     if !answer.done { p.looks_show([answer.why.clone()]) }
 }
 
-fn Page.desktop_menu(mut p: Page, i: u64, x: f32, y: f32) needs { std.sys.Fs, host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.desktop_menu(mut p: Page, i: u64, x: f32, y: f32) needs { desk.ffi.Proc, std.sys.Fs, host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let bin = p.desktop.listing.items[i].file == BIN
     let rows: Vec<desk.scene.MenuRow> = []
     if bin {
@@ -659,7 +665,7 @@ fn Page.desktop_menu(mut p: Page, i: u64, x: f32, y: f32) needs { std.sys.Fs, ho
         rows = p.desktop_rows(i)
     }
     p.menu_filled(mut rows)
-    let name: str = p.desktop.listing.items[i].name.clone()
+    let name: str = p.file_shown(p.desktop.listing.items[i].name)
     let title = p.desktop_name(name, 200.0)
     p.menu_show("desktop", title.0, move rows, x, y)
 }
@@ -682,8 +688,10 @@ fn Page.dock_drop(mut p: Page, at: [f32; 2]) -> bool needs { std.os.Libc, std.sy
     true
 }
 
-fn Page.desktop_drop(mut p: Page, h: DeskHeld) needs { std.os.Libc, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+fn Page.desktop_drop(mut p: Page, win: u64, h: DeskHeld) needs { outside.Win, std.os.Libc, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
     let .Some(grid) = p.desktop.grid else { return }
+    // onto a files window
+    if p.browse_drop_desktop(win, h.to[0] - p.v.camera.to.pan_x, h.to[1] - p.v.camera.to.pan_y) { return }
     // onto an app's key in the dock, or its bin
     if p.dock_drop([h.to[0] - p.v.camera.to.pan_x, h.to[1] - p.v.camera.to.pan_y]) { return }
     // onto the bin: to the Trash
@@ -813,7 +821,7 @@ fn Page.desktop_hover(mut p: Page, ev: outside.Event) {
 }
 
 /// What the desktop does with an event; true: nothing else is to see it.
-fn Page.desktop_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.desktop_event(mut p: Page, win: u64, ev: outside.Event) -> bool needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     if !p.desktop.on { return false }
     let kind = ev.kind
     if kind == outside.DOWN || kind == outside.RIGHT_DOWN { return p.desktop_press(ev) }
@@ -835,7 +843,9 @@ fn Page.desktop_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.
             p.desktop.selected = chosen
         }
         let moved = held.moved
+        let frame = held.frame
         p.desktop.held = .Some(move held)
+        if moved && !frame { p.browse_drag_desktop(win, ev.x, ev.y, ev.mods) }
         if moved { p.desktop_redraw() }
         return true
     }
@@ -849,7 +859,7 @@ fn Page.desktop_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.
     // where it was let go: over the dock the moves on the way there are the dock's
     h.to = [ev.x + p.v.camera.to.pan_x, ev.y + p.v.camera.to.pan_y]
     if h.moved && !h.frame {
-        p.desktop_drop(h)
+        p.desktop_drop(win, h)
     } else if !h.frame && !h.add {
         // a click on one of several chosen leaves that one
         p.desktop.selected = [h.on.clone()]
@@ -871,7 +881,7 @@ fn Page.desktop_said(p: Page) -> str {
     for i in 0..p.desktop.listing.items.len() {
         let .Some(cell) = p.desktop_cell(i) else { continue }
         let at = p.desktop_picture(cell)
-        let name: str = p.desktop.listing.items[i].name.clone()
+        let name: str = p.file_shown(p.desktop.listing.items[i].name)
         out.push(" [${name}${if p.desktop.selected.contains(p.desktop.listing.items[i].file) { "*" } else { "" }} ${at.cx().to_i32()},${at.cy().to_i32()}]")
     }
     out

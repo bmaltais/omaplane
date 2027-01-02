@@ -1,6 +1,6 @@
 # The desk
 
-The program itself, in [Blood](https://github.com/anomalyco/blood) 0.0.28 (findings in `NOTES.md`).
+The program itself, in [Blood](https://github.com/anomalyco/blood) 0.0.30 (findings in `NOTES.md`).
 It draws the Rust version's mixing desk (its columns now the computer's real sound, "The console" below) and the board of every part in every state (`B`, or `--view board`) in the
 four looks, with the WGSL of `../engine/shaders/` (built in) and the files of `../looks` (read at run time).
 
@@ -61,6 +61,8 @@ tools/film-live.sh                                                 # a film play
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
+tools/open-beside.sh                               # an app opened on one screen while a program is maximised on another
+tools/comeback.sh                                  # started again after a fault, and not after Quit or the session's end (needs foot)
 tools/views.sh                                     # a window on each of three screens: the setting on and off, a camera each, keys, undo, a screen goes, a restart
 tools/reach.sh                                     # a shadow and a lamp that reach into a view from outside, and a far view that draws nothing
 tools/looks.sh                                     # looks and materials edited, broken and mended while the desk runs
@@ -194,13 +196,11 @@ they open come in here, by the one rule the keys have: whether the active window
 
 `tools/open-inside.sh` holds it: the script among made-up commands, then a hidden session.
 
-**What the desk complains of** (its lines that begin `desk: `) also goes to `desk.log` in
+**What the desk complains of** (its lines that begin `desk: `, and the words and backtrace of a trap or crash) also goes to `desk.log` in
 `$XDG_STATE_HOME/omaplane` (else `~/.local/state/omaplane`), each line with its time and the home folder written `~`,
-so that a bug on someone's computer leaves a trace: up to 128 KiB a start (a restart goes on in the same file), the start before kept as `desk.log.old`
+so that a bug on someone's computer leaves a trace: up to 128 KiB a start (a restart, and a start after a fault, go on in the same file), the start before kept as `desk.log.old`
 (`src/desk_log.blood`). No window title or typed text is put there; a line may name a file or a folder that could not
-be read or written, the computer at the far end of a connection, and what `--do` was given. What is said before the
-window is the one desk (about the command line, the settings file and the looks as first read) goes to the terminal
-only.
+be read or written, the computer at the far end of a connection, and what `--do` was given.
 
 ## A flat desktop
 
@@ -340,13 +340,14 @@ The files and folders of the desktop folder lie on the bare ground of a flat des
 The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_icons=2`): As the look, Off, On.
 
 - The folder is `XDG_DESKTOP_DIR` of `user-dirs.dirs`, else `~/Desktop`. Where it is not there there are no icons, and
-  it is not made; one that names the home folder switches it off. Hidden files are left out.
+  it is made by the first thing put there (a drop, a paste, New Folder); where that file names the home itself (it says so that there is no
+  desktop, and Omarchy's does) it is `~/Desktop` too. Hidden files are left out.
 - They are on the first screen, from the look's corner down a column and then the next. Each has the look's or the
   icon theme's picture for its kind (a trusted `.desktop` file its own icon and name, below) and its name on at most two lines, cut in the middle.
 - A press selects, with `Ctrl` or `Shift` adds; a drag over bare ground frames what it selects; a press on bare
   ground lets go.
 - A double click opens: a `.desktop` file is started as an app of the dock is, a PNG, JPEG, WebP or BMP picture in
-  the viewer ("Viewer", below), anything else by the person's default program (`xdg-open`). No file is run for being executable. An app started so, or by a menu's row, has the keys
+  the viewer ("Viewer", below), anything else by the person's default program (`xdg-open`). No file is run for being executable, but an AppImage that may run is an app and is started (`appimage_runs`: its name, its mark and the right to run), here, in Files and from the search. An app started so, or by a menu's row, has the keys
   when its window comes, as one started from the search or the dock; one a script starts does not.
 - A `.desktop` file is a stranger's until its owner has made it executable (`chmod +x`), or it is a link into one of
   the folders of installed apps. Until then it is an ordinary file: its own file name, a text file's picture, opened
@@ -364,7 +365,7 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   thumbnail cache's (`$XDG_CACHE_HOME/thumbnails`, named by the MD5 of the file's URI, taken only when its
   `Thumb::URI` and `Thumb::MTime` are the file's) where one is there; else it is made by the decoder Quick Look
   uses, upright, 256 px at most, and kept the same way in `$XDG_CACHE_HOME/omaplane/thumbnails`, the only folder
-  written. A thread of its own does it. Bounded: 32 pictures a folder, files of 32 MiB and 40 million pixels (the
+  written. A thread of its own does it. Bounded: 32 pictures a folder, files of 32 MiB and 120 million pixels (the
   time is bounded by those, there is no timer). One that cannot be read keeps its type's icon. Films keep theirs,
   and PDFs keep theirs but where the look says `[desk] thumb_pages = 1` (Glass): a PDF is then its first page (32 a
   folder too). The page is drawn by `/usr/bin/pdftoppm`, boxed and bounded as Quick Look's is (no network, a view of
@@ -409,7 +410,7 @@ Nothing is ever written over, and nothing is deleted.
 | Rename | in place, the name before its ending chosen; `Enter` or a press elsewhere keeps, `Esc` leaves. Also a click on the name of the chosen icon (after `[desk] rename_ms`). An empty name leaves the old one. Refused, with the box kept open: `/`, `.`, `..`, a leading dot, more than 255 bytes, a name in use. A trusted `.desktop` file is not renamed: it shows the name it gives itself | `Enter` |
 | New Folder | "untitled folder", "untitled folder 2", its name open for typing | `Ctrl+Shift+N` |
 | Duplicate | "x copy", "x copy 2", beside the loop | `Ctrl+D` |
-| Compress | "x.zip" for one, "Archive.zip" for more, packed by `bsdtar` in a hidden folder and named when whole; links as links. No row without `/usr/bin/bsdtar` | |
+| Compress | "x.zip" for one, "Archive.zip" for more (Skylight's Compress to: ZIP, 7z or TAR; Ctrl+Shift+C is its Copy as path), packed by `bsdtar` in a hidden folder and named when whole; links as links. No row without `/usr/bin/bsdtar` | |
 | Make Alias | a symbolic link "x alias" beside it | |
 | New > Shortcut (`{file:new-shortcut}`: Skylight) | a card asks "Type the location of the item", then the name (the item's own offered, numbered if taken), in a field with a caret and `Ctrl+V`; `Enter` is Next and Finish, `Esc` cancels. A whole path that is there (`~` is the home) becomes a symbolic link on the desktop. Anything else is refused in the card with a sentence, a web address too: the desk starts a desktop entry only as an application, so it has no link file to make. Nothing typed is run, and no name that is there is taken | |
 | New Folder with Selection | "New Folder With Items", the chosen moved into it: all, or each is put back and the folder is gone. Undo moves them out again; the folder goes only when nothing else came into it | |
@@ -419,7 +420,7 @@ Nothing is ever written over, and nothing is deleted.
 | Cut (`[desk] cut_fade`: Skylight) | the icons fade and the clipboard says "cut", so a file manager that pastes them moves them. Here they are moved by Paste on a folder's menu (on the ground they are where they are already); another copy ends the cut | `Ctrl+X` |
 | Move into a folder | by that Paste, or a drag onto the folder: `move_new`, so a name in use gets "x copy", never written over; another drive is refused with a notice. One step of Undo | |
 | Share | `omarchy-menu-share`, as Quick Look does; no row without the command. Skylight has it twice, as Windows does: a key, and "Share with > LocalSend" | |
-| Get Info | a window of the desk's own, one per file, with sections that fold: General (kind, size and size on disk by `du`, where, created, modified, tags), More Info (a picture's size, and where a download came from: `user.xdg.origin.url`), Name & Extension, Comments (`user.xdg.comment`, shown, not written here; only where the file system keeps such attributes), Open with, Preview (a PNG or JPEG small, or a text file's first 4 KB, read once and never run), and Sharing & Permissions (who may read and write, shown; nothing changes a file's rights). With `[desk] info_full = 1` (Glass) it also has the Mac's **Add Tags…** box under the head, for a file or folder that keeps tags: a press puts the tags in it, parted by commas, to be typed over; `Enter` or a press elsewhere in the window keeps them, `Esc` or the keys going elsewhere leaves them as they were (they then stand there in place of General's row). General ends with **Locked**, ticked where the owner may not write the file (shown only, as it was when the window opened), and More Info of a file says when it was last read ("Accessed"). The Mac's Stationery pad is left out: nothing true stands behind it. `[title_bar] doc_icon`, `doc_gap`: the file's sign before the window's title. It follows a rename and closes when the file is gone. `[desk] info_wide`, `info_x`, `info_y`, `info_line` (the sections' lines as a share of ink; 0: the theme's line). With `[desk] properties_wide` (Skylight: 362) it is instead a Properties dialog in the middle: the tabs General and Details, and OK, Cancel, Apply (`Esc` and `Enter` close it; nothing in it can be changed, so Apply stays pale); the menu's row says "Properties" | `Ctrl+I`, `Alt+Enter` where the look has it |
+| Get Info | a window of the desk's own, one per file, with sections that fold: General (kind, size and size on disk by `du`, where, created, modified, tags), More Info (a picture's size, and where a download came from: `user.xdg.origin.url`), Name & Extension, Comments (`user.xdg.comment`, shown, not written here; only where the file system keeps such attributes), Open with, Preview (a PNG or JPEG small, or a text file's first 4 KB, read once and never run), and Sharing & Permissions (who may read and write, shown; nothing changes a file's rights). With `[desk] info_full = 1` (Glass) it also has the Mac's **Add Tags…** box under the head, for a file or folder that keeps tags: a press puts the tags in it, parted by commas, to be typed over; `Enter` or a press elsewhere in the window keeps them, `Esc` or the keys going elsewhere leaves them as they were (they then stand there in place of General's row). `[desk] info_tags` is that box's height (0: 21) and `info_tags_corner` its corner (Glass: 30 and square); `info_pale = 1` draws the sections' arrows pale. General ends with **Locked**, ticked where the owner may not write the file (shown only, as it was when the window opened), and More Info of a file says when it was last read ("Accessed"). The Mac's Stationery pad is left out: nothing true stands behind it. `[title_bar] doc_icon`, `doc_gap`: the file's sign before the window's title. It follows a rename and closes when the file is gone. `[desk] info_wide`, `info_x`, `info_y`, `info_line` (the sections' lines as a share of ink; 0: the theme's line). With `[desk] properties_wide` (Skylight: 362) it is instead a Properties dialog in the middle: the tabs General and Details, and OK, Cancel, Apply (`Esc` and `Enter` close it; nothing in it can be changed, so Apply stays pale); the menu's row says "Properties" | `Ctrl+I`, `Alt+Enter` where the look has it |
 | Undo, Redo | with everything else (`Ctrl+Z`): back out of the trash or to the old name; a new folder or a copy goes to the trash | `Ctrl+Z`, `Ctrl+Shift+Z` |
 
 A move is one `renameat2` with `RENAME_NOREPLACE`, so it fails where the name is taken. A copy is made by `cp -a`
@@ -594,7 +595,7 @@ widest screen again and 200; when a screen comes or goes, everything moves by th
   a step that undo takes back; closing a desktop is none.
 - The look's `[desktops]` says the strip: `high` (0: none), `rest` (its height with names only until pointed at; 0:
   always grown), `pad` (the pictures' top below the strip's), `tile` (the pictures' height), `gap`, `inset`,
-  `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
+  `ground` (how much of what is under it the strip covers; 0: 0.72), `grow_ms`, and `foot`, `above` (names over the pictures), `new_tile` ("New desktop" as a picture, else a round key
   at the end), `mark` (a bar under the one in use, else a ring), `shut_left`. `bar_here = 1`: the bar's apps are the
   windows of the desktop in use only (Skylight, as Windows; Glass shows all, as the Mac). `peek = 1` (Skylight): while
   the strip points at another desktop, the windows spread below are that one's; off the strip, the one in use again.
@@ -634,6 +635,26 @@ picture, median / 95th; `--times`):
 | the desk by day | 2.1 / 2.5 ms | 3.6 / 4.7 ms |
 | close to the console, at night | 2.5 / 4.0 ms | 5.5 / 6.8 ms |
 
+## Highlight colour, sidebar size and scroll bars
+
+**Text highlight colour** (Settings, Appearance; held per look): the ground of chosen text in search and other one-line
+fields, names being renamed, the text editor, page boxes and the PDF viewer. The terminal keeps its own. Automatic
+goes by the accent; eight more as the Mac's. A look states the colours (`[day] NAME_mark` in its colours file); one
+that states none paints as before while nothing is chosen.
+
+**Sidebar icon size** (Settings): Small, Medium (the look's own), Large, for the side columns of Settings and Files:
+a row, its sign and its letters together. A look may say the steps (`side_grow`, `side_grow_text` for Settings,
+`column_grow`, `column_grow_text` for Files; 4 and 2 px where it says none).
+
+**Display Downloads as** (the Downloads key's menu, and Settings; a dock with a stack, as Glass's): Folder (the
+folder's picture) or Stack (the picture of the file that came last). The folder is read by Files' readers and watched
+by them, so the desk never waits for a drive.
+
+**Show scroll bars** (Settings; holds in every look): Always, or When scrolling: a bar comes with a scroll, stays a
+second and fades (`src/scroll_bars.blood`, for apps' boxes, Settings, Files and the search; the search's goes without
+the fade). A bar that is not seen is not pressed. There is no Automatic: nothing tells the desk a mouse from a
+trackpad.
+
 ## A full graphics card
 
 The desk takes about 280 MB of the card at 1920x1080. When the card has no more to give (a model server filled
@@ -644,30 +665,191 @@ every 2 s. Only at the start does it end, saying how much it needs. To see it wi
 
 ## Files
 
-omaplane has a file window of its own: `files.open`, or "Files" in the search (`files.open ~/Documents` for a
+omaplane has a file window of its own: `files.open`, or the app "Files" (`files.open ~/Documents` for a
 folder). The dock's file key and the person's default file manager are as they were. It is a first version.
 
 - **Looks.** `../looks/files/NAME.toml` lays it out, NAME as the look names its settings pages, `plain` otherwise:
-  the column and its sections, the toolbar's keys, the views, the list's columns, sizes, colours, whether the window
-  has a title bar, what `Enter` does. Glass is laid out as a Mac user expects, Skylight as a Windows user does.
+  the column and its sections (`column_signs`: line signs in the accent; `pinned`), the toolbar's keys and which are
+  drawn as signs (`signs`, `labelled`, `search_wide`), the views (`icons`, `list`, `columns`, `gallery`, `col_wide`), the
+  list's columns and what they say (`head_modified`, `head_kind`, `dates_short`, `sizes_kb`, `folder_kind`), where
+  the tabs stand (`tabs_title`, `tab_row`, `tab_here`), sizes, colours, whether the window has a title bar, what
+  `Enter` does. Glass is laid out as a Mac user expects, Skylight as a Windows user does. The line signs are the
+  desk's own (`src/browse_glyphs.blood`), or, by name, glyphs of the icon font: `glyphs = back @f184 cut @f038c`.
+- **Capsules and the group key** (Glass: `capsules`, `capsule_high` and its other measures): keys that belong together
+  stand on one floating capsule; a row too narrow leaves out what `bar_drop` names. The group key opens Group by, with
+  Sort by under it.
+- **Signs that are glyphs.** Wherever a look's file draws a sign in strokes (`[signs]` of a settings file, `strokes`
+  of a bar's), `@hex` is instead a glyph of the Fluent System Icons (`../looks/icons/fluent/`, whose `codes.txt` names
+  the codes): the regular one, filled where the key is the chosen one; `@hex!` filled at rest too.
+- **Bookmarks** (`src/browse_marks.blood`; where the look's `[column]` names `bookmark`). The folders of
+  `gtk-3.0/bookmarks`, as other file managers list them. "Add to Sidebar" (Skylight: "Pin to Quick access") in a
+  folder's menu adds a line; a right press on such a place takes it out. Every other line stays as it was.
+- **Tabs** (`src/browse_tabs.blood`). `Ctrl+T` or the `+` opens one (on the home), "Open in New Tab" one on a
+  folder, `Ctrl+Tab` and `Ctrl+Shift+Tab` go round, `Ctrl+W` or its `✕` closes one (the last closes the window).
+  Each keeps its folder, history, view, order and choice. Skylight's stand in the title bar, Glass's under the
+  toolbar from two on. Up to 12. One is dragged along the strip to another place, or out of its window into one
+  of its own with all it keeps; `Escape` puts it back.
+- **Columns** (`src/browse_cols.blood`, Glass: `Ctrl+3`). A column for each folder from the home (or the top) down,
+  and beside the last what the chosen file is. A press on a folder shows it in the next column; the arrows walk
+  them. A folder is not dragged from a column view (the press goes into it). A folder that is chosen and not yet gone
+  into (chosen in another view, typed to, `Home`, `End`) has what is in it in the next column too.
+- **A name that cannot be** (a `/`, `.` or `..`, none, too long, one that is there already) stays in its box on
+  `Enter`, and why is said. A press elsewhere gives it up and says why.
+- **Several names at once** (`src/rename_many*.blood`). Rename with more than one file chosen (the menus, `F2`, in
+  Glass `Enter`) lists every old and new name before anything is done, what changes marked, and beside one that cannot
+  be done why: two files with one name, one that is there already, an empty name, a `/`, a name too long, a file that
+  went away. While one cannot, nothing is renamed. Glass has a sheet after the Finder's (Replace Text, Add Text before
+  or after, Format: name and number, counter or date, an example line), Skylight a window after PowerRename's (search
+  and replace; case, whole words, the first or all; name, ending or both; upper, lower, title case; numbering, also as
+  `${start=1,padding=3,increment=1}` in the text), drawn over the Files window (`ask_window` of the look's file). One
+  set of rules is under both. The ending stays unless it is asked for. No regular expressions (the tree has no small
+  safe engine for them). Nothing is written over; names that swap go by way of a free name; if one fails half way,
+  those done are put back and it is said. One step of Undo and Redo takes all of them back or none. The names' rules
+  (numbering, title case) follow Microsoft PowerToys' PowerRename (MIT, Copyright (c) Microsoft Corporation, read at
+  commit b260b185), written anew here (its licence: `LICENSE-PowerToys`). The check: `tools/files-many.sh [OUT [glass|sky|plain]]`.
+- **Resize Pictures** (`src/pictures_small*.blood`; in a picture's menu, or `files.do what=resize-pictures`, which
+  asks and does nothing by itself), when all the chosen are PNG or JPEG: Small (854 × 480), Medium (1366 × 768),
+  Large (1920 × 1080) or a size of one's own (an empty side follows the other); fit, fill (the middle kept) or
+  stretch; only smaller (off). A size lying one way is turned for a picture standing the other. A copy is made beside
+  each, `NAME (Small).png`, then `NAME (Small) (1).png`, never over a file; "Replace the originals" (off) sends the
+  old one to the Trash first and gives the new one its name. JPEG stays JPEG (quality 90), PNG stays PNG. One at a
+  time on the hand's thread, said in the strip where a copy is, with its stop; those made stay, and one Undo takes all
+  of them back. A picture is read as Quick Look reads one (at most 256 MB and 120 million pixels) and turned as its
+  EXIF says; a broken or larger one is said and the rest go on, and so is an animated PNG, which is left as it is
+  (16 bits become 8). **The new file keeps what the old one says of the picture** (`src/pictures_keep.blood`): camera,
+  date taken, place, captions and colour profile (JPEG: Exif, XMP, IPTC, ICC and the density; PNG: its colour, size,
+  text, time and Exif pieces). It is corrected where the pixels changed (the sizes, and in a JPEG "upright"). No old
+  small picture is carried: no thumbnail, maker's preview, second picture or extended XMP, so nothing cut away stays
+  in the file. A broken piece is left out and the resize goes on. Not carried: a JPEG's comment, a colour profile that
+  is grey or CMYK, a PNG's compressed XMP and "Raw profile type" dumps, and any piece not named here. Sizes, modes and
+  names are those of Microsoft PowerToys' Image Resizer (MIT, `LICENSE-PowerToys`), written anew here.
 - **Keys.** Arrows (`Shift` extends), `Enter` (opens; in Glass renames), `Ctrl+O` or `Ctrl+Down` opens,
-  `Backspace`, `Alt+Up` up, `Alt+Left` and `Alt+Right` back and forward, `F2` rename, `Del` to the Trash, `Space`
-  Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D` duplicate, `Ctrl+Shift+N` new folder, `Ctrl+A` all,
-  `Ctrl+H` hidden files, `Ctrl+1` icons, `Ctrl+2` list, `Ctrl+I` or `Alt+Enter` Get Info, `Ctrl+N` another window,
-  `Ctrl+Z` undo, `Ctrl+W` close. Typing goes to a name. `files.do what=…` does the same in the window last used.
+  `Backspace`, `Alt+Up` up, `Alt+Left` and `Alt+Right` (or `Ctrl+[` and `Ctrl+]`) back and forward, `F2` rename,
+  `Del` (Glass also `Ctrl+Backspace`) to the Trash, `Space` Quick Look, `Ctrl+C X V` copy, cut, paste, `Ctrl+D`
+  duplicate, `Ctrl+Shift+C` copy the path, `Ctrl+Shift+N` new folder, `Ctrl+A` all, `Ctrl+H` or `Ctrl+Shift+.`
+  hidden files, `Ctrl+1` icons, `Ctrl+2` list, `Ctrl+I` or `Alt+Enter` Get Info, `Ctrl+N` another window,
+  `Ctrl+Z` undo, `F5` read again. `Ctrl+Shift+H D O` go to the home, Desktop and Documents. `Ctrl+Shift+G` (Skylight
+  also `Ctrl+L`, `Alt+D`, or a press on the path's bed) takes a typed path. `Ctrl+F` (Skylight also `F3`, `Ctrl+E`)
+  searches. Typing goes to a name. With nothing chosen `Home` is the first file and `End` the last.
+  `files.do what=…` does the same in the window last used.
+- **The pointer.** A box drawn over bare ground chooses what it touches (with `Ctrl` or `Shift`, adds). A list
+  heading's press sorts; its left edge dragged shares the room with the column beside it (for that window, until
+  it is closed). A file's menu has Open With, Open in New Tab (a folder), Compress, an alias, its path and Share
+  (with `omarchy-menu-share`).
+- **Size.** As any window: its edges, the maximise key (Glass's green one fills the room, not the screen), a double
+  click on its bar, `Super+F`, and snapping to the sides.
+- **Zip** (`src/desktop_make.blood`, `src/desktop_unpack.blood`). Compress makes `a.txt.zip` of `a.txt` in Glass and
+  `a.zip` in Skylight. "Uncompress" (Skylight: "Extract All") unpacks a zip beside it into a new folder named after it,
+  never over anything; in Glass a double click on a zip does so too, and an archive of one thing gives that thing, as on
+  a Mac. Nothing is written outside the new folder: an entry with `..` or through a link refuses the whole archive, and
+  a link that could lead out, a pipe or a device is left out. Refused too: more than 64 GiB or 200,000 files, and one
+  behind a password. It is shown as a copy is, stopped by the same key, and one Undo sends it to the Trash.
+- **Signs.** Desktop, Documents, Downloads, Pictures, Music and Videos carry the side column's sign on their folder.
+- **Folders in place** (`src/browse_tree.blood`; the look's `disclose`, Glass). In the list a folder has a sign that
+  opens it where it stands; `Right` opens, `Left` closes or goes to the folder above. Choosing, dragging, renaming,
+  sorting and the rest go on in what is open. Several files of open folders are not renamed or resized together, and
+  Compress takes files of one folder.
+- **Home page** (`src/browse_start.blood`; where the look's `[column]` names `start`, Skylight): a place of its own
+  called Home, the pinned folders as tiles (a press goes there, a dragged file is taken) over the recent files, which
+  behave as in Recents. The home folder stays a place beside it (`home_called`: "Home folder"). A window still opens
+  on the home folder. The bin is called by the look's `bin_called` in the column, the title and the path (Recycle Bin).
+- **Icon size and digits** (`src/browse_view.blood`). Four sizes of icons (Glass: Icon Size in the ground's menu;
+  Skylight: its View menu), kept per look (`$XDG_STATE_HOME/omaplane/files-icons-*`). Where `Enter` does not rename,
+  `Ctrl+Shift+1..8` are Explorer's views (its tiles are icons here, its content a list) and `Ctrl+1..9` go to a tab
+  when there are two or more (9: the last).
+- **Tags**: a look that offers tags (`[tags]`) shows their dots beside the names here as on the desktop. A file's
+  menu ends with a row of them, and the tag key shows the same: one is put on what is chosen, or taken off where all
+  have it (`files.do what=tag tag=NAME`), and Undo takes it back. Only the tags' attribute is written. On a row or
+  name chosen in the accent each dot has a light ring (`tag_ring`).
+- **Gallery** (`src/browse_gallery.blood`; a look that names it in `views`, Glass: `Ctrl+4`). The chosen file large
+  with its name, over a strip of small ones the arrows go along, the preview pane beside them. Its pictures are the
+  thumbnails (kept 256 px), asked for the large one and for those in sight. Sizes (`gallery_*`) from memory.
+- **Recents** (`src/browse_recents.blood`; a place the look's `[column]` names, Glass): what was opened from a Files
+  window, the last first, as a list in `$XDG_STATE_HOME/omaplane/files-recent`. A file that is gone drops out. Files
+  are not made, pasted or renamed there; the menu has Show in Enclosing Folder.
+- **Widths and places by dragging.** The list's column widths are kept for the windows to come
+  (`$XDG_STATE_HOME/omaplane/files-columns-finder`, `-explorer`); in the column view the line at a column's right
+  widens it, and that folder's column stays so (`files-column-view-finder`, the last 64 folders); a tab is dragged to another place among the tabs.
+- **New** (`src/browse_new.blood`; the look's `new_menu`, Skylight): the key asks Folder or Text Document. An empty
+  `New Text Document.txt` is made under a name that is free, named at once, and taken back by Undo.
+- **A narrow window** without a title bar (Glass under 600 wide) has no side column, and its toolbar starts after the
+  window's three keys; what does not fit is left out (`bar_drop`), the folder's name cut short first.
+- **Lists that scroll by themselves.** Files held near the head or foot of a list, the icons or the side column scroll
+  it, faster the nearer the end, and the wheel scrolls during a drag. A button whose release is not heard (the pointer
+  left with it held) ends what it began, so the wheel is not kept from the lists (`buttons_heard`, `src/hands.blood`).
+- **Get Info closed** gives the keys back to the window that had them.
+- **Dragging** (`src/browse_drag.blood`). The chosen files are dragged onto a folder, a place of the side column (the
+  Trash too), a name of the path, the Up key, a column beside the window's own, another Files window or the desktop, and the desktop's icons onto a window. They go over
+  a screen's edge as a window does, and the bare ground of every screen is the desktop (the icons stay on the first). Of the dock only its
+  Trash takes them; an app's icon does not yet. A drag
+  moves; it copies with the look's key (`drag_copy`: `Alt` in Glass, `Ctrl` in Skylight, where `Shift` moves) and to
+  another of the column's drives. What takes them is marked (`drop`) and the pointer says copy or no; `Esc` ends it.
+  It is one step of Undo. Nothing is dragged to or from another app.
+- **What is in the hand** (`src/carried.blood`). A see-through picture follows the pointer until the files are let go,
+  over every window, the dock and the bar, and it takes no press. In Glass, as Finder: the file's icon, or its
+  thumbnail as the window shows it, with its name, held where it was pressed (a press far along a row of a list holds
+  it near the icon), up to three fanned with a red count for several. In Skylight, as Explorer (from memory, not
+  measured): a large icon over the pointer with a square count in its middle, and under it, in a solid box, "Move to NAME" or "Copy to
+  NAME", nothing where nothing takes it. The desktop's own icons follow the pointer on the desktop and are pictured
+  this way over a window, the dock or the bar. The form, sizes, how much is seen and the count's colour are the look's
+  files window file (`carried*`).
+- **Apps of one file** (`src/file_icons.blood`). A `Name.omaplane` shows the icon it carries, in Files and among the
+  desktop's icons; without one, or a broken one, the look's general app icon. Glass and Skylight show the name without
+  `.omaplane` (`hide_app_ending` of the look's file), and a rename keeps it. One lying outside `~/Applications` is read
+  by the same boxed child as the listing's, off the loop: the desk never opens the file.
+- **Search.** `Ctrl+F`, or `Search` in the toolbar, opens a field: what is typed is looked for in the names under the
+  window's folder, off the loop, the nearest first. Links and (unless shown) hidden folders are not gone into, and it
+  stops at 500 found, 40 000 looked at, 12 deep or 1.5 s. What is found is opened, dragged and trashed as listed files
+  are, but not renamed there. `Esc` gives the folder back.
+- **Pictures.** Among the icons a picture shows itself, as on the desktop ("Pictures as themselves" above, the same
+  thread and caches), 32 at once in a window.
+- **A long copy** says in every Files window what is copied, where to and how far (`du` beside the loop), with a key
+  that stops it (`files.do what=stop-copy`). What was copied whole stays and Undo takes it back; of the one under way
+  nothing is left under its name. A copy made with no Files window open shows nothing, as before.
 - **Files are safe.** Renaming, moving and copying never write over a file (a taken name gets another one), "Delete"
-  goes to the Trash, and each step is undone as the desktop's own are. Inside the Trash nothing is changed.
+  goes to the Trash, and each step is undone as the desktop's own are. Inside the Trash nothing is changed
+  (files leave it only by Put Back, Undo or Empty).
+- **The bin's window** (`src/browse_bin.blood`). Over the files: Put Back (Skylight: Restore) and Empty, which are in
+  the menus too and are `files.do what=put-back` and `empty-bin`. Put Back moves what is chosen to where its note says
+  it was, making the folder again if it is gone; where that name is taken, nothing moves and it is said. Undo sends it
+  to the bin again. Empty asks first ("deleted for good. This cannot be undone"); the only other delete is the key below.
+- **Delete for good** (`src/browse_bin.blood`; the look's `delete_now`: Skylight `Shift+Delete`, Glass
+  `Ctrl+Alt+Backspace`, as the Finder's Option+Command+Delete; the plain look none). The chosen files, not by way of
+  the Trash, after the same card as Empty's, with the file or the count named and Cancel chosen. Only the key comes to
+  it: it is no `files.do`, no button and no menu row, and a `safe` agent connection has no keys. It is refused, whole,
+  where a drive is mounted at or inside one of them, in the Trash, in Recents, for the home or what holds it, and for
+  a file seen through a link that leads out of the window's folder (a link itself is deleted, never what it leads
+  to). What changed or was mounted while the card stood is not deleted. What a card names is its own: with one up on
+  two screens, each answers for its own files. Each file is looked at once more when the card is answered, all of them
+  before the first goes: one saved anew under a chosen name while a large folder before it is being deleted goes too.
+  There is no Undo.
+- **The side column** scrolls under the pointer where its places do not all fit (many drives, a low window).
+- **Drives** (`src/browse_drives.blood`). Those mounted under `/run/media` and `/mnt` are in the column, and so are
+  the drives plugged in and mounted nowhere, in muted ink, by their label or else their size ("250 GB drive"). A
+  press mounts one (`udisksctl mount`) and opens it. A drive inside the computer asks for an administrator's password
+  in the system's own window: omaplane neither sees nor keeps it. Left out: swap, EFI, boot and recovery partitions,
+  members of a raid or of LVM, what udisks is told to ignore, and encrypted containers (they cannot be unlocked
+  here yet). They are listed (`lsblk`) when a window opens or reads a folder, so one just plugged in shows at the
+  next of those (`F5`). There is no unmount or eject yet. Hidden sessions list none and show no mounted one (`OMAPLANE_FILES_DRIVES`, `OMAPLANE_FILES_MOUNTS`). The
+  check: `tools/files-drives.sh [OUT [glass|sky|plain]]`, with made-up drives.
 - **A slow drive.** Folders are read on three threads of the window's own, and rename, new folder, move and the
   Trash run on one more, so a folder that does not answer says "Still loading…" and can be left. Copies, undo, Get
   Info and Quick Look still ask a little of the drive on the desk's own loop, as the desktop's icons do.
-- **Not yet:** columns view, tabs, search in a folder, dragging files, thumbnails, maximise and snapping of the
-  window, more than one window from the search, Open and Save dialogs.
+- **Details key** (Skylight, `details` in `commands`): at the right of the command bar, turns the pane below and is
+  lit while it is on.
+- **Preview pane** (`src/browse_pane.blood`): View > Show Preview (`Ctrl+Shift+P`, Glass) or Details pane
+  (`Alt+Shift+P`, Skylight) shows what is chosen at the right of the icons or the list: picture, name, kind, size,
+  date and tags; several by their number and size. Off at first, kept, and left out of a window too narrow for it. Its
+  sizes, words and key are `pane_*` of the look's file (`pane = 0`: none).
+- **Not yet:** a gallery view, full screen, more than one window from the search, and Open and Save dialogs for other
+  programs (the apps of one file have theirs, under "An app's files").
 
 The check: `tools/files-window.sh [OUT [glass|sky|plain]]`, on a made-up home in a hidden session.
+Every row of its menus: `tools/files-menus.sh [OUT [glass|sky|plain [1|2|3|4]]]`.
 
 ## Viewer
 
-omaplane has a picture viewer of its own: one window, "Viewer", that shows one picture file. A picture opened in the
+omaplane has a viewer of its own for pictures and PDF documents: one window, "Viewer", that shows one file. A picture opened in the
 Files window (double click, `Ctrl+O`, Skylight's `Enter`) or from an icon on the desktop shows there, and so does
 `viewer.open file=…` (a whole path, or one from `~/`). The person's default program for pictures is as it was:
 "Open in default program" in the Files menu and in the viewer starts it. It is a first version.
@@ -681,65 +863,542 @@ Files window (double click, `Ctrl+O`, Skylight's `Enter`) or from an icon on the
   the wheel zoom, the wheel about the pointer; `Ctrl+0`, `Ctrl+9` fit, `Ctrl+1` actual size; a drag moves a picture
   larger than the window. `Ctrl+R` and `Ctrl+L` turn it, for the view only. `Ctrl+W` closes; `Esc` fits a zoomed
   picture, else closes. `viewer.do what=…` does the same.
-- **Files are safe.** The viewer only reads. It never writes to, renames or deletes a file.
-- **Limits.** A file over 128 MB or 80 million pixels is not shown. One longer than 4096 px on a side is made smaller
+- **Editing** (PNG and JPEG; the toolbar's Edit or `Ctrl+E`). Turn left and right (`Ctrl+L`, `Ctrl+R`), flip,
+  crop by dragging the frame (free, the picture's own shape, 1:1, 4:3, 16:9), straighten by a slider, and light,
+  contrast, saturation and warmth. Compare, or `M`, held, shows the picture as it was. Undo and Redo (`Ctrl+Z`,
+  `Ctrl+Shift+Z`) are the edit's own, Reset takes it all back. `Enter` ends the crop, `Esc` ends the crop or cancels.
+  "Save a copy" (`Ctrl+S`) writes `NAME (Edited).jpg` beside it, never over a file, and shows it; "Replace" sends the
+  old one to the Trash and gives the new one its name. One `Ctrl+Z` in the viewer or in Files takes either back. The
+  new file keeps what the old one said of the picture ("Resize Pictures" above). Cancel, closing, or going to another
+  picture with edits not saved asks first (quitting omaplane does not). The edit is shown on a copy no larger than the
+  window, made on the reading threads; saving does it to the whole picture on the hand's thread. An animated PNG, and
+  WebP and BMP, are not edited. In Glass the tools are in the toolbar and the sliders in a panel at the right with the
+  save keys under them; in Skylight Crop and Adjust and the save keys are on the bar. The sizes and colours are the
+  look's file's (`edit_*`, `crop_*`). From `--do` and agents: `viewer.do what=edit|flip|crop|ratio|straighten|light|
+  contrast|saturation|warmth|reset|undo-edit|redo-edit|save|replace|cancel`, with `with=` for a value. The set of
+  edits follows [Microsoft's photo editor sample](https://github.com/microsoft/Windows-appsample-photo-editor) (MIT),
+  written anew here.
+- **Files are safe.** The viewer only reads until Save is pressed. A save never writes over a file, and what it
+  replaces goes to the Trash first.
+- **Limits.** A file over 128 MB or 120 million pixels is not shown or edited. One longer than 4096 px on a side is made smaller
   for the graphics card, so its actual size is not as sharp as the file. A broken, empty or vanished file says so.
 - **Reading** is on two threads of its own, so a drive that hangs holds neither the desk nor the next picture.
-- **Safe connections** are refused `viewer.open` and `viewer.do`, and a look's file may not name them.
+- **Safe connections** are refused `viewer.open` and `viewer.do` (so they can neither save nor replace), and a
+  look's file may not name them.
 - **For other kinds of page.** The window asks only how many pages a file has, how large a page is and for its
   pixels at a scale (`src/viewer_pages.blood`); a picture is one page.
+- **PDF documents** open in it from the Files window's menu ("Open in viewer") and by `viewer.open file=…`; a double
+  click goes on opening them in the person's default program. The pages lie under each other and scroll; the toolbar
+  has the zoom, the fits, the page number (a press on it, then the number and `Enter`) and the box to find in
+  (`Ctrl+F`, `Enter` and `Shift+Enter` to the next and the one before). The wheel scrolls, with `Ctrl` it zooms; a
+  drag selects text, a double press a word, a third a line, `Ctrl+C` copies. A document with a password asks for it in
+  a masked field; it is given to the reader on its standard input and not kept. Scripts, attachments, links and
+  actions in a PDF do nothing.
+- **A PDF is read only by `omaplane-pdf`** (`../pdf/reader`, its engine taken from
+  [sanguina](https://github.com/rafadc/sanguina) by Rafa de Castro, `../pdf/README.md`), in a bubblewrap box: no
+  network, no home, no environment, that one file to read, bounds on memory and processor time, gone with the desk.
+  The desk checks every answer (`src/pdf_wire.blood`) and keeps the pixels of seven pages at most. Without `bwrap`
+  no PDF is read. From `--do` and agents: `viewer.do what=page|find with=…`, `width`, `whole`, `copy`.
+- **Not yet in a PDF:** the column of small pages and contents, links, turning a page, notes, forms, printing,
+  selecting all, pasting into its boxes.
 - **Not yet:** maximise, full screen and snapping of the window, a second window, thumbnails, a slide show, the
   picture shown again after a restart, and noticing that the folder changed while a picture is shown.
 
-The check: `tools/viewer-window.sh [OUT [glass|sky|plain]]`, on made-up pictures in a hidden session.
+The checks: `tools/viewer-window.sh [OUT [glass|sky|plain]]` on made-up pictures, `tools/viewer-edit.sh` (the same
+arguments) for editing, and `tools/viewer-pdf.sh` on made-up PDFs, in a hidden session.
 
 ## Apps in one file
 
 An app of omaplane's own is one file, `Name.omaplane`, in `~/Applications`. It is listed in the search by its own name
 and icon (other files there are left alone), and opens with `omaplane.app file=…` or a double click in the Files
-window. It is a first version.
+window. It is a first version. A release brings the everyday ones along, in `apps-included/` beside the program
+(`tools/package.sh` names them); the person's own copy in `~/Applications`, known by its id, goes before one of those.
 
-- **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `[window]`, `[window.BOX]`,
+- **What is in it.** A zip: `app.toml` (id, name, maker, `abi = 1`, `asks = []`, `["files"]`, `["folder"]` or rights (below), `opens`, `page = true` for an app that shows a page, `[window]`, `[window.BOX]`,
   `[values.NAME]`), `app.wasm`, and possibly `icon.svg` and `looks/LOOK.toml`.
 - **Make one.** `tools/pack-app.sh ../apps/NAME [OUT]` builds a folder under `apps/` by itself into
-  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample; `apps/calculator` a larger one.
+  `OUT/<its name>.omaplane` (default `build/apps`). `apps/counter` is a small sample, `apps/scribble` one with a canvas, `apps/paint` a larger one on it, `apps/markdown` one with a page, `apps/writer` one typed in, `apps/songs` one that reads a folder; `apps/calculator` and `apps/text-editor` larger ones.
 - **The program** is Blood compiled to `wasm32-unknown-unknown`, with no imports. It exports `oa_state_size()`,
   `oa_start(state, event, out)` and `oa_event(state, event, out)`: a line of JSON comes in (`start`, `press`, `key`,
-  `choose`, `paste`, `resize`, `values`, `tick`, `context`), and the whole window as JSON goes out (`parts`, `title`, `copy`, `state`;
+  `choose`, `paste`, `resize`, `values`, `tick`, `context`, `menu_row`, `edited`, `text`, `stroke`, `link`, `slide`), and the whole window as JSON goes out (`parts`, `menus`, `title`, `copy`, `state`;
   no `state` or null keeps the last). Key names are the system's (`Return`, `BackSpace`, `Escape`, the arrows, else
   the character), with `mods` a list of `ctrl`, `shift`, `alt`.
+- **The person's region.** `start` says `"locale":{"decimal", "group", "offset", "region", "short_date",
+  "month_first", "hours", "week_starts"}`: the marks of numbers; `offset`, the minutes the clock is ahead of UTC;
+  `region` (`en_US`; by `LC_ALL`, `LC_TIME` or `LANG`, "" for none); `short_date`, how it writes a date in numbers
+  (`M/d/yyyy`, `dd/MM/yyyy`, …); `month_first` (true: "December 30", else "30 December"); `hours`, 12 or 24 (the
+  person's setting, else the region's); `week_starts`, `sunday` or `monday` (Settings). When any of it changes while
+  the app runs (the clock's settings, summer time) it hears `{"locale":{…}}`, the same object. Fields are only ever
+  added: an app takes what it knows and leaves the rest. (An app with an interface of its own, `ui = "own"`, is not told.)
+- **Keys over keys.** Where parts of an app's window that take a press lie one over another, the one listed last is
+  on top: it is drawn over the others, and it takes the press and the pointer. A canvas `under` the ink gives way.
+- **Limits an app meets.** What it keeps (`state` in an answer): 64 KB. A window: 256 parts. The app's own state
+  struct (`oa_state_size`): 64 KB.
 - **The runner** (`../runner`, a program of its own beside the desk) runs one app with Wasmtime 48 LTS, which
   `../runner/fetch.sh` fetches, pinned by SHA-256, into `~/.cache/omaplane-wasmtime`. `tools/build.sh` builds it; a
   desk without it starts as ever and says of an app that it cannot be run here. It adds about 14 MB.
 - **The box.** An app is a stranger's code. Each window has a runner of its own in `bwrap`: no network, no home, no
-  environment; memory 64 MB, fuel for each call, answers of at most 400 KB and 256 parts, 10 s to answer. Every
+  environment; memory 64 MB, fuel for each call, answers of at most 400 KB (3 MB of an app with `page = true`; the
+  runner is told with a second argument) and 256 parts, 10 s to answer. An app answers only what it is sent, one
+  answer to each event (a `timer` it asks for brings a `tick` at the soonest 0.1 s later; `text` and `fonts` asks bring
+  an event at once). An answer that takes the desk over 15 ms to read is followed by a rest of four times that in
+  which the app is not read, so no app holds the desk more than a fifth of the time. Every
   answer is read strictly, nothing in it becomes an action, a path, a command or markup, and `copy` counts only in
   the answer to a press or a key. Safe connections are refused `omaplane.app`, and a look's file may not name it.
 - **Looks.** With no file at all an app is drawn with the look's own keys, colours and type, by day and night. A
   look file holds values only:
   - `[app]`: the app's own `[values.*]`.
   - `[window]`: `width`, `height` (the whole window, its title bar counted), `min_width`, `min_height`, `resizable`,
+    `maximize` (`false`: it is resized, but never fills the screen, a half or a tile),
     `radius`, `title` (`merged`: no bar), `keys = [x, y]` (where the first window key lies with no bar).
   - `[window.BOX]`: `width`, `height`, `add_width`, while box BOX shows.
   - `[box.BOX]` (`root` is the window): `gap`, `margin`, `row_height` (also of one part: `[box.ID]`), `width`,
     `width_share` (of the window, as `0.43`), `max_width`, `from`, `radius`, `in_title = true` (in the row of the
-    window's keys, with a merged title).
+    window's keys, with a merged title), `more = true` (a row box too narrow for its boxes puts the last ones behind
+    ">>"), `lines = true` (a hairline between its parts, as a card of rows has), `pop = [w, h]` (not of a box: the
+    menu of that id, or a sheet, opens as a popover of that room, its rows laid out by `[place.ID]`), `scroll = true`
+    (a column moved by the wheel in the room left to it, cut at its edges, with a bar in its right margin when there is
+    more; a slider or switch shows only whole), `float = true` (a box in a column that takes no room of it and lies
+    over what follows, at the right, `width` wide; its ground is the role `popup`'s).
   - `[place.BOX]`: `ID = [col, row, wide, high]`, `hide`.
-  - `[role.NAME]`: `shape`, `radius`, `size`, `weight`, `align`, `inset` (of words; a box's ground stands in by it).
+  - `[role.NAME]`: `shape`, `radius`, `size`, `weight`, `align`, `inset` (of words; a box's ground stands in by it), `high` (a lower ground in the middle of its room), `shadow` (a soft
+    one round a box or a canvas), `mark` (`arrows`: a pop-up key, whose list opens with the chosen row over it;
+    `none`: no ▾; `sign`: a key's sign beside its words), `sheet` (a box shown over the window, the rest dimmed and not
+    pressed), `under` (a canvas drawn under the window's words and keys, up to its top where it has no title bar;
+    not in a maximised window, where it lies over them), `moves` (words, a box or a canvas the window is moved by, as by
+    a title bar; in a merged title every such part is, unless it opens a menu), `shadow` on words: a shade behind them.
   - `[day]`, `[night]`: `ground`; `[day.role.NAME]`: `fill`, `hover`, `pressed`, `on`, `chosen`, `words`, `border`,
-    `border_top`, `border_bottom`.
+    `border_top`, `border_bottom` (without a `border`: a hairline along that edge).
 
   Files, the first winning: `~/.config/omaplane/looks/apps/ID/LOOK.toml`, `looks/apps/ID/LOOK.toml` beside the
   shipped looks, the app's own `looks/LOOK.toml`; LOOK is `glass`, `skylight`, …, else `plain`. A wrong value is
   said on the terminal and left out. What a file places outside the window is cut at its edge.
+- **The app's own menus.** An answer may carry `menus`, a list that knows no look: `[{id, title, rows: [{id, words,
+  key, on, tick, group, rows}]}]`, given whole when it changed (left out: as they were; `[]`: none). `file`, `edit`,
+  `view` and `go` join the titles of those names (the desk's Close Window, Copy and Paste stay, the app's rows in groups
+  of their own); a menu of another id needs a `title` and stands before Window (`window` and `help` are not to be had).
+  `on` false: pale; `tick`: marked; a new `group`: a line; `rows`: one level under. `key` is only shown (the app hears
+  its keys itself): `Ctrl+`, `Alt+`, `Shift+` in this order, then `A`..`Z`, `0`..`9`, `+ - = , . / ?`, `F1`..`F12`,
+  `Enter`, `Esc`, `Del`, `Backspace`, `Space`, `Tab`, the arrows (`Left`, …), `Home`, `End`, `PageUp`, `PageDown`. At
+  most 8 menus, 32 rows in one list, 128 in all, 64 letters of words and 24 of a title; ids as part ids, no row's
+  twice. What is wrong is left out and said on the terminal. Choosing a row, or `app.menu_row id=ID`, sends
+  `{"menu_row":{"id":…}}`. Where they show is the look's: titles of its top bar (`window_menu`, "Menus"), and with
+  `[title_bar] menu_sign = 1` in its settings file a sign of three lines in the window's title bar that opens them in
+  one list, unless `app.toml` says `menus_shown = true` (the app shows their rows itself, as the calculator does).
+- **A box of text** (`"kind":"edit"`, one in a window; `apps/text-editor`). The desk holds the text and does what
+  one does to it: writing, caret and choice by keys (with `shift` and `ctrl`) and pointer (twice a word, three times
+  the line), wheel, undo and redo, cut, copy, paste of any length, `Tab`, and the Edit menu's Undo, Redo, Cut, Copy,
+  Paste and Select All (also by the right button). The app never gets the clipboard. The box takes the keys when no
+  field of the app's does; what it has no use for (`Ctrl+F`, `Escape`) the app hears as ever. Text is drawn in the
+  fixed-width family, or in the part's `family`; at most 2 MB, and what would not fit is not added, which the box says.
+  - The part: `id`, `role`, `wrap` (true), `size` (14), `family` (an installed font's family; none: fixed-width), and `set: {text, serial}`. With a
+    family a column is a figure's width and each letter is measured, so that the caret, clicks and line breaks stand
+    where the letters are; drawing is by word. A new `serial` replaces the text;
+    the same one, also after the app or the desk starts again, leaves what was written since.
+  - What the app hears, at most four times a second: `{"edited":{"id","bytes","line","column","selected","chars",
+    "words","differs"}}`, `differs` from the text that was set, and `found` (true or false) after a search. While a
+    search marks its places also `match` (the chosen one's number, from 1; 0: none of them), `matches` (counted to
+    10,000) and `more` (there are more than that).
+  - What it asks, in `asks`: `{"find":{"id","text","back","with","all"}}` (choose the next or the former place, going
+    round at the ends, capital or small letters alike; with `with` replace the chosen one, or `all` as one step of
+    Undo). It may also say `case`, `word` (whole words), `mark` (every place is marked and counted until a search
+    without it; `text` "" takes the marks away) and `stay` (begin where the choice begins, for a search as one
+    types). The marks' colours are the part's role's `found` and `found_now` by day and night. Then
+    `{"chosen":{"id"}}` (answered by `{"chosen":{"id","value"}}`: the chosen words, "" for none, several lines or over
+    400 letters), `{"text":{"id"}}` (answered by
+    `{"text":{"id","value"}}`, or `{"text":{"id","long":true}}` for one over 500 KB as JSON: never a part of it), and
+    `{"focus":{"id"}}` (a field's id: it has the keys, and with `all` its words are chosen, so that typing takes their
+    place; the box's: the box). A `field` with `"escape":true` tells the app of `Escape` as it is left. And `{"fonts":{"find"}}`, answered by
+    `{"fonts":{"names"}}`: at most eight installed families (`fc-list`, scalable ones) with `find` in their name.
+  - The text lies in `~/.local/state/omaplane/apps/ID.text`, written half a second after the last change, at the
+    latest after two, and when the window or the desk closes. Agents are not told it by `see`. No copy is kept of a
+    file's text that has no changes.
+  - **Whose it is:** an id is the app's own claim, so what is kept under it (this text, `ID.state`) is tied to the
+    app's path too, noted in `apps/ID.home`. Another app with the id keeps its own (`ID@HASH`). An id noted for no one,
+    or for an app that is gone, is taken over by one in `~/Applications`, or by any while nothing is kept. Two apps
+    with one id are not open at once.
+- **Asking later** (`ask_later = true` in `app.toml`, beside `asks` with `net`, `local` or `sound`): the desk does not
+  put the question when the window opens. The app asks for it with `{"rights":{"ask":true}}` in `asks`, in the answer
+  to a press or a key, when what needs it is turned on, and hears `{"rights":…}` once it is answered.
+- **The wallpaper's run and the net.** An app that is the wallpaper and may use the net has `rights` in its `start`, may
+  `fetch` (nothing else) from the answers to `wallpaper` lines, and hears `fetched` and `rights` between pictures. A
+  `state` it answers with is kept; a window of it then hears `{"wallpaper_kept":{"state":…}}` and keeps it with its own
+  choices (`apps/ebb`: the weather follows with the window closed).
+- **An app's files** (`asks = ["files"]`). The app asks, the person chooses in omaplane's own chooser (the Files
+  window in another dress), and that choice is the leave for that one file. The app is told a handle and the file's
+  name, never a path, and reaches no other file or folder.
+  - Asks: `{"file":{"do","handle","types","name"}}`, `do` one of `new`, `open` (`types`: the endings offered),
+    `save` (the file of `handle`, or with none the one this window was given last; without a file it is `save_as`),
+    `save_as` (`name`: offered) and `reload` (an app with no box: the file of `handle` is read again, with no chooser;
+    it is heard of as `opened` with the same handle; not when its name leads elsewhere by now). Files are not
+    watched, so an app that reads one offers this itself. `{"file":{"do":"edited","on":true,"name","types"}}` says there
+    are unsaved changes (for an app with no box of text; the box knows of its own), with the name and endings a save is
+    offered when the desk itself asks for one, as from the question at closing. `{"file":{"do":"drop","handle"}}` lets a
+    handle go, as of a file the app could not read, so that no later save reaches it. Only an answer to a press, a key
+    or a menu row may ask for a chooser or a write.
+  - Events: `{"file":{"opened":{"id","handle","name","bytes"}}}`, `{"file":{"saved":{…}}}`, `{"file":{"new":{"id"}}}`,
+    `{"file":{"cancelled":{}}}`, `{"file":{"failed":{"why"}}}`. A handle is the app's alone, made by the desk, and
+    dies with the window; none is kept over a restart of the desk. An app with no box also loses its handles when it
+    starts again. A window holds 16 at the most, and its oldest goes.
+  - While a window's chooser is up it takes no keys, paste or Edit rows, so nothing typed is lost under the file
+    chosen. The chooser has none of the Files window's menus, and changes nothing but by New Folder. A file opened or
+    dropped on a busy window waits for it.
+  - **Text** goes straight into and out of the box of text: UTF-8 only (anything else is refused, never saved
+    damaged), at most 2 MB, line ends and a byte order mark as they were.
+  - **Bytes** (an app with no box) go to and from the app's memory through the runner, not as JSON, at most 16 MB.
+    The app exports `oa_data_in(state, bytes)`, called before `opened`, and `oa_data_out(state, room) -> n`, called
+    after `{"file":{"write":{"handle","name"}}}`. Between desk and runner each is a line `#data N` and N bytes; `#take`
+    asks for them. `tools/bytes-app` is a sample, `tools/app-bytes.sh` its check without a window.
+  - **Writing** is the desk's: a new file beside the old one, flushed, then put in its place with the old one's
+    rights and tags. A full disk, a missing or read-only folder or a read-only file leaves the old one whole and says
+    so. A file changed by another since it was read or written, and one in the way of a new name, is asked about.
+    Only regular files; through a link the file behind it is written only if the person chose that link, and the
+    place is the one the name led to when it was chosen. Putting a new file in place ends hard links to the old one
+    and may change its owner. A new name is held only once it is written, and an app that stops while saving is said
+    to have saved nothing. On the question about a changed file `Enter` is Cancel.
+  - **Closing** a window with unsaved changes of a file asks: Save, Don't Save, Cancel. Text with no file is kept as
+    ever, and asked about only where it would be replaced.
+  - **Open With** in the Files window and on the desktop offers the apps whose `opens` has the file's ending, and a
+    file dragged onto such an app's window is given to it. The person's default apps are not changed.
+  - **A double click** in the Files window on a `.md` or `.markdown` file gives it to the first app in the person's
+    Applications that says `page = true` and opens that ending: the Markdown viewer. The text editor has it under Open
+    With. To have the default program on a double click again, take the viewer out of `~/Applications`; for one file,
+    "Open in default program". Other files, and icons on the desktop, open as ever.
+  - **Agents:** a `safe` connection has no hand and is refused `app.menu_row`, `files.do` and `desktop.file`, so it
+    cannot answer the chooser or a question, nor hand a file to an app; `see` shows no file's content.
+  - The checks: `tools/files-app.sh [OUT [glass|sky|plain]]`. The full disk is tried by a unit test that needs a
+    small file system of its own:
+    `bwrap --dev-bind / / --size 65536 --tmpfs DIR --setenv OMAPLANE_FULL_DISK DIR BLOOD test --release -k "full disk"`.
+- **A long list** (`"count"` on a `list`; `apps/songs`). The app says how many rows there are and gives only those
+  about what is seen, each with `n`, its place. The desk scrolls through all of them and, when what is seen is not
+  given, says `{"view":{"id","from","rows"}}`, once for each view. `{"show":{"id","row"}}` among the asks puts a row
+  at the top. At most 200 000 rows, and 256 parts in the window as ever.
+- **A canvas** (`"kind":"canvas"`, one in a window; `apps/scribble`): pixels the app drew itself, and the pointer in
+  them.
+  - The part: `id`, `w` and `h` (1 to 4096 each), `zoom` (screen pixels to one of the canvas, 1), `x`, `y` (the canvas
+    place at the part's upper left corner, 0). It takes the room left, as a list does. A canvas smaller than that lies
+    in its middle; a larger one shows from `x`, `y`. At 2, 3, 4… times its pixels stay sharp.
+  - Painting: an answer says `"paint":{"id","w","h","rect":[x,y,w,h]}`, and the runner then calls the optional export
+    `oa_paint(state, x, y, w, h, out)` (in Blood `mut out: [u8]`), in bands of about 1 MB, before the answer goes on.
+    `out` takes the band's rows as RGBA, alpha not multiplied in. Only what was said painted is read, so a canvas
+    new or of a new size is painted whole.
+  - The pointer: `{"stroke":{"id","phase":"down|move|up|cancel","points":[[x,y,pressure],…],"button":"left|right",
+    "mods"}}`, in canvas places, which may lie outside the canvas. One message is under way at a time and the points
+    that come meanwhile go in the next. Every `down` is followed by one `up` or `cancel` (`Escape`): `up` also when
+    the window loses the pointer, the canvas goes or changes size, or the window closes (the app then has 2 s to
+    answer and have its `state` kept; not when omaplane ends).
+  - A rectangle outside, a size past the limits or a `paint` with no `oa_paint` stops the app. The pixels go through a
+    sealed file in memory that the desk makes; the runner has it as descriptor 3, the desk reads it and never maps it.
+
+```
+{"parts":[{"id":"c","kind":"canvas","w":320,"h":200,"zoom":2}],"paint":{"id":"c","w":320,"h":200,"rect":[0,0,320,200]}}
+```
+
+- **A slider** (`"kind":"slider"`, `apps/ebb`): `value`, `min`, `max` (whole numbers, 0 to 100 unless said),
+  `steps` (0 to 64 places it is marked at and stops on), `low` and `high` (a sign at each end, as a key's), `words`
+  (its value as the app says it) and `enabled`. It is drawn as the settings window's, and sends
+  `{"slide":{"id","value"}}` while it is dragged (its role's colours by day and night: `knob`, as `white`, `way`
+  gone and `rest`), the next one when the app has answered. A `switch` is drawn as the
+  settings window's too, where the look gives that a size.
+- **A colour of the app's own.** A `key` may say `"swatch":"#rrggbb"`: a well of paint, drawn in that colour in every
+  look, with the theme's `border` and, when `on` or `chosen`, a ring of the ink (`apps/paint`). With the theme's
+  `shape = "round"` it is a circle in the middle of its room.
+- **A key's sign.** A `key` may say `"sign":[{"line":[x1,y1,x2,y2]},{"fill":[x,y,w,h]}]`: a small drawing in place of
+  its words, in a box of 32 by 32 with whole numbers, drawn in the ink of the key; a `fill` is a solid piece with
+  rounded corners. At most 48 strokes; a sign with anything wrong in it is none, and the words stand. The words stay
+  the key's name: on a tag under the pointer, and for agents.
+- **A page** (`"kind":"page"`, one in a window; `apps/markdown`): formatted text that the desk lays out in the look's
+  letters, wraps to the part's width, scrolls (wheel, touchpad, the bar, arrows, `PageUp`, `PageDown`, `space`,
+  `Home`, `End`), chooses (a drag; twice a word, three times the block, or a line of code or of a table; `Ctrl+A`) and
+  copies (`Ctrl+C`, the Edit menu, the right button). Help pages and documents are meant for it.
+  - The part: `id`, `role`, and `blocks`, a flat list. Blocks given replace the page's; the part given without them
+    keeps it. New blocks are shown from the place the old ones were: an app with another text asks to `show` its first
+    block (which then needs an `id`).
+  - A block: `{"runs":…}` is a paragraph; `h` 1 to 6 makes it a heading. `list` 1 to 8 sets it in so far, with
+    `mark` before it (`•`, `3.`; `☐` and `☑` are drawn as boxes); `quote` 1 to 4 gives it bars. `id` is a name to
+    be shown by. `{"k":"code","text":…}` keeps its lines, `{"k":"rule"}` is a line across, `{"k":"table",
+    "align":"lcr","rows":[[cell,…],…]}` a table whose first row is its head.
+  - Runs (a cell too) are words, or a list of words and `{"t","b","i","s","c","a"}`: bold, italic, struck, code, and
+    a link's id. A link pressed sends `{"link":{"id":…,"link":…}}`; the desk opens nothing by itself.
+  - `asks`: `{"show":{"id":…,"block":…}}` puts that block at the top.
+  - The app says `page = true` in `app.toml`, else its answers stop at 400 KB.
+  - At most 20000 blocks, 100000 runs, 1.5 MB of letters and 64 KB in one block; a table 24 columns and 2000 cells.
+    More, or anything else that is wrong, stops the app. Control letters and those that turn a line are left out.
+  - Only what is seen is laid out, so a long page opens as a short one does; the bar counts blocks, not pixels.
+    No agent is told its words by `see`.
+  - A look's values: `[page]` `size`, `code_size`, `h1`…`h6`, `line` (a row's height in hundredths), `gap`, `margin`,
+    `indent`, `width` (the widest the text is set); `[day.page]`, `[night.page]` `fill`, `words`, `heading`, `muted`,
+    `link`, `code_fill`, `code_words`, `line`, `select`. Without any, the look's own colours.
+- **A page that is typed in** (`"edit":true` on a `page`; `apps/writer`). `app.toml` also has `edit_page` in `asks`,
+  so that an older desk says it needs a newer omaplane. The desk has the caret, what is chosen, the keys and the
+  clipboard; **the app holds the text** and answers each change.
+  - The desk says `{"change":{"id","from":[block,byte],"to":[block,byte],"text":"…"}}`: what is typed, pasted, cut or
+    taken back. Enter is `"\n"`, Tab `"\t"`; Backspace at the very start is from `[0,0]` to `[0,0]` with no words. A
+    paste over 100000 bytes is `{"change":{"id","long":true}}`. `{"caret":{"id","anchor":[…],"caret":[…]}}` says what is
+    chosen when that changed, before anything else that follows from it.
+  - Keys pressed before the answer is there wait, and are done in order after it, so nothing is typed into old text.
+  - The app answers with `"splice":{"from":N,"gone":M,"blocks":[…]}` (only the blocks that changed) and
+    `"caret":[block,byte]` (`"anchor"` too where something is chosen). `blocks` still gives the page anew.
+  - A block of such a page keeps every byte's place (a tab or a control letter shows as spaces), and may have `z` (the
+    letters' height, 6 to 96) and `align` `"c"` or `"r"`; a run `u` (underline), `z` and `k` (`"#rrggbb"`). Bytes are of
+    the block's words, its runs one after another. A table's cells are shown, not typed in.
+  - `Ctrl` keys other than `C`, `X`, `V`, `A`, the arrows, `Home`, `End`, `Backspace` and `Delete` go to the app.
+  - A look's values: `[page]` `pad` (the sheet's room at each side) with `[day.page]` `paper` draws a sheet on the
+    ground; `caret` is the caret's colour.
+  - `--stats` ends a page with `caret B.AT from B.AT`; `--times` prints how long after a key the page showed it.
+  - The check: `tools/writer-app.sh [OUT [glass|sky|plain]]`.
+- **A colour off the screen.** `{"pick_colour":{}}` in `asks` brings the colour picker's loupe (Colour picker, above),
+  and only in the answer to a press or a key in the app's window. The app is then told
+  `{"colour_picked":{"colour":"#1E90FF"}}`, the one colour the person pressed on, or `{"colour_picked":{}}` when they
+  left it: never the picture, the place or anything else of the screen. An ask while another picture or pick is under
+  way, or a password field is up, is told nothing, and so is an app that was closed or started anew meanwhile. No line
+  in `app.toml` is needed: the person's press on the screen is the leave. The answer to `colour_picked` counts as no
+  press, so it can ask for no second colour, copy nothing and set nothing. `tools/pick-app` is the sample.
+- **An app's wallpaper** (`wallpaper = true` in `app.toml`; `apps/ebb`). The app may ask to be the ground's picture,
+  `{"wallpaper":{"on":true}}` in `asks`, and only the answer to a press or a key counts: no app sets itself and no
+  look can name one. The window is told `{"wallpaper_is":{"on":…}}`.
+  - It then runs a second time with no window, in a runner and a box of its own as ever, and goes on when the window
+    is closed. It gets `start` (with what the app kept; the answer's parts are dropped), then
+    `{"wallpaper":{"w":240,"h":135,"ms":N,…}}`, `ms` the time gone by, and `state` when the window's app kept another.
+    Both runs hear the time in `start`, and the wallpaper's with each picture: `now_ms` (UTC, since 1970),
+    `locale.offset` (the minutes the clock is ahead of UTC) and `still` (reduced motion). `OMAPLANE_TIME=HH:MM` says
+    today at that time instead, standing still (the checks; the clock on the wallpaper goes by it too).
+    It answers with `paint` of a canvas `wallpaper` of that size, whole, and `oa_paint` paints it. A `timer` ask says
+    when the next picture is worth asking; with no `paint` the last one stays.
+  - An answer with no window may also say `"weather":{"kind":…,"amount":0..100,"wind":-100..100,"thunder":…}`,
+    `kind` one of `none rain snow wetsnow pellets petals maple oak birch ginkgo willow dust`: it falls over the
+    picture while the app is the wallpaper (the desk draws it, as `OMAPLANE_SKY=KIND:AMOUNT:WIND:thunder` does;
+    `--stats` ends `sky KIND AMOUNT wind W thunder B`). `wind` (left below 0) and `thunder` may be left out. What is
+    newly chosen comes in, and the old goes out, over some seconds.
+  - `"paused":true`: the app's picture is paused, and what falls is held where it is, to go on from there (an app
+    that asks for no picture for 40 s is held the same way). The film grain stands too.
+  - `"clock":true`: the desk draws a small clock at the bottom left, over the dock or taskbar and under the windows,
+    in the look's type, by 12 or 24 hours as the person's settings say, anew once a minute.
+  - And `"grain":0..100`: film grain over the picture, by the pixels of the screen (an app's own would be stretched
+    with its small picture into blotches). It is the last draw of the weather's pass (`weather.wgsl`: `grain_over`),
+    new in every picture of the film: 24 a second, 8 on a battery. It stands with reduced motion, and while the app's
+    picture stands. The desk itself is not drawn anew for it; glass shows the ground behind it without grain.
+  - At most 12 pictures a second, and fewer the slower it moves: the next waits by how far the last was from the
+    one before (a step of about 4 levels of 255 is aimed at), 5 a second at the least. On a battery
+    (`wallpaper.battery`, "On battery": Slower, As plugged in, Rest) at most 8, with steps of about 6; Rest keeps it
+    still but for a change of what was chosen. Ebb's largest step at Medium is 10 levels at 12 a second, 15 at 8, 19 at
+    6 (Slow: 4, 6, 8; Fast: 24, 35, 45).
+  - The words over the ground (top bar, desktop names) are made readable from the wallpaper's picture; the desk
+    looks again when the picture has changed much (the day going by), not at every picture.
+  - A picture after the first rebuilds nothing: the views that show their ground are drawn again from what they kept
+    (the ground and the panes' blur anew on the card), and the card writes the picture over the one it has. None while no screen shows the wallpaper (a maximised or full-screen window over
+    each, with other windows over it or not; another program over omaplane; screens asleep); with reduced motion only a still one.
+  - It lies over the wallpaper as a picture that fills the screen, dithered at full size. One that ends, hangs or
+    answers wrongly leaves its last picture, or the wallpaper there was if it had none.
+  - It comes back after a restart. It stays through a change of look, whatever wallpaper that look has. Turned off, or with another wallpaper
+    chosen, the setting's own is shown again. The choice is kept in `~/.local/state/omaplane/apps/wallpaper`.
+  - The checks: `tools/ebb-app.sh [OUT [glass|sky|plain [2 [measure]]]]`, and `tools/ebb-weather.sh [OUT [glass|sky|plain]]`
+    for real weather, against a made-up service on this computer.
+- **An app's sign in the bar** (`apps/ebb`). Any app may say one; none has to. An answer may carry
+  `"bar":{"sign":[…],"parts":[…]}`: the sign drawn as a key's, and the parts of a small panel.
+  - Off at first. The person turns it on in the app's menu ("Show in Menu Bar", in the words of the look), and off
+    there or by the sign's right button. Settings has "Signs of apps" with the other things on the HUD: Never takes
+    all of them away. The choice is kept in `~/.local/state/omaplane/apps/bar`.
+  - It stands where the bar's `signs` piece says (Glass: the top bar, the panel under it; Skylight: by the clock,
+    the panel over it; a look without that piece shows none). The piece's `panel_wide` and `panel_pad` size the panel.
+  - It is there while the app has a window or is the wallpaper. The desk adds the panel's last key, "Open NAME".
+  - Parts: `box`, `key` (a `sign`, a `swatch`), `words`, `switch`, `slider`, `tabs` and `row`, 48 at most, drawn with
+    the app's look, at most 480 high; what does not fit is left out. Anything else wrong and there is no sign.
+  - What is pressed comes back as `press`, `choose` or `slide` with `"bar":true`, to the window's run, or with no
+    window to the wallpaper's, whose answer is read for `bar` and `state` alone. Such an answer counts as no press:
+    it can copy nothing, ask for no file and set no wallpaper. A run says `bar` again, whole, when it changes (also
+    in its answer to a `wallpaper` line that told it a new `state`).
+  - A sign is drawn again only when it changes, never with the wallpaper's pictures.
+
+  **The weather.** Nothing vanishes from one picture to the next: what is there dries, runs off the edge or falls
+  out, also when the amount is lowered or the kind changes (reduced motion clears it at once). There is one wind, a
+  slowly turning part with gusts at random, which pushes the drops and carries the snow; petals, leaves and dust have
+  an air of their own, after the same wind.
+  - *Rain* is a small simulation of a pane in each window (`src/sky_water.blood`), in steps of 1/40 s, at most 1200
+    drops and 900 pieces of trail. A drop stands until its weight and the wind beat the grip of its edge, which
+    differs from drop to drop and from place to place on the glass; then it slides, faster when heavier, takes in
+    what it meets, leaves beads and a trail that breaks up, and stops when it has lost enough. Drops that touch
+    flow into one, keeping their water. New rain lands slanted in the wind, more on the side it comes from. Small
+    drops dry slowly. While the window is covered the pane stands still.
+  - *Snow, wet snow and ice pellets* keep no state: each flake is found from its number and the time, by one row of
+    a table in `engine/shaders/weather.wgsl` (size, speed, sway, turning, how the wind takes it, shape, colour). Far
+    ones are smaller and slower, near ones soft. The weather has a clock of its own that stands in a pause, so that
+    nothing jumps when it goes on.
+  - *Petals, leaves and dust* are bodies with a state (`src/sky_fall.blood`), each window its own, at most 400, in
+    steps of 1/60 s with the picture between two of them. A petal or leaf is a stiff plate in three dimensions: its
+    weight, the lift of its speed and of its turning, drag by the angle at which the air meets it, the air it carries,
+    a weight toward the stalk and a small twist. So it glides, stalls and slips back, or turns over and drifts off,
+    now and then spinning about the upright, as its width and mass a square metre say (the dimensionless moment of
+    inertia of the papers below: a maple 0.6, a willow 2.7), and it is seen as it is turned, from a little above. The
+    flat plate of the papers, let go in this code, flutters at 1.1 and tumbles at 1.4 as theirs does. The screen
+    stands for 1.8 m at the nearest leaves and three times that at the farthest; leaves fall at 0.4 to 0.7 m/s in
+    still air, petals slower, and all of time is slowed by 0.55, as real speeds look hurried on a wallpaper. The air
+    (`src/sky_air.blood`) differs by place and time: the sky's wind, eddies without sources carried along by it, and
+    gusts that run across the screen, lift what they meet and let it go. Motes go with that air. A new kind or more
+    of one comes in from above; of fewer, those that fell out do not come again. Another leaf is a row of `plate_of`
+    and of the card's table.
+  - What the bodies cost the processor, 200 of them, a picture of 24 a second: about 0.15 ms for maple leaves and at
+    most 0.27 ms for the small and the narrow ones (petals, birch, willow), 0.05 ms for motes. The card takes as
+    long as for the petals and leaves before.
+  - Petals and leaves, after: A. Andersen, U. Pesavento and Z. J. Wang, *Analysis of transitions between fluttering,
+    tumbling and steady descent of falling cards* (the equations and numbers used) and *Unsteady aerodynamics of
+    fluttering and tumbling plates*, both J. Fluid Mech. 541, 2005; U. Pesavento and Z. J. Wang, *Falling paper*,
+    Phys. Rev. Lett. 93, 2004. Through them: Y. Tanabe and K. Kaneko, PRL 73, 1994; A. Belmonte, H. Eisenberg and
+    E. Moses, PRL 81, 1998; S. Field and others, *Chaotic dynamics of falling disks*, Nature 388, 1997. The eddies:
+    R. Bridson, J. Hourihan and M. Nordenstam, *Curl-noise for procedural fluid flow*, SIGGRAPH 2007.
+  - The ideas, no code: K.-C. Chen, P.-S. Chen and S.-K. Wong, *Real-time simulation of water drops and flows on
+    glass panes*, Computers & Graphics 37, 2013 (particles, merging, left drops); N. Nakata, M. Kakimoto and
+    T. Nishita, *Real-time animation of droplets on a hydrophobic windshield*, IPSJ CG-147, 2012 (contact angle
+    hysteresis, wind on the drops); K. Kaneda and others, 1993 (wet paths); Y. I. Frenkel, 1948, translated in
+    arXiv:physics/0503051 (when a drop slides, why its trail breaks); U. Thiele and others, *Sliding drops on an
+    inclined plane*, 2002; J. D. Locatelli and P. V. Hobbs, JGR 79, 1974 (how fast snow falls); K. Libbrecht's guide
+    to snow crystals (their shapes).
+  - What it costs, Ebb moving under it, Glass 1920x1080, nothing open, amount 60: rain has the desk run about 14 %
+    more instructions than the drops before it did (94 against 83 million a second), which had no state; snow the
+    same as before. The card takes no longer a picture.
+
+  What Ebb costs on a fast desktop card (processor: the desk's `task-clock`, as a share of one core; the runner is about
+  1.5 % more at 12 a second). Before: every picture built every list and laid out every word.
+
+  | Ebb moving, plugged in | desk before | desk now |
+  |---|---|---|
+  | Glass 1920x1080, nothing open | 5.8, 6.2, 7.6 % | 1.6, 2.2, 3.2 % |
+  | Glass 1920x1080, three windows | 5.4, 6.4, 6.7 % | 1.7, 1.9 % |
+  | Skylight 2880x1920 at 2, nothing open | 6.4 % | 1.8 % |
+  | Skylight 2880x1920 at 2, three windows | 5.9 % | 1.9 % |
+  | covered by a maximised window | 0.0 to 0.1 % | 0.0 % |
+
+  The card takes 1.3 to 3 ms a picture: the ground, everything solid on it and the panes' blur are drawn anew.
+
+- **A menu as a word.** A `menu` part with no rows of its own, whose `id` is `file`, `edit` or a menu of `menus`,
+  opens that menu, the desk's rows in it; a window with such words has no menu sign.
 - **A menu for one thing.** The right button on a key or a row sends `{"context":{"id":…}}`; an app that answers with
   a menu part of role `context` has it opened there. A words part's `hint` is drawn pale after its words. `start`
   says `locale.offset`, the minutes the clock is ahead of UTC.
 - **What an app keeps** is `~/.local/state/omaplane/apps/ID.state`. An app that stops shows a calm message and
   "Start again".
-- **Not yet:** app windows are not pinned, docked or brought back after a restart, and no compiled copy is kept.
+- **Not yet:** app windows are not pinned, docked or brought back after a restart, and no compiled copy is kept. An
+  app has one window, so it holds one file; no recent files; no files dropped from other programs; files are read and
+  written on the desk's own loop, so a slow drive holds the desk.
 
-The check: `tools/omaplane-app.sh OUT [glass|sky|plain]`, in a hidden session.
+The checks: `tools/omaplane-app.sh OUT [glass|sky|plain]`, and `tools/canvas-window.sh` (the canvas in a window) and
+`tools/canvas-runner.sh` (the runner against apps that paint wrongly), `tools/paint-app.sh` (Paint) and
+`tools/page-app.sh [OUT [glass|sky|plain]]` (a page and a file opened, on the Markdown viewer), the windows in hidden
+sessions.
+
+### A terminal
+
+A part of kind `terminal` is a shell's screen. The app gives its place, the letters' `size` and the look's colours;
+omaplane draws it, and a program of its own (`../term`) has the shell. `apps/terminal` is the app.
+
+- **The right.** `app.toml` says `asks = ["terminal"]`, and the person says yes once for each app. The yes is kept
+  with the file's SHA-256 (`~/.local/state/omaplane/apps/ID.terminal`), so a changed file asks again. Without both the
+  part says so and no shell starts. The question is the desk's own card, so an app cannot cover or reword it; its
+  chosen key is "Don't allow".
+- **The app gets nothing.** It cannot say what runs, type, or read the screen. A window with a terminal is sent no
+  `key` or `paste` events, and may show no field and no box of text. An app with a terminal opens one more window
+  each time it is opened.
+- **Keys.** Everything goes to the shell, Ctrl+C and Ctrl+W too, but: Ctrl+Shift+C and Ctrl+Shift+V (Ctrl+Insert,
+  Shift+Insert) copy and paste, Ctrl+Shift+W closes, Shift+PageUp and PageDown and the wheel go back through what
+  went by, and the desk's own Super and Alt keys and Ctrl+Esc stay the desk's.
+- **Pointer.** Dragging chooses letters, a second press a word, a third a line. The right button offers Copy and
+  Paste. A program that asks for the pointer gets the wheel only.
+- **Asked first.** A paste of several lines into a program that does not take pastes whole, and closing a window
+  where something other than the shell runs. The end mark of a bracketed paste is taken out of what is pasted.
+- **Agents.** A `safe` connection has no hand, so it cannot type, paste, press keys or answer the questions, and it is
+  told the app's name in place of the program's title. No agent is told the letters by `see`; one with `all` can take
+  pictures and type, as anywhere.
+- **Restarting the desk** leaves the shells running; the next desk finds them (`$XDG_RUNTIME_DIR/omaplane-terminals`)
+  and opens their windows again, not at their old places. Quitting the desk without keeping apps ends them.
+- **Not yet:** tabs, search, clickable links, pictures, splits, pointer clicks for programs, input methods.
+
+The check: `tools/terminal.sh [OUT [glass|sky|plain]]`.
+
+### An app with an interface of its own
+
+An app written with Blood's `ui` package runs as a `.omaplane` without its interface being redone: the same
+WebAssembly in the same box, and the desk paints what `ui` lays out. `apps/own-ui` is the sample.
+
+1. Keep the app's `draw` and `on` as they are (`impl ui.App<Msg> for …`). Put it in `apps/NAME/`.
+2. In its `package.blood`, depend on `ownui` (`.Path { path: "../../ownui" }`) and on `ui`, and set
+   `ffi: Ffi { symbols: ["oa_*"] }`.
+3. Export three functions that call `ownui.state_size`, `ownui.start` and `ownui.event` (the end of
+   `apps/own-ui/src/main.blood`). An app with files or a title uses `ownui.event_desk` and `ownui.with_app`.
+4. In `app.toml` say `ui = "own"` and `asks = ["own_ui"]` (and `"files"` if it opens and saves). An older desk says
+   the app needs a newer omaplane.
+5. `tools/pack-app.sh ../apps/NAME` makes the file.
+
+What `ui` paints comes to the desk as a list of boxes, words, lines, arcs and triangles (`ownui/src/frame.blood`),
+which the desk checks and paints with its own letters. It is a first version: **pictures and icons of `ui` are not
+drawn**, its menus stay inside the window, gradients are painted in their middle colour, there is no input method,
+and the pointer keeps the desk's shape. Native parts of an app (files by the system, the network, processes) have to
+be taken out or be asked of the desk, as for any other `.omaplane`.
+
+The check: `tools/own-ui-app.sh [OUT [glass|sky|plain]]`.
+
+### The internet and sound
+
+An app gets neither by itself: its box has no network. It asks in `app.toml`, and the desk does both for it after the
+person's yes. `apps/radio` is the sample.
+
+- **Asking.** `asks` may list `net` (public addresses, with `net_hosts = ["api.example.org"]` or `["*"]`), `local`
+  (this computer and the home network, with `local_hosts = ["name-or-address:port"]` or `["*"]`) and `sound`. One
+  question for all of them, in the desk's own card, with "Don't allow" chosen; a yes is kept as a terminal's is
+  (`~/.local/state/omaplane/apps/ID.rights`, so a changed file asks again). The File menu, and the app's sign in its
+  title bar, have **Take Back …** and **Allow …**. `start` says `rights`, and a `rights` event says a change.
+- **Fetch.** `{"fetch":{"id":1,"url":…,"accept":…}}` in `asks` brings `{"fetched":{"id":1,"status":200,"text":…}}`, or
+  `failed` with why. GET only; no cookies, no sign-in, no header but `Accept`; the client is `omaplane-app/1`.
+  At most 1 MB, 15 s, 4 at once and 30 in 10 s.
+- **Sound.** `{"sound":{"play":url}}`, `pause`, `resume`, `stop`, `volume` 0 to 100; the app hears `playing`, `time`,
+  `title` (a stream's own), `ended` or `failed`. MP3, AAC, Ogg, FLAC or WAV, not lists of pieces (HLS). One sound a
+  window. It goes on with the window minimised, and stops when the window closes or the app or the desk ends. In the
+  sound settings it has the app's name. Needs `ffmpeg`. An Ogg stream's title is read from its own comments.
+- **Bars.** A part `{"id":…,"kind":"bars"}` shows how loud what the window plays is, in 32 bands (16 or 8 where it is
+  narrow), in the `fill` of its role (`rest`: at rest). The desk draws it; the app hears nothing of it. The process
+  that plays works the bands out, about 25 times a second, only while the window is seen (not minimised, not on
+  another desktop, not behind a large window) and never with reduced motion.
+- **Sound of a file.** `{"sound":{"file":name,"seek":seconds}}` plays a file of the app's folder (below), and
+  `{"sound":{"handle":n}}` one the person chose (`files`). It needs `sound` only, never the net. The app also hears
+  `length` in seconds. M4A with AAC or ALAC plays too.
+- **Where it may go.** Each address is public, of the home network, of this computer, or never (a cloud's key server,
+  multicast, broadcast, IPv4 written as IPv6). `net` reaches public ones only, `local` the home network and this
+  computer only, by a name too and after every redirect, and the connection goes to the address that was checked.
+  `local_hosts` names a port as well as a host.
+- **Who does it.** A process of its own for each fetch and sound (`desk --app-net`), with `curl` and `ffmpeg` each
+  in `bwrap`: no home, no environment, and `ffmpeg` no network.
+- **Not yet:** other methods than GET, an app that serves, apps that talk to each other, video.
+
+The checks: `blood test -k "net "`, and `tools/radio-app.sh [OUT [glass|sky|plain]]`: a
+made-up station on this computer and a sound server of its own with no speakers. The desk takes the stand-in with
+`--net-test host=address:port`, in a hidden session only.
+
+## A folder, for an app of one file
+
+`asks = ["folder"]` in `app.toml` lets an app work with one folder the person picks; with `"folder_write"` too, it may
+also change what is in it. `apps/songs` (Music) is the sample, read only.
+
+- **The yes is the pick.** The app asks (`{"folder":{"do":"pick"}}`, on a press or a key); the desk's chooser opens and
+  says in words what the app may do there. The pick holds for the app's file (by its SHA-256, so a changed file asks
+  again) and is there at the next start. The app's menu has **Stop Using the Folder**.
+- **Names, never paths.** The app is told the folder's own name, and names files by their way in it (`a/b.txt`). No
+  `..`, no name from `/`, no link is followed (not even one that stays inside), and nothing but files and folders is
+  opened. Hidden names are listed only if the app asks, and are never written, renamed or trashed.
+- **Refused folders:** `/`, the home folder, a folder that holds it and the home's hidden folders, for they hold keys
+  and passwords; and for writing `~/Applications` too.
+- **Reading.** `list` (`dir`, `deep`, `hidden`, `from`: pages of name, folder or file, size, changed; 100 000 entries
+  at most), `read` (`parts`: name, from, how many; the bytes come by `oa_data_in`), `picture` (a picture or a song's
+  cover as a square of pixels), `stamp` (a word that is another when the listing is). A `front` event says the window
+  got the keys, the time to ask for the stamp.
+- **Writing.** `write` (`name`, `text`, and `was`: the size and time it was read at, or none for a new file),
+  `make_folder`, `rename`, `trash`. A file changed by another since is **not written over**: the app hears `failed`
+  with `changed`. A file is written beside and then renamed into place; a name in use is never taken by a new file, a
+  folder or a rename. Delete is only to the Trash, and fails where that cannot be (another drive). Text only, at most
+  1 MB; no bytes yet.
+- **Who does it.** A process of its own for each window (`desk --app-folder`), so the desk never waits on a slow or hung
+  drive; one that does not answer in 30 s is ended. It is not in a box: its limits are the checks above.
+
+The checks: `blood test -k "folder:"`, and `tools/music-app.sh [OUT [glass|sky|plain]]`: made-up songs in a scratch
+home and a sound server of its own with no speakers.
 
 ## Undo
 
@@ -796,8 +1455,9 @@ in the search (safe only, until omaplane ends; the same row, or a press on the s
 connection). While it is on, a violet dot sits left of the clock, larger while a program is connected.
 
 ```sh
-omaplane hello                        # which of the two
+omaplane hello                        # which of the two, and the version of the asks (2)
 omaplane see                          # all that is on the screen, a short line a thing; `see bar`, `see set:`
+omaplane see window Files             # that window and what is in it, and no bars
 omaplane see --since 3                # only what came (+), changed (~) or went (-) after answer `see 3`
 omaplane do 'look Glass'              # a line as --do takes
 omaplane wait bar top 3000            # until a thing or words are there; `... gone` until they are not
@@ -810,6 +1470,7 @@ With `--agents all` also a hand, by the same road as your pointer and keys, and 
 
 ```sh
 omaplane press notes.txt              # a thing by its name or its words; `press NAME right|double`, `point NAME`
+omaplane press New Folder             # words with spaces, quoted or not; `press slab.2/Home`, `press Files/Home`
 omaplane drag set:wall:1 dock         # one thing to another; `scroll NAME -3`
 omaplane key Ctrl+Z                   # `Enter`, `Escape`, `F2`, `a`; `type some words`
 omaplane picture bar.png --of top --scale 0.5
@@ -819,14 +1480,20 @@ omaplane steps --file my.steps        # a step a line
 
 `steps` uses one connection, lets each thing settle, and stops at the first that fails with `see` and a picture of that
 moment (`omaplane-failed.png`). The hand refuses a thing that is not there (saying what is) or is covered, and while
-a password, a pairing or a question of Omarchy's is up it can only press Escape. Lines of `see` read `kind name "words" [state] x,y WxH`:
+a password, a pairing, a question of Omarchy's or one before something is deleted for good is up (on any screen), it can only press Escape. Lines of `see` read `kind name "words" [state] x,y WxH`:
 
 ```
 bar top 0,0 1440x30
 key bar:window "Window" 213,0 51x30
 bar top [absent]                      # the look shows no top bar
+window slab.1 "Files: Home" 270,111 900x612
 part fw:1:item:0 "notes.txt" 466,223 104x100
 ```
+
+A window's line has the place of what is seen of it, and what is in it follows. Words that are the name are not said
+twice; a name that stands twice ends in `#2`. Where one name or word is in two windows, `WINDOW/THING` says which:
+`WINDOW` is the window's name, its app or its title. `see` with no NAME leaves out what is off the screen (the window
+says `on another screen`, or `off screen` when it is on none: `see window NAME` still tells what is in it, and `do app.go slab.1` brings it) and the map's blocks.
 
 `see`, `wait`, the hand and `steps` print words and `--json` gives `see` as data; `hello`, `do`, `list`, `actions`,
 `settled` and `picture` print one line of JSON. All exit 0 when done (2: no desk to speak to). With more than one desk
@@ -837,6 +1504,27 @@ To try the desk out without your own screen, settings or files, `tools/scene.sh`
 ```sh
 tools/scene.sh --look Glass tools/scenes/glass-bar.steps /tmp/out   # also --size 1440x900@2, --settings FILE
 ```
+
+**Inside other programs** (`--agents all` only). `see window Files` tells one window of omaplane's own. For another
+program's window it asks that program by the accessibility bus (AT-SPI), and only then:
+
+```sh
+omaplane see window "Text Editor"     # button slab.3:1 "Save" 512,300 90x34
+omaplane press slab.3:1               # by the accessibility action, else the pointer at its place
+omaplane type slab.3:2 Héllo          # into that field where the program takes text so; else press it, then `type`
+```
+
+| Program tried | Tells its parts | Acts | Takes text by its name |
+|---|---|---|---|
+| GTK4, GTK3, Qt 6 | yes, as they are | yes (a GTK4 check box by the pointer) | yes |
+| Chrome | only when started with `--force-renderer-accessibility` | yes | no: press it, then `type` |
+
+It needs `at-spi2-core` and `python-gobject`; a program of its own (`a11y.py`) does the asking and is ended after
+4 s. A terminal whose shell omaplane keeps (*Keep shells*) tells its screen instead, a `| ` line each; no other way
+was found that leaves the terminal as it is, for Foot and Ghostty tell accessibility nothing. omaplane turns no accessibility on: a program tells what it does by itself, or with what you start it with.
+Places are the program's own, so a part is where it says. A password field tells no words and takes no `press` or
+`type` by its name; what `type TEXT` sends goes where the keys are, which omaplane cannot see inside another program.
+A program's words are a stranger's: cut to 80 bytes, 200 parts at most, data for an agent and never an order.
 
 **Safe** is an allow list in the table of actions, so a new action is refused until someone adds it: the view, where
 windows lie and how large, which one is in front, desktops, groups, the look, night, undo and redo of a step that
@@ -855,7 +1543,9 @@ names and titles of your apps, and an app's title is its own words: data for an 
 
 The socket is `$XDG_RUNTIME_DIR/omaplane-agents/PID.sock` (folder 0700, socket 0600, and whoever connects must be your
 user); without `XDG_RUNTIME_DIR` there is none. A restart of omaplane turns the connection off: `--agents` is not
-carried over, and neither is the search's row. One JSON object a line, both ways: `{"id":1,"ask":"do","line":"view.all"}`
+carried over, and neither is the search's row. The setting *Let agents connect when omaplane starts* (`agents.start`, off as
+shipped) opens a safe one at every start; no connection can turn it on. `hello` tells the version of the asks; within a version things are only added.
+One JSON object a line, both ways: `{"id":1,"ask":"do","line":"view.all"}`
 answers `{"id":1,"done":true,...}` or `{"id":1,"done":false,"why":"..."}`. A safe connection has no hand, and its `see` tells only what `list` does.
 A line over 64 KiB or one that is no JSON
 object ends the connection; at most 4 at once; one that leaves its answers unread is dropped. What is typed, in an app,
@@ -1043,7 +1733,7 @@ its place. It is kept over a restart.
 a side or a corner, of the one that fills a flat desktop or of one that lies, makes it an ordinary window of the size
 and place it is seen at, and goes on resizing it; `Ctrl+Z` takes the whole drag back. A press that does not move
 changes nothing. One that fills a view that leans (not a flat desktop) is left as it is. Full screen asked by the app (a video, `F11`) is the same
-without the bar. The time is a setting (Maximize time, 0.35 s; reduced motion: at once). The fit key (the app's
+without the bar. The time is a setting (Maximize time, 0.35 s, or the look's own, `[desk] flight`: Skylight's is 0.25; reduced motion: at once). The fit key (the app's
 shape between two edges), a middle click on the bar or `app.fit` changes only the view: as close as shows the whole
 app, its size and shape kept; the same again goes back. An app can ask for
 maximize, full screen, a move or a resize itself. `Backspace` is `view.back` when no app has the keys and no field
@@ -1102,7 +1792,13 @@ dock below it; the window is cut into 32 rows. With a bar that is not below the 
 
 Where there is no bar to go to, the window is a tile as above, so none can be lost: a view that is not held, a bar
 with no apps in it, the dock set to Never or switched off on that window's screen. A hidden dock that shows at its edge
-still takes it. The console and 3D things are tiles in any look. The settings window goes to the bar as its icon.
+still takes it. The console and 3D things are tiles in any look.
+
+**A window of the desk's own** (Settings, Files, the viewer, an app of one file) has no picture of an app's on the
+card, so when it is minimised by hand (`app.park`) the window as it is seen is first copied off the card
+(`src/own_picture.blood`), and flies, lies in the dock and comes back with that picture, title bar and all. Where that
+cannot be it goes as before and the dock shows its icon: another window over it (by the order of use), a film or a
+screenshot being taken, no animation, or one parked again after a restart.
 
 What differs from the Mac: the flying window and its picture have the body, the title keys and the app's picture, but
 no title words, no icon in the title bar and no shadow; an app's menus and pop-ups are not in them.
@@ -1169,6 +1865,13 @@ beside it to close.
   open in a copy running outside says so.
 - **Settings** show their value. `Enter` turns one that is on or off, and the search stays open; `←` `→` change a
   number (`Shift`: five steps), seen at once. `Ctrl+Z` takes it back, `Ctrl+Shift+Z` does it again.
+- **omaplane's own apps**, Files, Settings and Viewer (`src/own_apps.blood`, one line each), are apps like the
+  installed ones: found by their names and words, with their icons and the word an installed app has, and listed
+  wherever apps are (with nothing typed, under the applications key, in Start, the pane of apps and the flyout's
+  suggestions), with the apps of one file, by name. One with an open window is that window's row where an installed
+  app would be. An installed app of the same name ("Files") is listed too, ours first unless that one was picked for
+  the same letters, and the two say their IDs. They can be pinned to Start and kept in the dock or taskbar; an app of
+  one file can be pinned to Start only.
 - **Actions** (`Go home`, `Look: ...`, `Full screen`, `Quit`) say `Run`, and the search goes as they run; `Undo`
   and `Redo` too (one that cannot be done says why, and the search stays).
 
@@ -1237,6 +1940,8 @@ when a file of the menu has changed, so what Omarchy adds or changes is here the
 - Where omaplane has a row of its own (Wi-Fi, Bluetooth, sound, night light, do not disturb, stay awake, power
   profile, update, channel, default browser), that row stands for Omarchy's, if this look has it. Rows that act on
   Omarchy's own bar, dock, workspace layout or windows say "Omarchy's desktop".
+- Omarchy's Screenshot, the entry and the app, starts omaplane's `shot` ("Screenshots"), and the search lists that
+  one alone; an entry the person gave another command runs that, and the app still opens a picture it is given. Its Color starts `colour.pick` ("Colour picker") in the same way.
 - If the menu cannot be read (no Node.js, a file of Omarchy's changed its shape), one row, "Open Omarchy's menu",
   says why and opens it. `OMAPLANE_SYSTEM=0` leaves all of this out (`tools/omarchy-menu.sh` brings a made-up
   Omarchy).
@@ -1244,7 +1949,8 @@ when a file of the menu has changed, so what Omarchy adds or changes is here the
 **Browsed** as well as searched, as deep as Omarchy's menu goes, in Omarchy's order:
 
 - **Glass:** "Omarchy" in the menu under the paper plane, submenus to the side; there too, in the Mac's order, Sleep,
-  Restart…, Shut Down…, Lock Screen and Log Out, which are Omarchy's own rows.
+  Restart…, Shut Down…, Lock Screen and Log Out, which are Omarchy's own rows. Lock Screen says its key, as Hyprland has it bound
+  (`hyprctl binds`, "Lock system"); where it has none, and for the others, no key is said.
 - **Skylight:** "Omarchy" above the apps of Start, each submenu a page in place with Back (`Right` or `Enter` goes in,
   `Left` or `Esc` comes back); the same in the menu of a right click on the Start button; the power key's rows.
 - **The neumorphic looks:** "Omarchy" in the ground's menu, after Settings. A sun has one ring, so there the row
@@ -1312,6 +2018,11 @@ settings file, their words `[search_words] apps`, `files`, `actions`. A fourth k
 is there where Omarchy's menu has its row `trigger.clipboard-history`, and does what that row does: the desk keeps no
 clipboard history of its own. Where a look's app rows are of one line (`app_second = 0`), an open window's says no more either,
 unless two have one name.
+
+**Tab into a row** (with those keys, where `[search_words] tab` has a word; Glass): the chosen row of a found folder,
+or of Files, says "Search NAME" and a `tab` cap at its right, and Tab does that: the folder's own files, folders first
+(hidden ones left out; typing searches under it; Backspace in the empty field leaves), or the files. Once Tab is
+walking down the rows it goes on doing that, and Right still completes the name.
 
 ## The glowing cube
 
@@ -1678,8 +2389,9 @@ middle = apps.menu {app}
 start = 80
 ```
 
-A name the program does not know is said and skipped. A wrong value breaks the file: it is said with its line, and
-the last good one stays.
+A name the program does not know is said and skipped, and so is a menu's row that means nothing and an action a
+theme may not name: the rest of the bar stands. A wrong value breaks the file: it is said with its line, and the
+last good one stays.
 
 ### A bar along the top edge
 
@@ -1702,7 +2414,11 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
 - `space`: room of `wide` with nothing in it.
 - `words`: `say`, `size`, `weight`, `else` (when `say` comes to nothing). In `say`: `{app.name}` (the app in use),
   `{day}` and `{time}` (as the clock says them: 12 or 24 hours, seconds), `{time:FORM}` (`yyyy MMMM MMM MM M dddd
-  ddd dd d HH H hh h mm AP`).
+  ddd dd d HH H hh h mm AP`), `{time:date}` (the date in short as the person's region writes it, by `LC_ALL`,
+  `LC_TIME` or `LANG`: 1/2/2027 in `en_US`, 02/01/2027 in `en_GB`, 2027-01-02 where the region is not known), `{time:day-date}` and `{time:long-date}` (the long date without and with
+  the year, day before month where the region says so). Dates in words (Files' list, its preview, Get Info, Quick
+  Look, the tooltips, the clock's tab) go by the same region: "December 30, 2026 at 4:42 PM" in `en_US`, "30 December
+  2026 at 16:42" in `en_GB`, with the month in short ("Dec") where the long date has no room in its column.
 - `key`: a sign, `strokes = x y x y | x y ...` (lines in a box of 32) or `sign = {sound.sign}` / `{models.sign}`
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
   box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the
@@ -1723,7 +2439,7 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
 
 A `words` piece with `say` and a `menu` or `else_menu` is a title of the bar's row of menus, as `file` to `help` in
 `glass-top.toml`. `menu` is used while an app's window is in use, `else_menu` on the desktop and the desk's own
-windows. A row that can do nothing now is left out, and a title without rows is not shown. Short of room, titles go
+windows (where `window_menu` does not apply, below). A row that can do nothing now is left out, and a title without rows is not shown. Short of room, titles go
 from the right; the first stays. With a menu open, the pointer on another title opens that one, and so do `Left` and
 `Right` (in a submenu `Left` goes back first).
 
@@ -1745,6 +2461,29 @@ app's Edit menu (Glass's bar has them): the action `app.edit` sends the app in u
 are Ctrl+Insert and Shift+Insert, which terminals take too; Cut is Shift+Delete; Undo, Redo and Select All are Ctrl
 with the layout's own Z and A. A terminal, and an app whose installed entry is not known, has Copy and Paste alone;
 on a layout with no Z or A those rows are left out. A theme's file places the rows and cannot name `app.edit`.
+
+#### A window's own menus
+
+A window may give menus of its own: a list of rows under a menu's name (`file`, `edit`, `view`, `go`), each with
+its words, action, key, whether it can be used and whether it is ticked (`src/window_menus.blood`). The list knows no
+look. A look's files say where it shows: in a top bar, a title with `window_menu = NAME` shows the rows of that name
+of the window in use, in place of its `menu`. Rows that cannot be used stay, pale; a title the window has no menu for
+is not there. A title with `window_menu = others` stands for the window's other menus: one title each, by the menu's
+own. A look that names none shows what it showed before. Glass names all four and `others`; no other look's bar shows
+them (an app of one file then has a sign in its title bar, "Apps in one file").
+
+| Window | Gives |
+|---|---|
+| Files | File (with Find, and Stop Copying while there is a copy), Edit, View (icons or list, sort, hidden files, the preview pane), Go (back, forward, up, the places): `files.do` on that window |
+| The viewer | File, Edit (turn), View (size), Go (previous, next, first, last): `viewer.do` |
+| Settings | File (close), Edit (Undo, Redo, Find), View (back, forward, the pages): `settings.do what=back\|forward\|find` |
+| An app of one file | File (close), Edit (Copy, Paste, while it runs; with a box of text also Undo, Redo, Cut and Select All, which the desk does itself): `app.edit`, and the menus it says of itself ("Apps in one file", `app.menu_row`) |
+
+Other programs' menus over D-Bus are not read. Tried with Qt 6.12 and LibreOffice (gtk3): both hide their own menu
+bar as soon as anyone on the session bus owns `com.canonical.AppMenu.Registrar`, even under a compositor that takes
+no rows (tried under sway). LibreOffice brings it back when the name goes; Qt does not (it asks once and keeps the answer,
+`QGenericUnixTheme::isDBusGlobalMenuAvailable`). So omaplane does not take the name: on a desktop it shares the bus
+with, it would strip programs outside it, and a look with no top bar would leave a Qt program with no menu at all.
 
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
 `clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
@@ -1775,8 +2514,8 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
   app's key. Keys touch: each has half the gap beside it. `group_edge` shows a second edge on the plate of an app
   with several windows, in place of their number; `press_icon` is the share a held key's picture shrinks to;
   `mark_wide_asks` is the mark under an app that asks, and `flash = 0` marks no app that asks (Skylight's taskbar
-  settings: Smaller taskbar buttons, `dock.small`, and Show flashing on taskbar apps, `dock.flash`; combining, badges
-  and another edge have nothing behind them and are not offered). `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
+  settings: Smaller taskbar buttons, `dock.small`, Show badges on taskbar apps, `dock.badges`, and Show flashing on
+  taskbar apps, `dock.flash`; combining and another edge have nothing behind them and are not offered). `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
   (each also `_night`) are colours of the bar's own, and so are `mark_colour_active` (the mark under the app in use,
   else the accent), `plate_line` (a line round the flat plate) and `plate_foot` (its darker foot); `keep` and `unkeep` are the words of the app menu's row.
 - `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
@@ -1906,9 +2645,11 @@ open. The wheel moves it a row at a time. Forgetting a saved network is on the s
 A file may give the pane another shape (`looks/bars/skylight-quick.toml`, Skylight's quick settings):
 
 - `radius`: all lies on one plate with this corner, `padding` in from its edges. `foot` is a strip at its foot; a
-  `piece = key` stands in it (`strokes`, `click`). One called `edit` is the pencil: on, a press on a tile leaves it
+  `piece = key` stands in it (`strokes`, `click`). One with `say` is a capsule of those words under the last tile. One called `edit` is the pencil: on, a press on a tile leaves it
   out (a line at its corner) or takes it back (a cross), which is the setting `quick.wifi`, `quick.bluetooth`,
   `quick.power`, `quick.nightlight`, `quick.dnd` or `quick.night`; kept, and heeded by every look's pane.
+  One called `battery` is the computer's charge at the foot's left, its picture filled as `fill` says (as the top
+  bar's) with the percent beside it; left out on a computer with none.
 - `tall` a tile's height where it is not `cell`, `under` the room under it for its name (a `round`, `wide` or `list`
   tile is then one cell and switches by a press anywhere on it), `corner` the tile's corner.
 - `slider_tall`: each slider has a row of this height, without name and state; `knob` is its knob.
@@ -2026,7 +2767,8 @@ a look whose bar file has a `piece = signs`; a look without one never talks to t
 bar (`cell`, `columns`, `pad`, `over`, `round`, `icon`; the action `open signs`). Glass (`glass-top.toml`) has a key
 each, left of the desk's own, and leaves out those that say they are passive.
 
-A left press is the program's `Activate` (one that is only a menu, or cannot be activated, opens its menu), the right
+A left press is the program's `Activate` (one that is only a menu, or cannot be activated, opens its menu; with
+`menu_first = yes`, as in Glass, every one that has a menu), the right
 one opens its menu as rows of the desk's own, with submenus, separators, dim rows and ticks (`ContextMenu` where it
 has none), the middle one is `SecondaryActivate`. A row sends its program its own `clicked` and does nothing else.
 
@@ -2036,6 +2778,29 @@ cut, no control characters; a program that does not answer has no sign and holds
 name, a file in the program's own folder, or the pixels it gives. Not done: a name over a pointed sign, pictures in
 menu rows, the recolouring of dark symbolic icons, and submenus a program fills only when each is about to show.
 `tools/tray.sh` tries it, on a bus of its own with made-up programs (`tools/tray_standin.py`).
+
+### Counts on dock icons
+
+A program that counts something (mail, a chat) says so with `com.canonical.Unity.LauncherEntry.Update` on the session
+bus, and a dock whose file has `badge` under `[apps]` draws it on that program's icon: Glass's, as the Mac's red disc
+at the top right, a pill for two or three digits, `999+` above 999, growing with the icon. `badge` is the disc's
+height as a share of the icon (0 or unsaid: none), with `badge_past`, `badge_up`, `badge_letter`, `badge_weight`,
+`badge_fill`, `badge_ink`; `badge_shown` is the person's switch, Notifications, "Badges on Dock icons". A key shows
+the count of the desktop file it stands for (`mail.desktop`, or a window's app id of that name); windows' thumbnails
+show none. A count goes when its program hides it or leaves the bus. One said before the desk was started is not
+known until it is said again. We also queue for the name `com.canonical.Unity`, without which some programs say
+nothing.
+
+Skylight's taskbar has the same disc at the icon's lower right (`badge_low = yes`, with `badge_up` then counted past
+the icon's foot), `99+` above 99 (`badge_most`), and the switch is the Taskbar page's "Show badges on taskbar apps".
+It also shows the other two things a program says:
+
+- **Progress** (`progress_wide`, the line's width; `progress_fill`, `_night`): a line in the running mark's place,
+  grey for the whole and filled from the left, on an open app's key while the program says progress.
+- **Urgent** (`urgent = yes`): when a program begins to say it, its first window is marked as one that asks
+  (`app.attention`), unless one of its windows has the keys. The mark goes when that window gets the keys or the
+  program says no more, and "Show flashing on taskbar apps" rules its key as for any window. A program with no window
+  has none to mark.
 
 ## Settings pages
 
@@ -2129,15 +2894,16 @@ It shows the one table of settings (`--list`) as the look would have it: which p
 boxes on them and the rows in a box. The look names a file above its first section, `settings = glass`; without the
 line it is `plain`. The files are `looks/settings/NAME.toml`, or your own in `$XDG_CONFIG_HOME/omaplane/settings/`,
 with the lines of a bar's file: `base = NAME` lays one over another, one of yours named as a shipped file needs none,
-and they are taken up while the desk runs.
+and they are taken up while the desk runs. `american` lies between `plain` and both `glass` and `skylight`: the words
+the two would else say the British way.
 
 | Section | Says |
 |---|---|
-| `[window]` | sizes in points, plain numbers, and `resize = both`, `height` or `none` (`resize wide_least tall_least wide_most tall_most side_least side_rail side_away page_least page_most account`: "Its size", above; `box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark back keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `side_level` (0 to 1: how far that column stays as light as its own colour and takes the wallpaper's hue alone); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). `preview` over 0: the box of the looks' pictures shows the desk as it is beside them, this wide: the wallpaper in use, by night its night picture. `wall_preview` over 0: Wallpaper's box shows it over the small pictures, this wide (Glass). A slider's row may take a third word after its two ends, a switch's id: its far left is then that switch off, and the switch has no row of its own (Glass's Magnification, "Off" to "Large"). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
+| `[window]` | sizes in points, plain numbers, and `resize = both`, `height` or `none` (`resize wide_least tall_least wide_most tall_most side_least side_rail side_away page_least page_most account`: "Its size", above; `box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark back keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `side_level` (0 to 1: how far that column stays as light as its own colour and takes the wallpaper's hue alone); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). Colours of single controls, none: as the look shades them: `control_fill control_night control_line control_line_night control_foot control_top_night` (a key's and a list's plate: fill, edge, and the 1 px line at its foot by day and at its top by night), `box_line box_line_night` (a box's edge), `switch_line switch_line_night` (the ring of a switch that is off, and a slider's rail). `switch_grow switch_press` (points a switch's knob grows under the pointer, and widens while pressed) and `knob_dot` (a dot of the accent this wide in a slider's knob). `preview` over 0: the box of the looks' pictures shows the desk as it is beside them, this wide: the wallpaper in use, by night its night picture. `wall_preview` over 0: Wallpaper's box shows it over the small pictures, this wide (Glass). A slider's row may take a third word after its two ends, a switch's id: its far left is then that switch off, and the switch has no row of its own (Glass's Magnification, "Off" to "Large"). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[finds]` | the signs the search gives what has no picture of its own: a setting has its page's, the rest `kind = page or sign`, a kind being `setting`, `action` (or an action's name, or its first part), `look`, `wallpaper`, `device`; `tint = "#rrggbb"` for what has no colour of its own. None: no signs |
-| `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus (and a window's, with `[menu_row] sign_windows`): `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head. Drawn where the look's `[menu_row] sign_words` says where the words then start |
-| `[row_strip]` | actions a file's menu begins with as keys side by side, each its sign over its row's words: `what = place`, `what` as in `[row_signs]`. A row the menu does not have is left out; Left and Right go along the keys, Down and Up leave and reach them. Drawn where the look's `[menu_row] strip_high` says how high they are |
+| `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus (and a window's, with `[menu_row] sign_windows`): `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head; `words:` and the row's words for one whose action other rows have too (`words:About This Computer`). An empty value: that row has none. Drawn where the look's `[menu_row] sign_words` says where the words then start |
+| `[row_strip]` | actions a file's menu begins with as keys side by side, each its sign over its row's words: `what = place`, `what` as in `[row_signs]`. A row the menu does not have is left out; Left and Right go along the keys, Down and Up leave and reach them. For the desktop's menus and the Files window's. Drawn where the look's `[menu_row] strip_high` says how high they are |
 | `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two), `order` (names of its boxes, those first), `under` (the page it is a part of: not in the column, led to by a row `page.NAME` there, its name after that page's; one that no row there leads to is in the column) |
 | `[cards]` | `ID = sign \| words`: the second line under that row's name (`ID` as a row has it, `page.NAME` too), and with `card` in `[window]` the sign of its card (it may be empty: none) |
 | `[NAME.BOX]` | a box on that page: `title`, `note`, `head`, and every other line a row. With `head` (lines split by `\|`) the first row is the page's own: its sign beside it and these words under it |
@@ -2324,7 +3090,10 @@ words of its keys `Identify | Apply`, and for pictures first `Arrange… | Done`
 text | More space` for a row of small screens), `display.resolution` (its word marks the largest), `display.all`
 (a switch without which the resolutions are not listed), `display.orientation`, `display.rate`,
 `display.brightness`, `display.multiple` (with a laptop's screen only), `display.screen` (a list, where there is no
-drawing), `display.name` and `display.mode`. Of a row named in two boxes the first one's stands. Identify numbers
+drawing), `display.name` and `display.mode`. `display.pictures` is omaplane's own: the most pictures a second of the chosen
+screen (none of its own, As the screen, 60, 30 or 24), kept under the screen's name as `app.pictures_on = DP-1 60,
+DVI-I-2 24` (0: as the screen), before `app.pictures`, which is for all. A view is never drawn more often than its
+screen shows, as a compositor may ask for more (`Looking.kept_until`, `src/views.blood`). Of a row named in two boxes the first one's stands. Identify numbers
 only the screens omaplane has a window on. `tools/displays.sh` tries the page against made-up commands.
 
 A saved network is known by the name of its profile, so a profile renamed by hand shows its network among the others.
@@ -2332,6 +3101,8 @@ The keys **Forget**, **Disconnect** and **Cancel** are reached by the pointer on
 `Enter` too).
 
 ## Wallpaper
+
+An app of one file may be the wallpaper too (Apps in one file, An app's wallpaper).
 
 The ground can show a wash of colour or a picture of your own in place of its one colour. It is fixed to the screen
 (each screen fits it for itself) and does not move with the camera; shadows fall on it and panes of glass blur it.
@@ -2418,6 +3189,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `menu_radius` | 0 | a list's own corner; 0: the panel's, up to 14 |
 | `sign_words`, `sign_x`, `sign` | 0, 0, 14 | a list with signs (`[row_signs]`): where its words start and the sign's middle, from the row's left end, and the sign's box; `sign_words` 0: no signs |
 | `sign_windows` | 0 | a window's menu has its signs too |
+| `tick_ink` | 0 | 1: a row's tick is in the words' ink (the Mac's), else in the accent |
 | `strip_high`, `strip_key`, `strip_sign`, `strip_word`, `strip_text`, `strip_line` | 0, 64, 20, 42, 12, 32 | the row of keys of `[row_strip]` (0 high: none): its height, from one key to the next (wider where the word asks), the sign's and the word's middle from its top, the word's size, the lines between the keys |
 | `cap_day`, `cap_night`, `shadow` | 0, 0, 1 | a shortcut's words in this share of the ink (0: the soft ink), and the menu's shadow as a share of the layer's |
 | `line_inset`, `at_once` | 10, 0 | how far in from the sides the line between two groups ends; 1: a menu is there at once, without rising, and only fades as it goes |
@@ -2492,6 +3264,7 @@ quitting).
 | `radius` | 0 | the corner; 0: the floating things' |
 | `inset`, `title`, `title_y`, `text`, `text_y` | 22, 17, 36, 13, 62 | the words' distance from the sides, the title's size and baseline from the top, the words' size and first baseline |
 | `line` | 0 | from one line of those words to the next; 0: by their size |
+| `app_y` | 0 | `[notices]` only: the baseline of a line over the title that names the desk; 0: none (`title_y`, `text_y` leave it room) |
 | `muted` | 1 | 0: the words under the title in ink |
 | `space`, `key_high`, `bottom` | 24, 32, 20 | above the keys, their height, under them |
 | `key_wide`, `key_gap`, `side` | 0, 16, 24 | a key's width (0: 82, 110 on a wider card, 154 before a quit), between the two, and from the card's sides |
@@ -2507,6 +3280,7 @@ quitting).
 | `middle` | 0 | 1: the question stands in the middle of the window, not by what it asks about |
 | `accent_first` | 0 | 1: the key Enter takes stands first, at the left |
 | `sheet` | 0 | over 0 (`[dialogs]`, Glass 0.22): a question about a window comes from under its title bar, over its middle, and the window is dimmed by this share of black (the title bar is not). Keys and answers are a card's. A window that is folded, or not seen whole enough for the card, gets the card |
+| `sheet_middle` | 0 | 1: that sheet stands in the middle of its window, which is dimmed whole (Glass) |
 | `foot`, `foot_day`, `foot_night` | 0, 0, 0 | over 0: the keys stand in a strip this high at the card's foot, darker than the card by this share of black, with a line over it |
 
 | `[notices]` alone | default | |
@@ -2613,7 +3387,11 @@ pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by
 
 **Glass for panes** (`[see-through]` of a look) is a material file of its own kind, `materials/glass-pane.toml` or
 `materials/glass-NAME.toml`, six at the most: blur, tint by day and night (its share over a calm ground and over
-one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), `bend_end` (with `bend_reach`: over the rim's width, the bend ends this deep instead, where a tight corner makes the rim narrower than its tail), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
+one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), `bend_end` (with `bend_reach`: over the rim's width, the bend ends this deep instead, where a tight corner makes the rim narrower than its tail; without `bend_reach`: the bend is a dome's, this deep), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
+a rim that takes the colour of what lies behind in place of the bright line (`line_gain`, `line_lift` and
+`line_sat`, each also `_night`: the pane's own colour there, stronger and lighter; `line_notch`: gone where the edge
+faces up to the right or down to the left; Glass's dock, menus, search, notices and Control Centre, fitted to a
+Mac's), the word
 inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
 plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), `colour_past` (1: the colour behind, made stronger, is cut only after the tint
 is over it), `night_add` (0 to 1: how far the rim's light adds at night instead of mixing toward white), `outline_day` and `outline_night` (a 1 px dark line just
@@ -2729,6 +3507,31 @@ finds it there.
 `omaplane/told.WORD` beside it, handed back to the app in `Known.told`, and read by the feed's process
 (`thing.kind.told`, the file named in `OMAPLANE_TOLD`), so that it survives a restart.
 
+## After a fault
+
+A desk that ends by a fault of its own (a trap, a signal such as SEGV or ABRT, an error) is started again by itself,
+within about two seconds (longer where the system first writes a core dump), with its apps, windows and places, and
+says "omaplane had to start again". The process you start only stands by (`src/comeback.blood`): it runs the desk
+as its child and sleeps until that ends, so there are two processes of the name. It starts the program now on disk,
+with the arguments of the start but those of one start only (`--do`, `--app` and the like), as *Restart omaplane*
+does.
+
+- **The end:** *Quit*, SIGTERM (also SIGINT, SIGHUP and SIGQUIT), logging out and the compositor's end are not
+  faults. Ending the process that stands by ends the desk with it. Nor is a start that was refused, as for a
+  `--preset` there is none of: an exit of 1 within 5 s of the first start.
+- **Again within a minute:** it comes back without the open apps, which go on at their host, untouched, in case one
+  of their windows is what ends it. *Quit* and start omaplane again to have them back. Reopening apps is left out
+  too. A third fault within the minute and it stays down, says so on standard error and in `desk.log`, and how to
+  start it.
+- **Not brought back:** windows of `.omaplane` apps and of other computers, which end with the desk, and the
+  connection for programs (`--agents`), as after a restart.
+- The process that stands by is the program as it was when you started it; only the desk under it is new after an
+  update, until you quit.
+
+`tools/comeback.sh` holds it: killed by SEGV, a trap, Quit (also one that meets a trap on its way out), SIGTERM,
+the compositor's end and a program that is gone, in a hidden session.
+`OMAPLANE_WATCH=0` starts a desk that nothing stands by (the other checks do).
+
 ## Start at login
 
 **Start at login** (search; off as shipped) writes `$XDG_CONFIG_HOME/systemd/user/omaplane.service` and enables it
@@ -2737,8 +3540,9 @@ was changed outside; an `omaplane.service` that omaplane did not write is left a
 It starts the program, published copy's `start.sh` or package this desk was started from (`src/at_login.blood`):
 after that has moved, turn it off and on. Check: `tools/login.sh`, with a systemd of its own.
 
-- **Way back:** *Quit* ends it until the next login, and Omarchy is there underneath. After a crash it comes back
-  with the apps that were running; three starts within a minute and it stays down
+- **Way back:** *Quit* ends it until the next login, and Omarchy is there underneath. A fault of the desk is met
+  as for any start ("After a fault"), and systemd does not start it a second time. The unit starts anew only when
+  the process that stands by is itself gone by a fault; three such starts within a minute and it stays down
   (`systemctl --user reset-failed omaplane` lets it start again).
 - **Omarchy's bars** come up after omaplane and stay under it: Hyprland is told so for the running session
   (`../outside/src/hyprland.blood`, `tools/bars.sh`). `hyprctl reload` forgets it, and an update of Omarchy
@@ -2746,7 +3550,8 @@ after that has moved, turn it off and on. Check: `tools/login.sh`, with a system
   file the bars show until omaplane leaves full screen and comes back (`F` twice).
 - **From a text console** (Ctrl+Alt+F3, log in): `systemctl --user disable --now omaplane`.
 - **A desk that runs already** is left to run: the unit's start ends at once. Started by hand beside the unit's, a
-  second desk opens, as two started by hand do.
+  second desk opens, as two started by hand do. A checkout's own `build/desk` does not: over a desk that runs it
+  says so and ends, as it would write that one's files. Try it in a hidden session (`tools/headless.sh`).
 - **The apps** are kept by their host in a scope of its own, as for a desk started by hand: a crash, *Restart
   omaplane* and *Quit* with "Keep them running" leave them. Logout ends them, with user lingering on or off.
 
@@ -2782,7 +3587,8 @@ Mac), written as a top bar's menus are ("Bars"). `{file:WHAT}` places the desk's
 left out where it cannot be done; a file action itself a look cannot name. `Head / {…}` puts it in a submenu.
 `[row_words]` of the look's settings file renames a row by what it does (`desktop.file:trash = Delete`),
 `[row_signs]` gives its drawing (an empty one: none). Without these keys the menus are the desk's. Keyed by a
-setting's id (`overall.gloss = Shine`), `[row_words]` is also what the settings window and the search call it.
+setting's id (`overall.gloss = Shine`), `[row_words]` is also what the settings window and the search call it; `accent:NAME` is
+what the search's line and a group's menu call the accent of that place (Glass: `accent:amber = red`).
 
 - **Glass:** the Mac's desktop menu; an icon's is the desk's; a title bar has none. Look, Night, Undo, Redo, the
   search, the HUD, full screen and Settings are under the sign at the top bar's left, with "About This Computer".
@@ -2802,7 +3608,8 @@ listed. Checked by `tools/menus.sh OUT send`.
 
 How wide a list is: `[menu_row] end` of the look's set is the room after its longest name (0: the desk's own), and
 `least` the least it is wide (0: the desk's 190), `strip_least` that of a list with a row of keys, `file_least` that of
-the menu of the desktop's icons. `plain:ROW =` in `[row_signs]` (`plain:under:search =`) gives a row that opens to the
+the menu of the desktop's icons. A sign or a title of a bar may say the least its own menu is wide (`menu_wide` of
+the piece, at most 320; Glass's sign: 252). `plain:ROW =` in `[row_signs]` (`plain:under:search =`) gives a row that opens to the
 side no chevron, as Windows' "Show more options" has none.
 
 `Home` and `End` light the first and last row. While a submenu is open, a pointer going slantwise towards it
@@ -2888,6 +3695,16 @@ desktop entry, app id or name. It is one component of the HUD (below).
   alone, and they are not dragged, kept or removed. An opener (`xdg-open`, here or from anywhere
   else) is no app: nothing of it is in the dock while it works, and one that ended well leaves no empty window. The trash shows full while the home trash has anything in it
   (the kernel's watch says so; nothing is drawn meanwhile). Emptying is the file manager's.
+- **The Downloads stack** (the Mac's; Glass, `stack = 5 104 100 56` of the bar's `apps`: cells side by side, a cell's
+  width and height, its picture): a press on Downloads opens what is in the folder over the dock instead of the file
+  manager, with "Open in Files" at the end (and how many more there are). A press on a file opens it (`xdg-open`; a
+  folder in Files); a file dragged out is a Files drag, so it moves (or copies) as there, with Undo. The grid is at
+  most five lines, the list at most 40 rows. The arrows go through both. The key's right press has "Sort by" (Name,
+  Date Added: when the file came into the folder, Date Modified, Kind), "View content as" (Grid, List, Automatic: a
+  list up to six things, else the grid) and "Open "Downloads""; both choices are settings (`dock.stack_sort`,
+  `dock.stack_view`). The folder is read when the stack opens, by the Files windows' readers: the pane opens at
+  once with what was read before (nothing the first time, "…" beside "Open in Files") and is filled when the answer
+  comes. The Mac's fan is not there.
 - **Drag** a key to order the row; drop an open app among the kept ones to keep it.
 - **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them
   (not its windows in a look with `[window] ring = 0`, as Glass).
@@ -2964,7 +3781,8 @@ In a look with a bar along the top edge (Glass, see "Bars") the clock, the sound
 bar, and what a tab opens hangs under its key instead. So it is with a bar over the whole width that has them
 (Skylight: "A pane of tiles", "The month as a pane", "The AI models as a pane").
 
-**The clock** says the day and the time (`clock.hours`: 24, as shipped, or 12; names in English), in the machine's
+**The clock** says the day and the time (`clock.hours`: by region, as shipped, or 24 or 12; by region is 12 hours
+with AM and PM where the C library's `t_fmt` has them for `LC_TIME`, as under en_US; names in English), in the machine's
 time zone, with `clock.seconds` also the seconds. Shipped shown always at the top middle, also over a maximised app. There it is a **tab**: the screen's
 top edge pushed down, 26 px high, with the material and light of the look (`src/clock_draw.blood`;
 its outline is `../kit/src/tab.blood`, its words and calendar `src/clock.blood`). The title of a maximised window is cut before it, the bar's keys
@@ -3245,7 +4063,7 @@ On the main computer the same `start.sh` starts the published version, whichever
 ## Apps that stay
 
 The apps run under a process of their own, not under the desk. A desk that crashes or is killed leaves them
-running, and the next one shows the same windows, their pictures as they are now, where and as they were. The quit action and closing the last window ask, when app windows are
+running, and the next one (started by itself after a fault, "After a fault") shows the same windows, their pictures as they are now, where and as they were. The quit action and closing the last window ask, when app windows are
 open, whether to keep them running (as a restart does, without starting again) or to close them; `--do quit` closes
 them without asking, `quit keep` keeps them. `--host-here` has the desk run them itself, so that they end with it.
 
@@ -3393,6 +4211,54 @@ recording from here" (`src/record_here.blood`). It goes on when its window chang
 - **Limits:** a held drag of something other than a window or an app's own drag, gone onto another screen, is not
   followed there by the pointer. A sound server that ends during a film leaves the sound ending there, and until then the file may lag
   some seconds behind; nothing says so.
+
+## Screenshots
+
+`shot` ("Screenshot" in the search) takes a part of the screen, a window or all of it. The picture holds still and
+dims under a bar of three kinds: at the foot, over the dock, in Glass and plain; at the top in Skylight
+(`looks/shot/`). An **area** is drawn by a drag, moved by its middle and pulled by its edges and corners. A
+**window** is the one under the pointer, which lights up; it is brought to the front and taken alone, its corners
+round and nothing of the dock or the bars on it. The **screen** is all of the view that has the keyboard. Enter or
+**Capture** takes it (a press on the screen or a window too), Tab and the arrows change the kind, Escape leaves.
+`shot what=area|window|screen` asks for a kind at once.
+
+The picture is a PNG named `Screenshot YYYY-MM-DD HH.MM.SS.png` in the folder `Screenshots` of the pictures folder
+(`XDG_PICTURES_DIR`), never over a file that is there, and it is on the clipboard as `image/png`. A small one stays
+at the foot for some seconds; a press opens it in the viewer.
+
+None is taken while a question, a pairing or a password field is up, or while the screen is recorded. A `safe`
+connection and a look may not ask for one. The picture is of the size omaplane draws at, which on a scaled screen is
+not the panel's pixels. One screen at a time: an area does not reach onto the next. In a view that is leaned or
+turned, a window is the box round it. omaplane takes no key for it: **Print** stays Omarchy's own screenshot, which
+lies over omaplane as over any window and knows nothing of the windows inside it. To give Print to omaplane while
+it has the keys would take a row for it in `hypr/omaplane.lua` and the desk answering that key with `shot`.
+
+`tools/shot.sh` takes all three kinds in a hidden session, in Glass and Skylight, and compares the files with the
+screen and the clipboard.
+
+## Colour picker
+
+`colour.pick` ("Colour picker" in the search; color, eyedropper and hex find it too) holds the view's picture still,
+not darkened, and puts a **loupe** beside the pointer: the pixels round it enlarged with a grid, the one in the middle
+framed, and below a swatch and the value. A press or `Enter` copies it and ends; `Escape` leaves. The arrows move one
+pixel, with Shift ten; the wheel changes the enlargement. `Tab` changes how it is written: HEX, `rgb()`, `hsl()` or
+the CSS `oklch()`; the last one used is kept with your settings (`colour.as`). The value is the pixel of the picture
+as omaplane drew it, not of the enlargement; on a scaled screen that is not the panel's pixel.
+
+A small note with the swatch says what was copied. The last ten colours are kept in `~/.local/state/omaplane/colours`,
+offered under the action in the search ("#1E90FF, copy again"), and forgotten by "Clear the picked colours"
+(`colour.forget`). The loupe's face is the look's (`looks/loupe/`): round in Glass, square with round corners in
+Skylight. As a screenshot: not while a question or a password field is up or the screen is recorded, and no look and
+no `safe` connection may ask for it. An app of one file may (Apps in one file, **A colour off the screen**).
+
+There is no panel for mixing a colour yet. It would be a pane the desk draws in the look's face, for an app, the
+settings or a text style to ask for: a field or wheel with sliders, a box for the hex, the last ten colours and the
+loupe as one of its keys. Its parts that are there: the ways of writing and the last colours
+(`src/colour_pick.blood`), and a pick that ends in a colour for whoever asked (`pick_done`).
+
+The idea is that of the Mac's colour loupe and Digital Colour Meter and of PowerToys' Color Picker (Microsoft, MIT);
+none of their code or pictures is here. `tools/colour-pick.sh` runs it all in a hidden session, in Glass and
+Skylight, against a picture of known colours.
 
 ## A thing from a file
 

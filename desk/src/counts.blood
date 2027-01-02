@@ -1,0 +1,169 @@
+/// What programs say of their icon in the dock, on the session's bus (bus.badge): a count as a red disc on the icon
+/// (`badge` of the bar's apps), a progress as a line under it (`progress_wide`), and that they want attention
+/// (`urgent`). Each is shown only where the bar's file says so, and the bus is heard only then; nothing is asked of
+/// it again and again, and the dock is drawn anew only when something it shows changes.
+///
+/// A dock's pictures lie over all of its tray's ink, so the disc is a picture too, made here and kept with the icons.
+namespace desk.app
+
+/// The side of the picture to the disc's height: room for the widest pill.
+const COUNT_ROOM: f32 = 2.5
+
+struct Counts {
+    host: bus.badge.Host = bus.badge.none()
+    /// What each program said last.
+    said: Vec<bus.badge.Entry> = []
+    /// The programs that said urgent at the last look.
+    urgent: Vec<str> = []
+}
+
+/// Whether the dock's file says how to show any of it (the file and not a view's numbers: one answer for all screens).
+fn Page.counts_shown(p: Page) -> bool {
+    p.settings.dock is .Some(b) && b.pieces.any({ x => x.kind == .Apps && x.values.any({ v => v.key == "badge" || v.key == "progress_wide" || v.key == "urgent" }) })
+}
+
+/// Takes the bus up where the dock's file shows what is said and lets it go where it does not. `live`: the desk is not run
+/// by a script or filming. With the person's switch off it is still heard, so that the numbers are there at once
+/// when it goes on again.
+fn Page.counts_mind(mut p: Page, live: bool) needs { std.sys.Env, std.sys.Unix, std.sys.Net, bus.Sockets, std.os.Libc } {
+    if live && p.counts_shown() {
+        if !p.counts.host.open() {
+            p.counts.host.connect(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
+        }
+    } else if p.counts.host.open() {
+        p.counts.host.close()
+        p.counts = Counts {}
+    }
+}
+
+/// Takes in what the bus has said.
+fn Page.counts_meet(mut p: Page) needs { std.sys.Net, std.os.Libc } {
+    if !p.counts.host.open() { return }
+    p.counts.host.read()
+    p.counts.said = p.counts.host.entries()
+    p.urgent_heed()
+}
+
+/// A program that begins to say urgent marks its first window as a window that asks is marked (attention.blood):
+/// not where one of them has the keys, and until it has them. The mark goes too when the program says no more.
+fn Page.urgent_heed(mut p: Page) {
+    if !p.dock_style().urgent { return }
+    let now: Vec<str> = []
+    for e in p.counts.said { if e.said.urgent { now.push(e.program.clone()) } }
+    let began: Vec<str> = []
+    for name in now { if !p.counts.urgent.contains(name) { began.push(name.clone()) } }
+    let ended: Vec<str> = []
+    for name in p.counts.urgent { if !now.contains(name) { ended.push(name.clone()) } }
+    if began.is_empty() && ended.is_empty() { return }
+    p.counts.urgent = now
+    // (the windows of every desktop, also where the bar shows those of the one in use)
+    let open = p.dock_open(true)
+    for name in ended { for id in windows_of(open.view_of(), name) { p.mark_asking(id, false) } }
+    for name in began {
+        let ids = windows_of(open.view_of(), name)
+        if !ids.is_empty() && !ids.contains(p.v.hands.keys) { p.mark_asking(ids[0], true) }
+    }
+}
+
+/// The windows of the program `name` (a desktop file's name).
+fn windows_of(open: [desk.dock.Open], name: str) -> Vec<u32> {
+    let said = [bus.badge.Entry { program: name.clone(), said: bus.badge.Said { urgent: true } }]
+    let out: Vec<u32> = []
+    for o in open { if bus.badge.says(said, o.key).urgent { out.push(o.id) } }
+    out
+}
+
+/// The number key `key` of the dock shows (0: none).
+fn Page.count_of(p: Page, key: str) -> u64 {
+    let style = p.dock_style()
+    if style.badge <= 0.0 || !style.badge_shown { 0u64 } else { bus.badge.says(p.counts.said.view_of(), key).number() }
+}
+
+/// The progress key `key` of the dock shows, 0 to 1.
+fn Page.progress_of(p: Page, key: str) -> Option<f32> {
+    if p.dock_style().progress_wide <= 0.0 { return .None }
+    let said = bus.badge.says(p.counts.said.view_of(), key)
+    if said.progressing { .Some(said.progress) } else { .None }
+}
+
+/// The numbers and progresses the dock shows, as one line: it is drawn anew when this changes.
+fn Page.counts_line(p: Page) -> str {
+    let out = ""
+    // (asked at every turn of the loop: nothing is done while nothing is said)
+    if p.counts.said.is_empty() { return out }
+    for it in p.v.dock.items {
+        let n = p.count_of(it.key)
+        if n > 0 { out = "$out${it.key}=${count_words(n, p.dock_style().badge_most.to_u64())};" }
+        // by the px of the line: a program may say it far more often than it moves
+        if p.progress_of(it.key) is .Some(share) { out = "$out${it.key}~${std.f32.round(share * p.dock_style().progress_wide)};" }
+    }
+    out
+}
+
+fn count_words(n: u64, most: u64) -> str { if n > most { "$most+" } else { "$n" } }
+
+/// The disc of `n` on the icon drawn in `icon`: the picture and where it goes; none while the card has not got it.
+fn Page.count_picture(mut p: Page, n: u64, icon: engine.geom.Rect) -> Option<(u32, engine.geom.Rect)> needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let style = p.dock_style()
+    let high = std.f32.round(icon.w * style.badge)
+    if high < 6.0 { return .None }
+    let wide = high * COUNT_ROOM
+    let side = engine.ffi.icon_step(wide)
+    let words = count_words(n, style.badge_most.to_u64())
+    let fill = style.badge_fill.to_u32()
+    let ink = style.badge_ink.to_u32()
+    let weight = style.badge_weight.to_u32()
+    let name: str = "count:$words:$fill:$ink:${style.badge_letter}:$weight"
+    // the words' width as the type has it (kept after the first time: a dock that grows asks at every frame)
+    let ems = p.text.run(p.text.style(weight, true), words).width * style.badge_letter
+    if !p.icons.known.contains(icon_key(name, side)) {
+        // no file to load: made here, it goes to the card as the loader's do
+        let tall = side.to_f32() / COUNT_ROOM
+        let digits = p.text.stencil(words, tall * style.badge_letter, weight)
+        p.icons.known.insert(icon_key(name, side), 0)
+        p.icons.came.push(Loaded { name: name.clone(), side, pixels: count_disc(digits, side, tall, pill_wide(ems * tall, tall), fill, ink) })
+    }
+    let slot = p.icons.get(name, wide)
+    if slot == 0 { return .None }
+    // the disc's top right stands a little past the icon's (`badge_low`: its foot past the icon's foot), and a wider
+    // pill grows leftward from there
+    let pill = pill_wide(ems * high, high)
+    let right = icon.x + icon.w * (1.0 + style.badge_past)
+    let top = if style.badge_low { icon.y + icon.h + icon.w * style.badge_up - high } else { icon.y - icon.w * style.badge_up }
+    .Some((slot, engine.geom.rect(std.f32.round(right - pill * 0.5 - wide * 0.5), std.f32.round(top + high * 0.5 - wide * 0.5), wide, wide)))
+}
+
+/// How wide a disc `high` is with words `words` px wide: a circle, or a pill round two or three digits.
+fn pill_wide(words: f32, high: f32) -> f32 { std.f32.min(std.f32.max(words + high * 0.55, high), high * COUNT_ROOM) }
+
+/// The picture `side` px square of a disc (or pill) `high` by `pill` px in its middle, of `fill`, with `digits` on it in
+/// `ink`: `r g b a`, alpha multiplied in, as the icons' store takes a picture.
+fn count_disc(digits: engine.text.Stencil, side: u32, high: f32, pill: f32, fill: u32, ink: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled((side * side * 4).to_u64(), 0u8)
+    let mid = side.to_f32() * 0.5
+    let radius = high * 0.5
+    // half of the straight part
+    let run = pill * 0.5 - radius
+    let left = (side.to_i32() - digits.w.to_i32()) / 2
+    let top = (side.to_i32() - digits.h.to_i32()) / 2
+    for y in 0..side {
+        for x in 0..side {
+            let dx = std.f32.max(std.f32.abs(x.to_f32() + 0.5 - mid) - run, 0.0)
+            let dy = y.to_f32() + 0.5 - mid
+            let cover = std.f32.clamp(radius + 0.5 - std.f32.sqrt(dx * dx + dy * dy), 0.0, 1.0)
+            if cover <= 0.0 { continue }
+            let u = x.to_i32() - left
+            let v = y.to_i32() - top
+            let on: f32 = if u >= 0 && v >= 0 && u < digits.w.to_i32() && v < digits.h.to_i32() { digits.alpha[(v.to_u32() * digits.w + u.to_u32()).to_u64()].to_f32() / 255.0 } else { 0.0 }
+            let at = ((y * side + x) * 4).to_u64()
+            for c in 0..3u64 {
+                let shift = 16u32 - 8u32 * c.to_u32()
+                let under = ((fill >> shift) & 255u32).to_f32()
+                let over = ((ink >> shift) & 255u32).to_f32()
+                out[at + c] = std.f32.round((under + (over - under) * on) * cover).to_u8()
+            }
+            out[at + 3] = std.f32.round(255.0 * cover).to_u8()
+        }
+    }
+    out
+}

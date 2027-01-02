@@ -8,8 +8,28 @@ looks. What differs between looks is data: the **values** listed in `app.toml` a
 
 - `reckon/`: decimal reckoning (50 digits, 32 shown; no binary floats), with precedence or at once from left to
   right. Knows nothing of keys.
-- `src/`: the app. `act.blood` what keys do, `view.blood` what shows, `state.blood` what is held.
-- Tests: `blood test reckon`, `blood test calculator` (a few seconds).
+- `src/`: the app. `act.blood` what keys do, `view.blood` what shows, `state.blood` what is held, `convert.blood` the
+  units and converters, `date.blood` the date calculation.
+- Tests: `blood test reckon`, `blood test calculator` (a few seconds). `src/facts_tests.blood` holds what the two
+  real calculators show, one line per case (`keys | line above | number`); a difference found goes there first.
+
+## Keys of the keyboard
+
+Besides digits and signs: Enter, Backspace, Delete, Esc (first shuts the history or memory), Ctrl+C,
+Ctrl+1/2/3/5, Ctrl+Alt+C (converter), Ctrl+H.
+
+In the converter: Tab types in the other side, Up and Down take the unit before or after in the list, PageUp and
+PageDown the category. In Date calculation: f and t open the calendar of From and To (arrows move the day, PageUp and
+PageDown the month, Enter or Esc shut it), a turns difference into adding and back, Tab goes from years to months to
+days, Up and Down count, + and - say which way. Windows' own also work: F9
+sign, r q @ y p s o t l n x e, Ctrl+M/P/R/L (memory), Ctrl+Shift+D (empty the history), F3 F4 F5 (angle, in
+Scientific), and in Programmer F5 to F8 (HEX, DEC, OCT, BIN) and F12 F2 F3 F4 (QWORD to BYTE).
+
+## What follows from `functions`
+
+`at-once` is the Windows face, and with it: a number typed over a result takes the same operation again at `=`;
+Standard and Scientific do not pass a number to each other; Backspace takes only typed digits; an angle function says
+its unit (`sin₀(`); the line above an error ends at the operator.
 
 ## Values (`[app]` in a look file; `[values.*]` in `app.toml`)
 
@@ -31,6 +51,10 @@ looks. What differs between looks is data: the **values** listed in `app.toml` a
 | `basic_name` | `Basic`, `Standard` | the first mode's name |
 | `history` | `over`, `beside` | asked for, it takes the keys' place, or a column of its own |
 | `history_beside` | 600 (0: never) | from this width it stands beside, unasked |
+| `convert` | `one`, `pages` | one Convert mode with the category chosen in the unit list, or a page for each converter in a list of all modes (the mode's key opens it in the window) |
+| `date` | `on`, `off` | Date calculation: the time between two dates, or a date moved by years, months and days |
+| `convert_digits` | 16 (4..32) | significant digits of a converted number, with `convert_rounding = "digits"` |
+| `convert_rounding` | `digits`, `by-size` | `by-size`: seven digits or as many as typed (15 at most), fewer after the point the larger the number, `e` form past 15 digits; "About equal to" names the two units nearest to one |
 
 ## A look file
 
@@ -40,13 +64,25 @@ Values only; what a file may say is in `desk/README.md` ("Apps in one file"). Be
 `history_days` (`off`, `on`: headed by day).
 
 Boxes: `main`, `top`, `screen`, `basic`, `scientific`, `programmer`, `memory-row`, `angle-row`, `word-row`,
-`radix-rows`, `radix-row`, `bits`, `side`. Roles: `digit`, `operator`, `equals`, `function`, `memory`, `edit`, `tool`,
+`radix-rows`, `radix-row`, `bits`, `side`, and `convert`, `convert-keys`, `unit-row`, `date`, `date-way`, `steps`,
+`cal-top`, `cal-days`, `cal-foot`. Roles: `digit`, `operator`, `equals`, `function`, `memory`, `edit`, `tool`,
 `item` (menu rows), `title`, `mark`, `display`, `expression`, `radix`, `bits`, `panel`, `tab`, `history`, `heading`,
-`context`.
+`context`, `amount`, `amount-on`, `unit`, `swap`, `about`, `nav`, `result`, `step-name`, `month`, `weekday`,
+`calendar`, `today`, `bit`.
 
 ## Not like the two calculators
 
-No Convert, RPN or graphs. No `Rand` (an app has no chance numbers); |x| stands there. No compact always-on-top
-window. Programmer: no bit keypad or clickable bits, no ASCII or Unicode view, no memory, no choice between
-arithmetic, logical and through-carry shifts, no hiding of the bits. Trigonometry has no hyperbolic sec, csc, cot.
-A line of history is one line. Factorial is of whole numbers only.
+No RPN or graphs; no currency among the converters (an app has no network). No `Rand` (an app has no chance
+numbers); |x| stands there. No compact always-on-top window. Programmer: no ASCII or Unicode view, no hiding of the
+bits, 1 bits are not lit. No →dms and →deg. A line of history is one line. Factorial is of whole numbers only. A
+number of the memory's list has MC, M+, M− in its menu (right button), not as keys under the pointer. No menu for
+the Mac's Decimal Places or to hide the thousands separator. A number too small to hold shows 0 where Windows says
+Overflow. Converters: Force and Fuel (the Mac's) are listed in both looks; no whimsical units; factors are today's
+exact ones where Microsoft's table holds older or shorter ones (knot, electronvolt, BTU).
+
+## What is Microsoft's
+
+Test cases and the choice of units and of rounding follow [Microsoft's
+calculator](https://github.com/microsoft/calculator) (MIT, commit e6b8a4e): `src/facts_tests.blood` and
+`reckon/src/ms_tests.blood` carry its notice, and so does `src/LICENSE-microsoft-calculator.txt`. No code of it is
+here.

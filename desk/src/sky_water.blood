@@ -1,0 +1,535 @@
+/// Rain on a pane of glass: a few hundred drops with a state, moved on in steps of one length, so that what is
+/// there at a time does not depend on how many pictures were drawn on the way. Lengths are px of a window 1080
+/// high, from the middle of what is seen; a drop's size is its radius `r`, and its water is r^3.
+///
+/// A drop stands until gravity (r^3) and the wind beat the grip of its contact line (r): until r passes the
+/// critical radius of the drop and of the glass where it is, and it goes on until r is well under that again
+/// (contact angle hysteresis: Frenkel 1948, and Nakata, Kakimoto, Nishita 2012, who also have the wind push
+/// beside gravity). Its speed grows with r^2 less the critical one (Bond number less its critical value).
+/// Particles that merge with volume and momentum kept, lean toward wet glass and leave small drops behind are
+/// after Chen, Chen, Wong 2013 ("Real-time simulation of water drops and flows on glass panes") and Kaneda and
+/// others 1993. The film a drop leaves is unstable and breaks into beads (Frenkel; Thiele and others 2002),
+/// which the card draws (weather.wgsl).
+///
+/// Nothing vanishes from one step to the next but what cannot be seen to: water dries by slowly shrinking and is
+/// gone when it has faded out, a drop taken in flows into the one that takes it, a trail has faded before it is
+/// dropped, and a drop runs off the edge. At a bound fewer new ones land.
+namespace desk.app
+
+/// Steps a second, and the most that are made up after a stop: the pane stood still for the rest.
+const WATER_RATE: f32 = 40.0
+const WATER_CATCH_UP: u64 = 40
+/// Bounds, whatever the weather or the size of the window.
+const MOST_DROPS: u64 = 1200
+const MOST_TRAILS: u64 = 900
+/// New drops a second on a window of 1920 by 1080 in the heaviest rain; the least bead a drop leaves, and how fast
+/// a standing drop dries, px a second. A drop fades as it gets smaller than `FADES` and is gone at `DRIED`.
+const RAIN_RATE: f32 = 42.0
+const LEAST_BEAD: f32 = 1.2
+const DRIES: f32 = 0.065
+const FADES: f32 = 1.9
+const DRIED: f32 = 0.5
+/// The critical radius, and the least share of it a sliding drop goes on with.
+const PANE_GRIP: f32 = 9.5
+const LETS_GO: f32 = 0.8
+/// How long two drops take to flow into one, s.
+const FLOWS: f32 = 0.28
+/// How long a wet trail is seen, and steers, s.
+const TRAIL_LASTS: f32 = 11.0
+const WET_LASTS: f32 = 20.0
+/// The wet places: a sheet of cells that comes round again, and the cells of the grid drops are found by.
+const WET_CELL: f32 = 9.0
+const WET_ACROSS: u64 = 256
+const WET_DOWN: u64 = 160
+const NEAR_CELL: f32 = 48.0
+
+@derive(Copy)
+struct Drop {
+    x: f32, y: f32, r: f32
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    /// Its own critical radius, px.
+    grip: f32 = 9.5
+    sliding: bool = false
+    /// Since it took another in, s; where the two were, from its middle, and their radii.
+    joined: f32 = 9.0
+    ax: f32 = 0.0
+    ay: f32 = 0.0
+    bx: f32 = 0.0
+    by: f32 = 0.0
+    ar: f32 = 0.0
+    br: f32 = 0.0
+    /// How far until it leaves a bead, and where its trail was last laid down.
+    bead: f32 = 20.0
+    tx: f32 = 0.0
+    ty: f32 = 0.0
+    seed: f32 = 0.0
+    /// Its number (they are kept in this order), when it landed, s, and the wind then, px a second.
+    id: u32 = 0
+    born: f32 = -100.0
+    slant: f32 = 0.0
+    /// New since the last step: it may lie on another (a standing one is only looked at then, as it cannot come to
+    /// another by itself).
+    fresh: bool = true
+}
+
+/// A piece of wet glass behind a drop, from `x, y` to `x + dx, y + dy`, laid at `born` s.
+@derive(Copy)
+struct Trail { x: f32, y: f32, dx: f32, dy: f32, wide: f32, born: f32, seed: f32 }
+
+/// Water on its way into a drop that is already taking another in: from `x, y` to `tx, ty`, shrinking.
+@derive(Copy)
+struct Taking { x: f32, y: f32, r: f32, tx: f32, ty: f32, born: f32 }
+
+struct Water {
+    /// The steps made, and the time last moved to, in steps; whether it has ever rained on it.
+    steps: u64 = 0
+    asked: u64 = 0
+    rained: bool = false
+    drops: Vec<Drop> = []
+    trails: Vec<Trail> = []
+    takings: Vec<Taking> = []
+    /// The numbers of the drops taken in by others in the last step, and the last number given.
+    taken: Vec<u32> = []
+    numbers: u32 = 0
+    /// The wind across the glass now, px a second toward the right, and the steady share asked for (`Sky.wind`).
+    wind: f32 = 0.0
+    steady: f32 = 0.0
+    /// Until when each place stays wet, s.
+    wet: Vec<f32> = []
+    /// The dice (MINSTD), and the new drops owed.
+    dice: u64 = 20061
+    owed: f32 = 0.0
+    /// Half of what is seen, px.
+    half_w: f32 = 960.0
+    half_h: f32 = 540.0
+    /// A drop slides or flows into another: pictures are wanted often.
+    moving: bool = false
+    /// The grid by which drops find each other: the first in each cell and the next after each, plus one.
+    first: Vec<u32> = []
+    next: Vec<u32> = []
+    across: u64 = 1
+    down: u64 = 1
+}
+
+/// 0 to 1.
+fn Water.roll(mut w: Water) -> f32 {
+    w.dice = (w.dice * 48271) % 2147483647
+    (w.dice % 1000003).to_f32() / 1000003.0
+}
+
+/// 0 to 1 of a place, the same every time.
+fn glass_at(ix: u64, iy: u64) -> f32 {
+    let h = (ix * 7919 + iy * 104729 + ix * iy * 31) % 10007
+    ((h * h + 17 * h) % 10007).to_f32() / 10007.0
+}
+
+/// How much the glass grips at a place, 0.82 to 1.18, smooth over some 40 px: a drop's way over it is uneven.
+fn glass_grip(x: f32, y: f32) -> f32 {
+    let u = std.f32.max(x / 38.0 + 400.0, 0.0)
+    let v = std.f32.max(y / 38.0 + 400.0, 0.0)
+    let fu = std.f32.floor(u)
+    let fv = std.f32.floor(v)
+    let ix = fu.to_u64()
+    let iy = fv.to_u64()
+    let s = (u - fu) * (u - fu) * (3.0 - 2.0 * (u - fu))
+    let t = (v - fv) * (v - fv) * (3.0 - 2.0 * (v - fv))
+    let top = glass_at(ix, iy) * (1.0 - s) + glass_at(ix + 1, iy) * s
+    let low = glass_at(ix, iy + 1) * (1.0 - s) + glass_at(ix + 1, iy + 1) * s
+    0.82 + 0.36 * (top * (1.0 - t) + low * t)
+}
+
+fn wet_cell(x: f32, y: f32) -> u64 {
+    let ix = std.f32.max(x / WET_CELL + 4096.0, 0.0).to_u64() % WET_ACROSS
+    let iy = std.f32.max(y / WET_CELL + 4096.0, 0.0).to_u64() % WET_DOWN
+    iy * WET_ACROSS + ix
+}
+
+fn Water.is_wet(w: Water, x: f32, y: f32, now: f32) -> bool { w.wet[wet_cell(x, y)] > now }
+
+fn volume(r: f32) -> f32 { r * r * r }
+
+fn radius(v: f32) -> f32 { std.f32.pow(std.f32.max(v, 0.0), 1.0 / 3.0) }
+
+/// The strength of gust number `n`, 0 to 1: at random, and the same on the card (weather.wgsl: `gust_at`).
+fn gust_at(n: u64) -> f32 {
+    let k = n % 997
+    ((k * k * 31 + k * 7919) % 10007).to_f32() / 10007.0
+}
+
+/// How fast gusts `long` s apart carry the air at `t`: they carry it `far` px about, each at random.
+fn gust_speed(t: f32, long: f32, far: f32) -> f32 {
+    let u = std.f32.max(t / long, 0.0)
+    let n = std.f32.floor(u)
+    let f = u - n
+    (gust_at(n.to_u64() + 1) - gust_at(n.to_u64())) * 6.0 * f * (1.0 - f) * far / long
+}
+
+/// The wind across the glass at `t` s, px a second of a window 1080 high toward the right: a steady part that
+/// turns round by itself over some minutes, and gusts at random. The wind of the drops and the snow: a flake is
+/// carried by its sum over time (sky.blood: `sky_way`; the card adds the same gusts, weather.wgsl: `gust_way`;
+/// leaves and petals have a field of their own, sky_air.blood). The
+/// day's real wind goes in as `steady` once something says it.
+fn sky_wind(steady: f32, t: f32) -> f32 {
+    3.0 + 55.0 * steady + 20.0 * std.f32.sin(0.02 * t + 1.0) + gust_speed(t, 5.0, 110.0) + gust_speed(t, 1.9, 28.0)
+}
+
+
+/// What the wind pushes a drop with, in the measure of its weight `r * r`: more on the larger (it stands higher),
+/// but less than its weight grows, and as the wind's square.
+fn wind_push(r: f32, wind: f32) -> f32 { r / PANE_GRIP * wind * std.f32.abs(wind) / 45.0 }
+
+/// A drop as it is seen: its middle and radius, and where the water it takes in is from there, and its radius.
+/// It flows from the two (`joined` 0) to the one (`FLOWS`), easing in and out.
+fn drop_seen(d: Drop) -> (f32, f32, f32, f32, f32, f32) {
+    if d.joined >= FLOWS { return (d.x, d.y, d.r, 0.0, 0.0, 0.0) }
+    let left = std.f32.max(d.joined, 0.0) / FLOWS
+    let e = left * left * (3.0 - 2.0 * left)
+    let rest = 1.0 - e
+    (d.x + d.ax * rest, d.y + d.ay * rest, d.ar + (d.r - d.ar) * e, (d.bx - d.ax) * rest, (d.by - d.ay) * rest, d.br * (1.0 - 0.5 * e))
+}
+
+/// The two become one where their water lies together: volume and momentum kept, and the shape flows over from
+/// the two as they were seen to the one.
+fn join_drops(a: Drop, b: Drop) -> Drop {
+    let (big, small) = if a.r >= b.r { (a, b) } else { (b, a) }
+    let va = volume(big.r)
+    let vb = volume(small.r)
+    let all = va + vb
+    let share = vb / all
+    let was = drop_seen(big)
+    let took = drop_seen(small)
+    let out = big
+    out.x = big.x + (small.x - big.x) * share
+    out.y = big.y + (small.y - big.y) * share
+    out.r = radius(all)
+    out.vx = (big.vx * va + small.vx * vb) / all
+    out.vy = (big.vy * va + small.vy * vb) / all
+    out.sliding = big.sliding || small.sliding
+    out.joined = 0.0
+    out.ax = was.0 - out.x
+    out.ay = was.1 - out.y
+    out.bx = took.0 - out.x
+    out.by = took.1 - out.y
+    out.ar = was.2
+    out.br = took.2
+    out
+}
+
+/// Drops `i` and `j` become one, which stays where the larger was in the list.
+fn Water.join(mut w: Water, i: u64, j: u64, now: f32) {
+    let (to, from) = if w.drops[i].r >= w.drops[j].r { (i, j) } else { (j, i) }
+    let big = w.drops[to]
+    let small = w.drops[from]
+    let one = join_drops(big, small)
+    // what either was still taking in goes on into the one
+    for d in [big, small] {
+        if d.joined >= FLOWS { continue }
+        let seen = drop_seen(d)
+        w.takings.push(Taking { x: seen.0 + seen.3, y: seen.1 + seen.4, r: seen.5, tx: one.x, ty: one.y, born: now })
+    }
+    w.taken.push(small.id)
+    w.drops[to] = one
+    w.drops[from].r = 0.0
+}
+
+fn drops_touch(a: Drop, b: Drop) -> bool {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    let reach = (a.r + b.r) * 0.86
+    dx * dx + dy * dy < reach * reach
+}
+
+/// A drop as rain brings it: mostly small, now and then one near its critical size, seldom one past it. The wind
+/// blows more of them onto the side it comes from.
+fn Water.new_drop(mut w: Water, now: f32) -> Drop {
+    let across = w.roll() * 2.0 - 1.0
+    let heaped = std.f32.clamp(w.wind / 45.0, -1.0, 1.0) * 0.35
+    let x = (across - heaped * (1.0 - across * across)) * w.half_w
+    let y = (w.roll() * 2.0 - 1.0) * w.half_h
+    let pick = w.roll()
+    let u = w.roll()
+    let r = if pick < 0.028 { 10.0 + 5.0 * u } else if pick < 0.17 { 5.0 + 4.5 * u } else { 1.6 + 3.6 * u * u }
+    let grip = PANE_GRIP * (0.84 + 0.36 * w.roll())
+    w.numbers += 1
+    Drop { x, y, r, grip, seed: w.roll(), tx: x, ty: y, id: w.numbers, born: now, slant: w.wind }
+}
+
+/// The pane as one first sees it in the rain: some drops standing on it already, and a few seconds of it.
+fn Water.begin(mut w: Water, amount: f32, now: u64) {
+    let from = if now > 200 { now - 200 } else { 0 }
+    w.steps = from
+    w.wind = sky_wind(w.steady, from.to_f32() / WATER_RATE)
+    for _ in 0..w.room(amount * RAIN_RATE * 18.0) {
+        let d = w.new_drop(-100.0)
+        if d.r < d.grip * 0.9 { w.drops.push(d) }
+    }
+    while w.steps < now { w.step(amount) }
+}
+
+/// `n` for a window of 1920 by 1080, for this one: never past the bound.
+fn Water.room(w: Water, n: f32) -> u64 {
+    let size = w.half_w * w.half_h / (960.0 * 540.0)
+    std.f32.clamp(n * size, 0.0, MOST_DROPS.to_f32()).to_u64()
+}
+
+/// Moves the pane on to `t` s in whole steps, in rain of `amount` (0: none: it dries) with the steady wind
+/// `wind` (`Sky.wind`). After a long stop (covered, asleep) it goes on from where it was.
+fn Water.advance(mut w: Water, t: f32, amount: f32, wind: f32, wide: f32, tall: f32) {
+    w.half_w = std.f32.clamp(wide * 0.5, 16.0, 8000.0)
+    w.half_h = std.f32.clamp(tall * 0.5, 16.0, 8000.0)
+    w.steady = wind
+    // (to the nearest: a time on the beat is a whole number of steps but for rounding)
+    let to = std.f32.max(t * WATER_RATE + 0.5, 0.0).to_u64()
+    if w.wet.is_empty() { for _ in 0..WET_ACROSS * WET_DOWN { w.wet.push(0.0) } }
+    if !w.rained {
+        if amount <= 0.0 { return }
+        w.rained = true
+        w.asked = to
+        w.begin(amount, to)
+        return
+    }
+    if to <= w.asked { return }
+    let passed = if to - w.asked > 2 * WATER_CATCH_UP { WATER_CATCH_UP } else { to - w.asked }
+    w.asked = to
+    // a dry pane with no rain on it has nothing to move
+    if amount <= 0.0 && w.pane() == 0 { return }
+    for _ in 0..passed { w.step(amount) }
+}
+
+/// 0: dry; 1: water stands on it; 2: something slides or flows.
+fn Water.pane(w: Water) -> u32 { if w.drops.is_empty() && w.trails.is_empty() && w.takings.is_empty() { 0 } else if w.moving { 2 } else { 1 } }
+
+/// Lays every drop in the grid by which `touching` finds them.
+fn Water.sort(mut w: Water) {
+    w.across = std.f32.ceil(2.0 * w.half_w / NEAR_CELL).to_u64() + 4
+    w.down = std.f32.ceil(2.0 * w.half_h / NEAR_CELL).to_u64() + 4
+    w.first.clear()
+    for _ in 0..w.across * w.down { w.first.push(0) }
+    w.next.clear()
+    for i in 0..w.drops.len() {
+        let c = w.cell_of(w.drops[i].x, w.drops[i].y)
+        w.next.push(w.first[c])
+        w.first[c] = (i + 1).to_u32()
+    }
+}
+
+fn Water.cell_of(w: Water, x: f32, y: f32) -> u64 {
+    let ix = std.f32.clamp((x + w.half_w) / NEAR_CELL + 2.0, 0.0, (w.across - 1).to_f32()).to_u64()
+    let iy = std.f32.clamp((y + w.half_h) / NEAR_CELL + 2.0, 0.0, (w.down - 1).to_f32()).to_u64()
+    iy * w.across + ix
+}
+
+/// One that drop `i` touches; none: `drops.len()`.
+fn Water.touching(w: Water, i: u64) -> u64 {
+    let d = w.drops[i]
+    let c = w.cell_of(d.x, d.y)
+    for row in 0..3u64 {
+        for col in 0..3u64 {
+            if c + row * w.across + col < w.across + 1 { continue }
+            let at = c + row * w.across + col - w.across - 1
+            if at >= w.first.len() { continue }
+            let n = w.first[at]
+            while n != 0 {
+                let j = n.to_u64() - 1
+                // (one taken in this step has no size)
+                if j != i && w.drops[j].r > 0.0 && drops_touch(d, w.drops[j]) { return j }
+                n = w.next[j]
+            }
+        }
+    }
+    w.drops.len()
+}
+
+/// A drop slides, or begins or ceases to, by gravity and the wind.
+fn Water.slide(mut w: Water, i: u64, now: f32, dt: f32) {
+    let d = w.drops[i]
+    let wet = w.is_wet(d.x, d.y + d.r + 4.0, now)
+    // wet glass holds less
+    let crit = d.grip * glass_grip(d.x, d.y) * (if wet { 0.9 } else { 1.0 })
+    let push = wind_push(d.r, w.wind)
+    let drive = std.f32.hypot(d.r * d.r, push)
+    if !d.sliding {
+        if drive <= crit * crit { return }
+        d.sliding = true
+        d.tx = d.x
+        d.ty = d.y
+        d.bead = d.r * 2.0
+    }
+    let least = crit * LETS_GO
+    let want = if drive <= least * least { 0.0 } else { std.f32.min(14.0 + 1.25 * (drive - least * least), 430.0) }
+    // toward the side that grips less, and toward wet glass ahead
+    let side = d.r + 6.0
+    let uneven = glass_grip(d.x - side, d.y + side) - glass_grip(d.x + side, d.y + side)
+    let lure = (if w.is_wet(d.x + side, d.y + 2.0 * side, now) { 0.22 } else { 0.0 }) - (if w.is_wet(d.x - side, d.y + 2.0 * side, now) { 0.22 } else { 0.0 })
+    let across = want * (push / std.f32.max(drive, 1.0) + std.f32.clamp(2.3 * uneven + lure, -0.7, 0.7))
+    let down = want * d.r * d.r / std.f32.max(drive, 1.0)
+    d.vy += (down - d.vy) * std.f32.min(dt / (if down < d.vy { 0.12 } else { 0.3 }), 1.0)
+    d.vx += (across - d.vx) * std.f32.min(dt / 0.2, 1.0)
+    if want == 0.0 && std.f32.hypot(d.vx, d.vy) < 7.0 {
+        d.sliding = false
+        d.vx = 0.0
+        d.vy = 0.0
+        w.drops[i] = d
+        return
+    }
+    let went = std.f32.hypot(d.vx, d.vy) * dt
+    d.x += d.vx * dt
+    d.y += d.vy * dt
+    // its film stays on the glass
+    d.r = std.f32.max(d.r - went * 0.0048, 1.0)
+    for k in 0..3u64 {
+        let x = d.x + (k.to_f32() - 1.0) * d.r * 0.6
+        w.wet[wet_cell(x, d.y)] = now + WET_LASTS
+    }
+    d.bead -= went
+    if d.bead <= 0.0 {
+        let r = d.r * (0.17 + 0.17 * w.roll())
+        if r >= LEAST_BEAD && w.drops.len() < MOST_DROPS {
+            let bx = d.x + (w.roll() - 0.5) * d.r * 0.7
+            // behind it, clear of it
+            let by = d.y - d.r - r - 2.0
+            w.numbers += 1
+            w.drops.push(Drop { x: bx, y: by, r, grip: d.grip, seed: w.roll(), id: w.numbers })
+            d.r = radius(volume(d.r) - volume(r))
+        }
+        d.bead = d.r * (1.4 + 3.4 * w.roll())
+    }
+    let dx = d.x - d.tx
+    let dy = d.y - d.ty
+    if dx * dx + dy * dy > 324.0 {
+        // (with no room no more trail is laid, until what there is has dried)
+        if w.trails.len() < MOST_TRAILS { w.trails.push(Trail { x: d.tx, y: d.ty - d.r * 0.5, dx, dy, wide: d.r * 0.5, born: now, seed: d.seed }) }
+        d.tx = d.x
+        d.ty = d.y
+    }
+    w.drops[i] = d
+}
+
+fn Water.step(mut w: Water, amount: f32) {
+    let dt: f32 = 1.0 / WATER_RATE
+    w.steps += 1
+    let now = w.steps.to_f32() * dt
+    w.wind = sky_wind(w.steady, now)
+    w.taken.clear()
+    let most = w.room(amount * 1100.0)
+    // when the rain has stopped the pane dries sooner, and when it is all but full the specks do
+    let dries = DRIES * (if amount <= 0.0 { 3.0 } else { 1.0 })
+    let crowded = amount > 0.0 && w.drops.len() * 10 > most * 9
+    let count = w.drops.len()
+    for i in 0..count {
+        let d = w.drops[i]
+        d.joined = std.f32.min(d.joined + dt, 9.0)
+        if !d.sliding { d.r -= (if crowded && d.r < 3.0 { 4.0 * dries } else { dries }) * dt }
+        w.drops[i] = d
+        if d.sliding || d.r > d.grip * 0.66 { w.slide(i, now, dt) }
+    }
+    // the rain
+    w.owed += amount * RAIN_RATE * dt * (w.half_w * w.half_h / (960.0 * 540.0))
+    while w.owed >= 1.0 {
+        w.owed -= 1.0
+        let d = w.new_drop(now)
+        if w.drops.len() < most {
+            w.drops.push(d)
+            continue
+        }
+        // on a full pane a drop only stays where it falls into another
+        for j in 0..w.drops.len() {
+            if w.drops[j].r > 0.0 && drops_touch(w.drops[j], d) {
+                let there = w.drops[j]
+                let one = join_drops(there, d)
+                // (the one that was there keeps its number and place)
+                one.id = there.id
+                w.drops[j] = one
+                break
+            }
+        }
+    }
+    // who touches becomes one: the sliding ones eat what is in their way, and a new or grown one its neighbour
+    w.sort()
+    for i in 0..w.drops.len() {
+        let d = w.drops[i]
+        if d.r <= 0.0 || !(d.sliding || d.fresh || d.joined < FLOWS) { continue }
+        let j = w.touching(i)
+        if j < w.drops.len() { w.join(i, j, now) }
+    }
+    let moving = false
+    // gone: taken in, dried to nothing, or run off the pane
+    let kept: u64 = 0
+    for i in 0..w.drops.len() {
+        let d = w.drops[i]
+        if d.r < DRIED || d.y - d.r > w.half_h || std.f32.abs(d.x) - d.r > w.half_w || d.y + d.r < -w.half_h - 40.0 { continue }
+        if d.sliding || d.joined < 0.7 { moving = true }
+        if d.fresh || kept != i {
+            d.fresh = false
+            w.drops[kept] = d
+        }
+        kept += 1
+    }
+    w.drops.truncate(kept)
+    let left: u64 = 0
+    for i in 0..w.takings.len() {
+        if now - w.takings[i].born >= FLOWS { continue }
+        if left != i { w.takings[left] = w.takings[i] }
+        left += 1
+    }
+    w.takings.truncate(left)
+    // a trail goes when it has faded out
+    let wet: u64 = 0
+    for i in 0..w.trails.len() {
+        if now - w.trails[i].born >= TRAIL_LASTS { continue }
+        if wet != i { w.trails[wet] = w.trails[i] }
+        wet += 1
+    }
+    w.trails.truncate(wet)
+    w.moving = moving || !w.takings.is_empty()
+}
+
+/// One mark the card draws (weather.wgsl: `Mark`): twelve numbers.
+fn push_mark(mut out: Vec<f32>, a: [f32; 4], b: [f32; 4], c: [f32; 4]) {
+    for v in a { out.push(v) }
+    for v in b { out.push(v) }
+    for v in c { out.push(v) }
+}
+
+/// The pane as marks for the card, on the ground around `mid` with `unit` plane px to one of its own: the trails
+/// under the drops.
+fn Water.marks(w: Water, mid: [f32; 2], unit: f32) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity((w.drops.len() + w.trails.len() + w.takings.len()) * engine.ffi.MARK_WORDS)
+    let now = w.steps.to_f32() / WATER_RATE
+    for t in w.trails {
+        let age = (now - t.born) / TRAIL_LASTS
+        push_mark(mut out, [mid[0] + t.x * unit, mid[1] + t.y * unit, t.wide * unit, 1.0], [t.dx * unit, t.dy * unit, std.f32.clamp(age, 0.0, 1.0), t.seed], [0.0, 0.0, 0.0, 0.0])
+    }
+    for g in w.takings {
+        let left = std.f32.clamp((now - g.born) / FLOWS, 0.0, 1.0)
+        let e = left * left * (3.0 - 2.0 * left)
+        push_mark(mut out, [mid[0] + (g.x + (g.tx - g.x) * e) * unit, mid[1] + (g.y + (g.ty - g.y) * e) * unit, g.r * (1.0 - 0.6 * e) * unit, 0.0], [0.0, 0.0, 0.0, 1.0], [0.0, 0.3, 0.0, 1.0 - e * e])
+    }
+    for d in w.drops {
+        let speed = std.f32.hypot(d.vx, d.vy)
+        // small when it sits, longer the faster and the heavier it slides, pointed at its tail
+        let sag = std.f32.clamp((d.r - 5.0) / 9.0, 0.0, 1.0)
+        let pace = std.f32.clamp(speed / 300.0, 0.0, 1.0)
+        // it lands as a streak along the wind it came with, and stays a little oval
+        let age = std.f32.max(now - d.born, 0.0)
+        let blown = std.f32.min(std.f32.abs(d.slant) / 60.0, 0.9)
+        let streak = blown * (0.2 + (if age < 3.0 { 0.75 * std.f32.exp(-age / 0.2) } else { 0.0 }))
+        let stretch = 1.0 + 0.04 * (d.seed - 0.3) + 0.07 * sag + 0.32 * pace + streak * (1.0 - pace)
+        // leaning as the wind threw it, and once it slides the way it goes
+        let landed = std.f32.atan2(d.slant, 90.0)
+        let going = std.f32.clamp(speed / 40.0, 0.0, 1.0)
+        let lean = landed + (std.f32.atan2(d.vx, std.f32.max(d.vy, 1.0)) - landed) * going
+        let pointed = std.f32.max(std.f32.clamp(pace * 2.0, 0.0, 1.0), d.seed * 0.4) * sag
+        let (x, y, r, ox, oy, other) = drop_seen(d)
+        let wobble: f32 = 0.0
+        if d.joined < 0.7 {
+            // it rings a little, along the way the two met
+            let along = if std.f32.abs(d.bx - d.ax) > std.f32.abs(d.by - d.ay) { -1.0 } else { 1.0 }
+            wobble = along * 0.2 * std.f32.exp(-d.joined / 0.2) * std.f32.sin(28.0 * d.joined)
+        }
+        let there = std.f32.clamp((d.r - DRIED) / (FADES - DRIED), 0.0, 1.0)
+        push_mark(mut out, [mid[0] + x * unit, mid[1] + y * unit, r * unit, 0.0], [ox * unit, oy * unit, other * unit, stretch + wobble], [lean, d.seed, pointed, there])
+    }
+    move out
+}

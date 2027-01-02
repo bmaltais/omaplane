@@ -1,0 +1,186 @@
+/// Extract All for zip, run as Compress is (desktop_make.blood): one program at a time beside the loop, into a hidden
+/// folder of our own that is given a name only when it is whole. It is listed first (how much and how many), then
+/// unpacked (`bsdtar` writes nothing through a link or to `..`), then its links are judged: one that could lead out of
+/// the new folder is taken away.
+namespace desk.app
+
+/// No archive holds more than this once unpacked, nor more files and folders.
+const UNPACK_MOST_BYTES: u64 = 68719476736
+const UNPACK_MOST_FILES: u64 = 200000
+/// What a listing may say (some 100 bytes a file).
+const UNPACK_LISTING_MOST: u64 = 40000000
+const FINDER: str = "/usr/bin/find"
+
+const UNPACK_LIST: u32 = 1
+const UNPACK_OUT: u32 = 2
+const UNPACK_LINKS: u32 = 3
+
+fn is_zip(name: str) -> bool { name.len() > 4 && std.text.ascii_lower_str(name[name.len() - 4..name.len()].clone()) == ".zip" }
+
+fn zip_begins(path: str) -> bool needs { std.sys.Fs } {
+    // (a pipe under that name is not waited for)
+    let fd = std.sys.Fs.open(path, .ReadNonBlock) catch { std.sys.IoError { .. } => { return false } }
+    let head = std.bytes.Bytes.with_capacity(2)
+    let got: u64 = std.sys.Fs.read_at(fd, 0, 2, mut head) catch { std.sys.IoError { .. } => 0u64 }
+    // a close that fails makes it one we do not unpack
+    let shut: bool = try { std.sys.Fs.close(move fd)?; true } catch { std.sys.IoError { .. } => false }
+    shut && got == 2 && head.byte(0) == 'P' && head.byte(1) == 'K'
+}
+
+/// Whether `path` is an app in one file (an AppImage of the second kind, told by its own mark and its name) that the
+/// person has allowed to run. Any other program is never run for being one.
+fn appimage_runs(path: str) -> bool needs { std.sys.Fs, desk.ffi.Proc } {
+    if path.len() < 10 || std.text.ascii_lower_str(path[path.len() - 9..path.len()].clone()) != ".appimage" { return false }
+    let fd = std.sys.Fs.open(path, .ReadNonBlock) catch { std.sys.IoError { .. } => { return false } }
+    let head = std.bytes.Bytes.with_capacity(11)
+    let got: u64 = std.sys.Fs.read_at(fd, 0, 11, mut head) catch { std.sys.IoError { .. } => 0u64 }
+    let shut: bool = try { std.sys.Fs.close(move fd)?; true } catch { std.sys.IoError { .. } => false }
+    shut && got == 11 && head.byte(1) == 'E' && head.byte(2) == 'L' && head.byte(3) == 'F' && head.byte(8) == 'A' && head.byte(9) == 'I' && head.byte(10) == 2 && desk.ffi.Proc.access(c_path(path), 1) == 0
+}
+
+/// What `app.start` is given to open the file `path`: itself when it is such an app, else the person's default program.
+fn opening_line(path: str) -> str needs { std.sys.Fs, desk.ffi.Proc } { if appimage_runs(path) { shell_quoted(path) } else { "xdg-open ${shell_quoted(path)}" } }
+
+/// Starts unpacking `from` into a new folder beside it, named as it is without ".zip". `single`: an archive of one
+/// thing gives that thing alone, as on a Mac.
+fn unzip_start(from: str, single: bool, most_bytes: u64, most_files: u64) -> Result<Copying, str> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    if !there(from) { return .Err("it is no longer there") }
+    // the zip's own first bytes: bsdtar would take another kind of archive under this name too
+    if !zip_begins(from) { return .Err("it is not a zip") }
+    let folder = folder_of(from)
+    let file = last_name(from)
+    let scratch = "$folder/.omaplane-copy-${std.perf.now_ns()}"
+    if !make_new(scratch, 448u32) { return .Err("the folder cannot be written") }
+    let argv: Vec<str> = [PACKER.clone(), "--passphrase", "-", "-tvf", from.clone()]
+    match job_start(PACKER.clone(), move argv, ["LC_ALL=C.UTF-8"], 0u64, true) {
+        .Ok(started) => {
+            let job = started.clone()
+            job.most = UNPACK_LISTING_MOST
+            let name: str = if is_zip(file) { file[0..file.len() - 4].clone() } else { "Archive" }
+            .Ok(Copying { job: move job, scratch: scratch.clone(), part: "$scratch/part", folder, name, dir: true, numbered: true, since: std.perf.now_ns(), unpack: UNPACK_LIST, archive: from.clone(), single, most_bytes, most_files })
+        }
+        .Err(why) => {
+            let _ = desk.ffi.Proc.rmdir(c_path(scratch))
+            .Err(why.clone())
+        }
+    }
+}
+
+/// How many entries a listing of `bsdtar -tvf` names, and their bytes together.
+fn listing_sum(said: str) -> (u64, u64) {
+    let files: u64 = 0
+    let bytes: u64 = 0
+    for line in said.lines() {
+        if line.len() < 10 || !"-dlhcbps".contains(line[0..1].clone()) { continue }
+        // mode, links, owner, group, size
+        let word: u64 = 0
+        let at: u64 = 0
+        while at < line.len() && word < 5 {
+            while at < line.len() && line.byte(at) == ' ' { at += 1 }
+            let from = at
+            while at < line.len() && line.byte(at) != ' ' { at += 1 }
+            if word == 4 {
+                files += 1
+                let n = line[from..at].clone().parse_i64() ?? 0
+                if n > 0 { bytes = std.num.min(bytes + std.num.min(n.to_u64(), 1u64 << 50), 1u64 << 60) }
+            }
+            word += 1
+        }
+    }
+    (files, bytes)
+}
+
+/// Whether a link at `at` (a path under the new folder) that says `to` cannot lead out of it: a relative target whose
+/// `..` all come first and climb no higher than the folder. What it then goes down through is a real folder or another
+/// link that stays, so no chain of them leads out either.
+fn link_stays(at: str, to: str) -> bool {
+    if to.is_empty() || to.starts_with("/") { return false }
+    let depth: u64 = std.text.split(at, "/").len() - 1
+    let ups: u64 = 0
+    let down = false
+    for piece in std.text.split(to, "/") {
+        if piece == ".." {
+            if down { return false }
+            ups += 1
+        } else if !piece.is_empty() && piece != "." {
+            down = true
+        }
+    }
+    ups <= depth
+}
+
+/// The program of the step under way has ended. None while another goes on.
+fn Copying.unpacked(mut c: Copying, ended: Ended) -> Option<Result<str, str>> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    if ended.end != .Fine {
+        let why: str = if ended.said.contains("assphrase") || ended.said.contains("ncrypt") { "it is protected by a password" } else if c.unpack == UNPACK_OUT { "it is damaged, or names a place outside its folder, or there is no room" } else { "it could not be read" }
+        return c.cleared(why)
+    }
+    if c.unpack == UNPACK_LIST {
+        let (files, bytes) = listing_sum(ended.said)
+        if ended.said.len() >= UNPACK_LISTING_MOST || files > c.most_files { return c.cleared("it holds too many files") }
+        if bytes > c.most_bytes { return c.cleared("it would take too much room") }
+        if !make_new(c.part, 511u32) { return c.cleared("the folder cannot be written") }
+        let argv: Vec<str> = [PACKER.clone(), "--passphrase", "-", "-x", "--no-same-owner", "--no-same-permissions", "-f", c.archive.clone(), "-C", c.part.clone()]
+        match job_start(PACKER.clone(), move argv, ["LC_ALL=C.UTF-8"], 0u64, true) {
+            .Ok(job) => {
+                c.job = move job
+                c.unpack = UNPACK_OUT
+                // what there is of it is measured against what the listing said
+                c.from = c.archive.clone()
+                c.total = std.num.max(bytes, 1u64)
+                .None
+            }
+            .Err(why) => c.cleared(why)
+        }
+    } else if c.unpack == UNPACK_OUT {
+        c.from = ""
+        let argv: Vec<str> = [FINDER.clone(), c.part.clone(), "-mindepth", "1", "!", "-type", "d", "!", "-type", "f", "-printf", "%y\\0%P\\0%l\\0"]
+        match job_start(FINDER.clone(), move argv, [], 0u64, true) {
+            .Ok(job) => {
+                c.job = move job
+                c.unpack = UNPACK_LINKS
+                .None
+            }
+            .Err(why) => c.cleared(why)
+        }
+    } else {
+        c.unpack_named(ended.said)
+    }
+}
+
+/// The links that could lead out are taken away, and what was unpacked gets its name.
+fn Copying.unpack_named(mut c: Copying, found: str) -> Option<Result<str, str>> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    if found.len() >= JOB_MOST { return c.cleared("it holds too many links") }
+    let words = std.text.split(found, "\u{0}")
+    let links: u64 = 0
+    let i: u64 = 0
+    while i + 2 < words.len() {
+        // a link that stays is kept; another, and a pipe or a device, is not
+        let keep = words[i] == "l" && link_stays(words[i + 1], words[i + 2])
+        if keep { links += 1 } else if desk.ffi.Proc.unlink(c_path("${c.part}/${words[i + 1]}")) != 0 { return c.cleared("a link in it could not be taken away") }
+        i += 3
+    }
+    let from: str = c.part.clone()
+    let name: str = c.name.clone()
+    let dir = true
+    // (with links kept it stays in its folder, where they were judged)
+    if c.single && links == 0 {
+        let inside = std.sys.Fs.list_lossless(c.part) catch { std.sys.IoError { .. } => { return c.cleared("it could not be read") } }
+        if inside.entries.len() == 1 && inside.invalid.is_empty() {
+            name = inside.entries[0].name.clone()
+            from = "${c.part}/$name"
+            dir = is_folder(from)
+        }
+    }
+    for n in 0..1000u64 {
+        let to = "${c.folder}/${numbered_name(name, dir, n)}"
+        let why = move_new(from, to)
+        if why == TAKEN { continue }
+        if !why.is_empty() { return c.cleared(why) }
+        // empty now (one that is not stays)
+        let _ = desk.ffi.Proc.rmdir(c_path(c.part))
+        let _ = desk.ffi.Proc.rmdir(c_path(c.scratch))
+        return .Some(.Ok(to))
+    }
+    c.cleared("there are too many of that name")
+}

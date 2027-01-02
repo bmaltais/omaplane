@@ -1,0 +1,163 @@
+/// The preview pane: a column at the right of the icons or the list that shows what is chosen (Finder's Show Preview,
+/// Explorer's Details pane). The column view's preview is drawn by the same hand. Its sizes, words and key are the
+/// look's (`pane_*`).
+namespace desk.app
+
+/// What is said of what is chosen: a name, the line under it, and rows of a word and its value.
+struct PaneSaid { name: str = "", line: str = "", rows: Vec<(str, str)> = [] }
+
+/// What stands round the chosen: the window's folder and what it lists, where the one chosen or else the folder lies
+/// ("": nowhere), and the one's date as the look writes it ("": not known).
+struct PaneAround { folder: str = "", items: str = "", above: str = "", modified: str = "" }
+
+/// What is said of `chosen`: none (then of the folder), one, or several (how many, and their size together; a folder
+/// among them has no size to add).
+fn pane_said(chosen: [FileEntry], around: PaneAround, look: BrowseLook) -> PaneSaid {
+    let out = PaneSaid {}
+    if chosen.is_empty() {
+        out.name = around.folder.clone()
+        out.line = around.items.clone()
+        if !around.above.is_empty() { out.rows = [("Kind", look.folder_kind.clone()), ("Where", around.above.clone())] }
+        return out
+    }
+    if chosen.len() > 1 {
+        out.name = items_said(chosen.len())
+        if !chosen.any({ e => e.dir }) {
+            let all: u64 = 0
+            for e in chosen { all += e.size }
+            out.line = if look.sizes_kb { size_kb(all) } else { size_said(all) }
+        }
+        return out
+    }
+    let e: FileEntry = chosen[0].clone()
+    let kind: str = if e.dir { look.folder_kind.clone() } else { entry_kind(e) }
+    let size: str = if e.dir { "" } else if look.sizes_kb { size_kb(e.size) } else { size_said(e.size) }
+    out.name = e.name.clone()
+    out.line = if size.is_empty() { kind.clone() } else { "$kind – $size" }
+    let rows: [(str, str)] = [("Modified", around.modified.clone()), ("Size", size), ("Kind", kind), ("Where", around.above.clone()), ("Tags", std.text.join(e.tags, ", "))]
+    for row in rows { if !row.1.is_empty() { out.rows.push((row.0.clone(), row.1.clone())) } }
+    out
+}
+
+fn items_said(n: u64) -> str { if n == 1 { "1 item" } else { "$n items" } }
+
+/// `name` on at most `most` lines of about `room` letters, cut as the icons' names are; the last has what is left.
+fn browse_lines(name: str, room: u64, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let rest: str = name.clone()
+    while out.len() + 1 < most {
+        let (one, two) = browse_two(rest, room)
+        out.push(one)
+        if two.is_empty() { return out }
+        rest = two
+    }
+    out.push(rest)
+    out
+}
+
+/// How wide the pane stands beside files that have `across` between them; 0: not at all. One that would leave them
+/// less than the look's least is left out.
+fn pane_wide(on: bool, look: BrowseLook, across: f32) -> f32 {
+    if !on || look.pane <= 0.0 || across - look.pane < look.pane_beside { return 0.0 }
+    look.pane
+}
+
+/// How many the window lists (what a folder opened in place holds is not the window's).
+fn Page.browse_count(p: Page, k: u64) -> u64 {
+    let w: FilesWin = p.plane.browse.wins[k].brief()
+    let n: u64 = 0
+    for e in p.plane.browse.wins[k].shown { if !w.find.text.is_empty() || virtual_folder(w.folder) || !e.file.contains("/") { n += 1 } }
+    n
+}
+
+/// The picture, the name, the line and the rows of `chosen` (none: of the window's folder), in the room `room` by
+/// `high` from `x`, `y`.
+fn Page.browse_about(mut p: Page, k: u64, mut l: Laid, x: f32, y: f32, room: f32, high: f32, chosen: [FileEntry]) {
+    let look = p.plane.browse.look.clone()
+    let w: FilesWin = p.plane.browse.wins[k].brief()
+    let folder: str = w.folder.clone()
+    // (the top, what is no folder, and the bin lie nowhere)
+    let above: str = if virtual_folder(folder) || folder == "/" || folder == "${p.plane.browse.trash}/files" { "" } else { p.browse_called(folder_of(folder)) }
+    let modified: str = ""
+    let short: str = ""
+    let seen: Vec<FileEntry> = []
+    for e in chosen { seen.push(e.clone()) }
+    // (the gallery shows the picture large beside this: it is not said twice)
+    let pictured = w.view != VIEW_GALLERY
+    let pad = look.pane_pad
+    let side = std.f32.max(std.f32.min(std.f32.min(room - pad * 2.0, look.pane_picture), high * 0.48), 16.0)
+    let icon: str = "text-x-generic"
+    let thumb: str = ""
+    if seen.is_empty() {
+        icon = p.browse_folder_icon(folder)
+    } else if seen.len() == 1 {
+        let e: FileEntry = seen[0].clone()
+        let path = p.browse_path(k, e.file)
+        above = p.browse_called(folder_of(path))
+        modified = p.browse_said("modified", e)
+        short = p.browse_short(e)
+        if modified == "—" { modified = "" }
+        icon = if e.dir { p.browse_folder_icon(path) } else { p.file_icon(path, e.modified, kind_icon(e.file)) }
+        if pictured { thumb = p.browse_thumb(k, e, side) }
+        seen[0].name = p.file_shown(e.name)
+    }
+    // (a folder not yet read is not said to be empty)
+    let items: str = if w.got != w.serial { "" } else { items_said(p.browse_count(k)) }
+    let said = pane_said(seen.view_of(), PaneAround { folder: p.browse_called(folder), items, above, modified }, look)
+    let from = l.parts.len()
+    let top = y + look.pane_top
+    if pictured { l.picture("preview", x + (room - side) * 0.5, top, side, if thumb.is_empty() { icon } else { thumb }, icon) }
+    let wide = room - pad * 2.0
+    let size = look.text + 2.0
+    let at = top + if pictured { side + 22.0 } else { 0.0 }
+    let n: u64 = 0
+    for line in browse_lines(said.name, std.num.max((wide / (size * 0.56)).to_u64(), 6u64), 3u64) {
+        let _ = l.said("preview-name:$n", x + pad, at, wide, line, size, engine.palette.INK, 600u32, 0.0)
+        at += size + 4.0
+        n += 1
+    }
+    // (the line's middle: 20 under a name of one line)
+    at += 16.0 - size
+    let _ = l.said("preview-kind", x + pad, at, wide, said.line, look.text - 1.0, engine.palette.MUTE, 400u32, 0.0)
+    if !said.rows.is_empty() {
+        let _ = l.said("preview-info", x + pad, at + 28.0, wide, look.pane_title, look.text, engine.palette.INK, 700u32, 0.0)
+        let m: u64 = 0
+        for row in said.rows {
+            let ry = at + 28.0 + look.pane_row + m.to_f32() * look.pane_row
+            l.line("preview-rule:$m", x + pad, ry - look.pane_row * 0.5, wide, 1.0)
+            let _ = l.said("preview-key:$m", x + pad, ry, look.pane_label, row.0, look.text - 1.0, engine.palette.MUTE, 400u32, 0.0)
+            let n = l.said("preview-value:$m", x + pad + look.pane_label, ry, wide - look.pane_label, row.1, look.text - 1.0, engine.palette.INK, 400u32, 2.0)
+            if row.0 == "Modified" { l.parts[n].short = short.clone() }
+            m += 1
+        }
+    }
+    l.clipped(from, y, y + high)
+}
+
+/// The pane of window `k`, `wide` by `high` from `x`, `y`.
+fn Page.browse_pane_parts(mut p: Page, k: u64, mut l: Laid, x: f32, y: f32, wide: f32, high: f32) {
+    if wide <= 0.0 { return }
+    let picked: Map<str, bool> = Map.new()
+    for f in p.plane.browse.wins[k].picked { picked.insert(f.clone(), true) }
+    let chosen: Vec<FileEntry> = []
+    for e in p.plane.browse.wins[k].shown { if picked.contains(e.file) { chosen.push(e.clone()) } }
+    l.line("pane-line", x, y, 1.0, high)
+    // a press here is not the ground's, which would let the choice go
+    let _ = l.hit("pane", x, y, wide, high, 1u32)
+    p.browse_about(k, mut l, x, y, wide, high, chosen.view_of())
+}
+
+/// The row of the View menu that shows the pane and takes it away; the column view has a preview of its own, and the
+/// gallery always has the pane.
+fn Page.browse_pane_row(p: Page, group: u32, view: u32) -> desk.scene.MenuRow {
+    let look = p.plane.browse.look.clone()
+    let row = files_row(group, look.pane_called, "preview-pane", if look.pane_key == "alt" { "Alt+Shift+P" } else { "Ctrl+Shift+P" }, view != VIEW_COLUMNS && view != VIEW_GALLERY)
+    row.mark = p.plane.browse.pane || view == VIEW_GALLERY
+    row
+}
+
+/// The pane comes or goes, and stays so.
+fn Page.browse_pane_turn(mut p: Page) needs { std.sys.Fs } {
+    p.plane.browse.pane = !p.plane.browse.pane
+    p.browse_view_keep("pane", if p.plane.browse.pane { "1" } else { "0" })
+}

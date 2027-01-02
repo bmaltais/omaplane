@@ -1,0 +1,82 @@
+namespace desk.app
+
+/// A listing as `lsblk -J -l -b` writes it, one line per device's fields.
+fn drives_said(devices: Vec<str>) -> str {
+    let all: str = ""
+    for d in devices { all = if all.is_empty() { d.clone() } else { "$all,$d" } }
+    "{\"blockdevices\": [$all]}"
+}
+
+fn drive_or_null(t: str) -> str { if t.is_empty() { "null" } else { "\"$t\"" } }
+
+fn drive_line(kname: str, kind: str, size: u64, system: str, label: str, at: str, part: str, uuid: str) -> str {
+    "{\"kname\":\"$kname\",\"type\":\"$kind\",\"size\":$size,\"fstype\":${drive_or_null(system)},\"uuid\":${drive_or_null(uuid)},\"label\":${drive_or_null(label)},\"mountpoints\":[${drive_or_null(at)}],\"parttype\":${drive_or_null(part)},\"maj:min\":\"250:1\"}"
+}
+
+fn drives_said_of(all: [SidePlace]) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in all { out.push("${s.path}=${s.name}") }
+    out
+}
+
+test "files drives: those with a file system and mounted nowhere, by label or size" {
+    let said = drives_said([
+        drive_line("sdx", "disk", 250059350016, "", "", "", "", "")
+        drive_line("sdx1", "part", 250059350016, "ntfs", "", "", "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7", "A")
+        drive_line("sdx2", "part", 500000000, "vfat", "ESP", "", "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "B")
+        drive_line("sdx3", "part", 900000000, "ntfs", "Recovery", "", "0x27", "C")
+        drive_line("sdy1", "part", 4000000000000, "ext4", "My Archive", "", "", "D")
+        drive_line("sdy2", "part", 8000000000, "swap", "", "", "", "E")
+        drive_line("sdy3", "part", 8000000000, "crypto_LUKS", "", "", "", "F")
+        drive_line("sdy4", "part", 8000000000, "LVM2_member", "", "", "", "G")
+        drive_line("sdy5", "part", 8000000000, "linux_raid_member", "", "", "", "H")
+        drive_line("sdz1", "part", 8000000000, "exfat", "Mounted", "/run/media/robin/Mounted", "", "I")
+        drive_line("loop0", "loop", 8000000000, "ext4", "Loop", "", "", "J")
+        drive_line("nvme9n1p1", "part", 1500000000000, "btrfs", "", "/", "", "K")
+        drive_line("nvme8n1p1", "part", 1500000000000, "btrfs", "", "", "", "K")
+        drive_line("nvme7n1p1", "part", 1500000000000, "btrfs", "", "", "", "L")
+        drive_line("nvme6n1p1", "part", 1500000000000, "btrfs", "", "", "", "L")
+        drive_line("sdw1", "part", 960197124096, "ext4", "   ", "", "", "M")
+    ])
+    let .Some(all) = drive_devices(said) else {
+        assert false
+        return
+    }
+    assert drives_said_of(drives_unmounted(all.view_of()).view_of()) == ["/dev/sdx1=250 GB drive", "/dev/sdy1=My Archive", "/dev/nvme7n1p1=1.5 TB drive", "/dev/sdw1=960 GB drive"]
+    assert drive_devices("lsblk: no such thing") is .None
+}
+
+test "files drives: a label with control characters is one name on one line, and forges no device" {
+    let said = drives_said([drive_line("sdx1", "part", 16000000000, "vfat", "a\\n\\u001b[31mb\\u202Ec\\\"}]}", "", "", "A")])
+    let .Some(all) = drive_devices(said) else {
+        assert false
+        return
+    }
+    let found = drives_unmounted(all.view_of())
+    assert found.len() == 1 && found[0].name == "a  [31mbc\"}]}"
+}
+
+test "files drives: only a kernel's device name is handed to the mount" {
+    for good in ["/dev/sda1", "/dev/nvme0n1p2", "/dev/mmcblk0p1", "/dev/dm-0", "/dev/sr0"] { assert drive_device_good(good) }
+    for bad in ["", "/dev/", "sda1", "/dev/sda1 ", "/dev/../etc", "/dev/disk/by-label/x", "/dev/-b", "/dev/Sda", "/dev/sda;ls", "/dev/sda\n", "/dev/1", "/dev/abcdefghijklmnopqrstuvwxyzabcdefg"] { assert !drive_device_good(bad) }
+}
+
+test "files drives: what udisks is told to ignore, and why a mount did not happen" {
+    assert drive_ignored("I:1\nE:UDISKS_IGNORE=1\n") && !drive_ignored("E:UDISKS_IGNORE=0\n") && !drive_ignored("")
+    let dismissed = "Error mounting /dev/sdx1: GDBus.Error:org.freedesktop.UDisks2.Error.NotAuthorizedDismissed: The authentication dialog was dismissed\n"
+    assert drive_why("Stick", dismissed, false) == "Stick was not mounted: the password was not given"
+    assert drive_why("Stick", "GDBus.Error:org.freedesktop.UDisks2.Error.NotAuthorized: Not authorized", false) == "Stick was not mounted: it was not allowed"
+    assert drive_why("Stick", "GDBus.Error:org.freedesktop.UDisks2.Error.AlreadyMounted: already", false) == ""
+    assert drive_why("Stick", "", true) == "Stick was not mounted: it took too long"
+    assert drive_why("Stick", "wrong fs type, bad option", false) == "Stick could not be mounted"
+}
+
+test "files window: a hidden session is given no drive of this computer, mounted or not" {
+    provide { std.sys.Host } {
+        // what every hidden session is started by; a check that wants drives hands in made-up ones over these
+        let script: str = said_in("tools/headless.sh") ?? ""
+        assert script.contains("\nexport OMAPLANE_FILES_DRIVES=\"$${OMAPLANE_FILES_DRIVES:-0}\"\n")
+        assert script.contains("\nexport OMAPLANE_FILES_MOUNTS=\"$${OMAPLANE_FILES_MOUNTS:-$$dir/mounts}\"\n")
+        assert script.contains("\n: >\"$$dir/mounts\"\n")
+    }
+}

@@ -1,0 +1,436 @@
+/// What the desk is given for a frame: `ui`'s planes, brought down to a list of four shapes in the order they are
+/// painted, each with its clip (desk/src/ownui_frame.blood reads it). What `ui`'s layers, bands, wrapping and
+/// colours mean is settled here, with the `ui` the app was built with; the desk's list stays as it is when `ui`'s
+/// planes change.
+///
+/// All numbers are words of 32 bits, low byte first, lengths in `ui`'s points as `f32`, colours as 0xRRGGBBAA:
+///   header  MAGIC, flags, wake in ms, shapes, bytes of text, bytes copied, bytes said, elements
+///   shape   kind, clip x y w h, clip radius, then by kind (20 words in all)
+///     box    x y w h, radii tl tr br bl, border width, fill, border colour, shadow blur, shadow down, shadow alpha
+///     text   x, baseline, width, 0, offset in the text, length, size, weight's row (0..4), 0, colour
+///     line   x0 y0 x1 y1, width, 0 0 0 0, colour
+///     arc    cx cy radius, from, to, width, 0 0 0, colour
+///     tri    three points, 0 0 0, colour
+///   element  role | flags << 8, x y w h, label's offset in the text, length, id low, id high, its parent's place
+///            among them + 1 (0: none): `ui`'s accessibility tree, as ui.web's controls. The desk reads past them
+///            now; they are there to draw single parts in the desk's own look later.
+///   then the text, then what the app says to the desk (a line of JSON as a parts app answers: a file's chooser,
+///   the title), then what was copied.
+namespace ownui
+
+pub const MAGIC: u32 = 0x3149554F
+pub const HEADER: u64 = 8
+pub const WORDS: u64 = 20
+pub const BOX: u32 = 1
+pub const TEXT: u32 = 2
+pub const LINE: u32 = 3
+pub const ARC: u32 = 4
+pub const TRI: u32 = 5
+pub const ANIMATING: u32 = 1
+pub const DEADLINE: u32 = 2
+pub const QUIT: u32 = 4
+/// The most shapes of one frame (the desk takes no more).
+pub const OPS_MOST: u64 = 20000
+pub const ELEMENT_WORDS: u64 = 10
+pub const ELEMENTS_MOST: u64 = 4000
+
+const FAR: f32 = 100000.0
+
+/// One shape, and where it comes in the painting: the overlay, the band, the sort of thing.
+struct Op { key: u32, w: [u32; 20] }
+
+@derive(Copy)
+struct Clip { x: f32, y: f32, w: f32, h: f32, r: f32 }
+
+const OPEN: Clip = Clip { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0, r: 0.0 }
+
+fn bits(v: f32) -> u32 { std.f32.to_bits(if std.f32.is_finite(v) { v.clamp(-FAR * 4.0, FAR * 4.0) } else { 0.0 }) }
+
+fn op(kind: u32, key: u32, c: Clip) -> Op {
+    let o = Op { key, w: [0u32; 20] }
+    o.w[0] = kind
+    o.w[1] = bits(c.x)
+    o.w[2] = bits(c.y)
+    o.w[3] = bits(c.w)
+    o.w[4] = bits(c.h)
+    o.w[5] = bits(c.r)
+    o
+}
+
+fn srgb(v: f32) -> f32 { if v <= 0.0031308 { v * 12.92 } else { 1.055 * std.f32.pow(v, 1.0 / 2.4) - 0.055 } }
+
+fn byte(v: f32) -> u32 { if !(v > 0.0) { 0u32 } else { std.f32.round(std.f32.min(v, 1.0) * 255.0).to_u32() } }
+
+/// `ui`'s linear premultiplied colour as the desk's: sRGB, its alpha apart.
+fn rgba(r: f32, g: f32, b: f32, a: f32) -> u32 {
+    if !(a > 0.0) { return 0u32 }
+    (byte(srgb(r / a)) << 24) | (byte(srgb(g / a)) << 16) | (byte(srgb(b / a)) << 8) | byte(a)
+}
+
+fn four(v: simd<f16, 4>) -> [f32; 4] {
+    let a = v.to_array()
+    [a[0].to_f32(), a[1].to_f32(), a[2].to_f32(), a[3].to_f32()]
+}
+
+fn ink(v: simd<f16, 4>) -> u32 {
+    let a = four(v)
+    rgba(a[0], a[1], a[2], a[3])
+}
+
+/// The clip of slot `slot` of the frame's; none: the slot is not there, and what names it is not drawn.
+fn slot_clip(clips: [ui.engine.ClipRect], slot: u32) -> Option<Clip> {
+    if slot == ui.engine.NO_CLIP { return .Some(OPEN) }
+    if slot.to_u64() >= clips.len() { return .None }
+    let c = clips[slot.to_u64()]
+    let a = c.radii.to_array()
+    let r = std.f32.max(std.f32.max(a[0], a[1]), std.f32.max(a[2], a[3]))
+    let rect = c.rect.to_array()
+    if rect[0] == 0.0 && rect[1] == 0.0 && rect[2] == 0.0 && rect[3] == 0.0 { return .Some(OPEN) }
+    if !(rect[2] > 0.0 && rect[3] > 0.0) { return .None }
+    .Some(Clip { x: rect[0], y: rect[1], w: rect[2], h: rect[3], r })
+}
+
+fn inline_of(c: simd<f32, 4>) -> Option<Clip> {
+    let a = c.to_array()
+    inline_clip(a[0], a[1], a[2], a[3])
+}
+
+/// A clip given in place: all zero is none, no area hides.
+fn inline_clip(x: f32, y: f32, w: f32, h: f32) -> Option<Clip> {
+    if x == 0.0 && y == 0.0 && w == 0.0 && h == 0.0 { return .Some(OPEN) }
+    if !(w > 0.0 && h > 0.0) { return .None }
+    .Some(Clip { x, y, w, h, r: 0.0 })
+}
+
+fn within(c: Clip, x: f32, y: f32, w: f32, h: f32) -> Option<Clip> {
+    let l = std.f32.max(c.x, x)
+    let t = std.f32.max(c.y, y)
+    let r = std.f32.min(c.x + c.w, x + w)
+    let b = std.f32.min(c.y + c.h, y + h)
+    if !(r > l && b > t) { return .None }
+    .Some(Clip { x: l, y: t, w: r - l, h: b - t, r: c.r })
+}
+
+fn key_of(overlay: bool, band: u32, sort: u32) -> u32 { (if overlay { 65536u32 } else { 0u32 }) | ((band & 255) << 8) | sort }
+
+fn boxes(fb: ui.engine.FrameBuffers, mut out: Vec<Op>) {
+    for i in 0..fb.quads.len() {
+        if out.len() >= OPS_MOST { return }
+        let q = fb.quads[i]
+        let r = q.rect.to_array()
+        let (x, y, w, h) = (r[0], r[1], r[2], r[3])
+        if !(w > 0.0 && h > 0.0) || q.kind == ui.engine.QUAD_VIBRANCY { continue }
+        let clip = if q.flags & ui.engine.QUAD_CLIP_INDEX != 0 { slot_clip(fb.clips.view_of(), q.flags >> 16) } else { inline_of(q.clip) }
+        let .Some(c) = clip else { continue }
+        let o = op(BOX, key_of(q.flags & ui.engine.QUAD_OVERLAY != 0, q.flags >> 8, 0u32), c)
+        o.w[6] = bits(x)
+        o.w[7] = bits(y)
+        o.w[8] = bits(w)
+        o.w[9] = bits(h)
+        let radii = four(q.radii)
+        for k in 0..4u64 { o.w[10 + k] = bits(radii[k]) }
+        o.w[14] = bits(std.f32.max(four(q.border)[0], 0.0))
+        o.w[15] = ink(q.fill)
+        o.w[16] = ink(q.second_ink)
+        if q.kind == ui.engine.QUAD_RECT {
+            let shadow = four(q.shadow)
+            o.w[17] = bits(std.f32.max(shadow[0], 0.0))
+            o.w[18] = bits(shadow[1])
+            o.w[19] = bits(shadow[3])
+        } else if q.kind == ui.engine.QUAD_GRADIENT {
+            // one colour for the two: the mean
+            let a = four(q.fill)
+            let b = four(q.second_ink)
+            o.w[15] = rgba(0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2]), 0.5 * (a[3] + b[3]))
+            o.w[14] = 0u32
+        } else if q.kind == ui.engine.QUAD_GLOW {
+            // a glow: its colour, faded out over half of it
+            o.w[15] = (o.w[15] & 0xffffff00) | ((o.w[15] & 255) / 3)
+            o.w[14] = 0u32
+        }
+        out.push(o)
+    }
+}
+
+fn tris(fb: ui.engine.FrameBuffers, mut out: Vec<Op>) {
+    for i in 0..fb.tris.len() {
+        if out.len() >= OPS_MOST { return }
+        let t = fb.tris[i]
+        let meta = t.meta.to_array()
+        let .Some(c) = slot_clip(fb.clips.view_of(), meta[0]) else { continue }
+        let o = op(TRI, key_of(meta[1] & ui.engine.QUAD_OVERLAY != 0, meta[1] >> 8, 1u32), c)
+        let pa = t.a.to_array()
+        let pb = t.b.to_array()
+        let pc = t.c.to_array()
+        for k in 0..2u64 {
+            o.w[6 + k] = bits(pa[k])
+            o.w[8 + k] = bits(pb[k])
+            o.w[10 + k] = bits(pc[k])
+        }
+        let n = four(t.ink_a)
+        let m = four(t.ink_b)
+        let p = four(t.ink_c)
+        o.w[15] = rgba((n[0] + m[0] + p[0]) / 3.0, (n[1] + m[1] + p[1]) / 3.0, (n[2] + m[2] + p[2]) / 3.0, (n[3] + m[3] + p[3]) / 3.0)
+        out.push(o)
+    }
+}
+
+fn line_op(key: u32, c: Clip, ax: f32, ay: f32, bx: f32, by: f32, width: f32, colour: u32) -> Op {
+    let o = op(LINE, key, c)
+    o.w[6] = bits(ax)
+    o.w[7] = bits(ay)
+    o.w[8] = bits(bx)
+    o.w[9] = bits(by)
+    o.w[10] = bits(width)
+    o.w[15] = colour
+    o
+}
+
+fn strokes(fb: ui.engine.FrameBuffers, mut out: Vec<Op>) {
+    for i in 0..fb.strokes.len() {
+        if out.len() >= OPS_MOST { return }
+        let s = fb.strokes[i]
+        let meta = s.meta.to_array()
+        let .Some(c) = slot_clip(fb.clips.view_of(), meta[0]) else { continue }
+        let kind = meta[3]
+        let e = s.end_w.to_array()
+        let p0 = s.ctrl.to_array()
+        let width = e[2] * 2.0
+        let len = e[3]
+        let shown = four(s.arc)
+        let s0 = shown[0]
+        let s1 = shown[1]
+        if !(width > 0.0) || !(s1 > s0) { continue }
+        let overlay = meta[2] & ui.engine.QUAD_OVERLAY != 0
+        let key = key_of(overlay, meta[2] >> 8, 3u32)
+        let colour = ink(s.ink)
+        if kind == ui.engine.STROKE_ARC {
+            let radius = e[0]
+            if !(radius > 0.0) { continue }
+            let from = p0[2]
+            let sweep = p0[3] - from
+            let way: f32 = if sweep < 0.0 { -1.0 } else { 1.0 }
+            let a = std.f32.min(s0 / radius, std.f32.abs(sweep))
+            let b = std.f32.min(s1 / radius, std.f32.abs(sweep))
+            let o = op(ARC, key, c)
+            o.w[6] = bits(p0[0])
+            o.w[7] = bits(p0[1])
+            o.w[8] = bits(radius)
+            o.w[9] = bits(from + way * if way > 0.0 { a } else { b })
+            o.w[10] = bits(from + way * if way > 0.0 { b } else { a })
+            o.w[11] = bits(width)
+            o.w[15] = colour
+            out.push(o)
+            continue
+        }
+        // a line, or a curve as a few lines; of each only the part of its length that shows
+        let pieces: u32 = if kind == ui.engine.STROKE_BEZIER { 12u32 } else { 1u32 }
+        let total = std.f32.max(len, 0.001)
+        let lo = std.f32.clamp(s0 / total, 0.0, 1.0)
+        let hi = std.f32.clamp(s1 / total, 0.0, 1.0)
+        for p in 0..pieces {
+            let t0 = lo + (hi - lo) * p.to_f32() / pieces.to_f32()
+            let t1 = lo + (hi - lo) * (p + 1).to_f32() / pieces.to_f32()
+            if !(t1 > t0) || out.len() >= OPS_MOST { break }
+            let (ax, ay) = along(p0, e, kind, t0)
+            let (bx, by) = along(p0, e, kind, t1)
+            out.push(line_op(key, c, ax, ay, bx, by, width, colour))
+        }
+    }
+}
+
+fn along(c: [f32; 4], e: [f32; 4], kind: u32, t: f32) -> (f32, f32) {
+    if kind != ui.engine.STROKE_BEZIER { return (c[0] + (e[0] - c[0]) * t, c[1] + (e[1] - c[1]) * t) }
+    let u = 1.0 - t
+    (u * u * c[0] + 2.0 * u * t * c[2] + t * t * e[0], u * u * c[1] + 2.0 * u * t * c[3] + t * t * e[1])
+}
+
+/// The tracking a run was set with, in points (`ui.Font.feature_bits`).
+fn spacing_of(lane: u32, size: f32) -> f32 {
+    let f = (lane >> 8) & 2047
+    let mag = f & 511
+    let units = if mag > 256 { 256 + (mag - 256) * 3 } else { mag }
+    let v = units.to_f32() / 4096.0 * size
+    if f & 1024 != 0 { -v } else { v }
+}
+
+/// The runs, a shape a word: each word is put where the widths say, so that the caret and the selection, which `ui`
+/// lays by the same widths, fall where the letters are.
+fn words(m: Metrics, fb: ui.engine.FrameBuffers, runs: [ui.engine.TextRun], text: [u8], mut out: Vec<Op>) {
+    let lines: Vec<Line> = []
+    for run in runs {
+        let size = run.size_milli.to_f32() / 64.0
+        let from = run.byte_off.to_u64()
+        let len = run.byte_len.to_u64()
+        if !(size > 0.0) || len == 0 || from > text.len() || len > text.len() - from { continue }
+        let align = run.align
+        let lane = if align & ui.engine.RUN_BANDED != 0u8 { std.f32.to_bits(run.clip.to_array()[1]) } else { 0u32 }
+        let clip = if align & ui.engine.RUN_CLIP_INDEX != 0u8 { slot_clip(fb.clips.view_of(), std.f32.to_bits(run.clip.to_array()[0])) } else { inline_of(run.clip) }
+        let .Some(c) = clip else { continue }
+        let r = run.rect.to_array()
+        let shift = run.shift.to_array()
+        let x = r[0] + shift[0]
+        let y = r[1] + shift[1]
+        let (w, h) = (r[2], r[3])
+        let .Some(kept) = within(c, x - 1.0, y - size, w + 2.0, h + 2.0 * size) else { continue }
+        let colour = (run.rgba[0].to_u32() << 24) | (run.rgba[1].to_u32() << 16) | (run.rgba[2].to_u32() << 8) | run.rgba[3].to_u32()
+        let key = key_of(align & ui.engine.RUN_OVERLAY != 0u8, lane, 5u32)
+        let spacing = spacing_of(lane, size)
+        let face = run.face
+        let end = from + len
+        if (align & ui.engine.RUN_TRIM_CAP) == 0u8 && h > size * ui.engine.RUN_WRAP_HEIGHT_RATIO {
+            wrap(m, face, size, spacing, text, from, end, w, mut lines)
+        } else {
+            lines.clear()
+            lines.push(Line { from, to: end })
+        }
+        let each = h / std.num.max(lines.len(), 1u64).to_f32()
+        for n in 0..lines.len() {
+            let l = lines[n]
+            let wide = width(m, face, size, spacing, text, l.from, l.to)
+            let side = align & 3u8
+            let at = if side == 1u8 { x + 0.5 * (w - wide) } else if side == 2u8 { x + w - wide } else { x }
+            let base = y + each * (n.to_f32() + 0.5) + 0.5 * m.cap * size
+            let pen = at
+            let i = l.from
+            while i < l.to {
+                let j = i
+                while j < l.to && text[j] != ' ' { j += 1 }
+                if j > i {
+                    if out.len() >= OPS_MOST { return }
+                    let o = op(TEXT, key, kept)
+                    let piece = width(m, face, size, spacing, text, i, j)
+                    o.w[6] = bits(pen)
+                    o.w[7] = bits(base)
+                    o.w[8] = bits(piece)
+                    o.w[10] = i.to_u32()
+                    o.w[11] = (j - i).to_u32()
+                    o.w[12] = bits(size)
+                    o.w[13] = weight_row(face)
+                    o.w[15] = colour
+                    out.push(o)
+                    pen += piece
+                }
+                let k = j
+                while k < l.to && text[k] == ' ' { k += 1 }
+                pen += width(m, face, size, spacing, text, j, k)
+                i = k
+            }
+        }
+    }
+}
+
+fn weight_row(face: u8) -> u32 {
+    match face {
+        1u8 => 1u32
+        2u8 => 2u32
+        3u8 => 3u32
+        4u8 | 6u8 => 4u32
+        _ => 0u32
+    }
+}
+
+fn put(mut out: [u8], at: u64, v: u32) {
+    out[at] = (v & 255).to_u8()
+    out[at + 1] = ((v >> 8) & 255).to_u8()
+    out[at + 2] = ((v >> 16) & 255).to_u8()
+    out[at + 3] = (v >> 24).to_u8()
+}
+
+/// The accessibility tree's nodes as `ELEMENT_WORDS` words each, in window places; their labels go after `text`.
+fn elements(a: ui.engine.Access, mut out: Vec<u32>, mut text: Vec<u8>) {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let names: Vec<u8> = []
+    let _ = a.pack_full(mut nodes, mut gone, mut names)
+    let places: Vec<[f32; 2]> = []
+    let many = std.num.min(nodes.len(), ELEMENTS_MOST)
+    for i in 0..many {
+        let n = nodes[i]
+        let up: u64 = 0
+        let j = i
+        while j > 0 && up == 0 {
+            j -= 1
+            if nodes[j].id == n.parent { up = j + 1 }
+        }
+        let origin: [f32; 2] = if up == 0 { [0.0, 0.0] } else { places[up - 1] }
+        let place: [f32; 2] = [origin[0] + n.x, origin[1] + n.y]
+        places.push(place)
+        let label: u32 = text.len().to_u32()
+        let from = n.label_at.to_u64()
+        let len: u64 = if from + n.label_len.to_u64() <= names.len() { n.label_len.to_u64() } else { 0u64 }
+        for k in 0..len { text.push(names[from + k]) }
+        for word in [n.role.to_u32() | (n.flags.to_u32() << 8), std.f32.to_bits(place[0]), std.f32.to_bits(place[1]), std.f32.to_bits(n.w), std.f32.to_bits(n.h), label, len.to_u32(), (n.id & 0xffffffffu64).to_u32(), (n.id >> 32).to_u32(), up.to_u32()] {
+            out.push(word)
+        }
+    }
+}
+
+/// What a window of `ui`'s clears to before it paints: the ground of its theme.
+fn ground(night: bool, view: [f32; 2], mut out: Vec<Op>) {
+    let op = Op { key: 0, w: [0u32; 20] }
+    op.w[0] = BOX
+    for i in 0..4u64 { op.w[1 + i] = std.f32.to_bits([OPEN.x, OPEN.y, OPEN.w, OPEN.h][i]) }
+    op.w[8] = std.f32.to_bits(view[0])
+    op.w[9] = std.f32.to_bits(view[1])
+    let c = if night { ui.Theme.dark().bg } else { ui.Theme.light().bg }
+    op.w[15] = rgba(c.r, c.g, c.b, c.a)
+    out.push(op)
+}
+
+/// The frame of the box's last step, written into `out`, with `said` for the desk; how long it is.
+fn answer<A, Msg>(mut b: Box_<A, Msg>, said: str, mut out: [u8]) -> u32 {
+    let ops: Vec<Op> = []
+    ground(b.night, b.view, mut ops)
+    let fb = b.shell.core.fb
+    let text: [u8] = if fb.text.len() > 0 { fb.text.view_of() } else { b.win.slab.v.decl.bytes.view_of() }
+    boxes(fb, mut ops)
+    tris(fb, mut ops)
+    strokes(fb, mut ops)
+    words(b.text.m, fb, fb.runs.view_of(), text, mut ops)
+    std.slice.sort_by_key(mut ops.items.slice_mut(0, ops.len()), { o => o.key })
+    let all: Vec<u8> = text.to_vec()
+    let parts: Vec<u32> = []
+    elements(b.win.a11y, mut parts, mut all)
+    let copied: str = std.mem.take(mut b.copied)
+    let copy = std.bytes.of_str(copied)
+    let head = HEADER * 4
+    let say = std.bytes.of_str(said)
+    let need = head + ops.len() * WORDS * 4 + parts.len() * 4 + all.len() + say.len() + copy.len()
+    if need > out.len() { return TOO_SMALL }
+    let flags: u32 = 0
+    let wake: u64 = 0
+    if b.win.quit {
+        flags = QUIT
+    } else if b.win.wants_frame_now() {
+        flags = ANIMATING
+    } else if b.win.next_deadline_ns() is .Some(due) {
+        flags = DEADLINE
+        wake = (if due > b.win.now_ns { due - b.win.now_ns } else { 0u64 }) / 1000000u64 + 1u64
+    }
+    put(mut out, 0, MAGIC)
+    put(mut out, 4, flags)
+    put(mut out, 8, std.num.min(wake, 4000000000u64).to_u32())
+    put(mut out, 12, ops.len().to_u32())
+    put(mut out, 16, all.len().to_u32())
+    put(mut out, 20, copy.len().to_u32())
+    put(mut out, 24, say.len().to_u32())
+    put(mut out, 28, (parts.len() / ELEMENT_WORDS).to_u32())
+    let at = head
+    for o in ops {
+        for word in o.w {
+            put(mut out, at, word)
+            at += 4
+        }
+    }
+    for word in parts {
+        put(mut out, at, word)
+        at += 4
+    }
+    for i in 0..all.len() { out[at + i] = all[i] }
+    at += all.len()
+    for i in 0..say.len() { out[at + i] = say[i] }
+    at += say.len()
+    for i in 0..copy.len() { out[at + i] = copy[i] }
+    need.to_u32()
+}

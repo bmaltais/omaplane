@@ -113,7 +113,8 @@ menu() {
   "appearance.dock.left": {"label":"Dock Left","action":"standin-run dock"},
   "trigger": {"label":"Trigger"},
   "trigger.toggle": {"label":"Toggle"},
-  "trigger.toggle.nightlight-on": {"label":"Nightlight On","action":"standin-run nightlight"}$1
+  "trigger.toggle.nightlight-on": {"label":"Nightlight On","action":"standin-run nightlight"},
+  "trigger.shot": {"label":"Screenshot","action":"omarchy-capture-screenshot"}$1
 }
 JSON
 }
@@ -164,6 +165,12 @@ d=\$(omarchy-menu-select "Many" one two -- --multiple --selected two)
 note "many \$? [\$d]"
 ASKS
   chmod +x "$bin/standin-asks"
+  # Hyprland's bindings, the lock's alone
+  cat >"$bin/hyprctl" <<'BINDS'
+#!/usr/bin/env bash
+[ "$*" = binds ] && printf 'bindd\n\tmodmask: 68\n\tsubmap: \n\tkey: SUPER + CTRL + L\n\tkeycode: 0\n\tdescription: Lock system\n\tdispatcher: __lua\n'
+BINDS
+  chmod +x "$bin/hyprctl"
   printf '[Desktop Entry]\nType=Application\nName=Stand-in App\nExec=standin-run app\n' >"$dir/data/applications/standin.desktop"
   menu ''
   echo '{ "mine": {"label":"Mine"}, "mine.tool": {"label":"My Own Tool","action":"standin-run mine"} }' >"$bin/omarchy-menu.jsonc"
@@ -245,6 +252,7 @@ unhand() { exec 3>&-; wait "$pointer" 2>/dev/null || true; rm -f "$dir/pointer.f
 at() { echo "to $1 $2" >&3; sleep "${3:-0.1}"; }
 click() { at "$1" "$2"; echo down >&3; sleep 0.08; echo up >&3; sleep 0.15; }
 rclick() { at "$1" "$2"; echo rdown >&3; sleep 0.08; echo rup >&3; sleep 0.25; }
+shot_is_up() { grep "^shot:" "$log" | tail -1 | grep -vc 'off' || true; }
 menu_() { grep "^menu:" "$log" | tail -1 || true; }
 pane() { grep "^launcher:" "$log" | tail -1 || true; }
 has() { menu_ | grep -cF -- "$1" || true; }
@@ -337,6 +345,9 @@ part_glass() {
   sign
   until_ "the Mac's rows" 1 has '[row Restart… '
   [ "$(has '[row Sleep ')$(has '[row Shut Down… ')$(has '[row Lock Screen ')$(has '[row Log Out ')" = 1111 ] || fail "power rows: $(menu_)"
+  # a key is said where Hyprland has one: the lock's, and none for the rows that have none
+  until_ "the lock's key" 1 has 'key:Lock Screen=Super+Ctrl+L'
+  [ "$(has 'key:Log Out')$(has 'key:Quit an App')" = 00 ] || fail "a key nothing has: $(menu_)"
   reach "row Omarchy"
   until_ "its submenu" 1 has 'sub Omarchy:'
   reach "sub Appearance"
@@ -354,6 +365,17 @@ part_glass() {
   shot glass-five
   press
   until_ "the fifth level's row ran" 1 called leaf
+  # Omarchy's Screenshot is omaplane's own
+  sign
+  reach "row Omarchy"
+  until_ "its submenu" 1 has 'sub Omarchy:'
+  reach "sub Trigger"
+  until_ "the next" 1 has 'sub Trigger:'
+  reach "sub Screenshot"
+  press
+  until_ "omaplane's screenshot is up" 1 shot_is_up
+  key -k Escape
+  until_ "and leaves" 0 shot_is_up
   # back by the pointer: a row of the first level, and the submenus go
   sign
   reach "row Omarchy"
@@ -748,6 +770,9 @@ until_ "said at the right" 1 rows "Dock Left (Omarchy's desktop)"
 find_ 'nightlight'
 until_ "ours stands for theirs" 1 rows 'Night light (Open) <Settings › '
 [ "$(rows 'Nightlight On')" = 0 ] || fail "listed twice: $(search)"
+find_ 'screenshot'
+until_ "omaplane's own screenshot" 1 rows '[Screenshot'
+[ "$(rows 'Trigger › Screenshot')" = 0 ] || fail "listed twice: $(search)"
 
 # ---- the file changes: added, changed, removed, without a restart
 menu ', "tools.new": {"label":"Brand New","action":"standin-run new"}'

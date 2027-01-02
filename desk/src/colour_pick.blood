@@ -1,0 +1,285 @@
+/// A colour picked off the screen, as plain data: the ways of writing it, the last ones picked, how a look lays the
+/// loupe out (`looks/loupe/NAME.toml`, NAME as for looks/shot) and the picture the loupe shows. A colour is
+/// `0xrrggbb` throughout: its words are made where they are shown. What picks it is colour_pick_run.blood.
+namespace desk.app
+
+@derive(Copy, std.Eq)
+enum ColourWay { Hex, Rgb, Hsl, Oklch }
+
+/// In the order Tab goes through them.
+fn colour_ways() -> [ColourWay; 4] { [.Hex, .Rgb, .Hsl, .Oklch] }
+
+fn ColourWay.name(w: ColourWay) -> str { match w { .Hex => "hex", .Rgb => "rgb", .Hsl => "hsl", .Oklch => "oklch" } }
+
+/// The way said, HEX for anything else.
+fn colour_way(said: str) -> ColourWay {
+    for w in colour_ways() { if w.name() == said { return w } }
+    .Hex
+}
+
+fn ColourWay.next(w: ColourWay, back: bool) -> ColourWay {
+    let all = colour_ways()
+    let at: u64 = 0
+    for i in 0..4u64 { if all[i] == w { at = i } }
+    all[(at + if back { 3u64 } else { 1u64 }) % 4]
+}
+
+fn colour_parts(c: u32) -> (u32, u32, u32) { ((c >> 16u32) & 255u32, (c >> 8u32) & 255u32, c & 255u32) }
+
+/// `#RRGGBB`.
+fn colour_hex(c: u32) -> str {
+    let digits: str = "0123456789ABCDEF"
+    let out: str = "#"
+    for i in 0..6u32 {
+        let d = ((c >> ((5u32 - i) * 4u32)) & 15u32).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
+/// `v` with one place, or three, after the point.
+fn colour_fixed(v: f32, places: u32) -> str {
+    let scale: u32 = if places == 1 { 10u32 } else { 1000u32 }
+    let n = std.f32.round(std.f32.max(v, 0.0) * scale.to_f32()).to_u32()
+    let rest: str = "${n % scale}"
+    let out: str = "${n / scale}."
+    for _ in rest.len()..places.to_u64() { out.push("0") }
+    out.push(rest)
+    out
+}
+
+/// Hue in degrees, saturation and lightness from 0 to 1.
+fn colour_hsl(c: u32) -> (f32, f32, f32) {
+    let (ri, gi, bi) = colour_parts(c)
+    let (r, g, b) = (ri.to_f32() / 255.0, gi.to_f32() / 255.0, bi.to_f32() / 255.0)
+    let hi = std.f32.max(r, std.f32.max(g, b))
+    let lo = std.f32.min(r, std.f32.min(g, b))
+    let l = (hi + lo) * 0.5
+    let d = hi - lo
+    if hi == lo { return (0.0, 0.0, l) }
+    let s = if l > 0.5 { d / (2.0 - hi - lo) } else { d / (hi + lo) }
+    let h = if hi == r { (g - b) / d + if g < b { 6.0f32 } else { 0.0 } } else if hi == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
+    (h * 60.0, s, l)
+}
+
+/// The colour written one way.
+fn colour_said(way: ColourWay, c: u32) -> str {
+    let (r, g, b) = colour_parts(c)
+    match way {
+        .Hex => colour_hex(c)
+        .Rgb => "rgb($r, $g, $b)"
+        .Hsl => {
+            let (h, s, l) = colour_hsl(c)
+            "hsl(${std.f32.round(h).to_u32() % 360}, ${std.f32.round(s * 100.0).to_u32()}%, ${std.f32.round(l * 100.0).to_u32()}%)"
+        }
+        .Oklch => {
+            let lch = kit.colour.oklch([r.to_f32() / 255.0, g.to_f32() / 255.0, b.to_f32() / 255.0])
+            // a grey has no hue of its own
+            let turn = if lch[1] < 0.0005 { 0.0 } else { std.f32.rem_euclid(lch[2] * 57.295779513, 360.0) }
+            "oklch(${colour_fixed(lch[0] * 100.0, 1)}% ${colour_fixed(lch[1], 3)} ${colour_fixed(turn, 1)})"
+        }
+    }
+}
+
+/// The most of the last colours kept.
+const COLOURS_KEPT: u64 = 10
+
+/// `c` first of the last picked, once.
+fn colour_remember(mut list: Vec<u32>, c: u32) {
+    let out: Vec<u32> = [c]
+    for had in list { if had != c && out.len() < COLOURS_KEPT { out.push(had) } }
+    list = move out
+}
+
+/// The kept file's text, a `#RRGGBB` a line, the latest first; other lines are passed over.
+fn colours_read(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for line in text.lines() {
+        let read = browse_colour(line.trim())
+        if read != 0 && out.len() < COLOURS_KEPT && !out.contains(read - 1) { out.push(read - 1) }
+    }
+    out
+}
+
+fn colours_written(list: [u32]) -> str {
+    let out: str = ""
+    for c in list {
+        out.push(colour_hex(c))
+        out.push("\n")
+    }
+    out
+}
+
+/// The enlargements the wheel goes through, px a pixel of the screen.
+fn loupe_zooms() -> [u32; 8] { [4, 6, 8, 10, 12, 16, 24, 32] }
+
+/// The enlargement `steps` on from `zoom`.
+fn loupe_zoomed(zoom: u32, steps: i32) -> u32 {
+    let all = loupe_zooms()
+    let at: i32 = 0
+    for i in 0..8u64 { if all[i] <= zoom { at = i.to_u32().to_i32() } }
+    all[std.num.max(std.num.min(at + steps, 7), 0).to_u64()]
+}
+
+/// How a look lays the loupe out: plain values only, a key the file lacks keeps what stands here.
+struct LoupeLook {
+    /// The glass: round or a square with `corner`s, its side, the enlargement it starts at, how far it stands from
+    /// the pointer, its rim and grid.
+    round: bool = true
+    size: f32 = 150.0
+    corner: f32 = 10.0
+    zoom: u32 = 10
+    gap: f32 = 20.0
+    rim: u32 = 16777215
+    rim_w: f32 = 2.0
+    grid: u32 = 0
+    grid_by: f32 = 0.2
+    /// The plate under it with the swatch and the value.
+    label_w: f32 = 224.0
+    label_h: f32 = 34.0
+    label_gap: f32 = 8.0
+    label_radius: f32 = 8.0
+    swatch_round: bool = false
+    fill: u32 = 16053492
+    fill_night: u32 = 2829099
+    line: u32 = 12566463
+    line_night: u32 = 5592405
+}
+
+fn loupe_look_read(text: str) -> LoupeLook {
+    let out = LoupeLook {}
+    for (_, key, value) in look_lines(text) {
+        if key == "shape" { out.round = value != "square" }
+        else if key == "size" { out.size = std.f32.clamp(browse_number(value, out.size), 60.0, 360.0) }
+        else if key == "corner" { out.corner = browse_number(value, out.corner) }
+        else if key == "zoom" { out.zoom = loupe_zoomed(browse_number(value, out.zoom.to_f32()).to_u32(), 0) }
+        else if key == "gap" { out.gap = std.f32.max(browse_number(value, out.gap), 4.0) }
+        else if key == "rim" { out.rim = shot_colour(value, out.rim) }
+        else if key == "rim_w" { out.rim_w = browse_number(value, out.rim_w) }
+        else if key == "grid" { out.grid = shot_colour(value, out.grid) }
+        else if key == "grid_by" { out.grid_by = std.f32.clamp(browse_number(value, out.grid_by * 100.0) / 100.0, 0.0, 1.0) }
+        else if key == "label_w" { out.label_w = std.f32.clamp(browse_number(value, out.label_w), 120.0, 400.0) }
+        else if key == "label_h" { out.label_h = std.f32.clamp(browse_number(value, out.label_h), 24.0, 60.0) }
+        else if key == "label_gap" { out.label_gap = browse_number(value, out.label_gap) }
+        else if key == "label_radius" { out.label_radius = browse_number(value, out.label_radius) }
+        else if key == "swatch" { out.swatch_round = value == "round" }
+        else if key == "fill" { out.fill = shot_colour(value, out.fill) }
+        else if key == "fill_night" { out.fill_night = shot_colour(value, out.fill_night) }
+        else if key == "line" { out.line = shot_colour(value, out.line) }
+        else if key == "line_night" { out.line_night = shot_colour(value, out.line_night) }
+    }
+    out
+}
+
+/// Where the parts of the loupe's picture lie in it, and its size: the glass, the plate under it, and the place of
+/// the value's middle.
+struct LoupeFace { w: u64, h: u64, lens: engine.geom.Rect, plate: engine.geom.Rect, swatch: engine.geom.Rect, words: [f32; 2] }
+
+fn loupe_face_of(l: LoupeLook) -> LoupeFace {
+    let size = std.f32.floor(l.size)
+    let w = std.f32.floor(std.f32.max(size, l.label_w))
+    let lens = engine.geom.rect(std.f32.floor((w - size) * 0.5), 0.0, size, size)
+    let plate = engine.geom.rect(std.f32.floor((w - l.label_w) * 0.5), size + std.f32.floor(l.label_gap), std.f32.floor(l.label_w), std.f32.floor(l.label_h))
+    let side = std.f32.max(plate.h - 12.0, 8.0)
+    let swatch = engine.geom.rect(plate.x + 6.0, plate.y + std.f32.floor((plate.h - side) * 0.5), side, side)
+    let words: [f32; 2] = [std.f32.floor((swatch.x + swatch.w + plate.x + plate.w) * 0.5), std.f32.floor(plate.y + plate.h * 0.5)]
+    LoupeFace { w: w.to_u64(), h: (plate.y + plate.h).to_u64(), lens, plate, swatch, words }
+}
+
+/// Where the loupe's picture goes in a view `vw` by `vh`, the pointer at `x y`: right and below it, or on the other
+/// side where it would leave the screen. Never over the pointer.
+fn loupe_place(face: LoupeFace, gap: f32, x: f32, y: f32, vw: f32, vh: f32) -> (f32, f32) {
+    let (w, h) = (face.w.to_f32(), face.h.to_f32())
+    let left = if x + gap + w <= vw { x + gap } else { x - gap - w }
+    let top = if y + gap + h <= vh { y + gap } else { y - gap - h }
+    (std.f32.floor(std.f32.max(left, 0.0)), std.f32.floor(std.f32.max(top, 0.0)))
+}
+
+/// The colour of the pixel `x y` of the picture `bgra`, `w` by `h` px; none outside it.
+fn picture_colour(bgra: [u8], w: u64, h: u64, x: i64, y: i64) -> Option<u32> {
+    if x < 0 || y < 0 || x.to_u64() >= w || y.to_u64() >= h { return .None }
+    let at = (y.to_u64() * w + x.to_u64()) * 4
+    .Some((bgra[at + 2].to_u32() << 16u32) | (bgra[at + 1].to_u32() << 8u32) | bgra[at].to_u32())
+}
+
+/// How far `x y` is outside the rectangle `r` with corners of `radius` (negative inside).
+fn past_round(r: engine.geom.Rect, radius: f32, x: f32, y: f32) -> f32 {
+    let round = std.f32.min(radius, std.f32.min(r.w, r.h) * 0.5)
+    let dx = std.f32.abs(x - r.x - r.w * 0.5) - (r.w * 0.5 - round)
+    let dy = std.f32.abs(y - r.y - r.h * 0.5) - (r.h * 0.5 - round)
+    std.f32.hypot(std.f32.max(dx, 0.0), std.f32.max(dy, 0.0)) + std.f32.min(std.f32.max(dx, dy), 0.0) - round
+}
+
+/// `over` laid on `under`, `by` of it.
+fn colour_mix(under: u32, over: u32, by: f32) -> u32 {
+    let (a, b) = (colour_parts(under), colour_parts(over))
+    let k = (std.f32.clamp(by, 0.0, 1.0) * 256.0).to_u32()
+    let r = (a.0 * (256u32 - k) + b.0 * k) >> 8u32
+    let g = (a.1 * (256u32 - k) + b.1 * k) >> 8u32
+    let bl = (a.2 * (256u32 - k) + b.2 * k) >> 8u32
+    (r << 16u32) | (g << 8u32) | bl
+}
+
+/// A pixel of the loupe's picture: `c`, `cover` of it, `b g r a` with alpha multiplied in.
+fn loupe_put(mut out: Vec<u8>, at: u64, c: u32, cover: f32) {
+    let k = std.f32.clamp(cover, 0.0, 1.0)
+    let (r, g, b) = colour_parts(c)
+    out[at] = (b.to_f32() * k + 0.5).to_u8()
+    out[at + 1] = (g.to_f32() * k + 0.5).to_u8()
+    out[at + 2] = (r.to_f32() * k + 0.5).to_u8()
+    out[at + 3] = (255.0 * k + 0.5).to_u8()
+}
+
+/// What stands where the screen ends.
+const LOUPE_BEYOND: u32 = 2105376
+
+/// The loupe's picture for the pixel `x y` of the still screen: the pixels round it `zoom` times as large with a
+/// grid between them, the one in the middle framed, and the plate with its swatch. The words go over the plate.
+fn loupe_picture(l: LoupeLook, bgra: [u8], w: u64, h: u64, x: i64, y: i64, zoom: u32, night: bool) -> Vec<u8> {
+    let face = loupe_face_of(l)
+    let out: Vec<u8> = Vec.filled(face.w * face.h * 4, 0u8)
+    let z = zoom.to_f32()
+    let size = face.lens.w
+    let radius = if l.round { size * 0.5 } else { l.corner }
+    // the middle cell's left or upper edge, on a whole px so that every cell is `zoom` wide
+    let first = std.f32.floor((size - z) * 0.5)
+    for py in 0..face.lens.h.to_u64() {
+        let fy = py.to_u32().to_f32() + 0.5
+        let cy = std.f32.floor((fy - first) / z)
+        for px in 0..size.to_u64() {
+            let fx = px.to_u32().to_f32() + 0.5
+            let d = past_round(engine.geom.rect(0.0, 0.0, size, size), radius, fx, fy)
+            if d >= 0.5 { continue }
+            let cx = std.f32.floor((fx - first) / z)
+            let c = picture_colour(bgra, w, h, x + cx.to_i64(), y + cy.to_i64()) ?? LOUPE_BEYOND
+            // how far outside the middle cell, by the larger of the two ways
+            let middle = std.f32.max(std.f32.max(first - fx, fx - first - z), std.f32.max(first - fy, fy - first - z))
+            if middle > 0.0 && middle < 1.0 {
+                c = 16777215
+            } else if middle > 1.0 && middle < 2.0 {
+                c = 0
+            } else if middle > 0.0 && zoom >= 6 && (fx - first - cx * z < 1.0 || fy - first - cy * z < 1.0) {
+                c = colour_mix(c, l.grid, l.grid_by)
+            }
+            if d > -l.rim_w { c = l.rim } else if d > -l.rim_w - 1.0 { c = colour_mix(c, 0, 0.3) }
+            loupe_put(mut out, ((face.lens.y.to_u64() + py) * face.w + face.lens.x.to_u64() + px) * 4, c, 0.5 - d)
+        }
+    }
+    let fill = if night { l.fill_night } else { l.fill }
+    let line = if night { l.line_night } else { l.line }
+    let picked = picture_colour(bgra, w, h, x, y) ?? LOUPE_BEYOND
+    let chip = if l.swatch_round { face.swatch.w * 0.5 } else { std.f32.min(l.label_radius * 0.5, 4.0) }
+    for py in face.plate.y.to_u64()..face.h {
+        let fy = py.to_u32().to_f32() + 0.5
+        for px in face.plate.x.to_u64()..(face.plate.x + face.plate.w).to_u64() {
+            let fx = px.to_u32().to_f32() + 0.5
+            let d = past_round(face.plate, l.label_radius, fx, fy)
+            if d >= 0.5 { continue }
+            let c = if d > -1.0 { line } else { fill }
+            let s = past_round(face.swatch, chip, fx, fy)
+            if s < 0.5 { c = colour_mix(c, if s > -1.0 { line } else { picked }, 0.5 - s) }
+            loupe_put(mut out, (py * face.w + px) * 4, c, 0.5 - d)
+        }
+    }
+    out
+}

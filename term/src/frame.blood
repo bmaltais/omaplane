@@ -1,0 +1,128 @@
+/// What is seen of the terminal, as the desk is told it: only the rows that changed since it was last told.
+namespace term.prog
+
+/// What was last told: the rows as they were, and what of each was chosen.
+struct Shown {
+    snap: vt.Snapshot = vt.Snapshot.empty()
+    chosen: Vec<(u32, u32)> = []
+    /// Every row is to be told anew.
+    all: bool = true
+}
+
+fn colour_of(packed: ui.tokens.PackedColor) -> i64 {
+    match vt.Color.from_packed(packed) {
+        .Default => termwire.DEFAULT
+        .Indexed(i) => i.to_i64()
+        .Rgb { r, g, b } => termwire.RGB + r.to_i64() * 65536 + g.to_i64() * 256 + b.to_i64()
+    }
+}
+
+fn bits_of(style: vt.Style) -> u32 {
+    let out: u32 = 0
+    if style.attrs & vt.ATTR_BOLD != 0 { out |= termwire.BOLD }
+    if style.attrs & vt.ATTR_DIM != 0 { out |= termwire.DIM }
+    if style.attrs & vt.ATTR_REVERSE != 0 { out |= termwire.REVERSE }
+    if style.attrs & vt.ATTR_HIDDEN != 0 { out |= termwire.HIDDEN }
+    if style.attrs & vt.ATTR_STRIKE != 0 { out |= termwire.STRIKE }
+    if !(style.underline is .None) { out |= termwire.UNDERLINE }
+    out
+}
+
+/// A run of the snapshot as runs the desk can place: one of plain letters as it is, and of others each letter by
+/// itself with the cells it covers, so that none is out of its column.
+fn put_run(mut out: Vec<termwire.Run>, run: vt.CellRun) {
+    let (f, b, a) = (colour_of(run.style.fg), colour_of(run.style.bg), bits_of(run.style))
+    let start = run.start_col.to_u32()
+    if !run.pinned {
+        out.push(termwire.Run { c: start, e: run.end_col.to_u32(), t: run.text.clone(), f, b, a })
+        return
+    }
+    let col = start
+    let text: str = ""
+    let wide: u32 = 0
+    let joined = false
+    for c in run.text.chars() {
+        let u: u32 = c
+        let w = ui.tokens.scalar_width(u).to_u32()
+        // a mark, or what follows a joiner, stays with the letter before it
+        if (w == 0 || joined) && !text.is_empty() {
+            std.text.push_char(mut text, c)
+        } else {
+            if !text.is_empty() {
+                out.push(termwire.Run { c: col, e: col + wide, t: text.clone(), f, b, a })
+                col += wide
+                text = ""
+            }
+            std.text.push_char(mut text, c)
+            wide = std.num.max(w, 1u32)
+        }
+        joined = u == 0x200d
+    }
+    if !text.is_empty() { out.push(termwire.Run { c: col, e: std.num.min(col + wide, run.end_col.to_u32()), t: text, f, b, a }) }
+}
+
+/// What of each row of the view is chosen.
+fn chosen_rows(t: vt.Terminal) -> Vec<(u32, u32)> {
+    let rows = t.rows()
+    let out: Vec<(u32, u32)> = Vec.filled(rows, (0u32, 0u32))
+    let .Some(sel) = t.selection() else { return out }
+    let (from, to) = sel.ordered()
+    let top = t.total_rows() - rows - t.viewport_offset()
+    for i in 0..rows {
+        let line = top + i
+        if line < from.abs_row || line > to.abs_row { continue }
+        let a: u64 = if line == from.abs_row && !(sel.kind is .Line) { from.col } else { 0 }
+        let z: u64 = if line == to.abs_row && !(sel.kind is .Line) { to.col + 1 } else { t.cols() }
+        out[i] = (a.to_u32(), std.num.min(z, t.cols()).to_u32())
+    }
+    out
+}
+
+/// The screen to tell: what changed of it since the last time.
+fn screen_of(t: vt.Terminal, mut shown: Shown) -> termwire.From {
+    if shown.all {
+        shown.snap = vt.Snapshot.empty()
+        shown.chosen = []
+    }
+    vt.build_snapshot_into(t, mut shown.snap)
+    let chosen = chosen_rows(t)
+    let lines: Vec<termwire.Row> = []
+    for i in 0..shown.snap.rows.len() {
+        let picked = chosen[i]
+        let moved = shown.chosen.len() != chosen.len() || shown.chosen[i] != picked
+        if !(shown.all || shown.snap.rows[i].dirty || moved) { continue }
+        let grounds: Vec<termwire.Ground> = []
+        for g in shown.snap.rows[i].bg_spans {
+            grounds.push(termwire.Ground { c: g.start_col.to_u32(), e: g.end_col.to_u32(), b: colour_of(g.color.to_packed()) })
+        }
+        let runs: Vec<termwire.Run> = []
+        for r in shown.snap.rows[i].runs { put_run(mut runs, r) }
+        lines.push(termwire.Row { r: i.to_u32(), grounds, runs, from: picked.0, to: picked.1 })
+    }
+    shown.chosen = chosen
+    shown.all = false
+    let said = termwire.From {
+        k: "screen", cols: t.cols().to_u32(), rows: t.rows().to_u32(), at: t.viewport_offset(), back: t.scrollback_len()
+        title: plain_words(t.title(), 80), lines
+    }
+    if shown.snap.cursor is .Visible { row, col, shape, .. } {
+        said.crow = row.to_u32()
+        said.ccol = col.to_u32()
+        said.cursor = match shape { .Underline => 2u32, .Bar => 3u32, _ => 1u32 }
+    }
+    said
+}
+
+/// A title or a name: one line, no control letters nor ones that turn it, `most` letters at the most.
+fn plain_words(text: str, most: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n >= most { break }
+        let u: u32 = c
+        if u < 32 || u >= 127 && u < 160 || u >= 0x202a && u <= 0x202e || u >= 0x2066 && u <= 0x2069 || u == 0x200e || u == 0x200f { continue }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out
+}

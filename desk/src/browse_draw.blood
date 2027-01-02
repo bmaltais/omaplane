@@ -3,9 +3,23 @@
 namespace desk.app
 
 fn browse_sign(what: str) -> str {
-    let all: [(str, str)] = [("home", "user-home"), ("desktop", "user-desktop"), ("documents", "folder-documents"), ("downloads", "folder-download"), ("pictures", "folder-pictures"), ("music", "folder-music"), ("videos", "folder-videos"), ("drive", "drive-harddisk"), ("trash", "user-trash")]
+    let all: [(str, str)] = [("home", "user-home"), ("start", "user-home"), ("desktop", "user-desktop"), ("documents", "folder-documents"), ("downloads", "folder-download"), ("pictures", "folder-pictures"), ("music", "folder-music"), ("videos", "folder-videos"), ("drive", "drive-harddisk"), ("trash", "user-trash")]
     for a in all { if a.0 == what { return a.1.clone() } }
     "folder"
+}
+
+/// The picture of the folder at `path`: one with a meaning among the side column's places has its sign.
+fn Page.browse_folder_icon(p: Page, path: str) -> str {
+    for s in p.plane.browse.places { if s.path == path && s.what != "home" && s.what != "drive" && s.what != "trash" { return browse_sign(s.what) } }
+    "folder"
+}
+
+/// The name of a picture shown as itself among the icons, where the look shows that (`desk.thumbs`, thumbs.blood);
+/// "": its kind's icon.
+fn Page.browse_thumb(p: Page, k: u64, e: FileEntry, side: f32) -> str {
+    if e.dir || e.size > THUMB_FILE || p.settings.desk_value(kit.hold.THUMBS, 0.0) <= 0.0 { return "" }
+    if !thumb_kind(e.file) && !(thumb_pdf(e.file) && p.settings.desk_value(kit.hold.THUMB_PAGES, 0.0) > 0.0) { return "" }
+    thumb_name(p.thumb_style(side), e.modified, p.browse_path(k, e.file))
 }
 
 /// About how wide `text` is in letters `size` high.
@@ -34,7 +48,7 @@ fn browse_two(name: str, room: u64) -> (str, str) {
 }
 
 /// Where the parts of one window are made: its corner on the plane, and what its parts' names begin with.
-struct Laid { mark: str, parts: Vec<desk.scene.Part>, x: f32, y: f32, id: u32 }
+struct Laid { mark: str, parts: Vec<desk.scene.Part>, x: f32, y: f32, id: u32, glyphs: Vec<(str, u32)> = [] }
 
 fn Laid.put(mut l: Laid, item: u32, name: str, x: f32, y: f32, w: f32, h: f32, text: str) -> u64 {
     let part = piece(item, "${l.mark}:${l.id}:$name", engine.geom.rect(l.x + x, l.y + y, w, h), desk.scene.ON_WINDOW, text)
@@ -91,8 +105,9 @@ fn Laid.key(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, text: str, s
     l.parts[i].rank = 0
 }
 
-fn Laid.picture(mut l: Laid, name: str, x: f32, y: f32, side: f32, what: str) {
-    let i = l.put(desk.scene.SET_PIC, name, x, y, side, side, "")
+/// `until`: the icon that stands there until `what` is loaded, or when it cannot be.
+fn Laid.picture(mut l: Laid, name: str, x: f32, y: f32, side: f32, what: str, until: str = "") {
+    let i = l.put(desk.scene.SET_PIC, name, x, y, side, side, until)
     l.parts[i].other = what.clone()
 }
 
@@ -105,35 +120,51 @@ fn Laid.clipped(mut l: Laid, from: u64, top: f32, bottom: f32) {
 fn Page.browse_key_of(p: Page, k: u64, what: str) -> (str, bool) {
     let w: FilesWin = p.plane.browse.wins[k].brief()
     let some = !w.picked.is_empty()
-    let writes = w.failed.is_empty() && !p.browse_trashed(w.folder)
-    if what == "up" { return ("↑", w.folder != "/") }
-    if what == "new-folder" { return ("New folder", writes) }
-    if what == "cut" { return ("Cut", writes && some) }
+    let writes = w.failed.is_empty() && p.browse_writes(w.folder)
+    // what is chosen can be taken away from Recents, though nothing is made there
+    let takes = w.failed.is_empty() && !p.browse_trashed(w.folder)
+    if what == "up" { return ("↑", w.folder != "/" && !virtual_folder(w.folder)) }
+    if what == "new-folder" { return (if p.plane.browse.look.new_menu { "New" } else { "New folder" }, writes) }
+    if what == "cut" { return ("Cut", takes && some) }
     if what == "copy" { return ("Copy", some) }
     if what == "paste" { return ("Paste", writes && (p.clip.by != .Desk || !p.clip.files.is_empty())) }
-    if what == "rename" { return ("Rename", writes && w.picked.len() == 1) }
-    if what == "trash" { return (if p.plane.browse.look.enter_renames { "Move to Trash" } else { "Delete" }, writes && some) }
+    // what a search found is not renamed from its list
+    if what == "rename" { return ("Rename", writes && some && w.find.text.is_empty()) }
+    if what == "trash" { return (if p.plane.browse.look.enter_renames { "Move to Trash" } else { "Delete" }, takes && some) }
+    if what == "search" { return ("Search", true) }
     if what == "sort" {
         let by: str = ["Name", "Date", "Size", "Kind"][w.by.to_u64()]
-        return ("Sort: $by ▾", true)
+        return (if p.plane.browse.look.labelled.contains("sort") { "Sort ▾" } else { "Sort: $by ▾" }, true)
     }
+    if what == "view-menu" { return ("View ▾", true) }
+    if what == "refresh" { return ("↻", true) }
+    if what == "share" { return ("Share", some) }
+    if what == "more" { return ("…", true) }
+    if what == "group" { return ("Group", true) }
+    // the key of the pane at the right, by the word the pane has over it
+    if what == "details" { return (p.plane.browse.look.pane_title.clone(), p.plane.browse.look.pane > 0.0) }
+    if what == "tag" { return ("Tags", some && takes && !p.desktop.tag_look.is_empty()) }
     ("", false)
 }
+
+/// Whether files are made in `folder`: not in the Trash, nor in Recents, which is no folder.
+fn Page.browse_writes(p: Page, folder: str) -> bool { !p.browse_trashed(folder) && !virtual_folder(folder) }
 
 /// The path of the window by its parts, as (words, how many of the path's parts it stands for).
 fn Page.browse_crumbs(p: Page, k: u64) -> Vec<(str, str)> {
     let folder: str = p.plane.browse.wins[k].folder.clone()
     let home: str = p.plane.browse.home.clone()
     let out: Vec<(str, str)> = []
+    if virtual_folder(folder) { return [(p.browse_called(folder), folder.clone())] }
     let at: str = ""
     let rest: str = folder.clone()
     if p.browse_trashed(folder) && folder.starts_with("${p.plane.browse.trash}/files") {
         at = "${p.plane.browse.trash}/files"
-        out.push(("Trash", at.clone()))
+        out.push((p.browse_bin_name(), at.clone()))
         rest = folder[at.len()..folder.len()].clone()
     } else if folder == home || folder.starts_with("$home/") {
         at = home.clone()
-        out.push(("Home", home.clone()))
+        out.push((p.browse_called(home), home.clone()))
         rest = folder[home.len()..folder.len()].clone()
     } else {
         out.push(("/", "/"))
@@ -153,11 +184,20 @@ fn Page.browse_path_parts(p: Page, k: u64, mut l: Laid, x: f32, cy: f32, room: f
     for c in crumbs { widths.push(std.f32.min(browse_wide(c.0, size) + 16.0, 190.0)) }
     let from = crumbs.len()
     let used: f32 = 0.0
-    while from > 0 && (from == crumbs.len() || used + widths[from - 1] + 16.0 <= room) {
+    let lead: f32 = if keys && p.plane.browse.look.crumb_sign { 54.0 } else { 0.0 }
+    while from > 0 && (from == crumbs.len() || used + widths[from - 1] + 16.0 <= room - lead) {
         from -= 1
         used += widths[from] + 16.0
     }
     let at = x
+    // the address as Explorer writes it: the folder's sign first, a chevron after the last name too
+    let signed = keys && p.plane.browse.look.crumb_sign
+    if signed {
+        let folder: str = p.plane.browse.wins[k].folder.clone()
+        l.picture("crumb-sign", at + 2.0, cy - 8.0, 16.0, p.browse_folder_icon(folder))
+        let _ = l.said("sep:sign", at + 22.0, cy, 16.0, "›", size, engine.palette.MUTE, 400u32, 1.0)
+        at += 38.0
+    }
     if from > 0 {
         let _ = l.said("more", at, cy, 16.0, "…", size, engine.palette.MUTE, 400u32, 0.0)
         at += 18.0
@@ -166,11 +206,56 @@ fn Page.browse_path_parts(p: Page, k: u64, mut l: Laid, x: f32, cy: f32, room: f
         let wide = std.f32.min(widths[i], std.f32.max(x + room - at, 20.0))
         let last = i + 1 == crumbs.len()
         let _ = l.said("crumb-words:$i", at, cy, wide, crumbs[i].0.clone(), size, if last || keys { engine.palette.INK } else { engine.palette.MUTE }, if last { 600u32 } else { 400u32 }, 1.0)
+        if p.browse_takes(p.plane.browse.wins[k].id, DROP_SIDE, crumbs[i].1) { l.takes("drop-crumb:$i", at, cy - 12.0, wide, 24.0, p.plane.browse.look) }
         let _ = l.hit("crumb:$i", at, cy - 12.0, wide, 24.0, 0u32)
         at += wide
         if !last {
             let _ = l.said("sep:$i", at, cy, 16.0, "›", size, engine.palette.MUTE, 400u32, 1.0)
             at += 16.0
+        } else if signed && at + 16.0 <= x + room {
+            let _ = l.said("sep:end", at, cy, 16.0, "›", size, engine.palette.MUTE, 400u32, 1.0)
+        }
+    }
+}
+
+/// The capsule of the look the key `what` stands on.
+fn capsule_of(capsules: [str], what: str) -> Option<u64> {
+    for i in 0..capsules.len() { if std.text.split(capsules[i], ",").any({ w => w == what }) { return .Some(i) } }
+    .None
+}
+
+/// Whether the keys at `i` and the next stand on one floating capsule.
+fn BrowseLook.joined(l: BrowseLook, keys: [str], i: u64) -> bool {
+    if l.capsule_high <= 0.0 || i + 1 >= keys.len() { return false }
+    let .Some(a) = capsule_of(l.capsules.view_of(), keys[i]) else { return false }
+    capsule_of(l.capsules.view_of(), keys[i + 1]) is .Some(b) && a == b
+}
+
+/// The room after the key at `i` of a row.
+fn BrowseLook.bar_gap(l: BrowseLook, keys: [str], i: u64) -> f32 {
+    if l.capsule_high <= 0.0 { 8.0 } else if l.joined(keys, i) { 0.0 } else { l.capsule_gap }
+}
+
+/// A floating capsule: its rim, and its glass inside it.
+fn Laid.capsule(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, fill: u32, rim: u32) {
+    l.ground("$name-rim", x, y, w, h, rim, h * 0.5)
+    l.ground(name, x + 1.0, y + 1.0, w - 2.0, h - 2.0, fill, h * 0.5 - 1.0)
+}
+
+/// The least width the folder's name is cut to before it is left out.
+const FOLDER_LEAST: f32 = 60.0
+
+/// Leaves out of a row with floating capsules what the look names, while it is wider than `room`; the folder's name
+/// (`title`) is cut shorter first, where that is enough.
+fn BrowseLook.bar_fit(l: BrowseLook, keys: [str], mut widths: Vec<f32>, room: f32) {
+    if l.capsule_high <= 0.0 { return }
+    for what in l.bar_drop {
+        let all: f32 = 0.0
+        for i in 0..keys.len() { if widths[i] > 0.0 { all += widths[i] + l.bar_gap(keys, i) } }
+        let over = all - room
+        if over <= 0.0 { return }
+        for i in 0..keys.len() {
+            if keys[i] == what { widths[i] = if what == "title" && widths[i] - over >= FOLDER_LEAST { widths[i] - over } else { -8.0 } }
         }
     }
 }
@@ -181,33 +266,116 @@ fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, ri
     let w: FilesWin = p.plane.browse.wins[k].brief()
     let size = look.text
     let cy = y + high * 0.5
+    // the row that holds the open field gives it room
+    let crowded = false
+    for what in keys { if w.seeking && what == "search" { crowded = true } }
     let widths: Vec<f32> = []
     for what in keys {
-        let wide: f32 = if what == "back" || what == "forward" { 30.0 }
-            else if what == "views" { look.views.len().to_f32() * 52.0 }
+        let bare = look.signs.contains(what)
+        let floating = look.capsule_high > 0.0 && capsule_of(look.capsules.view_of(), what).is_some()
+        let wide: f32 = if floating && what == "views" { look.views.len().to_f32() * look.capsule_view }
+            // its sign and the chevron that says it opens
+            else if floating && what == "group" { look.capsule_key + 11.0 }
+            else if floating && !(what == "search" && w.seeking) { look.capsule_key }
+            else if what == "back" || what == "forward" { 30.0 }
+            else if what == "line" { 1.0 }
+            else if what == "views" { look.views.len().to_f32() * if bare { 34.0 } else { 52.0 } }
             else if what == "title" { std.f32.min(browse_wide(p.browse_called(w.folder), size + 2.0) + 12.0, 240.0) }
             else if what == "space" || what == "path" { 0.0 }
+            // while one searches, the field has the room of the keys that make and trash
+            else if crowded && (what == "sort" || what == "new-folder" || what == "trash") { -8.0 }
+            else if what == "search" && look.search_wide > 0.0 { look.search_wide }
+            else if what == "search" { if w.seeking { 200.0 } else if bare { 32.0 } else { 72.0 } }
+            else if bare { 32.0 }
+            else if look.labelled.contains(what) { browse_wide(p.browse_key_of(k, what).0, size) + 38.0 }
             else { browse_wide(p.browse_key_of(k, what).0, size) + 20.0 }
         widths.push(wide)
     }
-    let at = x + 12.0
+    look.bar_fit(keys, mut widths, right - x - look.capsule_gap)
+    let sought: str = if look.search_wide > 0.0 { "Search ${p.browse_called(w.folder)}" } else { "Search" }
+    let typed: str = if w.find.text.is_empty() { sought.clone() } else { "${w.find.text}|" }
+    let at = x + if look.capsule_high > 0.0 { look.capsule_gap } else { 12.0 }
+    // how many keys are still to come on the capsule under way
+    let held: u64 = 0
     for i in 0..keys.len() {
         let what: str = keys[i].clone()
         if what == "space" {
-            let after: f32 = 12.0
-            for n in i + 1..keys.len() { after += widths[n] + 8.0 }
+            let after: f32 = if look.capsule_high > 0.0 { 0.0 } else { 12.0 }
+            for n in i + 1..keys.len() { if widths[n] >= 0.0 { after += widths[n] + look.bar_gap(keys, n) } }
             at = std.f32.max(at, right - after)
             continue
         }
         let wide = widths[i]
+        if wide < 0.0 { continue }
+        if what == "search" && w.seeking {
+            let room = std.f32.min(wide, right - at - 8.0)
+            let _ = l.shade("search-field", at, cy - 14.0, room, 28.0, 0.09, look.radius)
+            let _ = l.said("search-words", at + 8.0, cy, room - 36.0, typed, size, if w.find.text.is_empty() { engine.palette.MUTE } else { engine.palette.INK }, 400u32, 0.0)
+            l.key("search-end", at + room - 26.0, cy - 11.0, 22.0, 22.0, "✕", size - 2.0, true, 0.04, look.radius)
+            at += room + 8.0
+            continue
+        }
         if what == "path" {
-            let room = std.f32.max(right - at - 12.0, 40.0)
-            let _ = l.shade("address", at, cy - 15.0, room, 30.0, 0.05, look.radius)
-            p.browse_path_parts(k, mut l, at + 6.0, cy, room - 12.0, size, true)
+            let after: f32 = 0.0
+            for n in i + 1..keys.len() { after += widths[n] + 8.0 }
+            let room = std.f32.max(right - at - 12.0 - after, 40.0)
+            let _ = l.shade("address-bed", at, cy - 15.0, room, 30.0, 0.05, look.radius)
+            if w.going {
+                l.field("go", at + 4.0, cy, room - 8.0, w.go, size)
+            } else {
+                p.browse_path_parts(k, mut l, at + 6.0, cy, room - 12.0, size, true)
+                let _ = l.hit("address", at, cy - 15.0, room, 30.0, 1u32)
+            }
             at += room + 8.0
             continue
         }
         if at + wide > right - 4.0 { continue }
+        if look.capsule_high > 0.0 {
+            if capsule_of(look.capsules.view_of(), what) is .Some(group) && (i == 0 || !look.joined(keys, i - 1)) {
+                let long = widths[i]
+                let n = i
+                while look.joined(keys, n) {
+                    n += 1
+                    long += std.f32.max(widths[n], 0.0)
+                }
+                let night = p.night
+                l.capsule("capsule:$row:$group", at, cy - look.capsule_high * 0.5, std.f32.min(long, right - at - 4.0), look.capsule_high, if night { look.capsule_night } else { look.capsule }, if night { look.capsule_line_night } else { look.capsule_line })
+            }
+        } else if held == 0 {
+            for group in look.capsules {
+                let its = std.text.split(group, ",")
+                if its.is_empty() || its[0] != what { continue }
+                // those that follow it in the row share its capsule
+                let long: f32 = 0.0
+                for n in 0..its.len() {
+                    if i + n >= keys.len() || keys[i + n] != its[n] { break }
+                    long += if its[n] == "back" || its[n] == "forward" { 34.0 } else { widths[i + n] }
+                    held += 1
+                }
+                if what == "back" || what == "forward" { long -= 4.0 }
+                if held > 0 { let _ = l.shade("capsule:$row:$i", at - 3.0, cy - 16.0, long + 6.0, 32.0, 0.06, 16.0) }
+                break
+            }
+        }
+        // keys of one capsule stand close, and it has room after it
+        let last = held == 1
+        let gap: f32 = if held > 1 { 0.0 } else { 12.0 }
+        let capped = held > 0
+        if held > 0 { held -= 1 }
+        let floating = look.capsule_high > 0.0 && capsule_of(look.capsules.view_of(), what).is_some()
+        if floating && (what == "back" || what == "forward") {
+            let can = if what == "back" { !w.past.is_empty() } else { !w.ahead.is_empty() }
+            l.sign_key(what, at, cy, wide, "chevron-$what", if can { SIGN_ON } else { SIGN_OFF }, look.radius, look.capsule_sign)
+            if look.joined(keys, i) { l.line("capsule-between:$row:$i", at + wide, cy - 9.0, 1.0, 18.0) }
+            at += wide + look.bar_gap(keys, i)
+            continue
+        }
+        if (what == "back" || what == "forward") && look.signs.contains(what) {
+            let can = if what == "back" { !w.past.is_empty() } else { !w.ahead.is_empty() }
+            l.sign_key(what, at, cy, 30.0, what, if can { SIGN_ON } else { SIGN_OFF }, look.radius)
+            at += if last { 44.0 } else { 34.0 }
+            continue
+        }
         if what == "back" || what == "forward" {
             let back = what == "back"
             let n = l.put(desk.scene.SET_NAV, what, at, cy - 14.0, 30.0, 28.0, "")
@@ -217,37 +385,86 @@ fn Page.browse_bar(p: Page, k: u64, mut l: Laid, keys: [str], x: f32, y: f32, ri
             at += if back && i + 1 < keys.len() && keys[i + 1] == "forward" { 30.0 } else { 38.0 }
             continue
         }
-        if what == "title" {
+        if what == "line" {
+            l.line("sep-bar:$row:$i", at, cy - 10.0, 1.0, 20.0)
+        } else if what == "search" && look.search_wide > 0.0 {
+            let _ = l.shade("search-bed", at, cy - 15.0, wide, 30.0, 0.05, look.radius)
+            let _ = l.said("search-hint", at + 10.0, cy, wide - 40.0, sought, size, engine.palette.MUTE, 400u32, 0.0)
+            l.sign("search-glass", at + wide - 24.0, cy - 7.0, 14.0, "search", engine.palette.MUTE)
+            let _ = l.hit("search", at, cy - 15.0, wide, 30.0, 0u32)
+        } else if what == "title" {
             let _ = l.said("title", at + 4.0, cy, wide, p.browse_called(w.folder), size + 2.0, engine.palette.INK, 700u32, 0.0)
         } else if what == "views" {
             let n: u64 = 0
+            let bare = look.signs.contains("views")
+            if bare && !capped { let _ = l.shade("views-bed", at - 3.0, cy - 15.0, wide + 6.0, 30.0, 0.05, 15.0) }
             for view in look.views {
-                let chosen = (view == "list") == (w.view == VIEW_LIST)
-                l.key("view-$view", at + n.to_f32() * 52.0, cy - 13.0, 50.0, 26.0, if view == "list" { "List" } else { "Icons" }, size - 1.0, true, if chosen { 0.16 } else { 0.04 }, look.radius)
+                let chosen = view_named(view) == w.view
+                if floating {
+                    let cell = at + n.to_f32() * look.capsule_view
+                    l.sign_key("view-$view", cell + 3.0, cy, look.capsule_view - 6.0, "view-$view", sign_state(chosen), look.capsule_plate * 0.5, look.capsule_sign, look.capsule_plate)
+                    // a hair between two views of which neither is in use
+                    if n > 0 && !chosen && view_named(look.views[n - 1]) != w.view { l.line("views-between:$n", cell, cy - 9.0, 1.0, 18.0) }
+                } else if bare { l.sign_key("view-$view", at + n.to_f32() * 34.0, cy, 34.0, "view-$view", sign_state(chosen), 13.0) }
+                else { l.key("view-$view", at + n.to_f32() * 52.0, cy - 13.0, 50.0, 26.0, if view == "list" { "List" } else if view == "columns" { "Columns" } else if view == "gallery" { "Gallery" } else { "Icons" }, size - 1.0, true, if chosen { 0.16 } else { 0.04 }, look.radius) }
                 n += 1
             }
         } else {
             let (words, on) = p.browse_key_of(k, what)
             if words.is_empty() { continue }
-            l.key(what, at, cy - 14.0, wide, 28.0, words, size, on, 0.05, look.radius)
+            if floating && what == "group" {
+                l.sign_key(what, at + 2.0, cy, look.capsule_key - 4.0, what, SIGN_ON, look.capsule_plate * 0.5, look.capsule_sign, look.capsule_plate)
+                l.sign("group-opens", at + wide - 17.0, cy - 5.0, 10.0, "unfolded", engine.palette.INK)
+                let _ = l.hit(what, at, cy - 14.0, wide, 28.0, 0u32)
+            } else if floating && look.signs.contains(what) {
+                l.sign_key(what, at, cy, wide, what, if on { SIGN_ON } else { SIGN_OFF }, look.capsule_plate * 0.5, look.capsule_sign, look.capsule_plate)
+            } else if look.signs.contains(what) {
+                l.sign_key(what, at, cy, wide, what, if on { SIGN_ON } else { SIGN_OFF }, look.radius)
+            } else if look.labelled.contains(what) {
+                // lit while what it turns is on
+                if what == "details" && p.plane.browse.pane { let _ = l.shade("$what-lit", at, cy - 14.0, wide, 28.0, 0.1, look.radius) }
+                l.sign("$what-sign", at + 8.0, cy - 8.0, 16.0, what, if on { engine.palette.INK } else { engine.palette.DISABLED })
+                let _ = l.said("$what-words", at + 30.0, cy, wide - 30.0, words, size, if on { engine.palette.INK } else { engine.palette.DISABLED }, 400u32, 0.0)
+                let _ = l.hit(what, at, cy - 14.0, wide, 28.0, 0u32)
+            } else {
+                l.key(what, at, cy - 14.0, wide, 28.0, words, size, on, 0.05, look.radius)
+            }
         }
-        at += wide + 8.0
+        at += wide + if look.capsule_high > 0.0 { look.bar_gap(keys, i) } else if capped { gap } else { 8.0 }
     }
-    l.line("bar:$row", x, y + high - 1.0, right - x, 1.0)
+    // under a row that begins after the window's keys the line still crosses the window
+    let left: f32 = if x < look.column { 0.0 } else { x }
+    l.line("bar:$row", left, y + high - 1.0, right - left, 1.0)
 }
 
 /// The side column, `wide` across, from `top` down.
-fn Page.browse_column(p: Page, k: u64, mut l: Laid, wide: f32, top: f32, bottom: f32) {
+/// The places. Where they do not all fit the wheel over them moves them (`side_scroll`).
+fn Page.browse_column(mut p: Page, k: u64, mut l: Laid, wide: f32, top: f32, bottom: f32) {
     let look = p.plane.browse.look.clone()
+    let step = p.side_step()
+    look.column_row += step * look.column_grow
+    look.column_sign += step * look.column_grow
+    look.text += step * look.column_grow_text
     let folder: str = p.plane.browse.wins[k].folder.clone()
-    let y = top + look.column_top
+    let head = top + look.column_top
+    let scroll = std.f32.min(p.plane.browse.wins[k].side_scroll, p.plane.browse.wins[k].side_most)
+    let y = head - scroll
+    let from = l.parts.len()
     let n: u64 = 0
+    // the look's own words for the home folder and the bin ("": as the place is named)
+    let home_word: str = look.home_called.clone()
+    let bin_word: str = p.browse_bin_name()
     for section in look.sections {
         let held: Vec<u64> = []
-        for what in section.holds { for i in 0..p.plane.browse.places.len() { if p.plane.browse.places[i].what == what { held.push(i) } } }
+        for what in section.holds {
+            for i in 0..p.plane.browse.places.len() {
+                // the drives not mounted are where the drives are
+                let at: str = p.plane.browse.places[i].what.clone()
+                if at == what || what == "drive" && at == "unmounted" { held.push(i) }
+            }
+        }
         if held.is_empty() { continue }
         if !section.title.is_empty() {
-            if y + 22.0 > bottom { break }
             let _ = l.said("section:$n", 18.0, y + 12.0, wide - 26.0, section.title, look.text - 2.0, engine.palette.MUTE, 700u32, 0.0)
             y += 24.0
         } else if n > 0 {
@@ -255,16 +472,28 @@ fn Page.browse_column(p: Page, k: u64, mut l: Laid, wide: f32, top: f32, bottom:
             y += 10.0
         }
         for i in held {
-            if y + look.column_row > bottom { break }
             let place: SidePlace = p.plane.browse.places[i].clone()
             if place.path == folder { let _ = l.shade("here:$i", 8.0, y + 1.0, wide - 16.0, look.column_row - 2.0, 0.1, look.radius) }
-            l.picture("sign:$i", 16.0, y + (look.column_row - look.column_sign) * 0.5, look.column_sign, browse_sign(place.what))
-            let _ = l.said("place:$i", 16.0 + look.column_sign + 9.0, y + look.column_row * 0.5, wide - look.column_sign - 36.0, place.name, look.text, engine.palette.INK, 400u32, 0.0)
+            let down = y + (look.column_row - look.column_sign) * 0.5
+            // one not mounted is said quietly: a line sign and its name in the muted ink
+            let off = place.what == "unmounted"
+            if off { l.sign("sign:$i", 16.0, down, look.column_sign, "drive", engine.palette.MUTE) }
+            // (the start page is a house, so that it is not taken for the home folder beside it)
+            else if look.column_signs || place.what == "start" { l.sign("sign:$i", 16.0, down, look.column_sign, if place.what == "start" { "home" } else { place.what.clone() }, engine.palette.ACCENT_TEXT) }
+            else { l.picture("sign:$i", 16.0, down, look.column_sign, browse_sign(place.what)) }
+            let pin = look.pinned.contains(place.what)
+            if pin { l.sign("pin:$i", wide - 28.0, y + (look.column_row - 11.0) * 0.5, 11.0, "pin", engine.palette.MUTE) }
+            let _ = l.said("place:$i", 16.0 + look.column_sign + 9.0, y + look.column_row * 0.5, wide - look.column_sign - if pin { 56.0 } else { 36.0 }, if off && p.drive_mounting(place.path) { "Mounting ${place.name}…" } else { (if place.what == "home" && !home_word.is_empty() { home_word } else if place.what == "trash" { bin_word } else { place.name }).clone() }, look.text, if off { engine.palette.MUTE } else { engine.palette.INK }, 400u32, 0.0)
+            if p.browse_takes(p.plane.browse.wins[k].id, DROP_SIDE, place.path) || p.browse_takes(p.plane.browse.wins[k].id, DROP_TRASH, place.path) { l.takes("drop-side:$i", 8.0, y + 1.0, wide - 16.0, look.column_row - 2.0, look) }
             let _ = l.hit("side:$i", 8.0, y, wide - 16.0, look.column_row, 0u32)
             y += look.column_row
         }
         n += 1
     }
+    l.clipped(from, head, bottom)
+    p.plane.browse.wins[k].side_scroll = scroll
+    p.plane.browse.wins[k].side_most = std.f32.max(y + scroll + 8.0 - bottom, 0.0)
+    p.plane.browse.wins[k].side_ends = [l.y + head, l.y + bottom]
 }
 
 /// The list's columns across `wide`: which, where from and how wide.
@@ -287,23 +516,37 @@ fn browse_columns(all: [(str, f32)], wide: f32) -> Vec<(str, f32, f32)> {
     out
 }
 
+/// Where the toolbar begins: at the window's left under a title bar; without one beside the side column, and where
+/// the column is away after the window's keys, which reach `keys`.
+fn toolbar_from(bare: bool, column: f32, keys: f32) -> f32 { if bare { std.f32.max(column, keys) } else { 0.0 } }
+
+/// How round a Files window's ground is.
+fn Page.browse_corner(p: Page) -> f32 {
+    if p.plane.browse.look.bare { desk.scene.bare_corner(p.look) } else { std.f32.min(desk.scene.window_corner(p.look), 8.0) }
+}
+
 /// The window's parts appended to the page's: `at` is its content's corner on the plane, `wide` and `tall` its size.
-fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
+fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, full: f32) {
     let .Some(k) = p.browse_index(id) else { return }
+    p.rename_mind(k)
     let look = p.plane.browse.look.clone()
+    p.fpick_look(id, mut look)
+    let tall = full - p.fpick_foot(id)
     let w: FilesWin = p.plane.browse.wins[k].brief()
-    let l = Laid { mark: "fw", parts: [], x: at[0], y: at[1], id }
+    let l = Laid { mark: "fw", parts: [], x: at[0], y: at[1], id, glyphs: look.glyphs.clone() }
     let column: f32 = if wide >= look.column_away { look.column } else { 0.0 }
     let night = p.night
     let ground = if night { look.ground_night } else { look.ground }
     let side = if night { look.side_night } else { look.side }
-    let corner = if look.bare { desk.scene.window_corner(p.look) } else { std.f32.min(desk.scene.window_corner(p.look), 8.0) }
+    let corner = p.browse_corner()
+    // a chooser's foot lies over the lower corners
+    let deep = if full > tall { tall + corner } else { tall }
 
     // grounds: the column's over all, the files' over the rest, its left corners squared off
-    if column > 0.0 && side != 0 { l.ground("side", 0.0, 0.0, wide, tall, side, corner) }
+    if column > 0.0 && side != 0 { l.ground("side", 0.0, 0.0, wide, deep, side, corner) }
     // under a title bar the files' ground starts below the toolbar's rows, which keep the column's colour
     let under: f32 = if look.bare { 0.0 } else { look.bar_row * if look.commands.is_empty() { 1.0 } else { 2.0 } }
-    l.ground("ground", column, under, wide - column, tall - under, ground, corner)
+    l.ground("ground", column, under, wide - column, deep - under, ground, corner)
     if column > 0.0 { l.ground("square", column, under, corner, tall - under, ground, 0.0) }
     if under > 0.0 {
         l.ground("square-top", wide - corner, under, corner, corner, ground, 0.0)
@@ -311,7 +554,8 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
     }
 
     // the toolbar's rows
-    let bar_from: f32 = if look.bare { column } else { 0.0 }
+    let lights: f32 = if look.bare && p.plane.slab_index(id) is .Some(i) { desk.scene.keys_until(wide, true, p.chrome_of(i).1) } else { 0.0 }
+    let bar_from: f32 = toolbar_from(look.bare, column, lights)
     let y: f32 = 0.0
     p.browse_bar(k, mut l, look.toolbar.view_of(), bar_from, y, wide, look.bar_row, 1u32)
     y += look.bar_row
@@ -319,8 +563,18 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
         p.browse_bar(k, mut l, look.commands.view_of(), bar_from, y, wide, look.bar_row, 2u32)
         y += look.bar_row
     }
+    // the tabs: in the title bar, or a row of their own once there are two
+    if look.tabs_title && !look.bare {
+        let bar = p.look.chrome.bar
+        p.browse_tab_parts(k, mut l, 8.0, -bar, wide - 150.0, bar, true)
+    } else if w.tabs.len() > 1 {
+        p.browse_tab_parts(k, mut l, column + 12.0, y, wide - column - 20.0, look.tab_row, false)
+        y += look.tab_row
+        l.line("tabs", column, y - 1.0, wide - column, 1.0)
+    }
+    p.plane.browse.wins[k].side_edge = l.x + column
     if column > 0.0 {
-        let top: f32 = if look.bare { 0.0 } else { y }
+        let top: f32 = if look.bare { 0.0 } else { under }
         p.browse_column(k, mut l, column, top, tall)
         l.line("column", column - 1.0, top, 1.0, tall - top)
     }
@@ -333,52 +587,100 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
         l.line("foot", column, tall - foot, across, 1.0)
         if look.status {
             let said: str = if w.got != w.serial { "" } else {
-                let n = p.plane.browse.wins[k].shown.len()
+                let n = p.browse_count(k)
                 let picked = w.picked.len()
-                "${if n == 1 { "1 item" } else { "$n items" }}${if picked > 0 { "   |   $picked selected" } else { "" }}${if w.more > 0 { "   |   ${w.more} more not listed" } else { "" }}"
+                "${items_said(n)}${if picked > 0 { "   |   $picked selected${p.browse_picked_size(k)}" } else { "" }}${if w.more == 0 { "" } else if w.find.text.is_empty() { "   |   ${w.more} more not listed" } else { "   |   only some are listed" }}"
             }
-            let _ = l.said("status", column + 14.0, cy, across - 28.0, said, look.text - 1.0, engine.palette.MUTE, 400u32, 0.0)
+            let _ = l.said("status", column + 14.0, cy, across - 100.0, said, look.text - 1.0, engine.palette.MUTE, 400u32, 0.0)
+            if w.going && look.search_wide <= 0.0 { l.field("go", column + 12.0, cy, across - 24.0, w.go, look.text) }
+            l.sign_key("view-list", wide - 62.0, cy, 24.0, "view-list", sign_state(w.view == VIEW_LIST), 3.0)
+            l.sign_key("view-icons", wide - 34.0, cy, 24.0, "view-icons", sign_state(w.view == VIEW_ICONS), 3.0)
+        } else if w.going {
+            l.field("go", column + 12.0, cy, across - 24.0, w.go, look.text - 1.0)
         } else {
             p.browse_path_parts(k, mut l, column + 12.0, cy, across - 24.0, look.text - 1.0, false)
         }
     }
 
+    // what is being copied, with a key that stops it, over the line
+    let (copying, share) = p.copy_said()
+    let strip: f32 = if copying.is_empty() { 0.0 } else { look.progress_row }
+    if strip > 0.0 {
+        let top = tall - foot - strip
+        let room = across - 66.0
+        l.line("copy", column, top, across, 1.0)
+        let _ = l.said("copy-words", column + 14.0, top + strip * 0.36, room, copying, look.text - 1.0, engine.palette.INK, 400u32, 0.0)
+        let _ = l.shade("copy-track", column + 14.0, top + strip * 0.72 - 3.0, room, 6.0, 0.1, 3.0)
+        if share > 0.0 { l.ground("copy-done", column + 14.0, top + strip * 0.72 - 3.0, std.f32.max(room * share, 6.0), 6.0, look.progress, 3.0) }
+        l.key("stop-copy", wide - 40.0, top + strip * 0.5 - 12.0, 26.0, 24.0, "✕", look.text - 1.0, true, 0.06, look.radius)
+    }
+
+    y += p.browse_bin_parts(k, mut l, column, across, y)
+    y += p.browse_start_parts(k, mut l, column, across, y)
+
     // the files
-    let list = w.view == VIEW_LIST
-    let columns = browse_columns(look.columns.view_of(), across - 24.0)
-    if list {
+    // the column view: the columns before the window's, which is then a list of names alone
+    let columned = w.view == VIEW_COLUMNS && w.find.text.is_empty()
+    let list = w.view == VIEW_LIST || w.view == VIEW_COLUMNS
+    let gallery = w.view == VIEW_GALLERY
+    // the preview pane has the right of the icons or the list, always that of the gallery; the column view has a preview of its own
+    let pane = if columned || w.folder == START { 0.0 } else { pane_wide(p.plane.browse.pane || gallery, look, across) }
+    let files = across - pane
+    let right = wide - pane
+    p.browse_pane_parts(k, mut l, right, y, pane, std.f32.max(tall - foot - strip - y, 0.0))
+    let left = column
+    let span = files
+    if columned {
+        let (from_x, its) = p.browse_cols_parts(k, mut l, column, y, across, std.f32.max(tall - foot - strip - y, 0.0))
+        left = from_x
+        span = its
+    }
+    let listed: Vec<(str, f32)> = if columned { [("name", 0.0f32)] } else { p.browse_widths(k) }
+    let columns = browse_columns(listed.view_of(), span - 24.0)
+    if list && !columned {
         for c in columns {
             let x = column + 12.0 + c.1
             let by: u32 = if c.0 == "modified" { BY_DATE } else if c.0 == "size" { BY_SIZE } else if c.0 == "kind" { BY_KIND } else { BY_NAME }
-            let title: str = if c.0 == "modified" { "Date Modified" } else if c.0 == "size" { "Size" } else if c.0 == "kind" { "Kind" } else { "Name" }
+            let title: str = if c.0 == "modified" { look.head_modified } else if c.0 == "size" { "Size" } else if c.0 == "kind" { look.head_kind } else { "Name" }
             // the dates and the sizes are the other way round: the newest and the largest come first unturned
             let down = (by == BY_DATE || by == BY_SIZE) != w.turned
-            let arrow: str = if by == w.by { if down { "  ↓" } else { "  ↑" } } else { "" }
-            let _ = l.said("head-words:${c.0}", x + 4.0, y + look.head * 0.5, c.2 - 10.0, "$title$arrow", look.text - 1.0, if by == w.by { engine.palette.INK } else { engine.palette.MUTE }, if by == w.by { 600u32 } else { 400u32 }, if c.0 == "size" { 2.0 } else { 0.0 })
-            let _ = l.hit("head:${c.0}", x, y, c.2, look.head, 0u32)
+            let ordered = !virtual_folder(w.folder) || w.sorted
+            let arrow: str = if by == w.by && ordered && !look.sort_above { if down { "  ↓" } else { "  ↑" } } else { "" }
+            if by == w.by && ordered && look.sort_above { l.sign("sorted", x + c.2 * 0.5 - 5.0, y - 1.0, 10.0, if down { "unfolded" } else { "folded-up" }, engine.palette.MUTE) }
+            let _ = l.said("head-words:${c.0}", x + 4.0, y + look.head * 0.5, c.2 - 10.0, "$title$arrow", look.text - 1.0, if by == w.by && ordered { engine.palette.INK } else { engine.palette.MUTE }, if by == w.by && ordered { 600u32 } else { 400u32 }, if c.0 == "size" { 2.0 } else { 0.0 })
+            let _ = l.hit("head:${c.0}", x, y, c.2, look.head, 1u32)
+            if c.1 > 0.0 { let _ = l.hit("edge:${c.0}", x - 10.0, y, 9.0, look.head, 0u32) }
             if c.1 > 0.0 { l.line("head-line:${c.0}", x - 6.0, y + 6.0, 1.0, look.head - 12.0) }
         }
-        l.line("head", column, y + look.head - 1.0, across, 1.0)
+        l.line("head", column, y + look.head - 1.0, files, 1.0)
         y += look.head
     }
-    let high = std.f32.max(tall - foot - y, 0.0)
+    let high = std.f32.max(tall - foot - strip - y, 0.0)
     let bottom = y + high
-    let _ = l.hit("ground-hit", column, y, across, high, 2u32)
+    // (over the slab's own part, which is of rank 2, and under the files')
+    let _ = l.hit("ground-hit", left, y, span, high, 1u32)
+    p.plane.browse.wins[k].ends = [l.y + y, l.y + bottom]
 
-    let n = p.plane.browse.wins[k].shown.len()
-    let cols: u64 = if list { 1u64 } else { std.num.max(((across - 16.0) / look.cell_w).to_u64(), 1u64) }
+    // (the gallery lays its own, after this)
+    let n = if gallery { 0u64 } else { p.plane.browse.wins[k].shown.len() }
+    let cols: u64 = if list { 1u64 } else { std.num.max(((files - 16.0) / look.cell_w).to_u64(), 1u64) }
     let step: f32 = if list { look.row } else { look.cell_h }
-    let rows = if n == 0 { 0u64 } else { (n + cols - 1) / cols }
-    let most = std.f32.max(rows.to_f32() * step + 12.0 - high, 0.0)
+    // with groups, each starts a new line under its heading (browse_group.blood)
+    let heads: Vec<str> = if !columned && n > 0 && p.plane.browse.wins[k].heads.len() == n { p.plane.browse.wins[k].heads.clone() } else { [] }
+    let places = group_places(heads.view_of(), cols)
+    let content = if n == 0 { 0.0 } else { row_top(places.view_of(), n - 1, cols, step) + step }
+    let most = std.f32.max(content + 12.0 - high, 0.0)
     let scroll = std.f32.min(w.scroll, most)
     if w.seek && !w.cursor.is_empty() && p.browse_entry(k, w.cursor) is .Some(i) {
-        let top = (i / cols).to_f32() * step
-        if top < scroll { scroll = top }
+        let top = row_top(places.view_of(), i, cols, step)
+        let lead: f32 = if i < heads.len() && !heads[i].is_empty() { GROUP_HEAD } else { 0.0 }
+        if top - lead < scroll { scroll = top - lead }
         if top + step + 8.0 > scroll + high { scroll = std.f32.min(top + step + 8.0 - high, most) }
     }
     p.plane.browse.wins[k].seek = false
     p.plane.browse.wins[k].scroll = scroll
     p.plane.browse.wins[k].most = most
+    p.plane.browse.wins[k].drawn = p.plane.browse.wins[k].listed
     p.plane.browse.wins[k].cols = cols
     p.plane.browse.wins[k].sight = std.num.max((high / step).to_u64(), 1u64)
 
@@ -387,50 +689,83 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
     for f in w.picked { picked.insert(f.clone(), true) }
     let first = (scroll / step).to_u64() * cols
     let until = std.num.min(n, first + ((high / step).to_u64() + 2) * cols)
+    if !heads.is_empty() {
+        first = 0
+        while first < n && row_top(places.view_of(), first, cols, step) + step < scroll { first += 1 }
+        until = first
+        while until < n && row_top(places.view_of(), until, cols, step) - GROUP_HEAD <= scroll + high { until += 1 }
+    }
     let from = l.parts.len()
+    let tree = !columned && p.browse_tree(k)
+    // a window has no more of them at once than a folder of the desktop (the icons' sheet is small)
+    let thumbs: u64 = 0
     for i in first..until {
         let e: FileEntry = p.plane.browse.wins[k].shown[i].clone()
         let chosen = picked.contains(e.file)
-        let icon: str = if e.dir { "folder" } else { kind_icon(e.file) }
+        let icon: str = if e.dir { p.browse_folder_icon(p.browse_path(k, e.file)) } else { p.file_icon(p.browse_path(k, e.file), e.modified, kind_icon(e.file)) }
+        let named: str = p.file_shown(e.name)
+        // what stands where an app's own icon is broken or not yet read
+        let general: str = if !e.dir && app_file(e.file) { "application-x-executable" } else { "" }
         let renaming = w.renaming == e.file
+        if i < heads.len() && !heads[i].is_empty() {
+            let head_y = y + (if list { 0.0 } else { 8.0 }) + row_top(places.view_of(), i, cols, step) - scroll - GROUP_HEAD * 0.5 + 1.0
+            let _ = l.said("group:$i", column + 14.0, head_y, files - 28.0, heads[i], look.text, engine.palette.INK, 600u32, 0.0)
+        }
         if list {
-            let top = y + i.to_f32() * step - scroll
+            let top = y + row_top(places.view_of(), i, cols, step) - scroll
             let cy = top + step * 0.5
             if chosen {
                 if pick == 0 {
-                    let n = l.put(desk.scene.SET_FILL, "pick:$i", column + 8.0, top, across - 16.0, step, "")
+                    let n = l.put(desk.scene.SET_FILL, "pick:$i", left + 8.0, top, span - 16.0, step, "")
                     l.parts[n].colour = engine.palette.FILL
                     l.parts[n].extra = look.radius
                 } else {
-                    l.ground("pick:$i", column + 8.0, top, across - 16.0, step, pick, look.radius)
+                    l.ground("pick:$i", left + 8.0, top, span - 16.0, step, pick, look.radius)
                 }
-            } else if look.stripes && i % 2 == 1 {
-                let _ = l.shade("stripe:$i", column + 8.0, top, across - 16.0, step, 0.035, look.radius)
+            } else if look.stripes && !columned && i % 2 == 1 {
+                let _ = l.shade("stripe:$i", left + 8.0, top, span - 16.0, step, 0.035, look.radius)
             }
             let ink: u32 = if chosen && pick == 0 { engine.palette.ON_FILL } else { engine.palette.INK }
             let pale: u32 = if chosen && pick == 0 { engine.palette.ON_FILL } else { engine.palette.MUTE }
             let side = std.f32.min(step - 6.0, 20.0)
+            // how far the row stands in: by its folders, and by the room of the signs that open them
+            let deep: u64 = 0
+            if tree { for c in e.file.chars() { if c == '/' { deep += 1 } } }
+            let in_by: f32 = if tree { 16.0 + deep.to_f32() * OPEN_STEP } else { 0.0 }
             for c in columns {
-                let x = column + 12.0 + c.1
+                let x = left + 12.0 + c.1
                 if c.0 == "name" {
-                    l.picture("icon:$i", x + 2.0, cy - side * 0.5, side, icon)
-                    if !renaming { let _ = l.said("name:$i", x + side + 10.0, cy, c.2 - side - 16.0, e.name, look.text, ink, 400u32, 0.0) }
+                    let pic = x + 2.0 + in_by
+                    if tree && e.dir { l.sign("tri-sign:$i", pic - 15.0, cy - 6.0, 12.0, if p.browse_open_at(k, e.file).is_some() { "unfolded" } else { "folded" }, pale) }
+                    l.picture("icon:$i", pic, cy - side * 0.5, side, icon, general)
+                    if !renaming { l.dots("tag:$i", x + c.2 - 10.0, cy - 3.5, p.tag_colours(e.tags), tag_ring(chosen, pick, look), look.tag_ring_wide) }
+                    if !renaming { let _ = l.said("name:$i", pic + side + 8.0, cy, std.f32.max(c.2 - side - 16.0 - in_by, 20.0), if !w.find.text.is_empty() { "$named   —  ${shown_name(folder_of(p.browse_path(k, e.file)))}" } else { named }, look.text, ink, 400u32, 0.0) }
                 } else {
-                    let said: str = if c.0 == "modified" { if e.modified > 0 { when_said(e.modified, p.plane.browse.zone, p.plane.browse.today, p.settings.habit.clock_twelve) } else { "—" } }
-                        else if c.0 == "size" { if e.dir { "—" } else { size_said(e.size) } }
-                        else { entry_kind(e) }
-                    let _ = l.said("${c.0}:$i", x + 4.0, cy, c.2 - 10.0, said, look.text - 1.0, pale, 400u32, if c.0 == "size" { 2.0 } else { 0.0 })
+                    let said: str = p.browse_said(c.0, e)
+                    let n = l.said("${c.0}:$i", x + 4.0, cy, c.2 - 10.0, said, look.text - 1.0, pale, 400u32, if c.0 == "size" { 2.0 } else { 0.0 })
+                    if c.0 == "modified" { l.parts[n].short = p.browse_short(e) }
                 }
             }
-            if renaming { p.browse_entry_field(k, mut l, column + 12.0 + side + 8.0, cy, std.f32.max(columns[0].2 - side - 14.0, 80.0), look) }
-            let _ = l.hit("item:$i", column + 8.0, top, across - 16.0, step, 0u32)
+            if columned && e.dir { let _ = l.said("into:$i", left + span - 22.0, cy, 12.0, "›", look.text, pale, 400u32, 1.0) }
+            if w.keyed && w.cursor == e.file { l.ringed("focus:$i", left + 8.0, top, span - 16.0, step, look.focus) }
+            if renaming { p.browse_entry_field(k, mut l, left + 12.0 + in_by + side + 8.0, cy, std.f32.max(columns[0].2 - in_by - side - 14.0, 80.0), look) }
+            if e.dir && p.browse_takes(id, DROP_ITEM, p.browse_path(k, e.file)) { l.takes("drop:$i", left + 8.0, top, span - 16.0, step, look) }
+            // (the sign that opens a folder is not the row)
+            let from_x: f32 = if tree { in_by + 12.0 } else { 8.0 }
+            if tree && e.dir { let _ = l.hit("tri:$i", left + from_x - 18.0, top, 18.0, step, 0u32) }
+            let _ = l.hit("item:$i", left + from_x, top, span - 8.0 - from_x, step, 0u32)
         } else {
-            let cx = column + 8.0 + (i % cols).to_f32() * look.cell_w
-            let top = y + 8.0 + (i / cols).to_f32() * step - scroll
+            let cx = column + 8.0 + (if i < places.len() { places[i].1 } else { i % cols }).to_f32() * look.cell_w
+            let top = y + 8.0 + row_top(places.view_of(), i, cols, step) - scroll
             let side = look.icon
             let size = look.text - 1.0
-            let room = std.num.max(((look.cell_w - 12.0) / (size * 0.56)).to_u64(), 6u64)
-            let (one, two) = browse_two(e.name, room)
+            // what the tags' dots and the gap after them take left of the name: the two are centred together
+            let tags = p.tag_colours(e.tags)
+            let aside: f32 = if tags.is_empty() || renaming { 0.0 } else { 7.0 + (tags.len() - 1).to_f32() * 5.0 + look.tag_gap }
+            let room = std.num.max(((look.cell_w - 12.0 - aside) / (size * 0.56)).to_u64(), 6u64)
+            let (one, two) = browse_two(named, room)
+            let plate = std.f32.min(std.f32.max(browse_wide(one, size), browse_wide(two, size)) + 12.0, look.cell_w - 4.0 - aside)
+            let plate_x = cx + (look.cell_w + aside - plate) * 0.5
             let label = top + side + 20.0
             if chosen {
                 if look.pick_cell {
@@ -440,37 +775,77 @@ fn Page.browse_parts(mut p: Page, id: u32, at: [f32; 2], wide: f32, tall: f32) {
                     let _ = l.shade("pick-pic:$i", cx + (look.cell_w - side) * 0.5 - 6.0, top, side + 12.0, side + 8.0, 0.1, look.radius)
                     if !renaming {
                         let lines: f32 = if two.is_empty() { 1.0 } else { 2.0 }
-                        let plate = std.f32.min(std.f32.max(browse_wide(one, size), browse_wide(two, size)) + 12.0, look.cell_w - 4.0)
-                        let n = l.put(desk.scene.SET_FILL, "pick:$i", cx + (look.cell_w - plate) * 0.5, label - 9.0, plate, lines * 16.0 + 2.0, "")
+                        let n = l.put(desk.scene.SET_FILL, "pick:$i", plate_x, label - 9.0, plate, lines * 16.0 + 2.0, "")
                         l.parts[n].colour = engine.palette.FILL
                         l.parts[n].extra = 4.0
                     }
                 }
             }
             let ink: u32 = if chosen && !look.pick_cell { engine.palette.ON_FILL } else { engine.palette.INK }
-            l.picture("icon:$i", cx + (look.cell_w - side) * 0.5, top + 4.0, side, icon)
+            let thumb: str = if thumbs < THUMB_MOST { p.browse_thumb(k, e, side) } else { "" }
+            if !thumb.is_empty() { thumbs += 1 }
+            l.picture("icon:$i", cx + (look.cell_w - side) * 0.5, top + 4.0, side, if thumb.is_empty() { icon } else { thumb }, if general.is_empty() { icon } else { general })
             if renaming {
                 p.browse_entry_field(k, mut l, cx + 2.0, label, look.cell_w - 4.0, look)
             } else {
-                let _ = l.said("name:$i", cx + 4.0, label, look.cell_w - 8.0, one, size, ink, 400u32, 1.0)
-                if !two.is_empty() { let _ = l.said("name2:$i", cx + 4.0, label + 16.0, look.cell_w - 8.0, two, size, ink, 400u32, 1.0) }
+                let _ = l.said("name:$i", cx + 4.0 + aside, label, look.cell_w - 8.0 - aside, one, size, ink, 400u32, 1.0)
+                if !two.is_empty() { let _ = l.said("name2:$i", cx + 4.0 + aside, label + 16.0, look.cell_w - 8.0 - aside, two, size, ink, 400u32, 1.0) }
+                // left of the name's pill, the look's gap between
+                l.dots("tag:$i", plate_x - look.tag_gap, label - 3.5, tags, tag_ring(chosen, pick, look), look.tag_ring_wide)
             }
+            if w.keyed && w.cursor == e.file { l.ringed("focus:$i", cx + 2.0, top - 2.0, look.cell_w - 4.0, step - 4.0, look.focus) }
+            if e.dir && p.browse_takes(id, DROP_ITEM, p.browse_path(k, e.file)) { l.takes("drop:$i", cx + 2.0, top - 2.0, look.cell_w - 4.0, step - 4.0, look) }
             let _ = l.hit("item:$i", cx + 4.0, top, look.cell_w - 8.0, step - 8.0, 0u32)
         }
     }
     l.clipped(from, y, bottom)
+    if gallery { p.browse_gallery_parts(k, mut l, column, y, files, high, w.scroll, w.seek) }
 
+    p.browse_band_parts(id, mut l)
     // what there is to say in place of files
     let said: str = if w.got != w.serial && p.plane.browse.wins[k].all.is_empty() { if w.late { "Still loading…" } else { "" } }
         else if !w.failed.is_empty() { w.failed.clone() }
-        else if n == 0 { "This folder is empty" }
+        else if p.plane.browse.wins[k].shown.is_empty() { if virtual_folder(w.folder) { "Nothing has been opened from Files" } else { "This folder is empty" } }
         else { "" }
-    if !said.is_empty() { let _ = l.said("empty", column + 12.0, y + std.f32.min(high * 0.4, 160.0), across - 24.0, said, look.text + 1.0, engine.palette.MUTE, 400u32, 1.0) }
-    if most > 0.0 {
+    if !said.is_empty() { let _ = l.said("empty", column + 12.0, y + std.f32.min(high * 0.4, 160.0), files - 24.0, said, look.text + 1.0, engine.palette.MUTE, 400u32, 1.0) }
+    let shown = if most > 0.0 { p.bar_shown("files:$id", scroll, false) } else { 0.0 }
+    if shown > 0.0 {
         let long = std.f32.max(high * high / (high + most), 24.0)
-        let _ = l.put(desk.scene.SET_BAR, "scroll", wide - 7.0, y + (high - long) * scroll / most, 4.0, long, "")
+        let n = l.put(desk.scene.SET_BAR, "scroll", right - 7.0, y + (high - long) * scroll / most, 4.0, long, "")
+        l.parts[n].fixed = 1.0 - shown
     }
+    // what takes the files in the hand: the whole of the files, where it is their folder
+    if p.plane.browse.drag is .Some(d) && d.on == id && d.kind == DROP_FOLDER {
+        l.ground("drop-top", column, y, files, 2.0, look.drop, 0.0)
+        l.ground("drop-foot", column, bottom - 2.0, files, 2.0, look.drop, 0.0)
+        l.ground("drop-left", column, y, 2.0, high, look.drop, 0.0)
+        l.ground("drop-right", right - 2.0, y, 2.0, high, look.drop, 0.0)
+    }
+    p.fpick_parts(id, mut l, wide, full)
+    p.rename_parts(id, mut l, wide, full)
+    p.size_parts(id, mut l, wide, full)
     for part in l.parts { p.v.parts.push(part.clone()) }
+}
+
+/// A line round a row or a cell in `colour`; none for a look that names none.
+fn Laid.ringed(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, colour: u32) {
+    if colour == 0 { return }
+    l.ground("$name-top", x, y, w, 1.0, colour, 0.0)
+    l.ground("$name-foot", x, y + h - 1.0, w, 1.0, colour, 0.0)
+    l.ground("$name-left", x, y, 1.0, h, colour, 0.0)
+    l.ground("$name-right", x + w - 1.0, y, 1.0, h, colour, 0.0)
+}
+
+/// Marks a row or a cell that takes the files in the hand: a bar of the look's colour on its left.
+fn Laid.takes(mut l: Laid, name: str, x: f32, y: f32, w: f32, h: f32, look: BrowseLook) {
+    let _ = l.shade("$name-shade", x, y, w, h, 0.14, look.radius)
+    l.ground(name, x, y, 3.0, h, look.drop, 1.5)
+}
+
+/// Whether the folder at `path` of window `id` is what takes the files in the hand, as `kind`.
+fn Page.browse_takes(p: Page, id: u32, kind: u32, path: str) -> bool {
+    // (a folder that holding would open is lit too where it takes nothing: the one they are from)
+    p.plane.browse.drag is .Some(d) && d.on == id && d.into == path && !d.dim && (d.kind == kind || kind != DROP_TRASH && d.kind == DROP_HOME && d.spring == path)
 }
 
 /// The box a name is typed in.
@@ -482,4 +857,63 @@ fn Page.browse_entry_field(p: Page, k: u64, mut l: Laid, x: f32, cy: f32, wide: 
     l.parts[n].fixed = 1.0
     l.parts[n].extra = 4.0
     l.parts[n].colour = engine.palette.INK
+}
+
+/// A field holding `edit`, typed in now.
+fn Laid.field(mut l: Laid, name: str, x: f32, cy: f32, wide: f32, edit: desk.scene.Editor, size: f32) {
+    let n = l.put(desk.scene.SET_ENTRY, name, x, cy - 11.0, wide, 22.0, edit.text)
+    l.parts[n].size = size
+    l.parts[n].at = [edit.caret.to_f32(), edit.anchor.to_f32()]
+    l.parts[n].fixed = 1.0
+    l.parts[n].extra = 4.0
+    l.parts[n].colour = engine.palette.INK
+}
+
+/// A date as numbers, as the person's region writes one (`form`), with the time: `12/31/2026 10:40 AM`.
+fn date_short(secs: i64, zone: desk.clock.Zone, twelve: bool, form: str) -> str {
+    let local = secs + zone.at(secs)
+    let day = std.i64.div_floor(local, 86400)
+    let date = kit.bars.dated(std.time.at_offset(std.time.Timestamp { ns: local * 1000000000 }, 0), form)
+    "$date ${time_said((local - day * 86400).to_u32(), twelve)}"
+}
+
+/// A size in KB of 1024, rounded up, its thousands parted.
+fn size_kb(bytes: u64) -> str {
+    let kb = (bytes + 1023) / 1024
+    if kb < 1000 { return "$kb KB" }
+    "${kb / 1000},${desk.clock.two((kb % 1000 / 10).to_u32())}${kb % 10} KB"
+}
+
+/// What a column of the list says of an entry.
+fn Page.browse_said(p: Page, column: str, e: FileEntry) -> str {
+    let look = p.plane.browse.look.clone()
+    if column == "modified" {
+        if e.modified <= 0 { return if look.dates_short { "" } else { "—" } }
+        if look.dates_short { return date_short(e.modified, p.plane.browse.zone, p.settings.habit.clock_twelve, p.settings.habit.short_date) }
+        return when_said(e.modified, p.plane.browse.zone, p.plane.browse.today, p.dates_said())
+    }
+    if column == "size" {
+        if e.dir { return if look.sizes_kb { "" } else { "—" } }
+        return if look.sizes_kb { size_kb(e.size) } else { size_said(e.size) }
+    }
+    if e.dir { look.folder_kind.clone() } else { entry_kind(e) }
+}
+
+/// An entry's date as it is said where the long one has no room; "": the column has no long one.
+fn Page.browse_short(p: Page, e: FileEntry) -> str {
+    if p.plane.browse.look.dates_short || e.modified <= 0 { return "" }
+    when_said(e.modified, p.plane.browse.zone, p.plane.browse.today, p.dates_said(), true)
+}
+
+/// The size of what is chosen, for the status line; "": a folder is among it.
+fn Page.browse_picked_size(p: Page, k: u64) -> str {
+    let picked: Map<str, bool> = Map.new()
+    for f in p.plane.browse.wins[k].picked { picked.insert(f.clone(), true) }
+    let all: u64 = 0
+    for e in p.plane.browse.wins[k].shown {
+        if !picked.contains(e.file) { continue }
+        if e.dir { return "" }
+        all += e.size
+    }
+    "   ${if p.plane.browse.look.sizes_kb { size_kb(all) } else { size_said(all) }}"
 }

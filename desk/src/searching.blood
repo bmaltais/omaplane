@@ -5,6 +5,8 @@ namespace desk.app
 /// The search's keys, said under the rows, by what the chosen one is.
 const KEYS_OPEN: str = "↑ ↓ or Tab choose      Enter go      Shift+Enter another copy      Esc close"
 const KEYS_APP: str = "↑ ↓ or Tab choose      Enter start      Esc close"
+/// An open window of the desk's own: its app has one copy to go to.
+const KEYS_GO: str = "↑ ↓ or Tab choose      Enter go      Esc close"
 const KEYS_TURN: str = "↑ ↓ choose      Enter turn      Shift+Enter in Settings      Ctrl+Z undo      Esc close"
 const KEYS_STEP: str = "↑ ↓ choose      ← → change      Shift+Enter in Settings      Ctrl+Z undo      Esc close"
 const KEYS_RUN: str = "↑ ↓ or Tab choose      Enter run      Esc close"
@@ -37,7 +39,7 @@ struct Search {
 }
 
 /// What the look calls things; "": as the desk does. `open`: what Enter does with an app; `copy`: with a sum.
-struct SeekWords { field: str = "", open: str = "", none: str = "", copy: str = "" }
+struct SeekWords { field: str = "", open: str = "", none: str = "", copy: str = "", tab: str = "" }
 
 /// `Up` at the top of the results: the search before what the field shows, selected, so that a letter replaces it.
 /// False where there is none, and the key is the rows'.
@@ -139,7 +141,7 @@ fn Page.search_fill(mut p: Page) needs { std.sys.Fs, launch.Posix } {
 fn Page.search_words(mut p: Page) {
     let said: Vec<str> = []
     let pages = desk.settings_page.pages(p.settings, mut said)
-    p.search.words = SeekWords { field: pages.word_for("field"), open: pages.word_for("open"), none: pages.word_for("none"), copy: pages.word_for("copy") }
+    p.search.words = SeekWords { field: pages.word_for("field"), open: pages.word_for("open"), none: pages.word_for("none"), copy: pages.word_for("copy"), tab: pages.word_for("tab") }
 }
 
 /// A setting's name as the search shows it: the look's word for it (`[row_words]`), or the desk's with its group
@@ -178,6 +180,8 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
     // where rows of one app would read alike, its open window is its row (but not under the key for applications)
     let one = p.search.scopes.on != SCOPE_APPS && (!p.look.chrome.search.app_second || (p.launcher_up() && p.launcher_detail()))
     let listed: Vec<u64> = []
+    let ours = own_apps()
+    let ids: Vec<str> = []
     for a in 0..open.len() {
         let at = open[a].id
         let kept = p.plane.space.object(at).hides
@@ -198,6 +202,11 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
             id = p.plane.launchers[0].apps[i].id.clone()
             class = std.num.max(class, desk.find.class_of(asked, p.plane.launchers[0].keys[i], what))
             if one { listed.push(i) }
+        } else if own_at(app_id) is .Some(k) {
+            name = ours[k].name.clone()
+            id = ours[k].id.clone()
+            class = std.num.max(class, own_class(asked, ours[k], what))
+            ids.push(app_id.clone())
         }
         found.push(desk.find.Found { what, id, name, class, recent })
     }
@@ -207,12 +216,19 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
             // an app's own actions ("New window") only when asked for
             if empty && !p.plane.launchers[0].apps[i].app_name.is_empty() { continue }
             if listed.contains(i) { continue }
+            // our own screenshot is listed
+            if desk.act.screenshot_app(p.plane.launchers[0].apps[i].id) { continue }
             let what = desk.find.What.App(i)
             found.push(desk.find.Found {
                 what, id: p.plane.launchers[0].apps[i].id.clone(), name: p.plane.launchers[0].apps[i].name.clone()
                 class: desk.find.class_of(asked, p.plane.launchers[0].keys[i], what), own_id: p.plane.launchers[0].keys[i].own_id
             })
         }
+    }
+
+    for k in own_unlisted(ids.view_of(), one) {
+        let what = desk.find.What.Own(k)
+        found.push(desk.find.Found { what, id: ours[k].id.clone(), name: ours[k].name.clone(), class: own_class(asked, ours[k], what) })
     }
 
     // apps of one file, by name
@@ -229,6 +245,8 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
     if !empty || p.search.scopes.on == SCOPE_ACTIONS {
         for i in 0..p.settings.table.rows.len() {
             if !p.settings.offers(p.settings.table.rows[i].id) { continue }
+            // on a flat desktop, putting the HUD's components about is not what one looks for (unless it was done)
+            if p.held() && p.settings.table.arranging.contains(p.settings.table.rows[i].id.clone()) && !p.settings.differs(i) { continue }
             let what = desk.find.What.Setting(i)
             let name = p.setting_name(i, looks)
             let group: str = p.settings.table.rows[i].group.clone()
@@ -243,7 +261,8 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
             let verb = p.actions[i].verb
             // omaplane's releases: only what this copy can do now
             if verb == .Release && !p.release.offered.contains(p.actions[i].name) { continue }
-            if !p.actions[i].shows(p.held()) { continue }
+            if !p.actions[i].shows(p.held()) || (p.held() && verb == .HudPut) { continue }
+            if verb == .ColourForget && p.loupe.recent.is_empty() { continue }
             let title: str = if p.held() && !p.actions[i].flat_title.is_empty() { p.actions[i].flat_title.clone() } else { p.actions[i].title.clone() }
             let words = "${p.actions[i].words} ${p.actions[i].name.replace(".", " ")}"
             if verb == .Look {
@@ -261,7 +280,15 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
                 let key = launch.plain_key([title.clone()], p.actions[i].what, words)
                 // one offered twice is told apart by what it is given
                 let id: str = if p.actions[i].given.is_empty() { "action:${p.actions[i].name}" } else { "action:${p.actions[i].name} ${p.actions[i].given}" }
-                found.push(desk.find.Found { what, id, name: title, class: desk.find.class_of(asked, key, what) })
+                let class = desk.find.class_of(asked, key, what)
+                found.push(desk.find.Found { what, id: id.clone(), name: title, class })
+                // the colours picked before, right under the picker: of its fit and its use
+                if verb == .ColourPick && class > 0 {
+                    for k in 0..p.loupe.recent.len() {
+                        let name = "${colour_said(p.colour_as(), p.loupe.recent[k])}, copy again"
+                        found.push(desk.find.Found { what: .Colour(k), id: id.clone(), name, class, recent: k + 1 })
+                    }
+                }
             }
         }
     }
@@ -302,7 +329,7 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
 
     // files, by their names; what an earlier run brought stays while it still fits. The files' key shows the
     // recently used ones with nothing typed.
-    if empty && p.search.scopes.on == SCOPE_FILES { p.search.files.found = p.scope_recent() }
+    if empty && p.search.scopes.on == SCOPE_FILES && p.search.scopes.within.is_empty() { p.search.files.found = p.scope_recent() }
     if !empty || p.search.scopes.on == SCOPE_FILES {
         let words = query.trim().lower()
         for k in 0..p.search.files.found.len() {
@@ -338,6 +365,7 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
         if keep == .Some(what) { chosen = rows.len() }
         let row = p.entry_row(what, name, open)
         p.sign_row(mut row, what, signs)
+        if p.tab_goes(what, found[at].id) { row.tab = "${p.search.words.tab} ${row.name}" }
         entries.push(move row)
         rows.push(what)
     }
@@ -350,6 +378,11 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
         p.v.front.renew_results(move entries, chosen)
     }
     p.v.front.found_in = std.perf.now_ns() - t0
+}
+
+/// How well what is typed fits one of the desk's own apps.
+fn own_class(asked: [Vec<u32>], o: OwnApp, what: desk.find.What) -> u32 {
+    desk.find.class_of(asked, launch.plain_key([o.name.clone()], "", "app application omaplane ${o.words}"), what)
 }
 
 /// The rows of a question (omarchy_asks.blood): the ones the typed words leave, each with its place in the
@@ -482,7 +515,7 @@ fn Page.sign_row(p: Page, mut row: desk.scene.Entry, what: desk.find.What, signs
     let sign: str = ""
     let tint: Option<u32> = .None
     match what {
-        .Open(_) | .App(_) | .Bundle(_) | .File(_) => { return }
+        .Open(_) | .App(_) | .Bundle(_) | .Own(_) | .File(_) => { return }
         .Setting(i) => {
             if i >= p.settings.table.rows.len() { return }
             let id: str = p.settings.table.rows[i].id.clone()
@@ -511,6 +544,7 @@ fn Page.sign_row(p: Page, mut row: desk.scene.Entry, what: desk.find.What, signs
         .Wall(_) | .Picture => { page = signs.pages.find_for("wallpaper") }
         .Device(_) => { page = signs.pages.find_for("device") }
         .Sum => { page = signs.pages.find_for("sum") }
+        .Colour(_) => { page = signs.pages.find_for("action") }
         .Omarchy(i) => {
             // our page's where our own row stands for it, else the sign of the menu it is in
             if i < p.omenu.rows.len() {
@@ -578,6 +612,7 @@ fn Page.entry_row(p: Page, what: desk.find.What, name: str, open: [OpenApp]) -> 
                 if !a.state.is_empty() { second = a.state.clone() } else if !a.title.is_empty() && a.title != name && !second.is_empty() { second = "$there · ${a.title}" }
                 icon = if a.entry is .Some(i) { p.icon_of(i) } else { p.plane.space.card(slab).icon.clone() }
                 sign = p.plane.space.card(slab).sign
+                if a.entry is .None && own_at(a.app_id) is .Some(_) { foot = KEYS_GO }
             }
         }
         .App(i) => {
@@ -593,11 +628,22 @@ fn Page.entry_row(p: Page, what: desk.find.What, name: str, open: [OpenApp]) -> 
             for k in 0..p.plane.launchers[0].apps.len() {
                 if k != i && p.plane.launchers[0].apps[k].name == name { second = p.plane.launchers[0].apps[i].id.clone() }
             }
+            if own_named(name) { second = p.plane.launchers[0].apps[i].id.clone() }
             if set.app_second && p.plane.launchers[0].apps[i].terminal { second = if second.is_empty() { "in a terminal" } else { "$second · in a terminal" } }
             if desk.find.runs_outside(launch.command_of(p.plane.launchers[0].apps[i].exec), p.v.front.outside) {
                 // an app's own action ("New window") keeps saying whose it is
                 second = if of.is_empty() { "Runs outside already: opens there" } else { "$of · runs outside already: opens there" }
             }
+        }
+        .Own(k) => if k < own_apps().len() {
+            let o: OwnApp = own_apps()[k].clone()
+            hint = if p.search.words.open.is_empty() { "Start" } else { p.search.words.open.clone() }
+            quiet = !set.app_hint
+            foot = KEYS_APP
+            icon = o.icon.clone()
+            sign = o.sign.clone()
+            // of two with one name, whose it is tells them apart
+            if !p.plane.launchers.is_empty() && p.plane.launchers[0].apps.any({ a => a.name == name }) { second = "omaplane" }
         }
         .Bundle(k) => if k < p.plane.bundles.apps.len() {
             hint = if p.search.words.open.is_empty() { "Open" } else { p.search.words.open.clone() }
@@ -614,6 +660,7 @@ fn Page.entry_row(p: Page, what: desk.find.What, name: str, open: [OpenApp]) -> 
             second = p.settings.table.path_name(group)
             if p.settings.table.rows[i].id == "wallpaper.show" && p.settings.habit.wall_file.is_empty() { second = "For a picture of yours, type its path here: ~/..." }
             hint = p.settings.table.rows[i].shown(p.settings.seen(i))
+            if p.settings.table.rows[i].kind == .Accent { hint = p.settings.store.shelf.pages_of(p.settings.kept).accent_said(hint) }
             // a switch says how it stands, not whose say that is
             if desk.editor.switch_of(p.settings.table.rows[i].id) is .Some(k) && k < 4 && p.settings.switch_on(k) is .Some(on) { hint = if on { "On" } else { "Off" } }
             // a setting's value, not what Enter does: a look that hints at the chosen row only still shows it
@@ -633,8 +680,6 @@ fn Page.entry_row(p: Page, what: desk.find.What, name: str, open: [OpenApp]) -> 
                 foot = KEYS_APP
                 second = "a solid thing on the plane, with a lamp"
             }
-            // omaplane's own window has its icon, as an app has
-            if p.actions[i].verb == .ViewerOpen { icon = desk.scene.VIEWER_ICON }
         }
         .Device(k) => {
             hint = "Use"
@@ -646,6 +691,11 @@ fn Page.entry_row(p: Page, what: desk.find.What, name: str, open: [OpenApp]) -> 
             hint = "Use"
             foot = KEYS_RUN
             second = "Shows this picture on the ground"
+        }
+        .Colour(_) => {
+            hint = if p.search.words.copy.is_empty() { "Copy" } else { p.search.words.copy.clone() }
+            foot = KEYS_RUN
+            second = "a colour picked before"
         }
         .Sum => {
             hint = if p.search.words.copy.is_empty() { "Copy" } else { p.search.words.copy.clone() }
@@ -742,6 +792,26 @@ fn Page.search_start(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Serv
     p.want(p.plane.space.last_id, .Seen)
 }
 
+/// Opens an app of a list: an installed one, one of the desk's own or one of one file; used, it counts.
+fn Page.app_take(mut p: Page, what: desk.find.What) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
+    match what {
+        .App(i) => p.search_start(i)
+        .Own(k) => if k < own_apps().len() {
+            let o: OwnApp = own_apps()[k].clone()
+            p.picked(o.id, true)
+            p.search_leave()
+            p.by_hand(desk.act.call(o.action))
+        }
+        .Bundle(k) => if k < p.plane.bundles.apps.len() {
+            let path: str = p.plane.bundles.apps[k].path.clone()
+            p.picked("omaplane.app:${p.plane.bundles.apps[k].id}", true)
+            p.search_leave()
+            p.do_(desk.act.call("omaplane.app").word("file", path))
+        }
+        _ => {}
+    }
+}
+
 /// The row at `at` was taken, by Enter or a click; `again`: with Shift, another copy of an open app.
 fn Page.search_take(mut p: Page, at: u64, again: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
     if p.omenu.pick.is_some() {
@@ -753,6 +823,10 @@ fn Page.search_take(mut p: Page, at: u64, again: bool) needs { host.wire.Wire, h
     // a question's words never come this far
     if p.look.chrome.search.earlier && p.settings.habit.recent { desk.find.remember(mut p.search.past, p.v.front.query.text) }
     match what {
+        .Colour(k) => {
+            if k < p.loupe.recent.len() { p.colour_copy(p.loupe.recent[k]) }
+            p.search_hide()
+        }
         .Sum => {
             p.search.copy = .Some(p.v.front.entries[at].name.clone())
             p.search_hide()
@@ -763,7 +837,9 @@ fn Page.search_take(mut p: Page, at: u64, again: bool) needs { host.wire.Wire, h
             for a in p.open_apps() {
                 if a.id == slab { entry = a.entry }
             }
-            if again && !shut {
+            let own: str = if entry.is_none() { p.plane.space.card(slab).app_id.clone() } else { "" }
+            // (one of the desk's own has no other copy to start)
+            if again && !shut && own_at(own).is_none() {
                 match entry {
                     .Some(i) => p.search_start(i)
                     .None => p.v.front.say("No installed app starts another of this one")
@@ -776,18 +852,13 @@ fn Page.search_take(mut p: Page, at: u64, again: bool) needs { host.wire.Wire, h
                 p.picked(id, false)
             } else if p.plane.space.object(slab).hides {
                 p.picked(name, false)
+            } else if own_at(own) is .Some(_) {
+                p.picked(own, false)
             }
             p.search_leave()
             p.do_(desk.act.call(if shut { "app.start" } else { "app.go" }).word(if shut { "what" } else { "app" }, name))
         }
-        .App(i) => p.search_start(i)
-        .Bundle(k) => {
-            if k >= p.plane.bundles.apps.len() { return }
-            let path: str = p.plane.bundles.apps[k].path.clone()
-            p.picked("omaplane.app:${p.plane.bundles.apps[k].id}", false)
-            p.search_leave()
-            p.do_(desk.act.call("omaplane.app").word("file", path))
-        }
+        .App(_) | .Own(_) | .Bundle(_) => p.app_take(what)
         .Setting(i) => {
             if i >= p.settings.table.rows.len() { return }
             let id: str = p.settings.table.rows[i].id.clone()
@@ -1008,6 +1079,10 @@ struct Scopes {
     signs: Vec<kit.pages.Sign> = []
     /// The recently used files, for the files' key with nothing typed.
     recent: Vec<FoundFile> = []
+    /// The folder Tab went into: the files are those in it ("": none). Only with `on` at the files.
+    within: str = ""
+    /// Tab is walking down the rows: it goes on doing that, and no row says otherwise.
+    walked: bool = false
 }
 
 /// Whether the look's search has the keys, and it is the search that is up.
@@ -1030,6 +1105,7 @@ fn Page.scope_count(p: Page) -> u32 { if p.scope_clipboard().is_some() { SCOPE_C
 /// The search has just come.
 fn Page.search_scopes_new(mut p: Page) {
     // the recently used files are read as the search comes (files_run.blood)
+    p.search_folder_leave()
     p.search.scopes = Scopes { recent: p.search.scopes.recent.clone() }
     if p.look.chrome.search.scope_gap <= 0.0 { return }
     let said: Vec<str> = []
@@ -1058,10 +1134,67 @@ fn Page.search_scope(mut p: Page, kind: u32) needs { host.wire.Wire, host.wire.S
         return
     }
     p.search.scopes.on = if kind == p.search.scopes.on { 0u32 } else { kind }
+    p.search_folder_leave()
+    p.search_narrowed()
+}
+
+/// The rows are to be made again, from the first.
+fn Page.search_narrowed(mut p: Page) {
     p.v.front.asked_query = true
     p.v.front.chosen = 0
     p.v.front.first = 0
     p.v.front.old = true
+}
+
+/// No folder is listed any more, and what its listing or a search in it brought is gone with it.
+fn Page.search_folder_leave(mut p: Page) {
+    if p.search.scopes.within.is_empty() { return }
+    p.search.scopes.within = ""
+    p.search.files.found = []
+    p.search.files.asked = ""
+}
+
+/// Whether the row `what`, found as `id`, is one that Tab goes into, in a look that says so: a folder found, and
+/// the Files app.
+fn Page.tab_goes(p: Page, what: desk.find.What, id: str) -> bool {
+    !p.search.words.tab.is_empty() && p.scopes_on() && tab_into(what, id, p.search.files.found.view_of(), !p.search.files.roots.is_empty())
+}
+
+/// The rule of it. `files`: what the search found by name; `searches`: whether folders are searched at all.
+fn tab_into(what: desk.find.What, id: str, files: [FoundFile], searches: bool) -> bool {
+    match what {
+        .File(k) => searches && k < files.len() && files[k].folder
+        .Open(_) | .Own(_) => id == FILES_APP
+        _ => false
+    }
+}
+
+/// Tab on the chosen row, where it says what Tab does: the results are of files, those of its folder; false on a
+/// row that says nothing, and while Tab walks the rows.
+fn Page.tab_take(mut p: Page) -> bool {
+    let at = p.v.front.chosen
+    if p.search.scopes.walked || at >= p.v.front.rows.len() || at >= p.v.front.entries.len() || p.v.front.entries[at].tab.is_empty() { return false }
+    let folder: str = match p.v.front.rows[at] {
+        .File(k) => if k < p.search.files.found.len() { p.search.files.found[k].path.clone() } else { "" }
+        _ => ""
+    }
+    // what led to the row is not what is looked for in it
+    let before: str = p.v.front.query.text.clone()
+    if !before.is_empty() {
+        p.v.front.query.select_all()
+        p.v.front.query.insert("")
+        p.front_edited(before)
+    }
+    p.search.scopes.on = SCOPE_FILES
+    p.search_folder_leave()
+    if !folder.is_empty() {
+        p.search.scopes.within = folder
+        p.search.files.found = []
+        // (no words are this: the listing starts, whatever was asked before)
+        p.search.files.asked = "\0"
+    }
+    p.search_narrowed()
+    true
 }
 
 /// Of `order`, what the key pressed leaves. With nothing typed (`empty`) files and actions are not among the
@@ -1077,7 +1210,7 @@ fn Page.scope_kept(p: Page, found: [desk.find.Found], order: [u64], empty: bool)
     let out: Vec<u64> = []
     for at in all {
         let what = found[at].what
-        let keep = if on == 0 { true } else if on == SCOPE_APPS { what is .App(_) || what is .Bundle(_) } else if on == SCOPE_FILES { what is .File(_) } else { p.found_group(what) == 2 }
+        let keep = if on == 0 { true } else if on == SCOPE_APPS { what is .App(_) || what is .Bundle(_) || what is .Own(_) } else if on == SCOPE_FILES { what is .File(_) } else { p.found_group(what) == 2 }
         if keep { out.push(at) }
     }
     out
@@ -1087,7 +1220,7 @@ fn Page.scope_kept(p: Page, found: [desk.find.Found], order: [u64], empty: bool)
 fn Page.scope_alike(p: Page, open: [OpenApp], name: str) -> u64 {
     let n: u64 = 0
     for a in open {
-        let same = if a.entry is .Some(i) && !p.plane.launchers.is_empty() { p.plane.launchers[0].apps[i].name == name } else { a.title == name || a.app_id == name }
+        let same = if a.entry is .Some(i) && !p.plane.launchers.is_empty() { p.plane.launchers[0].apps[i].name == name } else if own_app(a.app_id) is .Some(o) { o.name == name } else { a.title == name || a.app_id == name }
         if same { n += 1 }
     }
     n
@@ -1097,6 +1230,7 @@ fn Page.scope_alike(p: Page, open: [OpenApp], name: str) -> u64 {
 fn Page.scope_field(p: Page) -> str {
     // a question says itself in the field
     if p.omenu.pick is .Some(pick) { return pick.prompt.clone() }
+    if !p.search.scopes.within.is_empty() { return "${p.search.words.tab} ${file_name(p.search.scopes.within)}" }
     let on = p.search.scopes.on.to_u64()
     if on > 0 && on <= p.search.scopes.words.len() { p.search.scopes.words[on - 1].clone() } else { p.search.words.field.clone() }
 }

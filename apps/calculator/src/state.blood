@@ -2,7 +2,7 @@
 namespace calculator
 
 pub const MOST_HISTORY: u64 = 100
-const MOST_MEMORY: u64 = 20
+const MOST_MEMORY: u64 = 100
 /// The expression's tokens and the text of one history line, bounded so the state stays under 64 KB.
 const MOST_TYPED: u64 = 100
 const MOST_LINE: u64 = 160
@@ -15,6 +15,7 @@ pub struct Values {
     exponent: str = "plain", angles: str = "two", angle_key: str = "now", second: str = "logs",
     trig: str = "keys", basic_name: str = "Basic", history: str = "over", history_beside: i64 = 600,
     programmer: str = "rows", header: str = "words", history_days: str = "off",
+    convert: str = "one", date: str = "on", convert_digits: i64 = 16, convert_rounding: str = "digits",
 }
 
 /// One piece of the expression. `k`: "n" a typed number (`s` its characters), "v" a value (`v`; `s` how it was come
@@ -30,10 +31,15 @@ pub struct Entry { n: u64, line: str, value: str, day: Option<i64> }
 
 /// What is kept between two runs.
 @derive(std.Json)
-pub struct Kept { mode: str, angle: str, memory: Vec<str>, history: Vec<Entry>, next: u64 }
+pub struct Kept { mode: str, angle: str, memory: Vec<str>, history: Vec<Entry>, next: u64, category: Option<str>, from: Option<u64>, to: Option<u64> }
 
 @derive(std.Json)
 pub struct App {
+    conv: Conv,
+    date: Dates,
+    /// The list of all modes is open; Programmer shows the bits as keys.
+    nav: bool,
+    bit_keys: bool,
     set: Values,
     decimal: str,
     group: str,
@@ -56,6 +62,9 @@ pub struct App {
     /// Programmer: the radix typed in and shown, and the word's size.
     radix: i64,
     bits: i64,
+    /// What the shift keys do ("arith", "logic", "round", "carry"), and the bit held over by the last.
+    shift: str,
+    carry: bool,
     /// Numbers are written in powers of ten (F-E).
     fe: bool,
     /// The history line a menu was asked for ("" for none).
@@ -63,14 +72,17 @@ pub struct App {
     /// Minutes the clock is ahead of UTC, and today's day number (0: not known yet).
     offset: i64,
     today: i64,
+    /// Dates with the month before the day, as the desk says the region writes them.
+    month_first: bool = false,
 }
 
 pub fn App.fresh() -> App {
     App {
         set: Values {}, decimal: ".", group: ",", width: 0,
-        kept: Kept { mode: "basic", angle: "deg", memory: [], history: [], next: 0u64 },
+        kept: Kept { mode: "basic", angle: "deg", memory: [], history: [], next: 0u64, category: .None, from: .None, to: .None },
+        conv: Conv { side: 0, picking: -1, kinds: false }, date: Dates.fresh(), nav: false, bit_keys: false,
         typed: [], done: false, line: "", result: "", again: [], wrong: "", second: false, open: false, tab: "history",
-        radix: 10, bits: 64, fe: false, context: "", offset: 0, today: 0,
+        radix: 10, bits: 64, shift: "arith", carry: false, fe: false, context: "", offset: 0, today: 0,
     }
 }
 
@@ -113,12 +125,16 @@ pub fn Values.from_given(g: Given) -> Values {
         programmer: either(g.programmer, "rows", "toggles", d.programmer),
         header: match g.header { .Some(v) => if v == "signs" || v == "named" { v.clone() } else { d.header.clone() }, .None => d.header.clone() },
         history_days: either(g.history_days, "off", "on", d.history_days),
+        convert: either(g.convert, "one", "pages", d.convert),
+        date: either(g.date, "off", "on", d.date),
+        convert_digits: within(g.convert_digits, 4, 32, d.convert_digits),
+        convert_rounding: either(g.convert_rounding, "by-size", "digits", d.convert_rounding),
     }
 }
 
 /// A saved state, checked: anything not as this app writes it is left out.
 fn checked(k: Kept) -> Kept {
-    let mode: str = if k.mode == "scientific" || k.mode == "programmer" { k.mode.clone() } else { "basic" }
+    let mode: str = if k.mode == "scientific" || k.mode == "programmer" || k.mode == "convert" || k.mode == "date" { k.mode.clone() } else { "basic" }
     let angle: str = if k.angle == "rad" || k.angle == "grad" { k.angle.clone() } else { "deg" }
     let memory: Vec<str> = []
     for m in k.memory { if memory.len() < MOST_MEMORY && number(m).is_some() { memory.push(m.clone()) } }
@@ -133,15 +149,19 @@ fn checked(k: Kept) -> Kept {
     // newest first, so the newest takes the highest number
     let n = next
     for e in mut history { n -= 1; e.n = n }
-    Kept { mode, angle, memory, history, next }
+    Kept { mode, angle, memory, history, next, category: k.category.clone(), from: k.from, to: k.to }
+}
+
+/// The `locale` of `start`, or one told anew.
+pub fn App.marked(mut app: App, l: Marks) {
+    if l.decimal is .Some(d) { if d.len() <= 4 && !d.is_empty() { app.decimal = d.clone() } }
+    if l.group is .Some(g) { if g.len() <= 4 && g != app.decimal { app.group = g.clone() } }
+    app.offset = within(l.offset, -1440, 1440, 0)
+    app.month_first = l.month_first ?? false
 }
 
 pub fn App.begin(mut app: App, given: Start) {
-    if given.locale is .Some(l) {
-        if l.decimal is .Some(d) { if d.len() <= 4 && !d.is_empty() { app.decimal = d.clone() } }
-        if l.group is .Some(g) { if g.len() <= 4 && g != app.decimal { app.group = g.clone() } }
-        app.offset = within(l.offset, -1440, 1440, 0)
-    }
+    if given.locale is .Some(l) { app.marked(l) }
     if given.view is .Some(v) { app.width = v.w.unwrap_or(0) }
     if given.values is .Some(g) { app.set = Values.from_given(g) }
     if given.state is .Some(text) {
@@ -150,7 +170,13 @@ pub fn App.begin(mut app: App, given: Start) {
             if read is .Some(k) { app.kept = checked(k) }
         }
     }
+    app.fit_values()
+}
+
+/// What a look has no place for is put by.
+fn App.fit_values(mut app: App) {
     if app.set.angles == "two" && app.kept.angle == "grad" { app.kept.angle = "deg" }
+    if app.set.date == "off" && app.kept.mode == "date" { app.kept.mode = "basic" }
 }
 
 /// A kept or computed value; `.None` when the text is none.
@@ -163,7 +189,10 @@ fn num(text: str) -> reckon.Num { number(text).unwrap_or(reckon.Num.zero()) }
 fn App.scientific(app: App) -> bool { app.kept.mode == "scientific" }
 fn App.applied(app: App) -> bool { app.set.functions == "at-once" }
 fn App.spaced(app: App) -> bool { app.set.expression == "spaced" }
-fn App.digits(app: App) -> i64 { if app.scientific() { app.set.scientific_digits } else { app.set.basic_digits } }
+fn App.digits(app: App) -> i64 {
+    if app.kept.mode == "convert" && app.set.convert_rounding == "by-size" { return 15 }
+    if app.scientific() { app.set.scientific_digits } else { app.set.basic_digits }
+}
 
 fn App.order(app: App) -> reckon.Order {
     let v = if app.scientific() { app.set.scientific_order.clone() } else { app.set.basic_order.clone() }
@@ -175,4 +204,4 @@ fn App.angle(app: App) -> reckon.Angle {
 }
 
 /// History beside the keys whether asked for or not: the window is wide enough.
-fn App.wide(app: App) -> bool { app.set.history_beside > 0 && app.width >= app.set.history_beside }
+fn App.wide(app: App) -> bool { (app.kept.mode == "basic" || app.scientific()) && app.set.history_beside > 0 && app.width >= app.set.history_beside }

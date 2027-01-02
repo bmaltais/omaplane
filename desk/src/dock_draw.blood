@@ -5,7 +5,7 @@ namespace desk.scene
 
 /// A key as it is drawn. `icon`: the card's picture (0: its first letter); `open`: how many of it are open.
 /// `text`: the words on it instead of a letter ("": none).
-pub struct DockKey { name: str, icon: u32, sign: Vec<thing.kind.Stroke> = [], open: u64, starting: bool, in_use: bool, asks: bool = false, parked: bool = false, text: str = "", lines: Vec<str> = [], picture: bool = false, hop: [f32; 2] = [0.0, 0.0], edge: [f32; 2] = [0.0, 0.0] }
+pub struct DockKey { name: str, icon: u32, sign: Vec<thing.kind.Stroke> = [], open: u64, starting: bool, in_use: bool, asks: bool = false, parked: bool = false, text: str = "", lines: Vec<str> = [], picture: bool = false, hop: [f32; 2] = [0.0, 0.0], edge: [f32; 2] = [0.0, 0.0], progress: Option<f32> = .None }
 
 /// What a LAUNCH part's `item` says.
 pub const LIES: u32 = 0
@@ -36,7 +36,7 @@ pub fn dock_parts(l: desk.dock.Layout, keys: [DockKey], label: Option<NamePlate>
         let how = if keys[i].picture { PICTURE } else if keys[i].starting { COMING } else if keys[i].parked { PARKED } else if keys[i].open > 0 { STANDS } else { LIES }
         out.push(Part {
             text: keys[i].name.clone(), hint: keys[i].text.clone(), other: if keys[i].open > 1 { "${keys[i].open}" } else { "" }, icon: keys[i].icon, sign: keys[i].sign.clone()
-            item: how, fixed: if keys[i].in_use { 1.0 } else { 0.0 }, colour: if keys[i].asks { engine.palette.FILL } else { AUTO }, lines: keys[i].lines.clone(), at: mark, ..key
+            item: how, fixed: if keys[i].in_use { 1.0 } else { 0.0 }, colour: if keys[i].asks { engine.palette.FILL } else { AUTO }, lines: keys[i].lines.clone(), at: mark, extra: if keys[i].progress is .Some(share) { 1.0 + share } else { 0.0 }, ..key
         })
     }
     let groove: f32 = if line_share > 0.0 { 1.0 } else { 0.0 }
@@ -109,7 +109,8 @@ fn launch_height(sec: kit.look.Part, how: u32, st: u32) -> f32 {
 }
 
 /// A key's ink: its letter where it has no icon, a mark under one in use or on its way, and how many there are.
-/// One whose app asks for attention has a plate of the accent (its `colour`) under its icon: it stays still.
+/// One whose app asks for attention has a plate of the accent (its `colour`) under its icon: it stays still. Its
+/// `extra` is a progress said by its program, plus one (0: none).
 fn Scene.paint_launch(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, p: Part, a: Anchor, st: u32, face: engine.scene.Face) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     if p.item == PICTURE { return }
     let r = p.r
@@ -149,14 +150,14 @@ fn Scene.paint_launch(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Lo
     let ink: u32 = if asks { engine.palette.ON_FILL } else if st == engine.anim.ON { engine.palette.ACCENT_TEXT } else { engine.palette.INK }
     if !p.lines.is_empty() {
         // a tall key: its picture, its words under it, then the quieter lines
-        let _ = sc.drawn(on, engine.geom.rect(r.cx() - 13.0, r.y + 7.0, 26.0, 26.0), p.sign, ink)
+        let _ = sc.drawn(mut ty, on, engine.geom.rect(r.cx() - 13.0, r.y + 7.0, 26.0, 26.0), p.sign, ink)
         let _ = sc.card.label(mut ty, on, p.hint, 14.0, 700, false, r.cx(), r.y + 43.0, ink)
         for n in 0..p.lines.len() { let _ = sc.card.label(mut ty, on, p.lines[n], if n == 0 { 13.0 } else { 12.0 }, 400, false, r.cx(), r.y + 60.0 + 15.0 * n.to_f32(), if n == 0 { ink } else { engine.palette.MUTE }) }
     } else if !p.hint.is_empty() {
         // words, after its picture where it has one
-        let picture: f32 = if sc.drawn(on, engine.geom.rect(r.x + 10.0, r.cy() - 9.0, 18.0, 18.0), p.sign, ink) { 24.0 } else { 0.0 }
+        let picture: f32 = if sc.drawn(mut ty, on, engine.geom.rect(r.x + 10.0, r.cy() - 9.0, 18.0, 18.0), p.sign, ink) { 24.0 } else { 0.0 }
         let _ = sc.card.label(mut ty, on, p.hint, 15.0, 700, false, r.cx() + picture * 0.5, r.cy(), ink)
-    } else if p.icon == 0 && !sc.drawn(on, engine.geom.round(r.cx(), r.cy(), if tiled { side * 0.32 } else { side * 0.5 - 3.0 }), p.sign, ink) {
+    } else if p.icon == 0 && !sc.drawn(mut ty, on, engine.geom.round(r.cx(), r.cy(), if tiled { side * 0.32 } else { side * 0.5 - 3.0 }), p.sign, ink) {
         let letter = if p.text == "…" { "…" } else { initial(p.text) }
         if row.letter_tile > 0.0 && letter != "…" {
             sc.card.rect(on, engine.geom.round(r.cx(), r.cy(), side * 0.5), row.letter_tile, engine.palette.FILL)
@@ -167,7 +168,16 @@ fn Scene.paint_launch(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Lo
     }
     if row.mark_high > 0.0 {
         // a short line at the foot of the key: wider and in the accent under the app in use
-        if p.item != LIES && p.text != "…" {
+        if p.item != LIES && p.text != "…" && p.extra > 0.0 && row.progress_wide > 0.0 {
+            // a program's progress in the mark's place: the whole in the mark's grey, filled from the left
+            let at = engine.geom.rect(std.f32.floor(r.cx() - row.progress_wide * 0.5), r.y + r.h - row.mark_high - 1.0, row.progress_wide, row.mark_high)
+            sc.card.rect(face.on(), at, row.mark_high * 0.5, owned(row, kit.dock.MARK, engine.palette.MUTE))
+            let done = std.f32.round(at.w * std.f32.clamp(p.extra - 1.0, 0.0, 1.0))
+            if done > 0.0 {
+                let filled = engine.geom.rect(at.x, at.y, std.f32.max(done, row.mark_high), at.h)
+                if row.trim[3] >= 0.0 { sc.card.swatch(face.on(), filled, row.mark_high * 0.5, row.trim[3].to_u32()) } else { sc.card.rect(face.on(), filled, row.mark_high * 0.5, engine.palette.FILL) }
+            }
+        } else if p.item != LIES && p.text != "…" {
             let used = p.fixed != 0.0
             let wide = if wants && row.mark_wide_asks > 0.0 { row.mark_wide_asks } else if used { row.mark_wide_active } else { row.mark_wide }
             let at = engine.geom.rect(std.f32.floor(r.cx() - wide * 0.5), r.y + r.h - row.mark_high - 1.0, wide, row.mark_high)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The menus a look says as a whole (`desktop_menu`, `icon_menu`, `title_menu` and the top bar's File), by a right
 # click on a flat desktop, day and night in the pictures.
-#   tools/menus.sh [OUT [glass] [skylight] [glass-night] [skylight-night] [acts] [icons] [icons-glass] [edit] [dockacts] [grab] [send] [shortcut]]     (no part: all of them)
+#   tools/menus.sh [OUT [windows] [glass] [skylight] [glass-night] [skylight-night] [acts] [icons] [icons-glass] [edit] [dockacts] [grab] [send] [shortcut]]     (no part: all of them)
 # WALL: a picture to stand behind, in place of a made one.
 # shellcheck disable=SC2329,SC2154
 set -euo pipefail
@@ -58,7 +58,7 @@ title_spot() { local at; at=$(place slab.1); echo "$(( $(of slab.1 1) + 150 )) $
 glass() { # night
   desk_of Glass "$1"
   both Glass "$1"
-  is "Glass's desktop menu" "New Folder|Get Info|Change Wallpaper…|Edit Widgets|Use Stacks|Sort By|Clean Up|Clean Up By|Show View Options"
+  is "Glass's desktop menu" "New Folder|Get Info|Change Wallpaper…|Edit Widgets…|Use Stacks|Sort By|Clean Up|Clean Up By|Show View Options"
   esc
   # shellcheck disable=SC2046
   rpress $(dock_key); grim "$dir/glass-dock.png"; say "Glass dock: $(rows)"; esc
@@ -611,9 +611,23 @@ part_pages() {
   [ -d "$XDG_CACHE_HOME/thumbnails" ] && fail "the shared cache was written to"
   [ -z "$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'omaplane-page-*')" ] || fail "a page's folder is left"
 }
+# a window's own menus are the top bar's titles' while it is in use
+part_windows() {
+  extra=(--do files.open)
+  desk_of Glass Day
+  extra=()
+  sleep 1
+  click "$(bar_word File)" 15; sleep 0.8; grim "$dir/windows-files.png"
+  is "Files' File menu" "New Window|New Tab|New Folder|Open|Close Window|Get Info|Rename|Duplicate|Quick Look|Move to Trash|Find"
+  has "Files: nothing chosen, Open greys" menu "dim:Open"
+  esc
+  click "$(bar_word View)" 15; sleep 0.8
+  is "Files' View menu" "as Icons|as List|as Columns|as Gallery|Sort By|Group By|Show Hidden Files|Show Preview"
+  esc
+}
 part_glass() { glass Day; }
 part_glass-night() { glass Night; }
 part_skylight() { skylight Day; }
 part_skylight-night() { skylight Night; }
 
-checks menus "$@" -- glass skylight glass-night skylight-night acts icons icons-glass pages edit dockacts grab send shortcut
+checks menus "$@" -- windows glass skylight glass-night skylight-night acts icons icons-glass pages edit dockacts grab send shortcut
