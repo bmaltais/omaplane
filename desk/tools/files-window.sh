@@ -257,6 +257,9 @@ drag 0 "file:Report 2.txt" 0 "file:Projects"; shot day-drag; point up
 there "dragged onto a folder" "$H/Documents/Projects/Report 2.txt"
 gone "and moved" "$H/Documents/Report 2.txt"
 ctrl z; there "and undone" "$H/Documents/Report 2.txt"
+# (held for the picture, the folder sprang open: back to where the files are)
+press side:documents
+says "documents again" "folder <$H/Documents>"
 drag 0 "file:Report 2.txt" 0 "side:downloads"; point up
 there "onto a place of the column" "$H/Downloads/Report 2.txt"
 ctrl z; there "undone too" "$H/Documents/Report 2.txt"
@@ -268,6 +271,9 @@ drag 0 "file:Report 2.txt" 0 "side:downloads"; shot day-drag-copy; point up
 wait "$held"
 there "with the key held it is copied" "$H/Downloads/Report 2.txt"
 there "and stays" "$H/Documents/Report 2.txt"
+# (so did the place)
+press side:documents
+says "documents once more" "folder <$H/Documents>"
 ctrl n
 says "a second window" '\{[0-9]+ ready .*;\{[0-9]+ ready'
 read -r bx by <<<"$(grep '^files:' "$now" | tail -1 | python3 -I -c 'import re,sys; m=re.findall(r"size (\d+)x(\d+) at (-?\d+),(-?\d+)", sys.stdin.read())[-1]; print(int(m[2]) + 330, int(m[3]) - 14)')"
